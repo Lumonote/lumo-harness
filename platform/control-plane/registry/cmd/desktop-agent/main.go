@@ -270,6 +270,10 @@ func runTaskRunner(ctx context.Context, socket, commandID string, task taskEnvel
 	if socket == "" {
 		return out, errors.New("desktop-agent: task runner is not configured")
 	}
+	deadline := taskRunnerDeadline(time.Now(), task.DeadlineMS)
+	if !deadline.After(time.Now()) {
+		return out, errors.New("desktop-agent: task deadline expired")
+	}
 	dialer := net.Dialer{Timeout: 5 * time.Second}
 	conn, err := dialer.DialContext(ctx, "unix", socket)
 	if err != nil {
@@ -280,12 +284,11 @@ func runTaskRunner(ctx context.Context, socket, commandID string, task taskEnvel
 	// the deadline below is absolute, so a blocked Decode never observes a
 	// cancelled context. Closing is also the only interruption the runner can
 	// receive at all — the exchange is one request and one response, with no
-	// mid-flight frame by design. Whether the runner actually stops on EOF is
-	// decided on the far side of this socket, which is outside this repository;
-	// see docs/superpowers/specs/2026-09-17-device-cancel-and-recovery-design.md.
+	// mid-flight frame by design. The managed local runner cancels and terminates
+	// its engine on EOF, retaining the interrupted session and workspace.
 	stopOnCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stopOnCancel()
-	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+	_ = conn.SetDeadline(deadline)
 	if err = json.NewEncoder(conn).Encode(taskRunnerRequest{Type: "execute_task", CommandID: commandID, Task: task}); err != nil {
 		return out, errors.New("desktop-agent: task runner request failed")
 	}
@@ -304,6 +307,16 @@ func runTaskRunner(ctx context.Context, socket, commandID string, task taskEnvel
 		return out, errors.New("desktop-agent: completed task has no deliverable")
 	}
 	return out, nil
+}
+
+// Model turns can take minutes. Bound the entire task by its absolute server
+// deadline and a local 30-minute ceiling, rather than a 30-second HTTP timeout.
+func taskRunnerDeadline(now time.Time, deadlineMS int64) time.Time {
+	deadline := now.Add(30 * time.Minute)
+	if deadlineMS > 0 && time.UnixMilli(deadlineMS).Before(deadline) {
+		deadline = time.UnixMilli(deadlineMS)
+	}
+	return deadline
 }
 
 // finishDeviceTask runs one already-accepted task to completion and reports the
@@ -459,18 +472,19 @@ func recoverTaskInbox(dir string, nodeID string, write func(message) error) {
 }
 
 type message struct {
-	Type          string          `json:"type"`
-	Revision      int64           `json:"revision,omitempty"`
-	ClientVersion string          `json:"client_version,omitempty"`
-	Installed     []artifact      `json:"installed,omitempty"`
-	Error         string          `json:"error,omitempty"`
-	CommandID     string          `json:"command_id,omitempty"`
-	State         string          `json:"state,omitempty"`
-	Result        json.RawMessage `json:"result,omitempty"`
-	Policy        *policy         `json:"policy,omitempty"`
-	Commands      []command       `json:"commands,omitempty"`
-	OS            string          `json:"os,omitempty"`
-	Arch          string          `json:"arch,omitempty"`
+	Type            string          `json:"type"`
+	Revision        int64           `json:"revision,omitempty"`
+	ClientVersion   string          `json:"client_version,omitempty"`
+	TaskRunnerReady bool            `json:"task_runner_ready"`
+	Installed       []artifact      `json:"installed,omitempty"`
+	Error           string          `json:"error,omitempty"`
+	CommandID       string          `json:"command_id,omitempty"`
+	State           string          `json:"state,omitempty"`
+	Result          json.RawMessage `json:"result,omitempty"`
+	Policy          *policy         `json:"policy,omitempty"`
+	Commands        []command       `json:"commands,omitempty"`
+	OS              string          `json:"os,omitempty"`
+	Arch            string          `json:"arch,omitempty"`
 }
 type options struct {
 	statusFile, controlFile                                                                                  string
@@ -835,6 +849,7 @@ func connect(parent context.Context, o options, id identity) error {
 	write := func(value message) error {
 		if value.Type == "heartbeat" {
 			paused := locallyPaused(o)
+			value.TaskRunnerReady = !paused && taskRunnerAvailable(ctx, o.taskRunnerSocket)
 			if paused {
 				value.Revision = 0
 				value.Error = "reconcile_required"
@@ -1052,7 +1067,7 @@ func connect(parent context.Context, o options, id identity) error {
 						// what moves the task to RUNNING in the control plane, so
 						// accepting work that will never run writes a false
 						// RUNNING into the task ledger.
-						if o.taskRunnerSocket == "" {
+						if !taskRunnerAvailable(ctx, o.taskRunnerSocket) {
 							break
 						}
 						task, taskErr := cmd.taskBody()

@@ -892,7 +892,7 @@ func (s *Store) ConfirmPreemption(ctx context.Context, taskID string, attempt in
 	return s.requestStop(ctx, taskID, domain.ControlCommandPreempt, attempt)
 }
 
-func (s *Store) requestStop(ctx context.Context, taskID string, command domain.ControlCommand, expectedAttempt int) (domain.Placement, error) {
+func (s *Store) requestStop(ctx context.Context, taskID string, command domain.ControlCommand, expectedAttempt int, pendingDelivery ...bool) (domain.Placement, error) {
 	tx, err := s.beginWork(ctx)
 	if err != nil {
 		return domain.Placement{}, fmt.Errorf("scheduler: 开启停止事务失败: %w", err)
@@ -947,8 +947,8 @@ func (s *Store) requestStop(ctx context.Context, taskID string, command domain.C
 	}
 	confirmed, err := tx.Exec(ctx, `
 		UPDATE scheduler_control_commands
-		SET status='ACKNOWLEDGED',updated_at=`+nowMS+`
-		WHERE task_id=$1 AND command=$2 AND attempt=$3`, taskID, string(command), p.Attempt)
+		SET status=CASE WHEN $4 THEN status ELSE 'ACKNOWLEDGED' END,updated_at=`+nowMS+`
+		WHERE task_id=$1 AND command=$2 AND attempt=$3`, taskID, string(command), p.Attempt, len(pendingDelivery) > 0 && pendingDelivery[0])
 	if err != nil {
 		return domain.Placement{}, fmt.Errorf("scheduler: 确认停止命令失败: %w", err)
 	}
@@ -1336,31 +1336,6 @@ func (s *Store) OldestPendingByCluster(ctx context.Context) ([]PendingWait, erro
 		out = append(out, row)
 	}
 	return out, rows.Err()
-}
-
-// SyncNodeSnapshot mirrors the capacity metadata selected from an external
-// catalog (Nacos) into the local transaction-side slot table. Placement is
-// planned from the catalog, while the final slot gate is deliberately kept in
-// PG; syncing the selected snapshot closes that boundary without making PG a
-// second source of node liveness.
-func (s *Store) SyncNodeSnapshot(ctx context.Context, n domain.Node) error {
-	caps, err := json.Marshal(n.Capabilities)
-	if err != nil {
-		return fmt.Errorf("scheduler: 序列化节点能力失败: %w", err)
-	}
-	_, err = s.pool.Exec(ctx, `
-		INSERT INTO scheduler_nodes (node_id, realm, cluster_id, capacity, capabilities, residency, control_url, registered_at, last_seen_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, `+nowMS+`, `+nowMS+`)
-		ON CONFLICT (node_id) DO UPDATE SET
-			realm = EXCLUDED.realm, cluster_id = EXCLUDED.cluster_id, capacity = EXCLUDED.capacity,
-			capabilities = EXCLUDED.capabilities, residency = EXCLUDED.residency,
-			control_url = EXCLUDED.control_url,
-			registered_at = EXCLUDED.registered_at, last_seen_at = EXCLUDED.last_seen_at`,
-		n.NodeID, n.Realm, n.ClusterID, n.Capacity, string(caps), n.Residency, n.ControlURL)
-	if err != nil {
-		return fmt.Errorf("scheduler: 同步节点快照失败: %w", err)
-	}
-	return nil
 }
 
 // TouchNodes 记录「这些节点此刻在目录里」（库端时钟）。只更新已有的行：

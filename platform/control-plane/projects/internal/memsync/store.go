@@ -2,6 +2,9 @@ package memsync
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
 
 	"github.com/jackc/pgx/v5"
@@ -63,11 +66,22 @@ WHERE realm=$1 AND user_id=$2 AND workspace=$3 AND seq>$4 ORDER BY seq LIMIT $5`
 }
 
 func (p *PG) Push(ctx context.Context, s Scope, device string, changes []Change) ([]Result, error) {
-	tx, err := p.pool.Begin(ctx)
+	// READ COMMITTED ensures the first item read sees the transaction that
+	// released our scope lock, even when the database default is stricter.
+	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	// Lock the entire sync scope before reading or allocating a sequence:
+	//   - SELECT FOR UPDATE cannot lock a card which does not exist yet.
+	//   - nextval alone orders allocations, not commits. A later committed
+	//     sequence must never advance a pull cursor over an earlier pending one.
+	// The transaction lock survives through commit/rollback, and other scopes
+	// can continue independently. Hash collisions only add serialization.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, scopeLockKey(s)); err != nil {
+		return nil, err
+	}
 	out := make([]Result, 0, len(changes))
 	for _, c := range changes {
 		var cur Item
@@ -100,4 +114,13 @@ RETURNING seq`, s.Realm, s.User, s.Workspace, c.ID, c.Kind, c.Payload, c.HLC, de
 		out = append(out, r)
 	}
 	return out, tx.Commit(ctx)
+}
+
+func scopeLockKey(s Scope) int64 {
+	// JSON tuple encoding avoids delimiter ambiguities between authenticated
+	// realm/user values. The prefix keeps this lock domain separate from other
+	// advisory lock users; a stable hash also works across service replicas.
+	encoded, _ := json.Marshal([]string{"lumo/memory-sync/v1", s.Realm, s.User, s.Workspace})
+	digest := sha256.Sum256(encoded)
+	return int64(binary.BigEndian.Uint64(digest[:8]))
 }

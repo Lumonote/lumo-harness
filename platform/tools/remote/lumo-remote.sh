@@ -10,9 +10,10 @@
 #            [--bundle-sha256 H]       包的 sha256；不给时取 incoming 旁的 .sha256，或下载同目录 SHA256SUMS
 #            [--sig-pubkey F]          可选：远端 PEM 公钥，校验 SHA256SUMS.sig（openssl）
 #            [--service auto|user|system|none]  守护方式，默认 auto（有 systemd --user 用 user，否则 nohup）
-#            [--health-timeout N]      启动后健康检查等待秒数，默认 60；0 表示跳过
+#            [--health-timeout N]      启动后健康检查等待秒数，默认 60（至少 1 秒）
 #   upgrade  （同 install；要求已安装）
-#   rollback --root R [--service ...]  切回上一个版本并重启服务
+#   rollback --root R [--service ...] [--operation-id ID] [--target-release V-SHA12]
+#                                     固定目标并保存操作回执；重复请求不会反向切回
 #
 # 服务端安装包（见 platform/tools/remote/README.md）：
 #   lumo-server-<V>-<os>-<arch>.tar.gz，顶层目录 lumo-server-<V>-<os>-<arch>/，含
@@ -30,7 +31,7 @@ set -eu
 
 die() { echo "error=$*" >&2; exit 1; }
 cmd="${1:-}"; [ -n "$cmd" ] || die "missing command"; shift
-ROOT="" VERSION="" DSH_SHA="" DSH_TAG="" BUNDLE_URL="" BUNDLE_SHA="" SIG_PUBKEY="" SERVICE="auto" HEALTH_TIMEOUT="60"
+ROOT="" VERSION="" DSH_SHA="" DSH_TAG="" BUNDLE_URL="" BUNDLE_SHA="" SIG_PUBKEY="" SERVICE="auto" HEALTH_TIMEOUT="60" OPERATION_ID="" TARGET_RELEASE=""
 while [ $# -gt 0 ]; do
   [ $# -ge 2 ] || die "missing value for $1"
   case "$1" in
@@ -43,6 +44,8 @@ while [ $# -gt 0 ]; do
     --sig-pubkey) SIG_PUBKEY="$2"; shift 2 ;;
     --service) SERVICE="$2"; shift 2 ;;
     --health-timeout) HEALTH_TIMEOUT="$2"; shift 2 ;;
+    --operation-id) OPERATION_ID="$2"; shift 2 ;;
+    --target-release) TARGET_RELEASE="$2"; shift 2 ;;
     *) die "unknown argument $1" ;;
   esac
 done
@@ -50,6 +53,9 @@ case "$ROOT" in "~/"*) ROOT="$HOME/${ROOT#\~/}" ;; esac
 case "$ROOT" in ""|/*) ;; *) ROOT="$HOME/$ROOT" ;; esac
 case "$SERVICE" in auto|user|system|none) ;; *) die "invalid --service $SERVICE" ;; esac
 echo "$HEALTH_TIMEOUT" | grep -Eq '^[0-9]{1,4}$' || die "invalid --health-timeout"
+[ "$HEALTH_TIMEOUT" -gt 0 ] || die "health checks cannot be skipped"
+[ -z "$OPERATION_ID" ] || echo "$OPERATION_ID" | grep -Eq '^[A-Za-z0-9_-]{1,80}$' || die "invalid --operation-id"
+[ -z "$TARGET_RELEASE" ] || echo "$TARGET_RELEASE" | grep -Eq '^[0-9A-Za-z.+-]{1,40}-[0-9a-f]{12}$' || die "invalid --target-release"
 
 dep() { if command -v "$1" >/dev/null 2>&1; then v=$("$1" --version 2>/dev/null | head -n1 | tr -d '\r' || true); echo "dep.$1=${v:-present}"; else echo "dep.$1=missing"; fi; }
 
@@ -149,8 +155,7 @@ svc_start() {
   esac
 }
 health() { # 健康检查：入口脚本 --healthcheck（本机 HTTP 探活），轮询到超时
-  [ "$HEALTH_TIMEOUT" -eq 0 ] && return 0
-  [ -x "$ROOT/current/bin/lumo-node" ] || return 0
+  [ -x "$ROOT/current/bin/lumo-node" ] || return 1
   waited=0
   while [ "$waited" -lt "$HEALTH_TIMEOUT" ]; do
     if [ -f "$ROOT/lumo.env" ]; then (set -a; . "$ROOT/lumo.env"; set +a; "$ROOT/current/bin/lumo-node" --healthcheck) >/dev/null 2>&1 && return 0
@@ -163,7 +168,8 @@ health() { # 健康检查：入口脚本 --healthcheck（本机 HTTP 探活）�
 self_check() { # 新版本自检：发布物标记与目标一致，入口存在
   [ "$(sed -n 's/^version=//p' "$ROOT/current/.lumo-release")" = "$VERSION" ] || return 1
   [ "$(sed -n 's/^dsh_sha=//p' "$ROOT/current/.lumo-release")" = "$DSH_SHA" ] || return 1
-  if [ -x "$ROOT/current/bin/lumo-node" ]; then "$ROOT/current/bin/lumo-node" --version >/dev/null 2>&1 || return 1; fi
+  [ -x "$ROOT/current/bin/lumo-node" ] || return 1
+  [ "$("$ROOT/current/bin/lumo-node" --version)" = "lumo-server $VERSION dsh $DSH_SHA" ] || return 1
   return 0
 }
 
@@ -207,6 +213,7 @@ obtain_bundle() { # 输出：$tmp/bundle.tgz 与 BUNDLE_SHA（已确定）
 
 verify_tree() { # $1 解包后的发布物根
   # 新格式：VERSION + files.sha256 必须与目标一致且全部文件通过校验；旧格式（无 VERSION）只做标记比对
+  [ -x "$1/bin/lumo-node" ] || return 1
   [ -f "$1/VERSION" ] || return 0
   [ "$(sed -n 's/^version=//p' "$1/VERSION")" = "$VERSION" ] || return 1
   [ "$(sed -n 's/^dsh_sha=//p' "$1/VERSION")" = "$DSH_SHA" ] || return 1
@@ -284,13 +291,56 @@ do_rollback() {
   [ -n "$ROOT" ] || die "rollback requires --root"
   lock
   MODE="$(svc_mode)"
-  [ -L "$ROOT/previous" ] || die "no previous release"
-  prev="$(readlink "$ROOT/previous")"; cur="$(readlink "$ROOT/current" 2>/dev/null || true)"
-  [ -f "$ROOT/$prev/.lumo-release" ] || die "previous release missing"
+  cur="$(readlink "$ROOT/current" 2>/dev/null || true)"
+  receipt=""; state="pending"
+  if [ -n "$OPERATION_ID" ]; then
+    mkdir -p "$ROOT/operations"
+    receipt="$ROOT/operations/$OPERATION_ID"
+  fi
+  if [ -n "$receipt" ] && [ -f "$receipt" ]; then
+    [ "$(sed -n 's/^command=//p' "$receipt")" = rollback ] || die "operation id belongs to another command"
+    prev="$(sed -n 's/^target=//p' "$receipt")"
+    original="$(sed -n 's/^source=//p' "$receipt")"
+    state="$(sed -n 's/^state=//p' "$receipt")"
+    [ -z "$TARGET_RELEASE" ] || [ "$prev" = "releases/$TARGET_RELEASE" ] || die "operation target mismatch"
+    [ "$state" != failed ] || die "rollback operation previously failed; inspect service and use a new operation id"
+    if [ "$state" = completed ]; then
+      [ "$cur" = "$prev" ] || die "completed rollback superseded by another release"
+    else
+      [ "$cur" = "$original" ] || [ "$cur" = "$prev" ] || die "pending rollback superseded by another release"
+    fi
+  else
+    if [ -n "$TARGET_RELEASE" ]; then prev="releases/$TARGET_RELEASE"
+    else [ -L "$ROOT/previous" ] || die "no previous release"; prev="$(readlink "$ROOT/previous")"; fi
+    original="$cur"
+  fi
+  echo "$prev" | grep -Eq '^releases/[0-9A-Za-z.+-]{1,40}-[0-9a-f]{12}$' || die "invalid rollback target"
+  [ -f "$ROOT/$prev/.lumo-release" ] && [ -x "$ROOT/$prev/bin/lumo-node" ] || die "rollback release missing executable or metadata"
+  VERSION="$(sed -n 's/^version=//p' "$ROOT/$prev/.lumo-release")"
+  DSH_SHA="$(sed -n 's/^dsh_sha=//p' "$ROOT/$prev/.lumo-release")"
+  # Persist the target before changing current. Retries after an SSH disconnect use this same target.
+  write_receipt() {
+    [ -n "$receipt" ] || return 0
+    (umask 077; printf 'command=rollback\ntarget=%s\nsource=%s\nstate=%s\n' "$prev" "$original" "$1" > "$receipt.tmp")
+    mv -f "$receipt.tmp" "$receipt"
+  }
+  if [ "$cur" = "$prev" ] && self_check && health; then
+    write_receipt completed
+    echo "result=already-rolled-back"; echo "release=${prev#releases/}"; return 0
+  fi
+  write_receipt pending
   swap_link current "$prev"
-  [ -n "$cur" ] && swap_link previous "$cur"
-  svc_start || die "service restart failed after rollback"
-  health || echo "warning=health check failed after rollback" >&2
+  if ! self_check || ! svc_start || ! health; then
+    # Keep the successful prior version available. A failed target is never acknowledged as rolled back.
+    if [ -n "$cur" ] && [ "$cur" != "$prev" ]; then
+      swap_link current "$cur"; svc_start >/dev/null 2>&1 || true
+      health || echo "warning=prior release also unhealthy" >&2
+    fi
+    write_receipt failed
+    die "rollback self check or health check failed"
+  fi
+  # previous stays at the chosen rollback target. It is updated only by a later successful upgrade.
+  write_receipt completed
   echo "result=rolled-back"; echo "release=${prev#releases/}"
 }
 

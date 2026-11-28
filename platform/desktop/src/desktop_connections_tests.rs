@@ -5,7 +5,7 @@ fn root() -> PathBuf {
     fs::create_dir_all(&p).unwrap();
     p
 }
-fn configuration(root: &Path) -> ConnectionConfig {
+pub(super) fn configuration(root: &Path) -> ConnectionConfig {
     let trust = root.join("publishers.json");
     private_json(
         &trust,
@@ -19,6 +19,7 @@ fn configuration(root: &Path) -> ConnectionConfig {
         trust_file: trust.to_string_lossy().into_owned(),
         server_ca: String::new(),
         task_runner_socket: String::new(),
+        connection_id: String::new(),
         allowed_digests: vec![],
         client_version: client_version(),
         paused: false,

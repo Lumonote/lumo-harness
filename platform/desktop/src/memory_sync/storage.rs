@@ -1,5 +1,5 @@
 //! Authenticated scope persistence. No network I/O while the file locks are held.
-use super::{digest, now_ms, prepare, Card, Change, Conflict, Item, State};
+use super::{digest, now_ms, prepare, Change, Conflict, Item, State};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -33,7 +33,7 @@ struct Project {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Identity {
+pub(crate) struct Identity {
     pub realm: String,
     pub user_id: String,
 }
@@ -55,7 +55,7 @@ impl Identity {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub(super) struct Scope {
+pub(crate) struct Scope {
     pub server: String,
     pub identity: Identity,
     pub project: String,
@@ -108,6 +108,10 @@ pub enum Request {
         choice: String,
         scope: String,
     },
+    ImportLocal {
+        cards: Vec<super::super::dev_memory::CardSelection>,
+        scope: String,
+    },
 }
 
 pub(super) enum Operation {
@@ -117,6 +121,7 @@ pub(super) enum Operation {
         snapshot: Snapshot,
         identity: Identity,
     },
+    Invalidate(Snapshot),
     Check(Session),
     Prepare(Session),
     Ack {
@@ -156,6 +161,7 @@ pub struct View {
     pub last_sync_ms: u64,
     pub last_full_sync_ms: u64,
     pub conflicts: Vec<Conflict>,
+    pub local_cards: Vec<super::super::dev_memory::LocalCardSummary>,
     #[serde(skip)]
     pub(super) changes: Option<Vec<Change>>,
     #[serde(skip)]
@@ -232,6 +238,9 @@ fn validate_snapshot(config: &Config, project: &Project, snapshot: &Snapshot) ->
 }
 
 fn active_scope(config: &Config, project: &Project) -> Option<Scope> {
+    if !config.enabled {
+        return None;
+    }
     project
         .active
         .as_ref()
@@ -240,17 +249,25 @@ fn active_scope(config: &Config, project: &Project) -> Option<Scope> {
         .filter(|s| s.server == config.server && s.project == project.id)
 }
 
+/// Also used for ordinary memory reads/edits so changing credentials in any project hides
+/// every previous authenticated card view before the next network round trip.
+pub(crate) fn current_card_scope(root: &Path, dir: &Path) -> io::Result<Option<Scope>> {
+    let config: Config = read_json(
+        &root
+            .parent()
+            .ok_or_else(|| fail("数据目录无效"))?
+            .join(CONFIG),
+    )?;
+    let project: Project = read_json(&dir.join(PROJECT))?;
+    Ok(active_scope(&config, &project))
+}
+
 fn state_path(dir: &Path, scope: &Scope) -> PathBuf {
-    dir.join("sync-states")
+    dir.join("sync-states-v2")
         .join(format!("{}.json", scope.key()))
 }
 
-fn load_state(
-    dir: &Path,
-    scope: &Scope,
-    cards: &[Card],
-    legacy_project: &str,
-) -> io::Result<State> {
+fn load_state(dir: &Path, scope: &Scope) -> io::Result<State> {
     let path = state_path(dir, scope);
     match File::open(&path) {
         Ok(f) => {
@@ -260,31 +277,15 @@ fn load_state(
             }
             Ok(saved.state)
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            let mut state = State::default();
-            // Never attach an unauthenticated legacy cursor/baseline to a newly verified account.
-            // Preserve the old file and only protect local deletion intent during the fresh pull.
-            if scope.project == legacy_project {
-                let old: State = read_json(&dir.join(LEGACY_STATE))?;
-                for (id, _) in old.synced {
-                    if cards.iter().all(|c| c.id != id) {
-                        state.legacy_missing.insert(id);
-                    }
-                }
-                for conflict in old.conflicts {
-                    if conflict.local.is_none() {
-                        state.legacy_missing.insert(conflict.id);
-                    }
-                }
-            }
-            Ok(state)
-        }
+        // Earlier baselines refer to an unscoped library. Retain those files untouched;
+        // attaching them to an empty isolated library would manufacture remote deletions.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(State::default()),
         Err(e) => Err(e),
     }
 }
 
 /// Serializes configuration edits across all projects, then takes the existing project file lock.
-/// The callback commit runs only after library.json has been persisted successfully.
+/// The callback commit runs only after the isolated card vault has been persisted successfully.
 pub(super) fn handle(
     root: &Path,
     workspace_id: &str,
@@ -299,7 +300,7 @@ pub(super) fn handle(
     }
     config.server = normalized_server(&config.server)?;
     let legacy_project = digest(workspace_id);
-    super::super::dev_memory::with_cards(root, workspace_id, move |dir, cards| {
+    super::super::dev_memory::with_card_library(root, workspace_id, move |dir, memory| {
         let project_path = dir.join(PROJECT);
         let mut project: Project = read_json(&project_path)?;
         let old_project = project.clone();
@@ -349,7 +350,6 @@ pub(super) fn handle(
         let mut scope = active_scope(&config, &project);
         let mut session = None;
         let mut changes = None;
-        let mut changed = false;
         let internal = match &operation {
             Operation::Check(s)
             | Operation::Prepare(s)
@@ -388,11 +388,32 @@ pub(super) fn handle(
             });
             scope = Some(bound);
         }
+        if let Operation::Invalidate(expected) = &operation {
+            validate_snapshot(&config, &project, expected)?;
+            config.revision = bump(config.revision)?;
+            project.active = None;
+            scope = None;
+        }
         if matches!(operation, Operation::Capture) && !config.enabled {
             return Err(fail("跨设备同步未开启"));
         }
+        let mut changed = super::super::dev_memory::select_card_scope(memory, scope.clone());
+        if let Operation::Page(Request::ImportLocal {
+            cards,
+            scope: expected,
+        }) = &operation
+        {
+            if !config.enabled
+                || scope.as_ref().map(Scope::key).as_deref() != Some(expected.as_str())
+            {
+                return Err(fail("同步账户已变更，请先重新同步再导入记忆"));
+            }
+            changed |= super::super::dev_memory::import_local_cards(memory, cards)?;
+        }
+        let local_cards = super::super::dev_memory::local_card_summaries(memory);
+        let cards = &mut memory.library.cards;
         let mut state = match &scope {
-            Some(s) => load_state(dir, s, cards, &legacy_project)?,
+            Some(s) => load_state(dir, s)?,
             None => State::default(),
         };
         let mut persist_state = matches!(operation, Operation::Bind { .. });
@@ -409,14 +430,14 @@ pub(super) fn handle(
                 if cursor < state.cursor || items.iter().any(|i| i.seq < 0 || i.seq > cursor) {
                     return Err(fail("pull_invalid_cursor"));
                 }
-                changed = super::apply(cards, &mut state, items, cursor);
+                changed |= super::apply(cards, &mut state, items, cursor);
                 persist_state = true;
             }
             Operation::Reconcile { items, cursor, .. } => {
                 if cursor < 0 || items.iter().any(|i| i.seq <= 0 || i.seq > cursor) {
                     return Err(fail("pull_invalid_cursor"));
                 }
-                changed = super::reconciliation::reconcile(cards, &mut state, items, cursor);
+                changed |= super::reconciliation::reconcile(cards, &mut state, items, cursor);
                 persist_state = true;
             }
             Operation::Finish { full, .. } => {
@@ -436,12 +457,16 @@ pub(super) fn handle(
                 {
                     return Err(fail("同步账户已变更，请先重新同步再处理冲突"));
                 }
-                changed = super::resolve(cards, &mut state, &id, &choice).map_err(fail)?;
+                changed |= super::resolve(cards, &mut state, &id, &choice).map_err(fail)?;
                 persist_state = true;
             }
             _ => {}
         }
-        let pending = prepare(cards, &mut state.clone(), &config.device, 0).len();
+        let pending = if scope.is_some() {
+            prepare(cards, &mut state.clone(), &config.device, 0).len()
+        } else {
+            0
+        };
         let view = View {
             enabled: config.enabled,
             server: config.server.clone(),
@@ -457,6 +482,7 @@ pub(super) fn handle(
             last_sync_ms: state.last_sync_ms,
             last_full_sync_ms: state.last_full_sync_ms,
             conflicts: state.conflicts.clone(),
+            local_cards,
             changes,
             snapshot: Some(snapshot),
             session,
@@ -467,7 +493,7 @@ pub(super) fn handle(
         }
         if persist_state {
             let scope = scope.ok_or_else(|| fail("同步身份尚未验证"))?;
-            let parent = dir.join("sync-states");
+            let parent = dir.join("sync-states-v2");
             fs::create_dir_all(&parent)?;
             writes.push((
                 state_path(dir, &scope),

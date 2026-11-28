@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import { lumoBootThemeInjection } from '../src/boot-theme.ts'
 import { apply, type Config } from '../src/index.ts'
@@ -85,8 +88,9 @@ describe('Lumo 引导主题注入', () => {
 })
 
 /** 只做本用例需要的四件事：事件登记、服务查表、effect、webServer 注册。 */
-function hostContextDouble(): { ctx: unknown; listeners: Map<string, Array<(table: unknown[]) => void>> } {
+function hostContextDouble(): { ctx: unknown; listeners: Map<string, Array<(table: unknown[]) => void>>; close(): Promise<void> } {
   const listeners = new Map<string, Array<(table: unknown[]) => void>>()
+  const disposers: Array<() => void | Promise<void>> = []
   const ctx = {
     on(event: string, handler: (table: unknown[]) => void) {
       listeners.set(event, [...(listeners.get(event) ?? []), handler])
@@ -94,10 +98,10 @@ function hostContextDouble(): { ctx: unknown; listeners: Map<string, Array<(tabl
     },
     get: () => undefined,
     inject: (_names: string[], body: (c: unknown) => void) => { body(ctx) },
-    effect: (body: () => unknown) => { body() },
+    effect: (body: () => unknown) => { const dispose = body(); if (typeof dispose === 'function') disposers.push(dispose as () => void | Promise<void>) },
     webServer: { register: () => () => {} },
   }
-  return { ctx, listeners }
+  return { ctx, listeners, close: async () => { for (const dispose of disposers.reverse()) await dispose() } }
 }
 
 const LOCAL_CONFIG = {
@@ -108,14 +112,15 @@ const LOCAL_CONFIG = {
 } as unknown as Config
 
 describe('宿主插件装配', () => {
-  it('把引导脚本挂到 webserver/index-inject 上', () => {
-    const { ctx, listeners } = hostContextDouble()
-    apply(ctx as never, LOCAL_CONFIG)
-
-    const handlers = listeners.get('webserver/index-inject') ?? []
-    expect(handlers).toHaveLength(1)
-    const table: unknown[] = []
-    handlers[0]?.(table)
-    expect(table).toEqual([lumoBootThemeInjection()])
+  it('把引导脚本挂到 webserver/index-inject 上', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'lumo-host-theme-')), { ctx, listeners, close } = hostContextDouble()
+    try {
+      apply(ctx as never, { ...LOCAL_CONFIG, skillhubInstallFile: join(directory, 'skillhub-installs.json') })
+      const handlers = listeners.get('webserver/index-inject') ?? []
+      expect(handlers).toHaveLength(1)
+      const table: unknown[] = []
+      handlers[0]?.(table)
+      expect(table).toEqual([lumoBootThemeInjection()])
+    } finally { try { await close() } finally { rmSync(directory, { recursive: true, force: true }) } }
   })
 })

@@ -57,13 +57,22 @@ export type RunRegistry = Map<string, RunCanceller>
 /** 运行一个校验通过的远端子代理(childId 由父侧 mint,是幂等键)。 */
 export type ResultDelivery = (request: StartChildRequest, body: ChildResultBody) => Promise<void>
 
-export async function runChild(ctx: Context, req: StartChildRequest, runs?: RunRegistry, delivery?: ResultDelivery, beforeRun?: () => Promise<void>): Promise<void> {
+export interface ChildRunOptions {
+  /** A job-control command is acknowledged only after its stop intent is durable. */
+  persistCancel?: () => Promise<void>
+  resolveWorkspace?: () => Promise<string | undefined>
+}
+
+class CancelledBeforeRun extends Error {}
+
+export async function runChild(ctx: Context, req: StartChildRequest, runs?: RunRegistry, delivery?: ResultDelivery, beforeRun?: () => Promise<void>, options: ChildRunOptions = {}): Promise<void> {
   const key = runKeyOf(req.realm, req.childId)
   let cancelRequested = false
+  let child: Agent | undefined
   const entry: RunCanceller = {
     // 创建窗口没有 OS/Agent 句柄，但控制意图不能丢：job-control 注册的
     // cancel 会置位，create 成功后立即交给真实 child.cancel。
-    cancel: () => { cancelRequested = true },
+    cancel: () => { cancelRequested = true; child?.cancel({ kind: 'parent' }) },
   }
   runs?.set(key, entry)
   const jobStartedAt = Date.now()
@@ -76,9 +85,12 @@ export async function runChild(ctx: Context, req: StartChildRequest, runs?: RunR
       jobRef = await jobRuntime.register(
         { sessionRef: req.parent.sessionId, jobId: req.childId },
         { kind: 'subagent', label: jobLabel, status: 'running', startedAt: jobStartedAt },
-        (reason) => entry.cancel(reason),
+        async (reason) => { entry.cancel(reason); await options.persistCancel?.() },
       )
     }
+    if (cancelRequested) throw new CancelledBeforeRun()
+    const cwd = await options.resolveWorkspace?.()
+    if (cancelRequested) throw new CancelledBeforeRun()
     const depth = childDepthOf(req.parent)
     // 远程形态无 cap(行 5 明示);公开件仍校验字面值(undefined = 无上限)。
     assertSubagentMaxDepth(undefined)
@@ -88,7 +100,7 @@ export async function runChild(ctx: Context, req: StartChildRequest, runs?: RunR
     const handle = await ctx.agents.create({
       sessionId: SessionId(req.childId),
       meta: {
-        ...(req.parent.cwd !== undefined ? { cwd: req.parent.cwd } : {}),
+        ...(cwd !== undefined ? { cwd } : {}),
         parentSession: SessionId(req.parent.sessionId),
         origin: 'subagent',
         delegationDepth: depth,
@@ -110,13 +122,12 @@ export async function runChild(ctx: Context, req: StartChildRequest, runs?: RunR
       },
     })
 
-    const child = handle.agent
-    entry.cancel = () => child.cancel({ kind: 'parent' })
-    // A control command may arrive during ctx.agents.create. Its earlier
-    // registration records intent; apply it as soon as an actual local handle
-    // exists instead of silently losing the creation-window cancellation.
-    if (cancelRequested) entry.cancel()
+    child = handle.agent
+    // Agent.cancel() on an idle Agent does not prohibit a later followup. Keep
+    // the latch across every await until the first prompt is enqueued.
+    if (cancelRequested) throw new CancelledBeforeRun()
     await beforeRun?.()
+    if (cancelRequested) throw new CancelledBeforeRun()
 
     // 驱动单 turn(与 in-process driver 同公开模式:followup + whenIdle)。
     child.followup(createUserMessage({ content: req.prompt as ContentBlock[], source: { kind: 'user' } }))
@@ -124,8 +135,12 @@ export async function runChild(ctx: Context, req: StartChildRequest, runs?: RunR
 
     body = readChildResult(child, req.childId)
   } catch (e) {
-    ctx.logger.error('subagent-host: 子代理 %s 运行失败: %s', req.childId, e instanceof Error ? e.message : String(e))
-    body = { runId: req.childId, ok: false, code: 'internal', message: `子代理运行失败于承载节点(runId=${req.childId})` }
+    if (cancelRequested || e instanceof CancelledBeforeRun) {
+      body = { runId: req.childId, ok: true, output: [], stopReason: 'aborted' }
+    } else {
+      ctx.logger.error('subagent-host: 子代理 %s 运行失败: %s', req.childId, e instanceof Error ? e.message : String(e))
+      body = { runId: req.childId, ok: false, code: 'internal', message: `子代理运行失败于承载节点(runId=${req.childId})` }
+    }
   }
 
   try {

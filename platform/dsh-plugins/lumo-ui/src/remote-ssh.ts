@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { shellQuote, type RemoteHost } from '../../../shared/seam-contracts/remote-hosts.ts'
 import { runSshCommand, type CommandOptions, type CommandResult } from './remote-ssh-process.ts'
 import { pinnedKnownHostsFile, prepareHostTrust } from './remote-ssh-trust.ts'
+import { SERVER_HEALTH_PATH, validServerHealth } from './server-health.ts'
 
 export interface SshForward { readonly pid?: number | undefined; close(): void; ready: Promise<void>; done: Promise<number> }
 export interface SshRunner {
@@ -23,11 +24,18 @@ export function sshBaseArgs(host: RemoteHost, knownHostsFile: string, identity?:
   return args
 }
 
-function httpReady(port: number, signal: AbortSignal): Promise<boolean> {
+function httpReady(port: number, signal: AbortSignal, expected: RemoteHost['probe']): Promise<boolean> {
   return new Promise(resolve => {
-    const req = get({ hostname: '127.0.0.1', port, path: '/', timeout: 1000, signal }, res => {
-      const ok = Boolean(res.statusCode && res.statusCode >= 200 && res.statusCode < 500)
-      res.destroy(); resolve(ok)
+    const req = get({ hostname: '127.0.0.1', port, path: SERVER_HEALTH_PATH, timeout: 2500, signal }, res => {
+      if (res.statusCode !== 200) { res.destroy(); resolve(false); return }
+      let body = '', bytes = 0
+      res.on('data', chunk => { bytes += Buffer.byteLength(chunk); body += String(chunk); if (bytes > 16_384) { res.destroy(); resolve(false) } })
+      res.on('error', () => resolve(false))
+      res.on('aborted', () => resolve(false))
+      res.on('end', () => {
+        try { resolve(validServerHealth(JSON.parse(body), expected?.installed ?? undefined)) }
+        catch { resolve(false) }
+      })
     })
     req.on('timeout', () => { req.destroy(); resolve(false) })
     req.on('error', () => resolve(false))
@@ -87,7 +95,7 @@ function forward(host: RemoteHost, knownHostsFile: string, localPort: number, re
             if (bind.code !== 0) throw new Error(`SSH 端口转发失败：${bind.stderr}`)
             bound = true
           }
-          if (await httpReady(localPort, abort.signal) && exitCode === undefined && !stopped) return
+          if (await httpReady(localPort, abort.signal, host.probe) && exitCode === undefined && !stopped) return
         }
         await pause(abort.signal)
       }

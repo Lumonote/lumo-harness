@@ -24,6 +24,7 @@ struct Cloud {
     page_size: usize,
     endless: bool,
     before_push: Option<Item>,
+    reject: Option<(String, u16)>,
 }
 struct Server {
     url: String,
@@ -79,7 +80,13 @@ impl Server {
                 let path = url.path();
                 let mut cloud = state.lock().unwrap();
                 cloud.calls.push(path.into());
-                let (status, body) = if token.is_empty() {
+                let (status, body) = if let Some((_, status)) = cloud
+                    .reject
+                    .as_ref()
+                    .filter(|(suffix, _)| path.ends_with(suffix))
+                {
+                    (*status, json!({"error":"fixture rejection"}))
+                } else if token.is_empty() {
                     (401, json!({"error":"missing token"}))
                 } else if path.ends_with("/identity") {
                     (
@@ -216,6 +223,7 @@ fn real_http_two_devices_share_the_explicit_project_and_verified_subject() {
         Some("alice-token2"),
         &project,
     );
+    round(&a, "different-local-a").unwrap();
     a.cards("different-local-a", |cards| {
         cards.push(card("item", "两端共享"))
     });
@@ -291,11 +299,12 @@ fn changing_configuration_before_push_ack_keeps_the_new_scope_clean() {
         }
     });
     f.configure("w", &server.url, Some("alice"), &"a".repeat(64));
+    round(&f, "w").unwrap();
     f.cards("w", |cards| cards.push(card("a", "待推送")));
     assert!(round(&f, "w").err().unwrap().contains("设置已变更"));
     let (session, v) = f.bind("w", "realm", "alice");
     assert_eq!(v.cursor, 0);
-    assert_eq!(v.pending, 1);
+    assert_eq!(v.pending, 0);
     assert!(session.scope.server.contains("new.example.com"));
 }
 
@@ -321,6 +330,7 @@ fn full_reconciliation_repairs_empty_database_and_preserves_local_deletion() {
     let server = Server::start(|_| {});
     let project = "c".repeat(64);
     f.configure("w", &server.url, Some("alice"), &project);
+    round(&f, "w").unwrap();
     f.cards("w", |cards| {
         cards.extend([card("alive", "保留"), card("gone", "删除")])
     });
@@ -359,6 +369,7 @@ fn restored_older_content_conflicts_even_when_global_sequence_has_advanced() {
     let server = Server::start(|_| {});
     let project = "c".repeat(64);
     f.configure("w", &server.url, Some("alice"), &project);
+    round(&f, "w").unwrap();
     f.cards("w", |cards| cards.push(card("a", "新版")));
     round(&f, "w").unwrap();
     round(&f, "w").unwrap();
@@ -389,6 +400,7 @@ fn token_refresh_stays_incremental_and_elapsed_day_requests_a_full_scan() {
     let server = Server::start(|_| {});
     let project = "c".repeat(64);
     f.configure("w", &server.url, Some("alice"), &project);
+    round(&f, "w").unwrap();
     f.cards("w", |cards| cards.push(card("a", "本机")));
     round(&f, "w").unwrap();
     let previous = round(&f, "w").unwrap();
@@ -400,7 +412,7 @@ fn token_refresh_stays_incremental_and_elapsed_day_requests_a_full_scan() {
     assert_eq!(refreshed.last_full_sync_ms, previous.last_full_sync_ms);
     let path = f
         .dir("w")
-        .join("sync-states")
+        .join("sync-states-v2")
         .join(format!("{}.json", refreshed.scope.unwrap()));
     let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     saved["state"]["last_full_sync_ms"] = json!(1);
@@ -416,6 +428,7 @@ fn incomplete_full_scan_keeps_cursor_baseline_and_full_sync_timestamp() {
     let f = Fixture::new();
     let server = Server::start(|_| {});
     f.configure("w", &server.url, Some("alice"), &"c".repeat(64));
+    round(&f, "w").unwrap();
     f.cards("w", |cards| cards.push(card("a", "本机")));
     round(&f, "w").unwrap();
     let before = round(&f, "w").unwrap();
@@ -441,6 +454,7 @@ fn resolved_local_and_saved_choices_survive_restart_then_full_scan_and_push() {
         let project = "d".repeat(64);
         let key = ("alice".into(), project.clone(), "a".into());
         f.configure("w", &server.url, Some("alice"), &project);
+        round(&f, "w").unwrap();
         f.cards("w", |cards| cards.push(card("a", "本机选择")));
         {
             let mut cloud = server.cloud.lock().unwrap();
@@ -491,6 +505,7 @@ fn push_conflict_resolution_survives_replayed_cloud_version_then_incremental_pus
     let project = "d".repeat(64);
     let key = ("alice".into(), project.clone(), "a".into());
     f.configure("w", &server.url, Some("alice"), &project);
+    round(&f, "w").unwrap();
     f.cards("w", |cards| cards.push(card("a", "初始")));
     round(&f, "w").unwrap();
     assert_eq!(round(&f, "w").unwrap().cursor, 1);
@@ -520,4 +535,107 @@ fn push_conflict_resolution_survives_replayed_cloud_version_then_incremental_pus
         server.cloud.lock().unwrap().rows[&key].payload,
         payload(&card("a", "本机选择"))
     );
+}
+
+#[test]
+fn downloaded_private_cards_never_cross_accounts_on_real_http_sync() {
+    let server = Server::start(|_| {});
+    let source = Fixture::new();
+    let desktop = Fixture::new();
+    let project = "e".repeat(64);
+    source.configure("source", &server.url, Some("alice"), &project);
+    round(&source, "source").unwrap();
+    source.cards("source", |cards| {
+        cards.push(card("private", "Alice private fixture"))
+    });
+    round(&source, "source").unwrap();
+    desktop.configure("desktop", &server.url, Some("alice-refreshed"), &project);
+    round(&desktop, "desktop").unwrap();
+    assert_eq!(
+        super::super::dev_memory::read(&desktop.root, "desktop")
+            .unwrap()
+            .library
+            .cards[0]
+            .title,
+        "Alice private fixture"
+    );
+    desktop.configure("desktop", &server.url, Some("bob"), &project);
+    let bob = round(&desktop, "desktop").unwrap();
+    assert_eq!(bob.pending, 0);
+    assert!(super::super::dev_memory::read(&desktop.root, "desktop")
+        .unwrap()
+        .library
+        .cards
+        .is_empty());
+    assert!(server
+        .cloud
+        .lock()
+        .unwrap()
+        .rows
+        .keys()
+        .all(|(user, _, _)| user != "bob"));
+    desktop.configure("desktop", &server.url, Some("alice-again"), &project);
+    round(&desktop, "desktop").unwrap();
+    assert_eq!(
+        super::super::dev_memory::read(&desktop.root, "desktop")
+            .unwrap()
+            .library
+            .cards[0]
+            .title,
+        "Alice private fixture"
+    );
+}
+
+#[test]
+fn authorization_revocation_hides_cards_and_reauthentication_restores_only_the_same_scope() {
+    for endpoint in ["identity", "changes", "push"] {
+        for status in [401, 403] {
+            let server = Server::start(|_| {});
+            let f = Fixture::new();
+            f.configure("w", &server.url, Some("alice"), &"e".repeat(64));
+            round(&f, "w").unwrap();
+            f.cards("w", |cards| {
+                cards.push(card("private", "Revoked account secret"))
+            });
+            server.cloud.lock().unwrap().reject = Some((format!("/{endpoint}"), status));
+            assert!(round(&f, "w").err().unwrap().ends_with(&status.to_string()));
+            let memory = super::super::dev_memory::read(&f.root, "w").unwrap();
+            assert!(memory.library.cards.is_empty(), "{endpoint} {status}");
+            assert!(!serde_json::to_string(&memory)
+                .unwrap()
+                .contains("Revoked account secret"));
+            assert!(f.op("w", Operation::Page(Request::Status)).scope.is_none());
+            server.cloud.lock().unwrap().reject = None;
+            let restored = round(&f, "w").unwrap();
+            assert_eq!(restored.pending, 0);
+            assert_eq!(
+                super::super::dev_memory::read(&f.root, "w")
+                    .unwrap()
+                    .library
+                    .cards[0]
+                    .title,
+                "Revoked account secret"
+            );
+        }
+    }
+}
+
+#[test]
+fn temporary_server_failure_keeps_the_authenticated_offline_queue() {
+    let server = Server::start(|_| {});
+    let f = Fixture::new();
+    f.configure("w", &server.url, Some("alice"), &"e".repeat(64));
+    round(&f, "w").unwrap();
+    f.cards("w", |cards| cards.push(card("pending", "Saved offline")));
+    server.cloud.lock().unwrap().reject = Some(("/identity".into(), 503));
+    assert_eq!(round(&f, "w").err().unwrap(), "identity_503");
+    assert_eq!(
+        super::super::dev_memory::read(&f.root, "w")
+            .unwrap()
+            .library
+            .cards[0]
+            .title,
+        "Saved offline"
+    );
+    assert_eq!(f.op("w", Operation::Page(Request::Status)).pending, 1);
 }

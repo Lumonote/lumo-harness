@@ -15,13 +15,14 @@ const request: StartChildRequest = {
 const contexts: Context[] = []
 afterEach(async () => { for (const ctx of contexts.splice(0)) await ctx.fiber.dispose() })
 
-async function context() {
+async function context(onGeneration: () => void = () => {}) {
   const ctx = new Context()
   contexts.push(ctx)
   await mountAgentLoopTestDependencies(ctx)
   await ctx.plugin(AgentLoop, { agents: [] })
   ctx.llm.registerAdapter(['mock'], new (class extends LlmAdapter {
     override async *stream(): AsyncIterable<StreamChunk> {
+      onGeneration()
       yield { type: 'text-delta', index: 0, text: 'verified output' }
       yield { type: 'finish', reason: { kind: 'stop' } }
     }
@@ -30,6 +31,41 @@ async function context() {
 }
 
 describe('child execution result persistence', () => {
+  it.each(['registration', 'creation', 'guard'] as const)('does not run a first turn cancelled during %s', async phase => {
+    const generate = vi.fn(), ctx = await context(generate), runs: RunRegistry = new Map()
+    const persist = vi.fn(async () => {}), delivery = vi.fn<ResultDelivery>().mockResolvedValue(undefined)
+    let cancel!: () => Promise<void>
+    Object.defineProperty(ctx, 'jobControlRuntime', { value: {
+      register: async (_ref: unknown, _snapshot: unknown, action: () => Promise<void>) => {
+        cancel = action
+        if (phase === 'registration') await cancel()
+        return { sessionRef: 'parent', node: 'node', jobId: 'child' }
+      }, settle: vi.fn(),
+    } })
+    if (phase === 'creation') ctx.on('agent/created', async () => { await cancel() })
+    await runChild(ctx, request, runs, delivery, async () => { if (phase === 'guard') await cancel() }, { persistCancel: persist })
+    expect(generate).not.toHaveBeenCalled()
+    expect(persist).toHaveBeenCalledTimes(1)
+    expect(delivery).toHaveBeenCalledExactlyOnceWith(request, { runId: 'child', ok: true, output: [], stopReason: 'aborted' })
+    expect(runs.size).toBe(0)
+  })
+
+  it('latches cancellation immediately even while its durable write fails and retries', async () => {
+    const generate = vi.fn(), ctx = await context(generate), delivery = vi.fn<ResultDelivery>().mockResolvedValue(undefined)
+    const persist = vi.fn().mockRejectedValueOnce(new Error('database unavailable')).mockResolvedValue(undefined)
+    Object.defineProperty(ctx, 'jobControlRuntime', { value: {
+      register: async (_ref: unknown, _snapshot: unknown, cancel: () => Promise<void>) => {
+        await expect(cancel()).rejects.toThrow('database unavailable')
+        await cancel()
+        return { sessionRef: 'parent', node: 'node', jobId: 'child' }
+      }, settle: vi.fn(),
+    } })
+    await runChild(ctx, request, new Map(), delivery, undefined, { persistCancel: persist })
+    expect(generate).not.toHaveBeenCalled()
+    expect(persist).toHaveBeenCalledTimes(2)
+    expect(delivery.mock.calls[0]?.[1]).toMatchObject({ stopReason: 'aborted' })
+  })
+
   it('publishes one successful result using the DSH execution path', async () => {
     const ctx = await context()
     const delivery = vi.fn<ResultDelivery>().mockResolvedValue(undefined)

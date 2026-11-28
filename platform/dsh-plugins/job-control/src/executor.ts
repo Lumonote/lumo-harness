@@ -29,7 +29,7 @@ export interface JobsLike {
 }
 
 type LocalEntry = { owner: JobOwner; snapshot: JobSnapshotLike }
-type ExternalEntry = { cancel: (reason?: string) => void }
+type ExternalEntry = { cancel: (reason?: string) => void | Promise<void> }
 
 /**
  * Mirrors only session-owned local jobs into the global event/control plane.
@@ -55,7 +55,7 @@ export class JobControlExecutor {
   async register(
     partial: Omit<JobRef, 'node'>,
     snapshot: LocalJobRegistration,
-    cancel: (reason?: string) => void,
+    cancel: (reason?: string) => void | Promise<void>,
   ): Promise<JobRef> {
     const ref: JobRef = { ...partial, node: this.nodeId }
     this.external.set(formatJobRef(ref), { cancel })
@@ -105,7 +105,7 @@ export class JobControlExecutor {
   private async apply(command: PendingJobControl): Promise<void> {
     const external = this.external.get(formatJobRef(command.ref))
     if (external) {
-      external.cancel(command.reason)
+      await external.cancel(command.reason)
       await this.inbox.ack(command.correlationId)
       return
     }

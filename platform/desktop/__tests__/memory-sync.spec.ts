@@ -2,11 +2,11 @@ import { describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { syncOnce, mountMemorySync } from '../../desktop-assets/memory-sync.mjs'
 
-const base = { enabled: true, server: 'https://lumo.example.com', hasToken: true, workspace: 'a'.repeat(64), projectId: 'a'.repeat(64), deferred: 0, scope: 'scope-a', identity: null, device: 'dev1', cursor: 9, pending: 0, skipped: 0, lastSyncMs: 0, conflicts: [] }
+const base = { enabled: true, server: 'https://lumo.example.com', hasToken: true, workspace: 'a'.repeat(64), projectId: 'a'.repeat(64), deferred: 0, scope: 'scope-a', identity: null, device: 'dev1', cursor: 9, pending: 0, skipped: 0, lastSyncMs: 0, conflicts: [], localCards: [] }
 
 function fakeDoc() {
   const els: Record<string, any> = {}
-  const el = (id: string) => (els[id] ??= { id, textContent: '', value: '', checked: false, disabled: false, hidden: false, placeholder: '', dataset: {}, handlers: {}, replaceChildren() {}, append() {}, addEventListener(event: string, fn: () => void) { this.handlers[event] = fn } })
+  const el = (id: string) => (els[id] ??= { id, textContent: '', value: '', checked: false, disabled: false, hidden: false, placeholder: '', dataset: {}, handlers: {}, children: [] as any[], replaceChildren(...children: any[]) { this.children = children }, append(...children: any[]) { this.children.push(...children) }, addEventListener(event: string, fn: () => void) { this.handlers[event] = fn } })
   return { els, doc: { getElementById: el, activeElement: null, createElement: () => el(String(Math.random())), defaultView: { addEventListener() {} } } }
 }
 
@@ -116,5 +116,55 @@ describe('memory sync client', () => {
     expect(Object.values(els).some((el: any) => el.textContent.includes('当前云端（记录缺失）'))).toBe(true)
     choose.handlers.click()
     await vi.waitFor(() => expect(invoke).toHaveBeenLastCalledWith('pet_memory_sync', { workspaceId: 'w', request: { op: 'resolve', id: 'a', choice: 'saved:0', scope: 'scope-a' } }))
+  })
+
+  it('imports only explicitly checked local cards with the reviewed revision and account scope', async () => {
+    const { doc, els } = fakeDoc()
+    const handlers: Record<string, () => void> = {}
+    const state = { ...base, identity: { realm: 'team', userId: 'alice' }, localCards: [{ id: 'local-a', revision: 4, category: 'project', title: 'Selected local card' }, { id: 'local-b', revision: 7, category: 'project', title: 'Unselected local card' }] }
+    const invoke = vi.fn(async () => state), onChanged = vi.fn()
+    const ui = mountMemorySync({ doc, invoke, onChanged, listen: (el: any, event: string, fn: any) => { handlers[el.id + ':' + event] = fn }, getWorkspace: () => 'w', timer: {} })
+    await ui.refresh()
+    expect(els['dev-sync-account'].textContent).toBe('服务器个人记忆 · team / alice')
+    expect(els['dev-sync-import'].disabled).toBe(true)
+    const checkbox = els['dev-sync-local-cards'].children[0].children[0]
+    checkbox.checked = true; checkbox.handlers.change()
+    expect(els['dev-sync-import'].disabled).toBe(false)
+    handlers['dev-sync-import:click']()
+    await vi.waitFor(() => expect(invoke).toHaveBeenLastCalledWith('pet_memory_sync', { workspaceId: 'w', request: { op: 'importLocal', scope: 'scope-a', cards: [{ id: 'local-a', revision: 4 }] } }))
+    await vi.waitFor(() => expect(onChanged).toHaveBeenCalledOnce())
+    expect(els['dev-sync-import'].disabled).toBe(true)
+  })
+
+  it('clears an import selection and old conflict titles when the authenticated scope changes', async () => {
+    const { doc, els } = fakeDoc()
+    let state: any = { ...base, identity: { realm: 'team', userId: 'alice' }, localCards: [{ id: 'local-a', revision: 4, category: 'project', title: 'Selected local card' }], conflicts: [{ id: 'private', local: '{"title":"Alice secret","body":"private"}', remote: { device: 'dev', deleted: false, payload: '{"title":"Alice remote","body":"private"}' } }] }
+    const ui = mountMemorySync({ doc, invoke: async () => state, listen: () => {}, getWorkspace: () => 'w', timer: {} })
+    await ui.refresh()
+    const checkbox = els['dev-sync-local-cards'].children[0].children[0]
+    checkbox.checked = true; checkbox.handlers.change()
+    state = { ...base, scope: 'scope-b', identity: { realm: 'team', userId: 'bob' }, localCards: state.localCards }
+    await ui.refresh()
+    expect(els['dev-sync-conflicts'].children).toEqual([])
+    expect(els['dev-sync-local-cards'].children[0].children[0].checked).toBe(false)
+    expect(els['dev-sync-import'].disabled).toBe(true)
+    expect(els['dev-sync-account'].textContent).toContain('bob')
+  })
+
+  it('refreshes the native memory view after revocation and hides cached private conflict contents', async () => {
+    const { doc, els } = fakeDoc()
+    let revoked = false
+    const privateState = { ...base, identity: { realm: 'team', userId: 'alice' }, conflicts: [{ id: 'private', local: '{"title":"Alice secret","body":"private"}', remote: { device: 'dev', deleted: true, payload: '' } }] }
+    const invoke = vi.fn(async (cmd: string) => {
+      if (cmd === 'pet_memory_sync_run') { revoked = true; throw 'pull_403' }
+      return revoked ? { ...base, scope: null, identity: null } : privateState
+    }), onChanged = vi.fn()
+    const ui = mountMemorySync({ doc, invoke, onChanged, listen: () => {}, getWorkspace: () => 'w', timer: {} })
+    await ui.refresh(); await ui.sync()
+    expect(els['dev-sync-conflicts'].children).toEqual([])
+    expect(els['dev-sync-account'].textContent).toContain('当前显示离线记忆')
+    expect(els['dev-sync-status'].textContent).toContain('账号授权已失效')
+    expect(els['dev-sync-local-import'].hidden).toBe(true)
+    expect(onChanged).toHaveBeenCalledOnce()
   })
 })

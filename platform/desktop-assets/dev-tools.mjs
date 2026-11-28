@@ -16,6 +16,7 @@ export function mountDevTools({ doc, invoke, listen, getWorkspace }) {
   let loaded = false
   let entries = []
   let cards = [], aliases = {}, editing = null, removing = false, pageSize = 25
+  let cardScope = null
   let aliasKey = ''
   let handoff = null
   let sessions = {}
@@ -63,6 +64,7 @@ export function mountDevTools({ doc, invoke, listen, getWorkspace }) {
   }
   function handoffSelection() {
     return {
+      scope: cardScope,
       goal: $('dev-handoff-goal').checked,
       cards: [...$('dev-handoff-cards').querySelectorAll('input:checked')].map(field => ({ id: field.value, revision: Number(field.dataset.revision) })),
       transcript: $('dev-handoff-transcript').checked ? { provider: $('dev-provider').value, session: $('dev-session').value } : null,
@@ -180,6 +182,13 @@ export function mountDevTools({ doc, invoke, listen, getWorkspace }) {
     }
     entries = memory.entries
     cards = memory.library?.cards ?? []
+    const nextScope = memory.cardScope ?? null
+    if (nextScope !== cardScope) {
+      cardScope = nextScope
+      cardFields()
+      clearHandoff()
+      $('dev-handoff-cards').replaceChildren()
+    }
     aliases = memory.library?.aliases ?? {}
     sessions = memory.library?.sessions ?? {}
     handoffCards()
@@ -235,7 +244,7 @@ export function mountDevTools({ doc, invoke, listen, getWorkspace }) {
     loading = false
     loaded = false
     entries = []
-    cards = []; aliases = {}; sessions = {}; pageSize = 25
+    cards = []; aliases = {}; sessions = {}; pageSize = 25; cardScope = null
     $('dev-session-filter').value = 'active'; $('dev-session-search').value = ''
     clearHandoff(); $('dev-handoff').open = false; $('dev-handoff-cards').replaceChildren()
     $('dev-handoff-goal').checked = false; $('dev-handoff-transcript').checked = false
@@ -382,13 +391,13 @@ export function mountDevTools({ doc, invoke, listen, getWorkspace }) {
   listen($('dev-card'), 'change', () => { cardFields($('dev-card').value); controls() })
   listen($('dev-card-save'), 'click', () => {
     const edit = { ...(editing ? { action: 'update', id: editing.id, revision: editing.revision } : { action: 'create' }),
-      category: $('dev-category').value, title: $('dev-card-title').value.trim(), body: $('dev-card-body').value.trim() }
+      scope: cardScope, category: $('dev-category').value, title: $('dev-card-title').value.trim(), body: $('dev-card-body').value.trim() }
     void write('pet_dev_library', { edit }, '', '长期记忆已保存。', () => cardFields(edit.id ?? cards.at(-1)?.id))
   })
   listen($('dev-card-remove'), 'click', () => {
     if (!editing) return
     if (!removing) { removing = true; $('dev-card-remove').textContent = '确认移除'; return }
-    void write('pet_dev_library', { edit: { action: 'remove', id: editing.id, revision: editing.revision } }, '', '长期记忆已移除。', () => cardFields())
+    void write('pet_dev_library', { edit: { action: 'remove', scope: cardScope, id: editing.id, revision: editing.revision } }, '', '长期记忆已移除。', () => cardFields())
   })
   listen($('dev-save-alias'), 'click', () => {
     void write('pet_dev_library', { edit: { action: 'alias', provider: $('dev-provider').value, session: $('dev-session').value, title: $('dev-alias').value.trim() } }, '', '会话备注名已保存。', () => syncAlias(true))

@@ -121,6 +121,7 @@ func New(st *store.Store, cfg Config, log *slog.Logger) (*Server, error) {
 }
 
 func (s *Server) Register(mux *http.ServeMux) {
+	s.registerCollaborationRecords(mux)
 	s.registerRemoteComputerRoutes(mux)
 	s.registerUserSecurityRoutes(mux)
 	mux.HandleFunc("GET /v1/storage/quota", s.storageQuota)
@@ -175,10 +176,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.Handle("POST /v1/runtime/bot-authorization", observability.RequireControlPlaneToken(s.cfg.ControlPlaneToken)(http.HandlerFunc(s.runtimeBotAuthorization)))
 	mux.HandleFunc("PUT /v1/bot/channels/{channel}/subjects/{subject}", s.manageBotSubject)
 	mux.HandleFunc("PUT /v1/bot/channels/{channel}/subjects/{subject}/grants", s.manageBotGrant)
-	mux.Handle("PUT /v1/runtime/task-runs/{runID}/result", observability.RequireControlPlaneToken(s.cfg.ControlPlaneToken)(http.HandlerFunc(s.runtimeTaskResult)))
-	mux.Handle("GET /v1/runtime/task-runs/{runID}/progress", observability.RequireControlPlaneToken(s.cfg.ControlPlaneToken)(http.HandlerFunc(s.runtimeTaskProgress)))
-	mux.Handle("PUT /v1/runtime/task-runs/{runID}/progress", observability.RequireControlPlaneToken(s.cfg.ControlPlaneToken)(http.HandlerFunc(s.runtimeTaskProgress)))
-	mux.Handle("GET /v1/runtime/workers/{workerID}/nodes", observability.RequireControlPlaneToken(s.cfg.ControlPlaneToken)(http.HandlerFunc(s.workerNodes)))
+	s.registerRuntimeExecutionRoutes(mux)
 	mux.HandleFunc("GET /v1/users", s.listUsers)
 	mux.HandleFunc("GET /v1/users/{userID}/tags", s.userTags)
 	mux.HandleFunc("PUT /v1/users/{userID}/tags", s.userTags)
@@ -716,6 +714,9 @@ func (s *Server) placeRun(ctx context.Context, realm, taskID string, schedule *d
 		if workerID == "" {
 			return schedulerPlacement{}, errors.New("task has no governed execution worker")
 		}
+	}
+	if strings.HasPrefix(workerID, "user:") && (schedule == nil || len(schedule.Requires) == 0) {
+		requires = []schedulerRequirement{{Key: "desktop-task"}}
 	}
 	payload, err := json.Marshal(map[string]any{
 		"task_id": taskID, "cluster_id": clusterID, "requires": requires,

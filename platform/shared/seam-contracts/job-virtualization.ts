@@ -137,7 +137,7 @@ export interface LocalJobRegistration {
  */
 export interface JobControlRuntime {
   readonly nodeId: string
-  register(ref: Omit<JobRef, 'node'>, snapshot: LocalJobRegistration, cancel: (reason?: string) => void): Promise<JobRef>
+  register(ref: Omit<JobRef, 'node'>, snapshot: LocalJobRegistration, cancel: (reason?: string) => void | Promise<void>): Promise<JobRef>
   settle(ref: JobRef, snapshot: LocalJobRegistration): Promise<void>
 }
 

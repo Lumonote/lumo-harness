@@ -416,6 +416,23 @@ func (s *Server) requestPreemption(ctx context.Context, waiting domain.Task, nod
 	if err != nil || !started {
 		return "", err
 	}
+	device, err := s.store.IsDesktopPlacement(ctx, domain.Placement{TaskID: victim.TaskID, Realm: waiting.Realm, NodeID: victim.NodeID, Attempt: victim.Attempt})
+	if err != nil {
+		return "", err
+	}
+	if device {
+		// The mTLS gateway delivers this durable cancellation asynchronously.
+		// Keep the occupied slot until a terminal receipt, with the command
+		// still REQUESTED until an actual device acknowledgement arrives.
+		p, err := s.store.RequestDeviceStop(ctx, victim.TaskID, victim.Attempt, domain.ControlCommandPreempt)
+		if err != nil {
+			return "", err
+		}
+		if p.Attempt == victim.Attempt && p.State == domain.StateCancelling {
+			return victim.TaskID, nil
+		}
+		return "", nil
+	}
 	node, err := s.controlNode(ctx, waiting.Realm, victim.NodeID)
 	if err != nil {
 		_ = s.store.MarkPreemptionDeliveryFailed(ctx, victim.TaskID, err.Error())
@@ -471,10 +488,10 @@ func (s *Server) handleGetPlacement(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, p)
 }
 
-// handleCancel first asks the exact execution node that owns the placement to
-// stop. Only after the node acknowledges the request do we persist CANCELLING.
-// This deliberately prevents a control-plane/UI request from falsely claiming
-// that already-running work was cancelled.
+// handleCancel persists a cancellation intent. HTTP hosts acknowledge a stop;
+// outbound desktop devices receive the durable CANCELLING through their mTLS
+// gateway. Neither path releases capacity or claims a terminal cancellation
+// until the exact execution reports its outcome.
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	realm, ok := requestRealm(w, r)
 	if !ok {
@@ -549,6 +566,26 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if current.State == domain.StatePlaced || current.State == domain.StateRunning || current.State == domain.StateCancelling {
+		device, err := s.store.IsDesktopPlacement(r.Context(), current)
+		if err != nil {
+			s.respondStoreError(w, err)
+			return
+		}
+		if device {
+			p, err := s.store.RequestDeviceStop(r.Context(), taskID, current.Attempt, domain.ControlCommandCancel)
+			if err != nil {
+				s.respondStoreError(w, err)
+				return
+			}
+			status := http.StatusOK
+			if p.State == domain.StateCancelling {
+				status = http.StatusAccepted
+			}
+			writeJSON(w, status, p)
+			return
+		}
+	}
 	if current.State == domain.StatePlaced || current.State == domain.StateRunning {
 		node, err := s.controlNode(r.Context(), realm, current.NodeID)
 		if err != nil {

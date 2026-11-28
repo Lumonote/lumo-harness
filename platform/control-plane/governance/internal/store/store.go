@@ -560,17 +560,8 @@ func (s *Store) Init(ctx context.Context) error {
 	if _, err := tx.Exec(ctx, runRepositoryDDL); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, taskResultsDDL); err != nil {
-		return fmt.Errorf("initialize task results: %w", err)
-	}
-	if _, err := tx.Exec(ctx, taskProgressDDL); err != nil {
-		return fmt.Errorf("initialize task progress: %w", err)
-	}
-	if _, err := tx.Exec(ctx, taskSchedulingDDL); err != nil {
-		return fmt.Errorf("initialize task scheduling: %w", err)
-	}
-	if _, err := tx.Exec(ctx, delegationReceiptsDDL); err != nil {
-		return fmt.Errorf("initialize delegation receipts: %w", err)
+	if err := initTaskCollaborationSchema(ctx, tx); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(ctx, deviceDDL); err != nil {
 		return fmt.Errorf("initialize device schema: %w", err)

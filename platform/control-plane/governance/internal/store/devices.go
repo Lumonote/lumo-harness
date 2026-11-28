@@ -38,6 +38,7 @@ CREATE INDEX IF NOT EXISTS governance_device_commands_pending ON governance_devi
 ALTER TABLE governance_device_connections ADD COLUMN IF NOT EXISTS certificate_pem TEXT NOT NULL DEFAULT '';
 ALTER TABLE governance_device_connections ADD COLUMN IF NOT EXISTS previous_certificate_serial TEXT NOT NULL DEFAULT '';
 ALTER TABLE governance_device_connections ADD COLUMN IF NOT EXISTS renewal_replay_expires TIMESTAMPTZ;
+ALTER TABLE governance_device_connections ADD COLUMN IF NOT EXISTS task_runner_ready BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE governance_device_commands ADD COLUMN IF NOT EXISTS run_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE governance_device_commands ADD COLUMN IF NOT EXISTS attempt INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE governance_device_commands ADD COLUMN IF NOT EXISTS session_ref TEXT NOT NULL DEFAULT '';
@@ -91,6 +92,7 @@ type DeviceConnection struct {
 	AppliedRevision      int64            `json:"applied_revision"`
 	Installed            []DeviceArtifact `json:"installed"`
 	ReportError          string           `json:"report_error,omitempty"`
+	TaskRunnerReady      bool             `json:"task_runner_ready"`
 	LastReportAt         *time.Time       `json:"last_report_at,omitempty"`
 }
 
@@ -143,8 +145,8 @@ func (s *Store) deviceLock(ctx context.Context, realm, id string) (pgx.Tx, Devic
 		return fail(err)
 	}
 	var policy, installed []byte
-	err = tx.QueryRow(ctx, `SELECT revision,policy,public_key_hash,certificate_serial,certificate_expires,connection_id,connection_expires,applied_revision,installed,report_error,last_report_at,certificate_pem,previous_certificate_serial,renewal_replay_expires
- FROM governance_device_connections WHERE realm=$1 AND node_id=$2 FOR UPDATE`, realm, id).Scan(&d.Revision, &policy, &d.PublicKeyHash, &d.CertificateSerial, &d.CertificateExpires, &d.ConnectionID, &d.ConnectionExpires, &d.AppliedRevision, &installed, &d.ReportError, &d.LastReportAt, &d.CertificatePEM, &d.PreviousSerial, &d.RenewalReplayExpires)
+	err = tx.QueryRow(ctx, `SELECT revision,policy,public_key_hash,certificate_serial,certificate_expires,connection_id,connection_expires,applied_revision,installed,report_error,last_report_at,certificate_pem,previous_certificate_serial,renewal_replay_expires,task_runner_ready
+ FROM governance_device_connections WHERE realm=$1 AND node_id=$2 FOR UPDATE`, realm, id).Scan(&d.Revision, &policy, &d.PublicKeyHash, &d.CertificateSerial, &d.CertificateExpires, &d.ConnectionID, &d.ConnectionExpires, &d.AppliedRevision, &installed, &d.ReportError, &d.LastReportAt, &d.CertificatePEM, &d.PreviousSerial, &d.RenewalReplayExpires, &d.TaskRunnerReady)
 	if err != nil {
 		return fail(err)
 	}
@@ -319,7 +321,7 @@ func (s *Store) ConnectDevice(ctx context.Context, realm, id, keyHash, serial st
 	if !deviceAuthenticated(d, keyHash, serial) {
 		return "", ErrForbidden
 	}
-	_, err = tx.Exec(ctx, `UPDATE governance_device_connections SET connection_id=$3,connection_expires=now()+interval '30 seconds',applied_revision=0 WHERE realm=$1 AND node_id=$2`, realm, id, connection)
+	_, err = tx.Exec(ctx, `UPDATE governance_device_connections SET connection_id=$3,connection_expires=now()+interval '30 seconds',applied_revision=0,task_runner_ready=false WHERE realm=$1 AND node_id=$2`, realm, id, connection)
 	if err != nil {
 		return "", err
 	}
@@ -356,7 +358,7 @@ func artifactsMatch(expected, actual []DeviceArtifact) bool {
 	return true
 }
 
-func (s *Store) DeviceHeartbeat(ctx context.Context, realm, id, keyHash, serial, connection string, revision int64, installed []DeviceArtifact, reportError, clientVersion, osName, arch string) (DeviceConnection, error) {
+func (s *Store) DeviceHeartbeat(ctx context.Context, realm, id, keyHash, serial, connection string, revision int64, installed []DeviceArtifact, reportError, clientVersion, osName, arch string, taskRunnerReady bool) (DeviceConnection, error) {
 	tx, d, err := s.deviceLock(ctx, realm, id)
 	if err != nil {
 		return d, err
@@ -383,8 +385,9 @@ func (s *Store) DeviceHeartbeat(ctx context.Context, realm, id, keyHash, serial,
 	if err != nil {
 		return d, err
 	}
-	_, err = tx.Exec(ctx, `UPDATE governance_device_connections SET connection_expires=now()+interval '30 seconds',applied_revision=$4,installed=$5,report_error=$6,last_report_at=now()
- WHERE realm=$1 AND node_id=$2 AND connection_id=$3`, realm, id, connection, revision, raw, reportError)
+	taskRunnerReady = taskRunnerReady && converged
+	_, err = tx.Exec(ctx, `UPDATE governance_device_connections SET connection_expires=now()+interval '30 seconds',applied_revision=$4,installed=$5,report_error=$6,last_report_at=now(),task_runner_ready=$7
+ WHERE realm=$1 AND node_id=$2 AND connection_id=$3`, realm, id, connection, revision, raw, reportError, taskRunnerReady)
 	if err != nil {
 		return d, err
 	}
@@ -392,12 +395,13 @@ func (s *Store) DeviceHeartbeat(ctx context.Context, realm, id, keyHash, serial,
 	// delivery only. The desktop command still requires a durable local accept;
 	// this does not grant an Agent runtime or a control-plane credential.
 	_, err = tx.Exec(ctx, `UPDATE governance_desktop_nodes SET last_seen_at=now(),
- scheduling_eligible=CASE WHEN status IN ('DRAINING','REVOKED') THEN false ELSE $3 END,
- status=CASE WHEN status='DRAINING' THEN status WHEN $3 THEN 'ONLINE' ELSE 'PENDING_ACTIVATION' END WHERE realm=$1 AND id=$2`, realm, id, converged)
+ scheduling_eligible=CASE WHEN status IN ('DRAINING','REVOKED') THEN false ELSE $4 END,
+ status=CASE WHEN status='DRAINING' THEN status WHEN $3 THEN 'ONLINE' ELSE 'PENDING_ACTIVATION' END WHERE realm=$1 AND id=$2`, realm, id, converged, taskRunnerReady)
 	if err != nil {
 		return d, err
 	}
 	d.AppliedRevision, d.Installed, d.ReportError = revision, installed, reportError
+	d.TaskRunnerReady = taskRunnerReady
 	return d, tx.Commit(ctx)
 }
 
@@ -410,7 +414,7 @@ func (s *Store) DisconnectDevice(ctx context.Context, realm, id, connection stri
 	if _, err = tx.Exec(ctx, `SELECT id FROM governance_desktop_nodes WHERE realm=$1 AND id=$2 FOR UPDATE`, realm, id); err != nil {
 		return err
 	}
-	tag, err := tx.Exec(ctx, `UPDATE governance_device_connections SET connection_id='',connection_expires=NULL,applied_revision=0 WHERE realm=$1 AND node_id=$2 AND connection_id=$3`, realm, id, connection)
+	tag, err := tx.Exec(ctx, `UPDATE governance_device_connections SET connection_id='',connection_expires=NULL,applied_revision=0,task_runner_ready=false WHERE realm=$1 AND node_id=$2 AND connection_id=$3`, realm, id, connection)
 	if err != nil {
 		return err
 	}
@@ -612,7 +616,7 @@ func (s *Store) dispatchDeviceTask(ctx context.Context) (bool, error) {
 	    AND (r.assigned_node_id='' OR r.assigned_node_id=n.id) AND r.session_ref=''
 	    AND u.status='active' AND n.status='ONLINE' AND n.scheduling_eligible
 	    AND n.last_seen_at>=now()-interval '30 seconds'
-	    AND d.revision>0 AND d.applied_revision=d.revision AND d.report_error=''
+	    AND d.revision>0 AND d.applied_revision=d.revision AND d.report_error='' AND d.task_runner_ready
 	    AND d.connection_id<>'' AND d.connection_expires>now() AND d.certificate_expires>now()
 	    AND (s.deadline_ms=0 OR s.deadline_ms>(EXTRACT(EPOCH FROM now())*1000)::bigint)
 	    AND NOT EXISTS (SELECT 1 FROM governance_device_commands active
@@ -718,19 +722,23 @@ func (s *Store) dispatchDeviceCancellation(ctx context.Context) (bool, error) {
 	// outbox row's task_id), so no new column is needed to find the task a device
 	// is running.
 	//
-	// Only commands that are still live are cancelled. A queued execute_task that
-	// never reached the device has nothing to stop -- interrupting it is the
-	// existing expiry path's job, and sending a cancel for it would only teach the
-	// device to answer "not in flight".
+	// An acknowledged execute_task command is completed while its execution can
+	// still run for minutes. Command expiry bounds delivery, not execution; the
+	// exact current Scheduler attempt and authenticated connection fence a stop.
 	var realm, runID, nodeID, taskID, sessionRef, connectionID string
 	var attempt int
 	var revision int64
 	var body json.RawMessage
-	err = tx.QueryRow(ctx, `SELECT c.realm,c.run_id,c.node_id,c.attempt,c.session_ref,c.revision,c.connection_id,c.body,r.task_id
+	err = tx.QueryRow(ctx, `SELECT c.realm,c.run_id,c.node_id,c.attempt,c.session_ref,d.revision,d.connection_id,c.body,r.task_id
 	  FROM governance_device_commands c
-	  JOIN scheduler_tasks s ON s.task_id=c.run_id
-	  JOIN governance_task_runs r ON r.realm=c.realm AND r.id=c.run_id
-	  WHERE c.action='execute_task' AND c.state IN ('queued','delivered') AND c.expires_at>now()
+	  JOIN scheduler_tasks s ON s.task_id=c.run_id AND s.realm=c.realm AND s.attempt=c.attempt AND s.node_id=c.node_id
+	  JOIN governance_task_runs r ON r.realm=c.realm AND r.id=c.run_id AND r.attempt=c.attempt AND r.worker_id=s.worker_id AND r.assigned_node_id=c.node_id
+	  JOIN governance_desktop_nodes n ON n.realm=c.realm AND n.id=c.node_id AND s.worker_id='user:'||n.owner_user_id
+	  JOIN governance_users u ON u.realm=n.realm AND u.id=n.owner_user_id AND u.status='active'
+	  JOIN governance_device_connections d ON d.realm=c.realm AND d.node_id=c.node_id AND d.connection_id=c.connection_id
+	  WHERE c.action='execute_task' AND c.state IN ('queued','delivered','completed')
+	    AND n.status<>'REVOKED'
+	    AND d.connection_id<>'' AND d.connection_expires>now() AND d.certificate_expires>now()
 	    AND s.state='CANCELLING'
 	    AND NOT EXISTS (SELECT 1 FROM governance_device_commands cancel
 	      WHERE cancel.realm=c.realm AND cancel.run_id=c.run_id AND cancel.action='cancel_task'
@@ -862,6 +870,22 @@ func (s *Store) CompleteDeviceCommand(ctx context.Context, realm, id, connection
 	}
 	if _, err = tx.Exec(ctx, `UPDATE governance_device_commands SET state=$2,result=$3,updated_at=now() WHERE id=$1`, commandID, state, result); err != nil {
 		return err
+	}
+	if action == "cancel_task" {
+		// A service queueing the stop is not a device acknowledgement. Only
+		// this authenticated, fenced command receipt may acknowledge delivery;
+		// the execution keeps its occupied slot until its terminal result.
+		status := "FAILED"
+		if state == "completed" {
+			status = "ACKNOWLEDGED"
+		}
+		if _, err = tx.Exec(ctx, `UPDATE scheduler_control_commands c SET status=$6,updated_at=(EXTRACT(EPOCH FROM now())*1000)::bigint
+		 FROM scheduler_tasks s WHERE c.task_id=s.task_id AND c.attempt=s.attempt AND c.node_id=s.node_id
+		 AND s.task_id=$1 AND s.realm=$2 AND s.node_id=$3 AND s.attempt=$4 AND s.worker_id=$5 AND s.state='CANCELLING'
+		 AND c.command IN ('CANCEL','PREEMPT')`, runID, realm, id, attempt, "user:"+owner, status); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
 	}
 	if action != "execute_task" {
 		return tx.Commit(ctx)

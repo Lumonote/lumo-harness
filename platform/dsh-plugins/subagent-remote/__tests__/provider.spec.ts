@@ -88,7 +88,7 @@ async function setup(opts: SetupOptions = {}): Promise<Harness> {
       if (req.method === 'POST' && /^\/v1\/tasks\/[^/]+\/result$/.test(url.pathname)) {
         const body = await readJson(req)
         schedCalls.results.push({ headers: req.headers, body })
-        json(res, 200, { ok: true })
+        json(res, 200, { task_id: decodeURIComponent(url.pathname.split('/')[3]!), realm: req.headers['x-lumo-realm'], ...body })
         return
       }
       json(res, 404, { error: 'not-found', message: '未知路由' })
@@ -144,6 +144,7 @@ async function setup(opts: SetupOptions = {}): Promise<Harness> {
     callbackPort: 0,
     callbackHost: '127.0.0.1',
     jobControl: opts.jobControl,
+    projectBindings: [{ realm: 'dev', projectId: 'test-project', repository: 'test/project', revision: 'a'.repeat(40), workspaceRoot: '/tmp' }],
   }
   const assembly = assembleRemote(config)
   await listen(assembly.server, 0)
@@ -257,7 +258,7 @@ function fakeParent(): Agent {
     id: SessionId('parent-sess'),
     options: { provider: 'mock', model: 'mock', maxTokens: 4096, subagentDepth: 2 },
     session: {
-      header: { id: SessionId('parent-sess'), cwd: '/tmp', delegationDepth: 2 },
+      header: { id: SessionId('parent-sess'), delegationDepth: 2 },
       events: [],
     },
     ctx: new Context(),
@@ -340,7 +341,7 @@ describe('subagent-remote —— 父侧跨节点 provider', () => {
     // 放置:task_id = 父侧 mint 的 childId,realm 头在
     const placed = h.schedCalls.placements[0]!
     expect(placed.headers['x-lumo-realm']).toBe('dev')
-    expect(placed.body).toEqual({ task_id: String(run.id), cluster_id: '', requires: [], priority: 0 })
+    expect(placed.body).toEqual({ task_id: String(run.id), cluster_id: '', requires: [{ key: `project-workspace:test-project:test/project:${'a'.repeat(40)}` }], priority: 0 })
 
     // 承载 start:StartChildRequest 契约校验过,父描述是父侧本地真实采集
     const startCall = h.hostCalls.starts[0]!
@@ -353,7 +354,6 @@ describe('subagent-remote —— 父侧跨节点 provider', () => {
     expect(req.label).toBe('child task')
     expect(req.parent).toEqual({
       sessionId: 'parent-sess',
-      cwd: '/tmp',
       delegationDepth: 2,
       provider: 'mock',
       model: 'mock',

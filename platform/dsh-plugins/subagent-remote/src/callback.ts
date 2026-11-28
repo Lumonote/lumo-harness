@@ -40,9 +40,10 @@ export interface PendingEntry {
 	readonly settler: ChildResultSettler
 	attempt?: number
   nodeId?: string
+  reconcilable?: boolean
 }
 
-export type ReportTerminal = (body: ChildResultBody, attempt?: number, nodeId?: string) => void | Promise<void>
+export type ReportTerminal = (body: ChildResultBody, attempt?: number, nodeId?: string) => void | ChildResultBody | Promise<void | ChildResultBody>
 
 export interface CallbackServerOptions {
   /** runId → 条目。server 只读查询 + 首次结算后摘除;登记/删除由 provider.start 做。 */
@@ -86,9 +87,10 @@ export function createCallbackServer(options: CallbackServerOptions): Server {
         // Legacy in-memory assemblies retain a bounded lost-ack replay window.
         if (completed.size > 1_024) completed.delete(completed.keys().next().value!)
       }
-      try { await options.reportTerminal(body, receipt.attempt, receipt.nodeId) } catch { throw new CallbackPending() }
+      let outcome: void | ChildResultBody
+      try { outcome = await options.reportTerminal(body, receipt.attempt, receipt.nodeId) } catch { throw new CallbackPending() }
       if (entry && options.pending.get(childId) === entry) {
-        entry.settler(body)
+        entry.settler(outcome ?? body)
         options.pending.delete(childId)
       }
     })()

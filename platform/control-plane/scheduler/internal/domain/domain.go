@@ -86,8 +86,11 @@ type Task struct {
 
 // Node 注册进目录的执行节点。
 type Node struct {
-	NodeID       string   `json:"node_id"`
-	Realm        string   `json:"realm"`
+	NodeID string `json:"node_id"`
+	Realm  string `json:"realm"`
+	// WorkerID restricts a governed desktop device to its owning employee.
+	// It is refreshed from the live device directory, never from a PG snapshot.
+	WorkerID     string   `json:"worker_id,omitempty"`
 	ClusterID    string   `json:"cluster_id"`
 	Capacity     int      `json:"capacity"`
 	Capabilities []string `json:"capabilities"`
@@ -115,6 +118,9 @@ type Node struct {
 	// 要避免的自伤（同 ClusterState 的零值 ClusterUnjudged 放行）。
 	ClusterVersionUnproven bool `json:"cluster_version_unproven,omitempty"`
 }
+
+// DesktopTaskCapability identifies the outbound device command protocol.
+const DesktopTaskCapability = "desktop-task"
 
 // Satisfies requires 的 key 全在节点能力内。
 func (n Node) Satisfies(reqs []Requirement) bool {

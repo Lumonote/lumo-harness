@@ -7,14 +7,13 @@ import (
 	"testing"
 )
 
-// schedulerTasksWithCancellation creates the one scheduler table this bridge reads.
-// The real table belongs to the scheduler service; governance only ever reads
-// task_id and state from it, so the fixture carries exactly those columns -- the
-// same shape internal/device's fixture uses for the same reason.
+// schedulerTasksWithCancellation includes the exact worker, realm, node and
+// attempt bindings the gateway rechecks before delivering a cancellation.
 func schedulerTasksWithCancellation(t *testing.T, s *Store) {
 	t.Helper()
 	if _, err := s.pool.Exec(context.Background(), `CREATE TABLE IF NOT EXISTS scheduler_tasks (
 	  task_id TEXT NOT NULL, attempt INTEGER NOT NULL, node_id TEXT NOT NULL,
+	  realm TEXT NOT NULL DEFAULT 'realm',worker_id TEXT NOT NULL DEFAULT 'user:employee',
 	  state TEXT NOT NULL, PRIMARY KEY (task_id, attempt, node_id))`); err != nil {
 		t.Fatal(err)
 	}
@@ -135,5 +134,95 @@ func TestDispatchDeviceCancellationIgnoresTheInflightCap(t *testing.T) {
 
 	if n, err := s.DispatchDeviceCancellations(ctx, 4); err != nil || n != 1 {
 		t.Fatalf("dispatched %d cancellations at the in-flight cap, err=%v", n, err)
+	}
+}
+
+func TestDeviceCancellationReachesAcknowledgedLongRunningTask(t *testing.T) {
+	s := taskTestStore(t)
+	schedulerTasksWithCancellation(t, s)
+	ctx := context.Background()
+	seedResultTask(t, s, "task", "")
+	seedDeviceCommand(t, s, "task", "task-run-1", "device-a", "conn-a", "completed", true)
+	setSchedulerState(t, s, "task-run-1", "CANCELLING")
+	// Acceptance completes the command, not its task. Five-minute delivery
+	// expiry and a paused/draining runner must not make a long task unstoppable.
+	if _, err := s.pool.Exec(ctx, `UPDATE governance_device_commands SET expires_at=now()-interval '1 minute';
+	 UPDATE governance_desktop_nodes SET status='DRAINING',scheduling_eligible=false;
+	 UPDATE governance_device_connections SET revision=2,task_runner_ready=false`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.DispatchDeviceCancellations(ctx, 4); err != nil || n != 1 {
+		t.Fatalf("accepted long task not cancelled: %d, %v", n, err)
+	}
+	if n := countRows(t, s, `SELECT count(*) FROM governance_device_commands WHERE action='cancel_task' AND revision=2 AND connection_id='conn-a'`); n != 1 {
+		t.Fatal("cancel did not use current policy revision")
+	}
+}
+
+func TestDeviceCancellationRejectsStaleAttemptNodeAndConnection(t *testing.T) {
+	for name, mutation := range map[string]string{
+		"attempt":        "UPDATE scheduler_tasks SET attempt=2",
+		"node":           "UPDATE scheduler_tasks SET node_id='another'",
+		"run attempt":    "UPDATE governance_task_runs SET attempt=2",
+		"connection":     "UPDATE governance_device_connections SET connection_id='new-connection'",
+		"expired lease":  "UPDATE governance_device_connections SET connection_expires=now()-interval '1 second'",
+		"expired cert":   "UPDATE governance_device_connections SET certificate_expires=now()-interval '1 second'",
+		"realm":          "UPDATE scheduler_tasks SET realm='another'",
+		"worker":         "UPDATE scheduler_tasks SET worker_id='user:manager'",
+		"owner":          "UPDATE governance_desktop_nodes SET owner_user_id='manager'",
+		"revoked":        "UPDATE governance_desktop_nodes SET status='REVOKED'",
+		"disabled owner": "UPDATE governance_users SET status='disabled' WHERE id='employee'",
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := taskTestStore(t)
+			schedulerTasksWithCancellation(t, s)
+			seedResultTask(t, s, "task", "")
+			seedDeviceCommand(t, s, "task", "task-run-1", "device-a", "conn-a", "completed", true)
+			setSchedulerState(t, s, "task-run-1", "CANCELLING")
+			if _, err := s.pool.Exec(context.Background(), mutation); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := s.DispatchDeviceCancellations(context.Background(), 4); err != nil || n != 0 {
+				t.Fatalf("stale %s got cancellation: %d, %v", name, n, err)
+			}
+		})
+	}
+}
+
+func TestDeviceStopIsOnlyAcknowledgedByItsAuthenticatedReceipt(t *testing.T) {
+	s := taskTestStore(t)
+	ctx := context.Background()
+	seedResultTask(t, s, "task", "")
+	seedDeviceCommand(t, s, "task", "task-run-1", "device-a", "conn-a", "completed")
+	_, err := s.pool.Exec(ctx, `CREATE TABLE scheduler_control_commands(task_id TEXT,attempt INT,node_id TEXT,command TEXT,status TEXT,updated_at BIGINT);
+	 INSERT INTO scheduler_control_commands VALUES('task-run-1',1,'device-a','CANCEL','REQUESTED',0);
+	 UPDATE scheduler_tasks SET state='CANCELLING';`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.DispatchDeviceCancellations(ctx, 1); err != nil || n != 1 {
+		t.Fatalf("dispatch: %d, %v", n, err)
+	}
+	var id, status string
+	if err := s.pool.QueryRow(ctx, `SELECT id FROM governance_device_commands WHERE action='cancel_task'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.pool.QueryRow(ctx, `SELECT status FROM scheduler_control_commands`).Scan(&status); err != nil || status != "REQUESTED" {
+		t.Fatalf("dispatch faked ACK: %s, %v", status, err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE governance_device_commands SET state='delivered' WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CompleteDeviceCommand(ctx, "realm", "device-a", "stale", id, "completed", []byte(`{"cancelled":true}`)); err == nil {
+		t.Fatal("stale lease acknowledged stop")
+	}
+	if err := s.CompleteDeviceCommand(ctx, "realm", "device-a", "conn-a", id, "completed", []byte(`{"cancelled":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.pool.QueryRow(ctx, `SELECT status FROM scheduler_control_commands`).Scan(&status); err != nil || status != "ACKNOWLEDGED" {
+		t.Fatalf("device receipt not acknowledged: %s, %v", status, err)
+	}
+	if n := countRows(t, s, `SELECT count(*) FROM scheduler_tasks WHERE state='CANCELLING'`); n != 1 {
+		t.Fatal("device stop ACK falsely made task terminal")
 	}
 }

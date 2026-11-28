@@ -47,6 +47,8 @@ export const Config: z<RemoteConfig> = z.object({
   callbackPort: z.number().required(),
   callbackHost: z.string(),
   callbackBindHost: z.string(),
+  reconciliationIntervalMs: z.number(),
+  projectBindings: z.array(z.object({ realm: z.string(), projectId: z.string(), repository: z.string(), revision: z.string(), workspaceRoot: z.string() })),
   placementTimeoutMs: z.number(),
   placementPollIntervalMs: z.number(),
 })
@@ -96,6 +98,7 @@ export async function registerSubagentRemote(ctx: Context, config: RemoteConfig)
     return async () => {
       clearInterval(timer)
       await sweeping
+      await assembly.provider.close()
       assembly.server.closeAllConnections?.()
       assembly.server.close()
       await pool?.end()

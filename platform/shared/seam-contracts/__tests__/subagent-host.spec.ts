@@ -14,7 +14,6 @@ import {
 
 const validParent: ChildParentDescriptor = {
   sessionId: 'sess-a',
-  cwd: '/home/wudl/proj',
   delegationDepth: 1,
   provider: 'deepseek',
   model: 'deepseek-chat',
@@ -54,7 +53,6 @@ describe('assertStartChildRequest —— 承载侧始建请求的结构校验', 
     const req = validRequest()
     delete req.label
     const parent = req.parent as Record<string, unknown>
-    delete parent.cwd
     delete parent.provider
     delete parent.model
     delete parent.maxTokens
@@ -116,7 +114,7 @@ describe('assertStartChildRequest —— 承载侧始建请求的结构校验', 
   })
 
   it('拒绝 parent 可选字段的空串（可缺席但不可空串 —— 与 requireString 同训）', () => {
-    for (const key of ['cwd', 'provider', 'model', 'sandboxMode']) {
+    for (const key of ['provider', 'model', 'sandboxMode']) {
       const req = validRequest()
       ;(req.parent as Record<string, unknown>)[key] = ''
       expect(() => assertStartChildRequest(req), `parent.${key}='' 必须被拒`).toThrow(new RegExp(key))
@@ -181,7 +179,7 @@ describe('assertStartChildRequest —— 承载侧始建请求的结构校验', 
   })
 
   it('拒绝 parent 可选路由字段的类型错误', () => {
-    for (const key of ['cwd', 'provider', 'model', 'sandboxMode']) {
+    for (const key of ['provider', 'model', 'sandboxMode']) {
       const req = validRequest()
       ;(req.parent as Record<string, unknown>)[key] = 123
       expect(() => assertStartChildRequest(req), `parent.${key}=123 必须被拒`).toThrow(new RegExp(key))

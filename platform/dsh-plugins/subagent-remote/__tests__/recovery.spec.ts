@@ -39,14 +39,14 @@ describe('explicit parent recovery', () => {
     vi.stubGlobal('fetch', fetch)
     const { provider, pending } = setup()
     const run = await provider.recover('child', parent)
-    expect(fetch).not.toHaveBeenCalled()
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(String(fetch.mock.calls[0]?.[0])).toContain('/v1/placements/child')
     expect(pending.get('child')).toMatchObject({ secretHash: registration.secretHash, attempt: 4, nodeId: 'node' })
     await expect(provider.recover('child', parent)).rejects.toMatchObject({ code: 'REMOTE_RUN_ALREADY_ATTACHED' })
     pending.get('child')!.settler({ runId: 'child', ok: true, stopReason: 'completed', output: [] })
     await expect(run.result).resolves.toMatchObject({ stopReason: 'completed' })
     await run.dispose(); await run.dispose()
-    expect(fetch).toHaveBeenCalledTimes(1)
-    expect(fetch.mock.calls[0]?.[0]).toContain('/v1/tasks/child/cancel')
+    expect(fetch.mock.calls.filter(call => String(call[0]).endsWith('/v1/tasks/child/cancel'))).toHaveLength(1)
   })
 
   it('observes a recovered failure while the original receipt report is still in flight', async () => {

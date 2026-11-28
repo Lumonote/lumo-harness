@@ -32,6 +32,10 @@ func validateCollaboratorURL(raw, token string) error {
 // The supported Governance actions can start or mutate work; both require
 // read AND edit because Collaborator grants each permission independently.
 func (s *Server) currentSpacePermission(ctx context.Context, c caller, spaceID string) (*bool, error) {
+	return s.currentSpacePermissions(ctx, c, spaceID, "read", "edit")
+}
+
+func (s *Server) currentSpacePermissions(ctx context.Context, c caller, spaceID string, required ...string) (*bool, error) {
 	if s.cfg.CollaboratorURL == "" {
 		return nil, nil
 	}
@@ -65,18 +69,18 @@ func (s *Server) currentSpacePermission(ctx context.Context, c caller, spaceID s
 	if json.Unmarshal(raw, &facts) != nil || facts.Realm != c.realm || facts.SpaceID != spaceID || facts.UserID != c.userID || facts.Permissions == nil {
 		return nil, errSpaceAuthorizationUnavailable
 	}
-	read, edit := false, false
+	granted := map[string]bool{}
 	for _, permission := range facts.Permissions {
 		switch permission {
-		case "read":
-			read = true
-		case "edit":
-			edit = true
-		case "comment", "publish":
+		case "read", "edit", "comment", "publish":
+			granted[permission] = true
 		default:
 			return nil, errSpaceAuthorizationUnavailable
 		}
 	}
-	allowed := read && edit
+	allowed := true
+	for _, permission := range required {
+		allowed = allowed && granted[permission]
+	}
 	return &allowed, nil
 }

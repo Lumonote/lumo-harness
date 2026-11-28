@@ -1,0 +1,30 @@
+.lumo-connected-panel { display:grid; gap:12px; font-size:13px; padding:14px; border:1px solid var(--lumo-line); border-radius:12px; }
+.lumo-connected-panel header { display:flex; justify-content:space-between; align-items:center; }
+.lumo-connected-panel h2 { margin:0; font-size:14px; font-weight:600; }
+.lumo-connected-panel p { margin:0; color:var(--lumo-muted); overflow-wrap:anywhere; }
+.lumo-connected-panel form { display:grid; gap:10px; margin-top:12px; }
+.lumo-connected-panel label { display:grid; gap:5px; }
+.lumo-connected-panel select { font:inherit; color:inherit; background:var(--lumo-panel); border:1px solid var(--lumo-line); border-radius:6px; padding:7px 9px; min-width:0; }
+.lumo-connected-panel summary { cursor:pointer; font-weight:500; }
+.lumo-connected-panel fieldset { border:0; padding:0; display:grid; gap:8px; }
+.lumo-connected-accounts,.lumo-connected-accounts>div { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+.lumo-connected-accounts [aria-pressed=true] { outline:1px solid var(--lumo-muted); }
+.lumo-connection-captcha { display:grid; grid-template-columns:repeat(3,1fr); width:192px; height:192px; max-width:100%; background-size:100% 100%; }
+.lumo-connection-captcha button { background:transparent; border:1px solid transparent; cursor:pointer; font-size:15px; font-weight:700; color:#fff; text-shadow:0 1px 3px #000; }
+.lumo-connection-captcha [aria-pressed=true] { border:3px solid #4788ed; background:#2463a744; }
+.lumo-connected-binding { display:flex; align-items:center; gap:8px; padding:10px 0; border-bottom:1px solid var(--lumo-line); }
+.lumo-connected-binding>div { flex:1; min-width:0; display:grid; gap:3px; }
+.lumo-connected-binding small { color:var(--lumo-muted); overflow-wrap:anywhere; }
+.lumo-connected-panel .lumo-connected-consent { display:flex; align-items:center; gap:8px; }
+
+.lumo-connected-panel [role="alert"] { color:var(--lumo-danger); }
+.lumo-connected-panel small { color:var(--lumo-muted); line-height:1.5; }
+.lumo-connected-panel :is(button, input, select, textarea):focus-visible { outline:2px solid var(--lumo-mint); outline-offset:2px; }
+.lumo-connected-panel .lumo-connected-bindings[open] { display:grid; gap:10px; }
+.lumo-connected-runner { display:flex; gap:10px; align-items:center; padding:8px 0; }
+.lumo-connected-runner > div { display:grid; gap:3px; flex:1; }
+.lumo-connected-pagination { display:flex; gap:6px; }
+.lumo-connected-panel form { min-width:0; }
+.lumo-connection-captcha button { position:relative; display:flex; align-items:start; justify-content:end; padding:3px; }
+.lumo-connected-context-fields { display:grid; gap:10px; margin-top:10px; }
+.lumo-connected-context-fields textarea { box-sizing:border-box; width:100%; min-width:0; resize:vertical; font:inherit; color:inherit; background:var(--lumo-panel); border:1px solid var(--lumo-line); border-radius:6px; padding:7px 9px; }

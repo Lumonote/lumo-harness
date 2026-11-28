@@ -542,18 +542,19 @@ func (g *Gateway) blob(w http.ResponseWriter, r *http.Request) {
 }
 
 type Message struct {
-	Type          string                 `json:"type"`
-	Revision      int64                  `json:"revision,omitempty"`
-	ClientVersion string                 `json:"client_version,omitempty"`
-	OS            string                 `json:"os,omitempty"`
-	Arch          string                 `json:"arch,omitempty"`
-	Installed     []store.DeviceArtifact `json:"installed,omitempty"`
-	Error         string                 `json:"error,omitempty"`
-	CommandID     string                 `json:"command_id,omitempty"`
-	State         string                 `json:"state,omitempty"`
-	Result        json.RawMessage        `json:"result,omitempty"`
-	Policy        *store.DevicePolicy    `json:"policy,omitempty"`
-	Commands      []store.DeviceCommand  `json:"commands,omitempty"`
+	Type            string                 `json:"type"`
+	Revision        int64                  `json:"revision,omitempty"`
+	ClientVersion   string                 `json:"client_version,omitempty"`
+	TaskRunnerReady bool                   `json:"task_runner_ready"`
+	OS              string                 `json:"os,omitempty"`
+	Arch            string                 `json:"arch,omitempty"`
+	Installed       []store.DeviceArtifact `json:"installed,omitempty"`
+	Error           string                 `json:"error,omitempty"`
+	CommandID       string                 `json:"command_id,omitempty"`
+	State           string                 `json:"state,omitempty"`
+	Result          json.RawMessage        `json:"result,omitempty"`
+	Policy          *store.DevicePolicy    `json:"policy,omitempty"`
+	Commands        []store.DeviceCommand  `json:"commands,omitempty"`
 }
 
 func (g *Gateway) connect(w http.ResponseWriter, r *http.Request) {
@@ -642,7 +643,7 @@ func (g *Gateway) connect(w http.ResponseWriter, r *http.Request) {
 		_ = ws.SetReadDeadline(time.Now().Add(30 * time.Second))
 		switch message.Type {
 		case "heartbeat":
-			if _, err = g.options.Store.DeviceHeartbeat(ctx, d.Realm, d.NodeID, d.PublicKeyHash, d.CertificateSerial, connection, message.Revision, message.Installed, message.Error, message.ClientVersion, message.OS, message.Arch); err != nil {
+			if _, err = g.options.Store.DeviceHeartbeat(ctx, d.Realm, d.NodeID, d.PublicKeyHash, d.CertificateSerial, connection, message.Revision, message.Installed, message.Error, message.ClientVersion, message.OS, message.Arch, message.TaskRunnerReady); err != nil {
 				return
 			}
 		case "result":

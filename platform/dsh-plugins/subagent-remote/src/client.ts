@@ -30,6 +30,7 @@ export async function postPlacement(opts: {
   clusterId?: string
   controlPlaneToken?: string
   signal?: AbortSignal
+  requires?: { key: string }[]
   placementTimeoutMs?: number
   pollIntervalMs?: number
 }): Promise<PlacementResult> {
@@ -37,7 +38,7 @@ export async function postPlacement(opts: {
   const res = await rawFetch(`${opts.base}/v1/placements`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-lumo-realm': opts.realm, ...(opts.controlPlaneToken ? { Authorization: `Bearer ${opts.controlPlaneToken}` } : {}) },
-    body: JSON.stringify({ task_id: opts.childId, cluster_id: opts.clusterId ?? '', requires: [], priority: 0 }),
+    body: JSON.stringify({ task_id: opts.childId, cluster_id: opts.clusterId ?? '', requires: opts.requires ?? [], priority: 0 }),
     signal,
   })
   if (res.status === 202) {
@@ -178,7 +179,16 @@ export async function postTerminalState(opts: {
     headers: { 'content-type': 'application/json', 'x-lumo-realm': opts.realm, ...(opts.controlPlaneToken ? { Authorization: `Bearer ${opts.controlPlaneToken}` } : {}) },
     body: JSON.stringify({ state: opts.state, attempt: opts.attempt, node_id: opts.nodeId }),
   })
-  if (res.ok) return
+  if (res.status === 204) return
+  if (res.ok) {
+    // The Scheduler returns its current placement even when a stale attempt or
+    // conflicting terminal update changed no rows. HTTP success alone is not
+    // confirmation that this execution's receipt was accepted.
+    const placement = await res.json().catch(() => undefined) as Record<string, unknown> | undefined
+    if (placement?.task_id === opts.childId && placement.realm === opts.realm
+      && placement.attempt === opts.attempt && placement.node_id === opts.nodeId && placement.state === opts.state) return
+    throw new RemoteSubagentError('Scheduler did not confirm this execution result', 'RESULT_NOT_CONFIRMED')
+  }
   const detail = await schedulerErrorOf(res)
   throw new RemoteSubagentError(
     `Scheduler 终态上报失败(HTTP ${res.status})${detail.message !== undefined ? `: ${detail.message}` : ''}`,

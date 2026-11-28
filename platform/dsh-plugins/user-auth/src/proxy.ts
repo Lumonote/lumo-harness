@@ -15,6 +15,7 @@ import type { ExecutionNode } from '../../../shared/session-execution.ts'
 import { AUTHENTICATED_APP_HOME } from './app-home.ts'
 import { loginPage, loginScript, resolveLoginTheme, type LoginPageOptions } from './html.ts'
 import { CONNECTOR_OAUTH_CALLBACK, CONNECTOR_OAUTH_COOKIE, ConnectorOAuthClient, ConnectorOAuthError, connectorIDPattern, openConnectorBridge, sealConnectorBridge, type ConnectorOAuthStart } from './connector-oauth.ts'
+import { PUBLIC_HEALTH_PATH, proxyPublicHealth } from './public-health.ts'
 
 const SESSION_COOKIE = 'lumo_auth_session'
 export { AUTHENTICATED_APP_HOME } from './app-home.ts'
@@ -446,6 +447,10 @@ export function createAuthProxy(options: AuthProxyOptions): Server {
   const server = createServer((req, res) => {
     void (async () => {
       const url = new URL(req.url ?? '/', 'http://lumo-auth.local')
+      if (url.pathname === PUBLIC_HEALTH_PATH) {
+        if (url.search) { writeJson(res, 400, { error: 'invalid_health_request' }); return }
+        proxyPublicHealth(req, res, options.upstreamPort); return
+      }
       const requestCookies = parseCookies(req)
       const sessionToken = requestCookies.get(SESSION_COOKIE)
       if(url.pathname.startsWith(SESSION_ATTACHMENT_RUNTIME_PATH)){

@@ -180,6 +180,8 @@ func main() {
 		cat = catalog.NewNacos(nacosAddr, os.Getenv("LUMO_NACOS_SERVICE"), os.Getenv("LUMO_NACOS_GROUP"))
 		log.Info("使用 Nacos 节点目录", "addr", nacosAddr)
 	}
+	workers := catalog.WorkerDirectory{URL: os.Getenv("LUMO_GOVERNANCE_URL"), Token: os.Getenv("LUMO_CONTROL_PLANE_TOKEN")}
+	cat = catalog.WithDevices(cat, workers)
 	// 联邦注册表打开判定时，目录给出的每个节点都带上它所属集群的状态（放置闸门的输入）。
 	// 包在目录这一层而不是各个调用点：List 在放置、节点列表、控制面寻址与指标快照
 	// 四处被调用，逐个加必然漏一处，而漏掉的那处就是「闸门在这条路上不生效」。
@@ -195,7 +197,6 @@ func main() {
 		}, log)
 	}
 	elec := &election.State{}
-	workers := catalog.WorkerDirectory{URL: os.Getenv("LUMO_GOVERNANCE_URL"), Token: os.Getenv("LUMO_CONTROL_PLANE_TOKEN")}
 
 	// HTTP 层在这里就构造出来（而不是等下面那段），因为 drain 循环要用它的
 	// `PreparePlacement` / `PickPrepared`：放置决策必须在两条路径上共用同一份实现，

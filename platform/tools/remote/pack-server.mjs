@@ -121,24 +121,34 @@ NoNewPrivileges=yes
 WantedBy=default.target
 `
 
-export function pack({ tree, os, arch, out, version, dshSha, dshTag, root = platformRoot, now }) {
+export function pack({ tree, runtime, os, arch, out, version, dshSha, dshTag, root = platformRoot, now }) {
   const pin = readPin(root)
   const v = version ?? pin.version
   const a = normalizeArch(arch)
   const dsh = { ...pin.dsh, ...(dshSha ? { sha: dshSha } : {}), ...(dshTag ? { tag: dshTag } : {}) }
   if (dsh.sha !== pin.dsh.sha) throw new Error(`dsh sha ${dsh.sha} != pin ${pin.dsh.sha}（服务端包必须与 dsh-pin 一致）`)
-  for (const need of ['deepseek-harness', 'platform/data-plane/dsh-node/src/index.ts', 'platform/data-plane/dsh-node/node_modules/tsx']) {
-    if (!existsSync(join(tree, need))) throw new Error(`运行树缺少 ${need}`)
+  if (Boolean(tree) === Boolean(runtime)) throw new Error('exactly one of tree or runtime is required')
+  if (runtime) {
+    for (const need of ['runtime-manifest.json', 'node', 'lumo-runtime.sh', 'dsh-node/src/index.ts', 'node_modules/@deepseek-ai/dsh/lib/bin.js']) {
+      if (!existsSync(join(runtime, need))) throw new Error(`可移植运行时缺少 ${need}`)
+    }
+    const metadata = JSON.parse(readFileSync(join(runtime, 'runtime-manifest.json'), 'utf8'))
+    if (metadata.version !== v || metadata.target !== `${os}-${a}`) throw new Error('可移植运行时版本或平台与安装包不符')
+  } else {
+    for (const need of ['deepseek-harness', 'platform/data-plane/dsh-node/src/index.ts', 'platform/data-plane/dsh-node/node_modules/tsx']) {
+      if (!existsSync(join(tree, need))) throw new Error(`运行树缺少 ${need}`)
+    }
+    const head = treeDshHead(tree)
+    if (head && head !== dsh.sha) throw new Error(`运行树 dsh HEAD ${head} != pin ${dsh.sha}`)
   }
-  const head = treeDshHead(tree)
-  if (head && head !== dsh.sha) throw new Error(`运行树 dsh HEAD ${head} != pin ${dsh.sha}`)
   const name = bundleName(v, os, a)
   const outDir = resolve(out)
   const stage = join(outDir, `.stage-${name}`)
   rmSync(stage, { recursive: true, force: true })
   mkdirSync(join(stage, name, 'bin'), { recursive: true })
   const pkgRoot = join(stage, name)
-  cpSync(tree, join(pkgRoot, 'app'), { recursive: true, verbatimSymlinks: true, filter: s => !/(^|[/\\])\.git([/\\]|$)/u.test(relative(tree, s)) })
+  const source = runtime ?? tree
+  cpSync(source, join(pkgRoot, runtime ? 'app/runtime' : 'app'), { recursive: true, verbatimSymlinks: true, filter: s => !/(^|[/\\])\.git([/\\]|$)/u.test(relative(source, s)) })
   cpSync(join(here, 'lumo-node.sh'), join(pkgRoot, 'bin', 'lumo-node'))
   chmodSync(join(pkgRoot, 'bin', 'lumo-node'), 0o755)
   mkdirSync(join(pkgRoot, 'systemd'))
@@ -149,8 +159,10 @@ export function pack({ tree, os, arch, out, version, dshSha, dshTag, root = plat
   const manifest = buildManifest({ version: v, os, arch: a, dsh, engines: pin.engines, fileCount: sums.trim().split('\n').length, filesSha256: createHash('sha256').update(sums).digest('hex'), ...(now ? { createdAt: now } : {}) })
   writeFileSync(join(pkgRoot, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
   const tarball = join(outDir, `${name}.tar.gz`)
-  // 固定属主与排序，尽量可复现；GNU tar 支持这些参数（CI 在 ubuntu 上打包）
-  const r = spawnSync('tar', ['--sort=name', '--owner=0', '--group=0', '--numeric-owner', '-czf', tarball, '-C', stage, name], { stdio: 'inherit' })
+  // GNU 与 BSD tar 均固定属主；macOS 复用同架构桌面构建，不重编另一套运行时。
+  const gnu = spawnSync('tar', ['--version'], { encoding: 'utf8' }).stdout?.includes('GNU tar')
+  const flags = gnu ? ['--sort=name', '--owner=0', '--group=0', '--numeric-owner'] : ['--uid', '0', '--gid', '0', '--uname', 'root', '--gname', 'root']
+  const r = spawnSync('tar', [...flags, '-czf', tarball, '-C', stage, name], { stdio: 'inherit' })
   if (r.status !== 0) throw new Error('tar failed')
   rmSync(stage, { recursive: true, force: true })
   const digest = sha256File(tarball)
@@ -169,9 +181,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       if (!body) throw new Error(`${sumsDir} 下没有 lumo-server-*.tar.gz`)
       writeFileSync(join(sumsDir, 'SHA256SUMS'), body); process.stdout.write(body)
     } else {
-      const tree = arg(argv, '--tree'), os = arg(argv, '--os'), arch = arg(argv, '--arch')
-      if (!tree || !os || !arch) throw new Error('usage: pack-server.mjs --tree <dir> --os linux|darwin --arch x64|arm64 [--out dir]')
-      const r = pack({ tree: resolve(tree), os, arch, out: arg(argv, '--out') ?? 'dist-server', version: arg(argv, '--version'), dshSha: arg(argv, '--dsh-sha'), dshTag: arg(argv, '--dsh-tag') })
+      const tree = arg(argv, '--tree'), runtime = arg(argv, '--runtime'), os = arg(argv, '--os'), arch = arg(argv, '--arch')
+      if ((!tree && !runtime) || !os || !arch) throw new Error('usage: pack-server.mjs (--tree <dir>|--runtime <dir>) --os linux|darwin --arch x64|arm64 [--out dir]')
+      const r = pack({ ...(tree ? { tree: resolve(tree) } : {}), ...(runtime ? { runtime: resolve(runtime) } : {}), os, arch, out: arg(argv, '--out') ?? 'dist-server', version: arg(argv, '--version'), dshSha: arg(argv, '--dsh-sha'), dshTag: arg(argv, '--dsh-tag') })
       console.log(`bundle=${r.tarball}\nsha256=${r.sha256}`)
     }
   } catch (error) { console.error(`error=${error instanceof Error ? error.message : error}`); process.exit(1) }
