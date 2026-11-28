@@ -81,6 +81,18 @@ function fixture(options: { review?: string; failCheck?: boolean; suggest?: Proj
 }
 
 describe('project practice in real isolated repositories (model transport fixture)', () => {
+  it('accepts one final fenced review after commentary while preserving the full reply', async () => {
+    const review = 'Actual files were checked.\n\n```json\n' + JSON.stringify({ verdict: 'approved', summary: 'Verified actual content', findings: [] }) + '\n```'
+    const f = fixture({ review }); await f.prepare(); await f.action('run'); const run = await f.finish()
+    expect(run.error).toBeUndefined(); expect(run.state).toBe('ready')
+    expect(run.reviewReply).toBe(review); expect(run.review?.verdict).toBe('approved')
+  }, 30_000)
+  it('rejects ambiguous review JSON instead of choosing an approval', async () => {
+    const review = '```json\n' + JSON.stringify({ verdict: 'changes_requested', summary: 'Missing coverage', findings: ['Add coverage'] }) + '\n```\n```json\n' + JSON.stringify({ verdict: 'approved', summary: 'Approved', findings: [] }) + '\n```'
+    const f = fixture({ review }); await f.prepare(); await f.action('run'); const run = await f.finish()
+    expect(run.state).toBe('failed'); expect(run.review).toBeUndefined()
+    await expect(f.action('merge')).rejects.toThrow('通过')
+  }, 30_000)
   it('selects the advertised native manual approval mode before any workflow prompt', async () => {
     const f = fixture({ initialMode: 'auto', permission: true }); await f.prepare(); await f.action('run')
     await wait(() => f.asks.list(scope, { status: 'pending' }).length === 2)

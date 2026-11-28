@@ -2,6 +2,8 @@
 
 本次实现对应 [开发计划](plans/2026-11-28-project-collaboration.md)，运行于现有 DSH 原生宿主、群组与 EngineHost。界面入口是群组右侧「项目流程」和 `/workflow`，使用方法见 [ACP 说明](../platform/dsh-plugins/acp-engines/README.md)。
 
+> 同日后续实测：三个 Kiro Bot 已完成真实开发、独立评审、显式合并及重启恢复，详见 [项目到工具到多 Bot 完整链路](project-tool-bot-chain-acceptance-2026-11-28.md)。本文下面三轮记录保留此前 Claude 的失败现场；跨不同工具的成功执行仍受账号条件限制。
+
 ## 已实现
 
 - 普通引擎会话、群组和项目流程加载项目根目录 `AGENTS.md`、`CLAUDE.md`、`.lumo/project.md`。流程固定来源、正文和 SHA-256 快照；规则改变时拒绝沿用旧计划。
@@ -39,7 +41,7 @@ node desktop/build-preview.mjs
 
 真实本机 Claude 流程使用单独临时 Git 项目，三个不同 Bot 分别承担两项实现及规划／独立评审；不把同一引擎的多个 Bot 描述为多种引擎已联测。可复现脚本为 `platform/tools/project-collaboration-smoke.mjs`，必须显式设置 `LUMO_PROJECT_SMOKE=1`，按 `prepare`、`plan`、`run`、`merge` 分阶段执行。审批仅允许固定测试路径、内容的一次性文件操作。
 
-三轮实际调用均保留了现场，尚未获得完整真实成功流程：
+以下三轮 Claude 实际调用均保留了现场，当时未获得完整真实成功流程：
 
 | 轮次 | 实际结果 | 现场证据 |
 | --- | --- | --- |
@@ -47,7 +49,7 @@ node desktop/build-preview.mjs
 | 2 | 已真实生成两个任务并分配给不同 Bot。Claude 继承 `auto` 模式，而所用服务不支持该模式所需的审批服务，文件未写入；真实 Node 验收以退出码 1 / ENOENT 失败，未进入评审或合并。 | `/private/tmp/lumo-project-smoke-xPQ8XF/evidence.json` |
 | 3 | 修复模式选择后，在真实规划调用遇到 HTTP 402 / Usage limit reached，流程保留为可重试草稿，未进入实现或合并。服务返回的恢复时间为 **2026 年 11 月 30 日 14:13（UTC+8）**。 | `/private/tmp/lumo-project-smoke-0Ww3F3/evidence.json` |
 
-后续测试项目在初始提交中明确声明忽略 `.omc/`，原始项目始终未被合并修改。产品仅在继承 `auto` 且引擎明确提供 `default` 时选择原生手动审批模式；规划／只读等其他模式不变。没有修改用户全局配置或放宽 Git 检查。模式修复通过了原生 RPC 与审批集成回归，但修复后的真实写入、独立评审和合并仍待额度恢复验证。
+这三轮的后续测试项目在初始提交中明确声明忽略 `.omc/`，原始项目始终未被合并修改。产品仅在继承 `auto` 且引擎明确提供 `default` 时选择原生手动审批模式；规划／只读等其他模式不变。没有修改用户全局配置或放宽 Git 检查。模式修复通过了原生 RPC 与审批集成回归，但 Claude 的真实写入、独立评审和合并仍待额度恢复验证；同日 Kiro 的完整通过记录见上方链接。
 
 额度恢复后可继续第三轮现场，不必重建或重放旧任务：
 

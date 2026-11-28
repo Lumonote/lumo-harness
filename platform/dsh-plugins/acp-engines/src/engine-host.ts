@@ -26,7 +26,7 @@ import { JsonRpcConnection, type MessageTransport } from './jsonrpc.ts'
 import { ACP_METHODS, ACP_PROTOCOL_VERSION, textOf, type ContentBlock, type InitializeResponse, type NewSessionResponse, type PromptResponse, type RequestPermissionRequest, type SessionNotification, type StopReason } from './acp-protocol.ts'
 import { bridgeCodexToAcp } from './codex-bridge.ts'
 import { EngineRegistry, engineEnv, type EngineProbe, type ResolvedEngine } from './registry.ts'
-import { SessionAskBroker, type PermissionContext } from './permission-asks.ts'
+import { SessionAskBroker, permissionWithToolContext, type PermissionContext } from './permission-asks.ts'
 import { AcpRunTreeRecorder, type RunTreeSink } from './run-tree-link.ts'
 import { spawnStdioTransport, type Spawner, type SpawnSpec } from './stdio.ts'
 
@@ -264,7 +264,7 @@ export class EngineHost {
       const request = params as RequestPermissionRequest
       // 初始化/恢复可能触发历史通知；只有当前用户明确发起的回合可产生新的审批。
       if (live.summary.state !== 'running' || request.sessionId !== live.summary.engineSessionId) return { outcome: { outcome: 'cancelled' } }
-      const { ask, response } = this.options.asks.request(permissionContext, summary.engineSessionId, request)
+      const { ask, response } = this.options.asks.request(permissionContext, summary.engineSessionId, permissionWithToolContext(request, id, live.events))
       const turnId = live.clientMessageId
       recorder.askPending(ask.id)
       this.push(live, { type: 'permission.ask', sessionId: id, askId: ask.id, at: now() })

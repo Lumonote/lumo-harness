@@ -71,7 +71,7 @@ function itemTitle(item: CodexItem): string {
 
 function turnStop(status: unknown): StopReason {
   if (status === 'interrupted') return 'cancelled'
-  if (status === 'failed') return 'refusal' // ACP 没有 error 停止原因；失败以 refusal 上报，详情在 agent_message 里
+  if (status === 'failed') return 'refusal' // The prompt handler rejects failed turns with their original error.
   return 'end_turn'
 }
 
@@ -91,7 +91,7 @@ function codexInput(prompt: ContentBlock[]): Array<Record<string, unknown>> {
 }
 
 interface CodexTurn { id?: string; status?: string; error?: { message?: string } }
-interface TurnWaiter { turnId?: string; cancelRequested?: boolean; interruptSent?: boolean; earlyCompletions: Map<string, CodexTurn>; resolve: (stop: StopReason) => void }
+interface TurnWaiter { turnId?: string; error?: string; cancelRequested?: boolean; interruptSent?: boolean; earlyCompletions: Map<string, CodexTurn>; resolve: (stop: StopReason) => void }
 
 /** app-server config overrides are scoped to this thread, never the user's config file. */
 function mcpConfiguration(servers: unknown): { config?: Record<string, unknown> } {
@@ -141,7 +141,10 @@ export function bridgeCodexToAcp(codex: MessageTransport, options: { approvalPol
   const update = (sessionId: string, u: Record<string, unknown>) => acp.notify(ACP_METHODS.sessionUpdate, { sessionId, update: u })
   const finish = (sessionId: string, waiter: TurnWaiter, turn: CodexTurn) => {
     if (turns.get(sessionId) !== waiter || !waiter.turnId || turn.id !== waiter.turnId) return
-    if (turn.status === 'failed' && turn.error?.message) update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n[Codex 回合失败] ${turn.error.message}` } })
+    if (turn.status === 'failed') {
+      waiter.error = turn.error?.message || 'Codex 回合执行失败（服务未提供错误详情）'
+      update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n[Codex 回合失败] ${waiter.error}` } })
+    }
     turns.delete(sessionId)
     waiter.resolve(turnStop(turn.status))
   }
@@ -189,7 +192,9 @@ export function bridgeCodexToAcp(codex: MessageTransport, options: { approvalPol
       if (turns.get(p.sessionId) === waiter) turns.delete(p.sessionId)
       throw error
     }
-    return { stopReason: await done }
+    const stopReason = await done
+    if (waiter.error) throw new RpcRemoteError(-32603, waiter.error)
+    return { stopReason }
   })
   acp.onNotification(ACP_METHODS.sessionCancel, params => {
     const p = params as { sessionId: string }
