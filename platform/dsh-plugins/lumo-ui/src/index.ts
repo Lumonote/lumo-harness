@@ -1,5 +1,4 @@
-import { installSharedTools } from './shared-tools.ts'
-import { acpSkills, type SkillRegistryService } from './acp-skills.ts'
+import type { SkillRegistryService } from './acp-skills.ts'
 /** Host half: keep DSH's native Web shell and add a same-origin Lumo control API. */
 import { readFileSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
@@ -11,6 +10,9 @@ import type {} from '@deepseek-ai/dsh-host-webserver'
 
 import { LIBRARY_UPLOAD_LIMIT, safeUploadFilename, libraryMimeType, extractLibraryText, documentChunks, publicLibraryFile, type LibraryFileInfo } from './library-document.ts'
 import { assertIdentityConfiguration, IdentityAssertionError, resolveRequestIdentity, type RequestIdentity } from './identity.ts'
+import { connectedServerRoute } from './connected-server-api.ts'
+import { collaborationRoute } from './collaboration-api.ts'
+import { installWorkbenchRuntime, type ConnectedServers, type ConnectedProjects, type ConnectedRunners } from './workbench-runtime.ts'
 import { collaborationThreads, type AgentThreadReader, type FleetControl } from './collaboration-threads.ts'
 import { lumoBootThemeInjection } from './boot-theme.ts'
 import { registerDesktopHandoff } from './desktop-handoff.ts'
@@ -19,12 +21,12 @@ import { registerRemoteComputerRoutes } from './remote-computer-api.ts'
 import { handleAsksRoute } from './asks-api.ts'
 import { handleDeviceRoutes, installDeviceActions } from './device-wiring.ts'
 import { createRemoteHosts, handleRemoteHostsRoute, type RemoteHostsService } from './remote-hosts-api.ts'
-import { handleRunTreeRoute, registerRunTreeCollector, RunTreeStore } from './run-tree-api.ts'
+import { handleRunTreeRoute, type RunTreeStore } from './run-tree-api.ts'
 import { handleMemorySyncRoute } from './memory-sync-proxy.ts'
 import { flowRunHeaders, flowRunTarget } from './flow-run-api.ts'
 import { writeUpstreamResult, type UpstreamResult } from './upstream-result.ts'
-import { createAcpEngines, handleAcpRoute, type AcpEngines } from '../../acp-engines/src/embed.ts'
-import { installDualPlugins, acpMcpOptions, sharedToolsFor } from './dual-plugins-api.ts'
+import { handleAcpRoute, type AcpEngines } from '../../acp-engines/src/embed.ts'
+import { sharedToolsFor } from './dual-plugins-api.ts'
 import { handleDualRoute, type DualHost } from '../../dual-plugins/src/index.ts'
 import { registerDesktopPetReceiptRoutes } from './desktop-pet-receipts.ts'
 import { discoverSkillDemos, resolveSkillDemoAsset, type SkillDemo } from './skill-demos.ts'
@@ -707,6 +709,8 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
   const localAssets = config.deploymentMode === 'local'
     ? new LocalAssetStore(join(dirname(resolve(config.skillhubInstallFile ?? '.lumo/skillhub-installs.json')), 'local-assets.json'), resolve(config.skillhubRoot ?? '.lumo/skills'))
     : undefined
+  if (await connectedServerRoute(req, res, identity, { servers: connectedServers, projects: connectedProjects, runners: connectedRunners, readJson, readBody, engines: () => acpEngines?.host.probeStatic() ?? [] })) return
+  if (await collaborationRoute(req, res, { readBody, reject: (status, error) => writeJson(res, status, { error }), forward: async (path, method, body) => { writeUpstream(res, await upstream(config, identity, 'governance', path, req, method, body)) } })) return
   if (req.method === 'GET' && pathname === '/lumo/api/overview') { writeJson(res, 200, await overview(config, identity, req)); return }
 
   if (req.method === 'GET' && pathname === '/lumo/api/capabilities') {
@@ -2465,15 +2469,13 @@ let remoteHosts: RemoteHostsService | undefined // P1 SSH 远端接入；LUMO_RE
 let acpEngines: AcpEngines | undefined
 let dualHost: DualHost | undefined
 let conversationAsks: import('../../acp-engines/src/routes.ts').ConversationAsks | undefined
+let connectedServers: ConnectedServers | undefined
+let connectedProjects: ConnectedProjects | undefined
+let connectedRunners: ConnectedRunners | undefined
 
 export function apply(ctx: Context, config: Config): void {
   assertIdentityConfiguration(config)
-  runTreeStore = new RunTreeStore(join(dirname(resolve(config.skillhubInstallFile ?? '.lumo/skillhub-installs.json')), 'run-tree.jsonl'))
-  registerRunTreeCollector(ctx, runTreeStore)
-  dualHost = installDualPlugins(ctx, config, runTreeStore, () => acpEngines?.host)
-  conversationAsks = installSharedTools(ctx, dualHost, config)
-  acpEngines = config.deploymentMode === 'local' ? createAcpEngines({ skills: acpSkills(() => ctx.get('skills') as import('@deepseek-ai/dsh-skill').SkillRegistry | undefined), recoveryIndexPath: join(dirname(resolve(config.skillhubInstallFile ?? '.lumo/skillhub-installs.json')), 'acp-sessions.json'), runTree: runTreeStore, ...acpMcpOptions(dualHost) }) : undefined
-  if (acpEngines) { const engines = acpEngines; ctx.effect(() => () => { engines.cli.dispose(); engines.rooms.dispose(); engines.host.closeAll() }, 'lumo-ui: reap ACP engine processes') }
+  ;({ runTreeStore, acpEngines, dualHost, conversationAsks, connectedServers, connectedProjects, connectedRunners } = installWorkbenchRuntime(ctx, config))
   registerComputerUseRoutes(ctx, config.deploymentMode === 'local')
   registerRemoteComputerRoutes(ctx, config.deploymentMode === 'local')
   installDeviceActions(ctx, config.deploymentMode === 'local', runTreeStore)

@@ -2,11 +2,11 @@ import { ApiError, api } from './api.ts'
 import type { TaskResultFacts, SessionControlFacts } from './cluster-panels.tsx'
 
 export type RemoteRequest = typeof api
-export interface RemoteChatScope { kind: 'session' | 'room'; id: string; realm: string; userId: string; projectId?: string }
+export interface RemoteChatScope { kind: 'session' | 'room'; id: string; realm: string; userId: string; projectId?: string; connectionId?: string }
 export interface ExecutionProject { id: string; name: string; status: string; yourRole: string }
 export interface ExecutionCluster { cluster_id: string; realm: string; state: string }
 export interface ExecutionCandidate { worker_id: string; user_id?: string; worker_kind?: string; display_name: string; eligible: boolean; rationale: string[]; active_tasks?: number }
-export interface ExecutionTask { id: string; title: string; intent: string; project_id?: string; state: string; assigned_node_id?: string; assignee_worker_id?: string; last_error?: string }
+export interface ExecutionTask { id: string; title: string; intent: string; project_id?: string; state: string; business_state?: string; assigned_node_id?: string; assignee_worker_id?: string; last_error?: string }
 export interface ExecutionRun { id: string; task_id?: string; attempt: number; state: string; worker_id?: string; assigned_node_id?: string; session_ref?: string; last_error?: string }
 export interface ExecutionArtifact { id: string; name: string; content_type?: string; size_bytes?: number }
 export interface ExecutionSnapshot {
@@ -19,14 +19,31 @@ export interface RemoteTaskPayload {
   schedule: { cluster_id: string; requires: Array<{ key: string; value?: string }>; queue: string; weight: number; avoid_nodes: string[] }
 }
 export interface PendingRemoteSubmission { key: string; body: RemoteTaskPayload }
-export interface RemoteTaskLink { taskId: string; title: string; createdAt: string }
-export const executionKey = (scope: RemoteChatScope, roleId: string) => JSON.stringify([scope.realm, scope.userId, scope.kind, scope.id, 'remote-execution', roleId])
+export interface RemoteTaskLink { id: string; realm: string; created_by: string; conversation_kind: string; conversation_id: string; role_id?: string; task_id: string; project_id: string; title: string; created_at: string }
+export const executionKey = (scope: RemoteChatScope, roleId: string) => JSON.stringify([...(scope.connectionId ? [scope.connectionId] : []), scope.realm, scope.userId, scope.kind, scope.id, 'remote-execution', roleId])
 const object = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v))
 export const executionID = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_.:-]{1,200}$/u.test(v)
 const pathID = (v: string) => { if (!executionID(v)) throw new Error('远程任务标识无效'); return encodeURIComponent(v) }
 export const taskPath = (id: string) => `/lumo/api/delegations/${pathID(id)}`
 export const runPath = (taskId: string, runId: string) => `/lumo/api/tasks/${pathID(taskId)}/runs/${pathID(runId)}`
 export const artifactContentPath = (taskId: string, runId: string, artifactId: string) => `${runPath(taskId, runId)}/artifacts/${pathID(artifactId)}/content`
+
+const linksPath = '/lumo/api/collaboration/links'
+function validLink(value: RemoteTaskLink, scope: RemoteChatScope, roleId: string) {
+  return value && executionID(value.id) && executionID(value.task_id) && executionID(value.project_id) && typeof value.title === 'string' && typeof value.created_at === 'string'
+    && value.realm === scope.realm && value.created_by === scope.userId && value.conversation_kind === scope.kind && value.conversation_id === scope.id && (value.role_id ?? '') === roleId
+}
+export async function readExecutionLinks(request: RemoteRequest, scope: RemoteChatScope, roleId: string, cursor: string, signal?: AbortSignal): Promise<{ links: RemoteTaskLink[]; next_cursor: string }> {
+  const query = new URLSearchParams({ conversation_kind: scope.kind, conversation_id: scope.id, role_id: roleId, limit: '50', ...(cursor ? { cursor } : {}) })
+  const page = await request<{ links: RemoteTaskLink[]; next_cursor: string }>(`${linksPath}?${query}`, signal ? { signal } : {})
+  if (!Array.isArray(page.links) || !page.links.every(value => validLink(value, scope, roleId)) || typeof page.next_cursor !== 'string') throw new Error('会话任务目录与当前账号或角色不匹配')
+  return page
+}
+export async function saveExecutionLink(request: RemoteRequest, scope: RemoteChatScope, roleId: string, taskId: string): Promise<RemoteTaskLink> {
+  const link = await request<RemoteTaskLink>(linksPath, { method: 'POST', body: JSON.stringify({ conversation_kind: scope.kind, conversation_id: scope.id, role_id: roleId, task_id: taskId, visibility: 'private' }) })
+  if (!validLink(link, scope, roleId) || link.task_id !== taskId) throw new Error('服务器未确认会话任务关联，请重试核对')
+  return link
+}
 
 export function remoteExecutionError(error: unknown): string {
   const status = error instanceof ApiError ? error.status : object(error) ? error.status : undefined
@@ -35,11 +52,11 @@ export function remoteExecutionError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-export async function loadExecutionOptions(request: RemoteRequest, scope: RemoteChatScope, signal: AbortSignal): Promise<{ projects: ExecutionProject[]; clusters: ExecutionCluster[]; clusterError: string }> {
+export async function loadExecutionOptions(request: RemoteRequest, scope: RemoteChatScope, signal: AbortSignal, search: { query: string; offset: number } = { query: '', offset: 0 }): Promise<{ projects: ExecutionProject[]; clusters: ExecutionCluster[]; clusterError: string; hasMore: boolean }> {
   const capabilities = await request<{ clusterReady?: boolean }>('/lumo/api/capabilities', { signal })
   if (capabilities.clusterReady !== true) throw new Error('当前环境尚未连接就绪的分布式服务，远程执行不可用。')
   const [directory, clusters] = await Promise.allSettled([
-    request<{ viewer?: { realm: string; userId: string }; projects: ExecutionProject[] }>('/lumo/api/projects/directory?status=active&limit=100&offset=0&sort=recent', { signal }),
+    request<{ viewer?: { realm: string; userId: string }; projects: ExecutionProject[]; hasMore?: boolean }>(`/lumo/api/projects/directory?status=active&limit=100&offset=${search.offset}&sort=recent${search.query ? `&q=${encodeURIComponent(search.query)}` : ''}`, { signal }),
     request<{ clusters: ExecutionCluster[] }>('/lumo/api/scheduler/clusters', { signal }),
   ])
   if (directory.status === 'rejected') throw directory.reason
@@ -47,7 +64,7 @@ export async function loadExecutionOptions(request: RemoteRequest, scope: Remote
   if (page.viewer && (page.viewer.realm !== scope.realm || page.viewer.userId !== scope.userId)) throw new Error('当前登录身份已变化，请重新打开对话。')
   if (!Array.isArray(page.projects) || !page.projects.every(p => p && executionID(p.id) && typeof p.name === 'string')) throw new Error('项目目录响应无效')
   const rows = clusters.status === 'fulfilled' && Array.isArray(clusters.value.clusters) ? clusters.value.clusters.filter(c => c && executionID(c.cluster_id) && c.realm === scope.realm) : []
-  return { projects: page.projects.filter(p => p.status === 'active'), clusters: rows, clusterError: clusters.status === 'rejected' ? remoteExecutionError(clusters.reason) : '' }
+  return { projects: page.projects.filter(p => p.status === 'active'), clusters: rows, clusterError: clusters.status === 'rejected' ? remoteExecutionError(clusters.reason) : '', hasMore: page.hasMore === true }
 }
 
 export async function previewExecution(request: RemoteRequest, intent: string, projectId: string, signal?: AbortSignal): Promise<ExecutionCandidate[]> {

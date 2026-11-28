@@ -34,6 +34,7 @@ import { FAKE_IP_PROVIDER_ID } from '@lumo/web-fetch-fakeip'
 import { superagentProfileOverlay } from './superagent.ts'
 import { validateSessionAttachments } from '../../../dsh-plugins/user-auth/src/session-attachments.ts'
 import { validateSessionConnectors } from '../../../dsh-plugins/user-auth/src/session-connectors.ts'
+import { parseProjectWorkspaceBindings } from '../../../shared/seam-contracts/subagent-host.ts'
 import { validateSessionKnowledge } from '../../../dsh-plugins/user-auth/src/session-knowledge.ts'
 import { SessionModelPolicy, type SessionModelConfiguration } from '../../../dsh-plugins/user-auth/src/session-model-policy.ts'
 import { managedContentSettings } from './managed-content-config.ts'
@@ -332,6 +333,7 @@ const roleRows = localMode ? '' : role === 'node'
         connectionString: ${JSON.stringify(pgDSN)}
         nodeId: ${JSON.stringify(jobControlNodeId)}
         requireSessionLog: true
+        projectBindings: ${JSON.stringify(parseProjectWorkspaceBindings(JSON.parse(process.env['LUMO_HOST_PROJECT_BINDINGS'] ?? '[]')))}
 ${process.env['LUMO_NACOS_ADDR'] ? `        discovery: ${JSON.stringify({
   baseUrl: process.env['LUMO_NACOS_ADDR'], serviceName: process.env['LUMO_NACOS_SERVICE'] ?? 'lumo-dsh-node',
   groupName: process.env['LUMO_NACOS_GROUP'] ?? 'DEFAULT_GROUP', nodeId: jobControlNodeId,
@@ -369,6 +371,7 @@ ${workerBinding ? `        runtimeReport: ${JSON.stringify({
         defaultHostToken: ${JSON.stringify(process.env['LUMO_SUBAGENT_HOST_TOKEN'] ?? 'dev-subagent-token')}
         realm: ${JSON.stringify(subagentRealm)}
         ownerUserId: ${JSON.stringify(userID)}
+        projectBindings: ${JSON.stringify(parseProjectWorkspaceBindings(JSON.parse(process.env['LUMO_REMOTE_PROJECT_BINDINGS'] ?? '[]')))}
         callbackPort: ${callbackPort}
         callbackHost: ${JSON.stringify(process.env['LUMO_SUBAGENT_CALLBACK_HOST'] ?? '127.0.0.1')}
         callbackBindHost: ${JSON.stringify(callbackBind)}

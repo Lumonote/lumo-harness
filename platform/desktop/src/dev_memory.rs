@@ -26,6 +26,46 @@ pub struct Entry {
 pub struct Memory {
     pub entries: Vec<Entry>,
     pub library: Library,
+    #[serde(rename = "cardScope")]
+    card_scope_key: Option<String>,
+    // Never serialize other identities' card bodies into a renderer response.
+    #[serde(skip)]
+    card_vault: CardVault,
+    #[serde(skip)]
+    card_scope: Option<super::memory_sync::Scope>,
+}
+
+#[derive(Default, Debug, Serialize, Deserialize)]
+struct CardVault {
+    version: u32,
+    local: Vec<Card>,
+    scopes: std::collections::BTreeMap<String, ScopedCards>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ScopedCards {
+    scope: super::memory_sync::Scope,
+    cards: Vec<Card>,
+    #[serde(default)]
+    imports: std::collections::BTreeMap<String, CardImport>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CardImport {
+    source: String,
+    source_id: String,
+    source_revision: u64,
+    digest: String,
+    imported_at: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalCardSummary {
+    pub id: String,
+    pub revision: u64,
+    pub category: String,
+    pub title: String,
 }
 
 #[derive(Default, Debug, Serialize, Deserialize)]
@@ -52,7 +92,7 @@ pub fn session_state(memory: &Memory, provider: &str, session: &str) -> SessionS
         .unwrap_or_default()
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Card {
     pub id: String,
     pub category: String,
@@ -78,6 +118,7 @@ pub struct SessionSelection {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HandoffSelection {
+    pub scope: Option<String>,
     pub goal: bool,
     pub cards: Vec<CardSelection>,
     pub transcript: Option<SessionSelection>,
@@ -98,6 +139,9 @@ pub fn selected_handoff(
     expected: Option<&str>,
 ) -> Result<MemoryHandoff, String> {
     with_project(root, workspace_id, |_, memory| {
+        if !selection.cards.is_empty() {
+            check_card_scope(&memory, selection.scope.as_deref())?;
+        }
         if selection.cards.len() > 64
             || (!selection.goal && selection.cards.is_empty() && selection.transcript.is_none())
         {
@@ -159,7 +203,13 @@ pub fn selected_handoff(
         }
         let digest = format!(
             "{:x}",
-            Sha256::digest(format!("{workspace_id}\0{text}").as_bytes())
+            Sha256::digest(
+                format!(
+                    "{workspace_id}\0{}\0{text}",
+                    selection.scope.as_deref().unwrap_or("")
+                )
+                .as_bytes()
+            )
         );
         if expected.is_some_and(|value| value != digest) {
             return Err(invalid("交接内容已变化，请重新预览后复制"));
@@ -179,11 +229,13 @@ const CATEGORIES: [(&str, &str); 4] = [
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub enum LibraryEdit {
     Create {
+        scope: Option<String>,
         category: String,
         title: String,
         body: String,
     },
     Update {
+        scope: Option<String>,
         id: String,
         revision: u64,
         category: String,
@@ -191,6 +243,7 @@ pub enum LibraryEdit {
         body: String,
     },
     Remove {
+        scope: Option<String>,
         id: String,
         revision: u64,
     },
@@ -210,6 +263,15 @@ pub enum LibraryEdit {
 
 fn invalid(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg)
+}
+
+fn check_card_scope(memory: &Memory, expected: Option<&str>) -> io::Result<()> {
+    if memory.card_scope_key.as_deref() != expected {
+        return Err(invalid(
+            "记忆账户范围已变化，请刷新后重新编辑或选择交接内容",
+        ));
+    }
+    Ok(())
 }
 
 fn checked_card(category: &str, title: &str, body: &str) -> io::Result<()> {
@@ -233,10 +295,12 @@ pub fn edit_library(root: &Path, project: &str, edit: LibraryEdit) -> Result<Mem
     with_project(root, project, |dir, mut memory| {
         match edit {
             Create {
+                scope,
                 category,
                 title,
                 body,
             } => {
+                check_card_scope(&memory, scope.as_deref())?;
                 checked_card(&category, &title, &body)?;
                 if memory.library.cards.len() >= 64 {
                     return Err(invalid("最多保存 64 条长期记忆"));
@@ -250,12 +314,14 @@ pub fn edit_library(root: &Path, project: &str, edit: LibraryEdit) -> Result<Mem
                 });
             }
             Update {
+                scope,
                 id,
                 revision,
                 category,
                 title,
                 body,
             } => {
+                check_card_scope(&memory, scope.as_deref())?;
                 checked_card(&category, &title, &body)?;
                 let card = memory
                     .library
@@ -268,7 +334,12 @@ pub fn edit_library(root: &Path, project: &str, edit: LibraryEdit) -> Result<Mem
                 card.body = body;
                 card.revision += 1;
             }
-            Remove { id, revision } => {
+            Remove {
+                scope,
+                id,
+                revision,
+            } => {
+                check_card_scope(&memory, scope.as_deref())?;
                 let index = memory
                     .library
                     .cards
@@ -325,10 +396,7 @@ pub fn edit_library(root: &Path, project: &str, edit: LibraryEdit) -> Result<Mem
                 }
             }
         }
-        replace(
-            &dir.join("library.json"),
-            &serde_json::to_vec(&memory.library)?,
-        )?;
+        persist_library(dir, &mut memory)?;
         Ok(memory)
     })
 }
@@ -488,6 +556,183 @@ fn import_notes(dir: &Path, memory: &mut Memory) -> io::Result<()> {
     Ok(())
 }
 
+const CARD_VAULT: &str = "card-vault-v2.json";
+
+fn metadata_bytes(library: &Library) -> io::Result<Vec<u8>> {
+    let mut value = serde_json::to_value(library)?;
+    value["cards"] = serde_json::json!([]);
+    Ok(serde_json::to_vec(&value)?)
+}
+
+fn load_card_vault(dir: &Path, memory: &mut Memory) -> io::Result<()> {
+    memory.card_vault = match File::open(dir.join(CARD_VAULT)) {
+        Ok(file) => {
+            let vault: CardVault = serde_json::from_reader(file)?;
+            if vault.version != 2
+                || vault
+                    .scopes
+                    .iter()
+                    .any(|(key, entry)| key != &entry.scope.key())
+            {
+                return Err(invalid("记忆正文作用域无效，原文件已保留"));
+            }
+            vault
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // Earlier libraries have no trustworthy account provenance. Retain them locally;
+            // never attach them to whichever account happens to authenticate after upgrading.
+            let vault = CardVault {
+                version: 2,
+                local: std::mem::take(&mut memory.library.cards),
+                scopes: Default::default(),
+            };
+            replace(&dir.join(CARD_VAULT), &serde_json::to_vec(&vault)?)?;
+            vault
+        }
+        Err(e) => return Err(e),
+    };
+    // The vault is durable before removing legacy plaintext copies. Retrying an interrupted
+    // migration always reads the same vault and cannot duplicate or reassociate those cards.
+    if !memory.library.cards.is_empty() {
+        memory.library.cards.clear();
+    }
+    if dir.join("library.json").exists() {
+        let legacy: serde_json::Value =
+            serde_json::from_reader(File::open(dir.join("library.json"))?)?;
+        if legacy["cards"]
+            .as_array()
+            .is_some_and(|cards| !cards.is_empty())
+        {
+            replace(&dir.join("library.json"), &metadata_bytes(&memory.library)?)?;
+        }
+    }
+    Ok(())
+}
+
+/// Select a verified scope without copying any body from the previously selected scope.
+pub(crate) fn select_card_scope(
+    memory: &mut Memory,
+    scope: Option<super::memory_sync::Scope>,
+) -> bool {
+    let changed = memory.card_scope != scope;
+    memory.library.cards = match &scope {
+        Some(scope) => memory
+            .card_vault
+            .scopes
+            .get(&scope.key())
+            .map(|s| s.cards.clone())
+            .unwrap_or_default(),
+        None => memory.card_vault.local.clone(),
+    };
+    memory.card_scope_key = scope.as_ref().map(|value| value.key());
+    memory.card_scope = scope;
+    changed
+}
+
+fn persist_library(dir: &Path, memory: &mut Memory) -> io::Result<()> {
+    match &memory.card_scope {
+        Some(scope) => {
+            let entry = memory
+                .card_vault
+                .scopes
+                .entry(scope.key())
+                .or_insert_with(|| ScopedCards {
+                    scope: scope.clone(),
+                    cards: Vec::new(),
+                    imports: Default::default(),
+                });
+            entry.cards = memory.library.cards.clone();
+        }
+        None => memory.card_vault.local = memory.library.cards.clone(),
+    }
+    // Metadata first: an error cannot acknowledge card content or advance the sync cursor.
+    replace(&dir.join("library.json"), &metadata_bytes(&memory.library)?)?;
+    replace(
+        &dir.join(CARD_VAULT),
+        &serde_json::to_vec(&memory.card_vault)?,
+    )
+}
+
+pub(crate) fn local_card_summaries(memory: &Memory) -> Vec<LocalCardSummary> {
+    memory
+        .card_vault
+        .local
+        .iter()
+        .map(|card| LocalCardSummary {
+            id: card.id.clone(),
+            revision: card.revision,
+            category: card.category.clone(),
+            title: card.title.clone(),
+        })
+        .collect()
+}
+
+/// Explicit copy into the currently verified scope, with selection revision and provenance.
+/// No API exposes an arbitrary other identity's vault as an import source.
+pub(crate) fn import_local_cards(
+    memory: &mut Memory,
+    chosen: &[CardSelection],
+) -> io::Result<bool> {
+    let scope = memory
+        .card_scope
+        .clone()
+        .ok_or_else(|| invalid("请先验证同步账号"))?;
+    if chosen.is_empty() || chosen.len() > 64 {
+        return Err(invalid("请选择 1 至 64 条离线记忆"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut selected = Vec::new();
+    for selection in chosen {
+        if !seen.insert(&selection.id) {
+            return Err(invalid("不能重复选择同一条离线记忆"));
+        }
+        let card = memory
+            .card_vault
+            .local
+            .iter()
+            .find(|card| card.id == selection.id && card.revision == selection.revision)
+            .ok_or_else(|| invalid("离线记忆已变化，请刷新后重新选择"))?;
+        checked_card(&card.category, &card.title, &card.body)?;
+        if let Some(existing) = memory.library.cards.iter().find(|c| c.id == card.id) {
+            if super::memory_sync::payload(existing) != super::memory_sync::payload(card) {
+                return Err(invalid("当前账号已有不同版本的同一条记忆，请先处理原记录"));
+            }
+        } else {
+            selected.push(card.clone());
+        }
+    }
+    if memory.library.cards.len() + selected.len() > 64 {
+        return Err(invalid("导入后将超过 64 条长期记忆"));
+    }
+    let changed = !selected.is_empty();
+    let entry = memory
+        .card_vault
+        .scopes
+        .entry(scope.key())
+        .or_insert_with(|| ScopedCards {
+            scope,
+            cards: Vec::new(),
+            imports: Default::default(),
+        });
+    for card in selected {
+        entry.imports.insert(
+            card.id.clone(),
+            CardImport {
+                source: "local-explicit-selection".into(),
+                source_id: card.id.clone(),
+                source_revision: card.revision,
+                digest: super::memory_sync::digest(&super::memory_sync::payload(&card)),
+                imported_at: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64,
+            },
+        );
+        memory.library.cards.push(card);
+    }
+    Ok(changed)
+}
+
 fn with_project<T>(
     root: &Path,
     workspace_id: &str,
@@ -511,6 +756,9 @@ fn with_project<T>(
             Err(e) if e.kind() == io::ErrorKind::NotFound => Library::default(),
             Err(e) => return Err(e),
         };
+        load_card_vault(&dir, &mut memory)?;
+        let scope = super::memory_sync::current_card_scope(root, &dir)?;
+        select_card_scope(&mut memory, scope);
         import_notes(&dir, &mut memory)?;
         action(&dir, memory)
     })()
@@ -523,10 +771,20 @@ pub fn with_cards<T, Commit: FnOnce() -> io::Result<()>>(
     workspace_id: &str,
     action: impl FnOnce(&Path, &mut Vec<Card>) -> io::Result<(T, bool, Commit)>,
 ) -> Result<T, String> {
+    with_card_library(root, workspace_id, |dir, memory| {
+        action(dir, &mut memory.library.cards)
+    })
+}
+
+pub(crate) fn with_card_library<T, Commit: FnOnce() -> io::Result<()>>(
+    root: &Path,
+    workspace_id: &str,
+    action: impl FnOnce(&Path, &mut Memory) -> io::Result<(T, bool, Commit)>,
+) -> Result<T, String> {
     with_project(root, workspace_id, |dir, mut memory| {
-        let (value, changed, commit) = action(dir, &mut memory.library.cards)?;
+        let (value, changed, commit) = action(dir, &mut memory)?;
         if changed {
-            replace(&dir.join("library.json"), &serde_json::to_vec(&memory.library)?)?;
+            persist_library(dir, &mut memory)?;
         }
         commit()?;
         Ok(value)
@@ -775,6 +1033,7 @@ mod tests {
             root,
             "work",
             LibraryEdit::Create {
+                scope: None,
                 category: "project".into(),
                 title: "验证方式".into(),
                 body: "先运行集成测试".into(),
@@ -786,6 +1045,7 @@ mod tests {
             root,
             "work",
             LibraryEdit::Create {
+                scope: None,
                 category: "preference".into(),
                 title: "个人偏好".into(),
                 body: "不选择就不导出".into(),
@@ -793,6 +1053,7 @@ mod tests {
         )
         .unwrap();
         let selection = || HandoffSelection {
+            scope: None,
             goal: true,
             cards: vec![CardSelection {
                 id: card.id.clone(),
@@ -816,6 +1077,7 @@ mod tests {
             root,
             "work",
             LibraryEdit::Remove {
+                scope: None,
                 id: card.id.clone(),
                 revision: 1,
             },
@@ -834,6 +1096,7 @@ mod tests {
         transcript(&temp.0, "work", "codex", &id, "所选记录全文").unwrap();
         transcript(&temp.0, "work", "codex", &other, "另一会话记录").unwrap();
         let selection = || HandoffSelection {
+            scope: None,
             goal: false,
             cards: vec![],
             transcript: Some(SessionSelection {
@@ -859,6 +1122,7 @@ mod tests {
         }
         assert!(read(root, "work").unwrap().library.cards.is_empty());
         let mem = act(Create {
+            scope: None,
             category: "project".into(),
             title: "版本策略".into(),
             body: "旧约定".into(),
@@ -866,6 +1130,7 @@ mod tests {
         .unwrap();
         let id = mem.library.cards[0].id.clone();
         act(Update {
+            scope: None,
             id: id.clone(),
             revision: 1,
             category: "project".into(),
@@ -874,6 +1139,7 @@ mod tests {
         })
         .unwrap();
         assert!(act(Remove {
+            scope: None,
             id: id.clone(),
             revision: 1
         })
@@ -887,7 +1153,12 @@ mod tests {
         let doc = handoff(root, "work").unwrap().with_file_name(CONTEXT);
         assert!(fs::read_to_string(doc).unwrap().contains("保留旧标签"));
         assert!(!context(root, "elsewhere").unwrap().contains("保留旧标签"));
-        act(Remove { id, revision: 2 }).unwrap();
+        act(Remove {
+            scope: None,
+            id,
+            revision: 2,
+        })
+        .unwrap();
         assert!(read(root, "work").unwrap().library.cards.is_empty());
         assert!(!context(root, "work").unwrap().contains("保留旧标签"));
     }

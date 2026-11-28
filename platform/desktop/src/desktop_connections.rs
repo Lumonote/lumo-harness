@@ -12,6 +12,9 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 
+#[path = "desktop_runner.rs"]
+mod runner;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectionConfig {
@@ -23,6 +26,8 @@ pub struct ConnectionConfig {
     pub server_ca: String,
     #[serde(default)]
     pub task_runner_socket: String,
+    #[serde(default)]
+    pub connection_id: String,
     #[serde(default)]
     pub allowed_digests: Vec<String>,
     #[serde(default = "client_version")]
@@ -115,6 +120,15 @@ fn validate(config: &mut ConnectionConfig) -> Result<(), String> {
     {
         return Err("任务运行器须为已配置的绝对 Unix socket 路径".into());
     }
+    if !config.connection_id.is_empty()
+        && (config.connection_id.len() != 64
+            || !config
+                .connection_id
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
+    {
+        return Err("服务器连接标识格式错误，请选择已登录的服务器".into());
+    }
     if config.allowed_digests.len() > 64
         || config.allowed_digests.iter().any(|d| {
             d.len() != 71
@@ -134,6 +148,7 @@ pub struct Connections {
     binary: Option<PathBuf>,
     child: Option<Child>,
     last_error: Option<String>,
+    runner_socket: Option<PathBuf>,
 }
 static ACTIVE: OnceLock<Arc<Mutex<Connections>>> = OnceLock::new();
 
@@ -183,6 +198,7 @@ impl Connections {
             binary,
             child: None,
             last_error: None,
+            runner_socket: None,
         }
     }
     fn config_file(&self) -> PathBuf {
@@ -207,6 +223,7 @@ impl Connections {
             super::terminate_process_tree(&mut child);
         }
         self.clear_activation_input();
+        self.runner_socket = None;
     }
     fn clear_activation_input(&self) {
         if let Ok(Some(c)) = self.config() {
@@ -232,6 +249,11 @@ impl Connections {
     pub fn snapshot(&mut self) -> Result<Value, String> {
         self.poll();
         let config = self.config()?;
+        let registry = runner::read_registry(self.root.parent().expect("data directory"));
+        let runners = registry
+            .as_ref()
+            .map(|registry| registry.views())
+            .unwrap_or_default();
         let mut status = json!({"state":"unconfigured","connected":false,"paused":false});
         if let Some(c) = &config {
             let path = self.identity_dir(c);
@@ -256,8 +278,28 @@ impl Connections {
                 && certificate_valid
                 && projected["connected"] == true;
             status = json!({"state":if !running {"stopped"} else if connected {"connected"} else {projected["state"].as_str().filter(|_| pid_matches).unwrap_or("starting")},"connected":connected,"process_running":running,"paused":projected["paused"]==true && pid_matches,"desired_paused":c.paused,"gateway_state":projected["gateway_state"],"certificate_expires":projected["certificate_expires"],"certificate_valid":certificate_valid,"last_gateway_at":projected["last_gateway_at"],"active_tasks":if pid_matches {projected["active_tasks"].as_u64().unwrap_or(0)} else {0},"error":self.last_error.as_deref().map(Value::from).unwrap_or_else(||projected["error"].clone())});
+            let selected = runner::select_socket(c, registry.as_ref().map_err(String::as_str));
+            let ready = selected
+                .as_ref()
+                .is_ok_and(|socket| self.runner_socket.as_ref() == Some(socket))
+                && running;
+            status["runner_ready"] = json!(ready);
+            status["runner_source"] = json!(if !c.task_runner_socket.is_empty() {
+                "manual"
+            } else if !c.connection_id.is_empty() {
+                "managed"
+            } else {
+                "none"
+            });
+            status["runner_error"] = json!(match selected {
+                Err(error) => Some(error),
+                Ok(_) if !ready => Some("运行器已就绪，恢复设备连接后生效".into()),
+                _ => None,
+            });
         }
-        Ok(json!({"available":self.binary.is_some(),"config":config,"status":status}))
+        Ok(
+            json!({"available":self.binary.is_some(),"config":config,"status":status,"runners":runners}),
+        )
     }
     fn spawn(&mut self, config: &ConnectionConfig, code: Option<&str>) -> Result<(), String> {
         self.poll();
@@ -303,9 +345,11 @@ impl Connections {
         if !config.server_ca.is_empty() {
             cmd.arg("-server-ca").arg(&config.server_ca);
         }
-        if !config.task_runner_socket.is_empty() {
-            cmd.arg("-task-runner-socket")
-                .arg(&config.task_runner_socket);
+        let registry = runner::read_registry(self.root.parent().expect("data directory"));
+        let runner_socket =
+            runner::select_socket(config, registry.as_ref().map_err(String::as_str)).ok();
+        if let Some(socket) = &runner_socket {
+            cmd.arg("-task-runner-socket").arg(socket);
         }
         if !config.allowed_digests.is_empty() {
             cmd.arg("-allow-runtime-digests")
@@ -344,6 +388,7 @@ impl Connections {
             return Err(e);
         }
         self.child = Some(child);
+        self.runner_socket = runner_socket;
         self.last_error = None;
         Ok(())
     }
@@ -391,7 +436,22 @@ impl Connections {
                 validate(&mut c)?;
                 c.paused = false;
                 if self.child.is_some() {
-                    self.set_pause(&c)?;
+                    let registry =
+                        runner::read_registry(self.root.parent().expect("data directory"));
+                    let available =
+                        runner::select_socket(&c, registry.as_ref().map_err(String::as_str)).ok();
+                    if self.runner_socket != available {
+                        let active = self.snapshot()?["status"]["active_tasks"]
+                            .as_u64()
+                            .unwrap_or(0);
+                        if active > 0 {
+                            return Err("请等待当前任务结束后再更新本机运行器连接".into());
+                        }
+                        self.stop();
+                        self.spawn(&c, None)?;
+                    } else {
+                        self.set_pause(&c)?;
+                    }
                 } else {
                     self.spawn(&c, None)?;
                 }

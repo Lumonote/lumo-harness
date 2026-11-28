@@ -249,7 +249,8 @@ export class RemoteHostsService {
       const bundle = target ? this.options.bundleUrl?.(target, host) : undefined
       const pushed = target && this.options.prepareBundle ? await this.options.prepareBundle(target, host, this.runner, identity, signal) : undefined
       this.checkActive(hostId, signal)
-      const extra = pushed ? ['--bundle-sha256', pushed.sha256] : []
+      // Keep the same operation identity across ambiguous SSH disconnects.
+      const extra = [...(pushed ? ['--bundle-sha256', pushed.sha256] : []), ...(op === 'rollback' ? ['--operation-id', opId] : [])]
       let result = { code: 1, stdout: '', stderr: '' }
       for (let attempt = 0; attempt < 3; attempt++) {
         this.checkActive(hostId, signal)

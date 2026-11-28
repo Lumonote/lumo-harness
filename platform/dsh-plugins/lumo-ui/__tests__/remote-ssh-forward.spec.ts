@@ -10,16 +10,21 @@ vi.mock('node:http', () => ({ get: mocks.get }))
 vi.mock('../src/remote-ssh-process.ts', () => ({ runSshCommand: mocks.command }))
 vi.mock('../src/remote-ssh-trust.ts', () => ({ prepareHostTrust: mocks.trust, pinnedKnownHostsFile: (_h: unknown, file: string) => file }))
 const host: RemoteHost = { id: 'host-id-123456', name: 'test', address: 'host.example', port: 22, user: 'user', auth: { kind: 'agent' }, installRoot: '~/.lumo-remote', autoUpgrade: false, state: 'installed', createdAt: '', updatedAt: '' }
+const healthy = { schema: 1, service: 'lumo-server', version: '1.2.3', dshSha: 'a'.repeat(40), mode: 'standalone', ready: true, executionReady: true, dependencies: { webServer: true, agentLoop: true } }
+function httpResponse(body: unknown, statusCode = 200) {
+  mocks.get.mockImplementation((_options, callback) => {
+    const response = Object.assign(new EventEmitter(), { statusCode, destroy() {} })
+    queueMicrotask(() => { callback(response); response.emit('data', JSON.stringify(body)); response.emit('end') })
+    return Object.assign(new EventEmitter(), { destroy() {} })
+  })
+}
 let child: EventEmitter & { pid: number; stderr: PassThrough; kill: ReturnType<typeof vi.fn> }
 beforeEach(() => {
   vi.useFakeTimers(); vi.clearAllMocks()
   child = Object.assign(new EventEmitter(), { pid: 123, stderr: new PassThrough(), kill: vi.fn(() => { child.emit('close', 0); return true }) })
   mocks.spawn.mockReturnValue(child); mocks.trust.mockResolvedValue(undefined)
   mocks.command.mockResolvedValue({ code: 0, stdout: '', stderr: '' })
-  mocks.get.mockImplementation((_options, callback) => {
-    queueMicrotask(() => callback({ statusCode: 200, destroy() {} }))
-    return Object.assign(new EventEmitter(), { destroy() {} })
-  })
+  httpResponse(healthy)
 })
 afterEach(() => vi.useRealTimers())
 const flush = async () => { await vi.advanceTimersByTimeAsync(1) }
@@ -53,6 +58,17 @@ describe('SSH forward readiness', () => {
     const assertion = expect(tunnel.ready).rejects.toThrow('未就绪')
     await vi.advanceTimersByTimeAsync(31_000); await assertion
     expect(child.kill).toHaveBeenCalled()
+  })
+  it.each([
+    [404, healthy], [200, { ...healthy, service: 'unrelated' }], [200, { ...healthy, ready: false }],
+    [200, { ...healthy, dependencies: { scheduler: false } }], [200, { ...healthy, version: '9.9.9' }],
+  ])('rejects incorrect identity, version or readiness (%s)', async (status, body) => {
+    httpResponse(body, status)
+    const expected = { ...host, probe: { os: 'linux', arch: 'x64', deps: {}, probedAt: '', installed: { version: healthy.version, dshSha: healthy.dshSha } } }
+    const tunnel = createSshRunner('/tmp/known').forward(expected, 23000, 7420, {})
+    const assertion = expect(tunnel.ready).rejects.toThrow('未就绪')
+    await vi.advanceTimersByTimeAsync(31_000); await assertion
+    expect(mocks.get).toHaveBeenCalledWith(expect.objectContaining({ path: '/lumo/healthz' }), expect.any(Function))
   })
   it('cancellation before host verification completes never starts ssh', async () => {
     let trusted!: () => void

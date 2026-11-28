@@ -178,6 +178,26 @@ func TestTaskRunnerContract(t *testing.T) {
 	}
 }
 
+func TestTaskRunnerDeadline(t *testing.T) {
+	now := time.Unix(1_000, 0)
+	for _, tc := range []struct {
+		name  string
+		input int64
+		want  time.Time
+	}{
+		{"default", 0, now.Add(30 * time.Minute)},
+		{"bounded", now.Add(time.Hour).UnixMilli(), now.Add(30 * time.Minute)},
+		{"server", now.Add(2 * time.Minute).UnixMilli(), now.Add(2 * time.Minute)},
+		{"expired", now.Add(-time.Second).UnixMilli(), now.Add(-time.Second)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := taskRunnerDeadline(now, tc.input); !got.Equal(tc.want) {
+				t.Fatalf("deadline = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // A cancel has to reach the running task, not merely be recorded. The delivery
 // mechanism is the run's own context, so this pins the wiring that makes the
 // match mean something.

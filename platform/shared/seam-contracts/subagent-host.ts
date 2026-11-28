@@ -42,8 +42,6 @@ const RUN_KEY_SEP = '::'
 export interface ChildParentDescriptor {
   /** 父会话 id（child 的 meta.parentSession）。 */
   readonly sessionId: string
-  /** 父会话 header 的 cwd（承载侧的 child 工作区）。 */
-  readonly cwd?: string
   /** 父会话持久化的委派深度（承载侧 childDepth = +1；`delegationDepthOf` 的传输形态）。 */
   readonly delegationDepth: number
   /** 父 agent 路由 —— child 继承（照 `resolveChildAgentOptions` 的传输面）。 */
@@ -53,6 +51,61 @@ export interface ChildParentDescriptor {
   /** 照 `captureDelegatedPolicyOverrides` 的序列化面。 */
   readonly sandboxMode?: string
   readonly approvalPolicy?: 'never'
+}
+
+/** Stable project identity crosses nodes; filesystem paths remain deployment-owned. */
+export interface RemoteProjectReference {
+  readonly projectId: string
+  readonly repository: string
+  readonly revision: string
+}
+
+/** Explicitly created on each machine; never deserialize this from a task payload. */
+export interface ProjectWorkspaceBinding extends RemoteProjectReference {
+  readonly realm: string
+  readonly workspaceRoot: string
+}
+
+export function assertRemoteProjectReference(value: unknown): asserts value is RemoteProjectReference {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid('remote project reference is required')
+  const ref = value as Record<string, unknown>
+  if (Object.keys(ref).some(key => !['projectId', 'repository', 'revision'].includes(key))
+    || typeof ref.projectId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(ref.projectId)
+    || typeof ref.repository !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(ref.repository)
+    || typeof ref.revision !== 'string' || !/^[a-f0-9]{40}$/u.test(ref.revision)) {
+    throw invalid('remote project requires a stable projectId, owner/repository and full Git revision; paths are not accepted')
+  }
+}
+
+export function projectReference(binding: RemoteProjectReference): RemoteProjectReference {
+  return { projectId: binding.projectId, repository: binding.repository, revision: binding.revision }
+}
+
+/** Configuration-only parser shared by desktop/node composition. */
+export function parseProjectWorkspaceBindings(value: unknown): ProjectWorkspaceBinding[] {
+  if (!Array.isArray(value)) throw invalid('project workspace bindings must be an array')
+  const identities = new Set<string>(), roots = new Set<string>()
+  return value.map(item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)
+      || Object.keys(item).some(key => !['realm', 'projectId', 'repository', 'revision', 'workspaceRoot'].includes(key))) {
+      throw invalid('invalid deployment project workspace binding')
+    }
+    const binding = item as ProjectWorkspaceBinding
+    assertRemoteProjectReference(projectReference(binding))
+    if (typeof binding.realm !== 'string') throw invalid('project workspace realm is required')
+    assertValidRealm(binding.realm, 'project workspace realm')
+    if (typeof binding.workspaceRoot !== 'string' || !/^(?:\/|[A-Za-z]:[\\/])/u.test(binding.workspaceRoot)
+      || /[\x00-\x1f]/u.test(binding.workspaceRoot)) throw invalid('project workspace root must be an absolute local directory')
+    const identity = `${binding.realm}::${binding.projectId}`, root = `${binding.realm}::${binding.workspaceRoot}`
+    if (identities.has(identity) || roots.has(root)) throw invalid('project workspace binding is ambiguous')
+    identities.add(identity); roots.add(root)
+    return { ...projectReference(binding), realm: binding.realm, workspaceRoot: binding.workspaceRoot }
+  })
+}
+
+export function projectWorkspaceCapability(project: RemoteProjectReference): string {
+  assertRemoteProjectReference(project)
+  return `project-workspace:${project.projectId}:${project.repository}:${project.revision}`
 }
 
 /** 承载侧建立远端子代理的确定性输入。 */
@@ -69,6 +122,7 @@ export interface StartChildRequest {
   /** 子代理描述（`SubagentDescriptorData` 结构等价；承载侧 append `subagent/descriptor`）。 */
   readonly descriptor: unknown
   readonly parent: ChildParentDescriptor
+  readonly project?: RemoteProjectReference
   /** 完成/中止结果回执端点（承载侧 POST `ChildResultBody`）。 */
   readonly callbackUrl: string
 }
@@ -163,7 +217,8 @@ function assertParent(v: unknown): ChildParentDescriptor {
       `subagent-host: parent.delegationDepth 必须是非负安全整数，收到 ${JSON.stringify(depth)}`,
     )
   }
-  for (const key of ['cwd', 'provider', 'model', 'sandboxMode'] as const) {
+  if (p.cwd !== undefined) throw invalid('parent.cwd is not accepted across nodes; configure a project workspace binding')
+  for (const key of ['provider', 'model', 'sandboxMode'] as const) {
     stringOrUndefined(p, key, 'parent')
   }
   const maxTokens = p.maxTokens
@@ -220,6 +275,7 @@ export function assertStartChildRequest(v: unknown): asserts v is StartChildRequ
     throw invalid('subagent-host: StartChildRequest.descriptor 必须是描述对象，收到 null')
   }
   assertParent(req.parent)
+  if (req.project !== undefined) assertRemoteProjectReference(req.project)
 }
 
 /** 结果回执校验（失败抛 invalid）。 */

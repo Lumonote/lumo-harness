@@ -67,6 +67,18 @@ describe('RemoteHostsService', () => {
     const v = await svc.checkVersion(c.host.id)
     expect(v.verdict).toBe('upgrade'); expect(v.ask?.status).toBe('pending')
   })
+  it('retries an ambiguous rollback with the same durable operation id', async () => {
+    const installed = `${PROBE_OK}installed.version=1.2.2\ninstalled.dsh=${target.dshSha}\n`
+    const { svc, calls } = setup([{ code: 0, stdout: installed }, { code: 255 }, { code: 0, stdout: 'result=already-rolled-back' }, { code: 0, stdout: installed }])
+    const created = svc.create(host); if (!created.ok) throw new Error()
+    await svc.probe(created.host.id)
+    const request = svc.request(created.host.id, 'rollback'); if (!request.ok) throw new Error(request.error)
+    await svc.answer(request.ask.id, 'approve', 'u1').done
+    expect(calls[1]).toContain('--operation-id')
+    expect(calls[2]).toEqual(calls[1])
+    const offset = calls[1]!.indexOf('--operation-id')
+    expect(calls[1]![offset + 1]).toMatch(/^[A-Za-z0-9_-]+$/u)
+  })
   it('tunnel registers a device and can be closed', async () => {
     const { svc, closed } = setup([{ code: 0, stdout: `${PROBE_OK}installed.version=1.2.3\ninstalled.dsh=${target.dshSha}\n` }])
     const c = svc.create(host); if (!c.ok) throw new Error()

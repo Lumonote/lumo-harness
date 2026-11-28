@@ -89,6 +89,14 @@ func VersionBlockedCandidates(task domain.Task, nodes []domain.Node) int {
 func EligibleNodes(task domain.Task, nodes []domain.Node) []domain.Node {
 	out := make([]domain.Node, 0, len(nodes))
 	for _, n := range nodes {
+		if n.WorkerID != "" && n.WorkerID != task.WorkerID {
+			continue
+		}
+		// A persisted device snapshot without a current owner is not a live
+		// execution fact. This also protects callers outside the decorated catalog.
+		if n.Satisfies([]domain.Requirement{{Key: domain.DesktopTaskCapability}}) && n.WorkerID == "" {
+			continue
+		}
 		if n.Realm != task.Realm {
 			continue
 		}

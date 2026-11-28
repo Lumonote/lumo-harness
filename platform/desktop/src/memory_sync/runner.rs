@@ -159,27 +159,40 @@ where
     let captured = step(Operation::Capture).await?;
     let snapshot = captured.snapshot.ok_or("同步配置不可用")?;
     let remote = super::http::Remote::new(&snapshot.config.server, &snapshot.config.token)?;
-    let identity = remote.identity().await?;
-    let bound = step(Operation::Bind { snapshot, identity }).await?;
-    let session = bound.session.ok_or("同步身份不可用")?;
-    let full = full
-        || bound.last_full_sync_ms == 0
-        || super::now_ms().saturating_sub(bound.last_full_sync_ms) >= FULL_INTERVAL_MS;
-    if full {
-        full_pull(&mut step, &remote, &session).await?;
-    } else {
-        pull(&mut step, &remote, &session, bound.cursor).await?;
+    let result = async {
+        let identity = remote.identity().await?;
+        let bound = step(Operation::Bind { snapshot: snapshot.clone(), identity }).await?;
+        let session = bound.session.ok_or("同步身份不可用")?;
+        let full = full
+            || bound.last_full_sync_ms == 0
+            || super::now_ms().saturating_sub(bound.last_full_sync_ms) >= FULL_INTERVAL_MS;
+        if full {
+            full_pull(&mut step, &remote, &session).await?;
+        } else {
+            pull(&mut step, &remote, &session, bound.cursor).await?;
+        }
+        let prepared = step(Operation::Prepare(session.clone())).await?;
+        for batch in prepared.changes.unwrap_or_default().chunks(PUSH_BATCH) {
+            step(Operation::Check(session.clone())).await?;
+            let body = serde_json::json!({ "workspace": session.scope.project, "device": session.snapshot.config.device, "changes": batch });
+            let reply: PushReply = remote.push(&body).await?;
+            step(Operation::Ack {
+                session: session.clone(),
+                results: acks_for(batch, reply.results)?,
+            })
+            .await?;
+        }
+        step(Operation::Finish { session, full }).await
+    }.await;
+    if result.as_ref().is_err_and(|error| {
+        matches!(
+            error.as_str(),
+            "identity_401" | "identity_403" | "pull_401" | "pull_403" | "push_401" | "push_403"
+        )
+    }) {
+        // Revocation invalidates authenticated views; transient connectivity failures keep
+        // the scoped offline queue. A stale failure cannot invalidate a changed configuration.
+        let _ = step(Operation::Invalidate(snapshot)).await;
     }
-    let prepared = step(Operation::Prepare(session.clone())).await?;
-    for batch in prepared.changes.unwrap_or_default().chunks(PUSH_BATCH) {
-        step(Operation::Check(session.clone())).await?;
-        let body = serde_json::json!({ "workspace": session.scope.project, "device": session.snapshot.config.device, "changes": batch });
-        let reply: PushReply = remote.push(&body).await?;
-        step(Operation::Ack {
-            session: session.clone(),
-            results: acks_for(batch, reply.results)?,
-        })
-        .await?;
-    }
-    step(Operation::Finish { session, full }).await
+    result
 }

@@ -5,6 +5,7 @@ import { useEnvironmentConnection } from './environment-connection.ts'
 import { SERVER_BOOK_EVENT, SERVER_BOOK_KEY, type SavedServer } from './server-book.ts'
 import { loadSharedServerBook, saveSharedServerBook } from './shared-server-book.ts'
 import { DesktopDevicePanel } from './desktop-device-panel.tsx'
+import { ConnectedServerPanel } from './connected-server-panel.tsx'
 import { openSurface } from './surface-navigation.ts'
 import { queueOperationsTarget, OPERATIONS_TARGET_EVENT, type OperationsArea } from './operations-navigation.ts'
 import type { DeploymentState } from './surface-types.ts'
@@ -65,7 +66,7 @@ export function EnvironmentPanel({ deployment, navigate, refresh, loading }: {
       </div>
     </section>
     <section className="lumo-server-book" aria-label="服务器地址簿">
-      <header><div><h2>服务器</h2><p>在浏览器中打开远端工作台，使用该服务器的账户登录。</p></div><Button ref={addButton} size="sm" type="button" aria-label="添加服务器" title="添加服务器" disabled={!bookReady || saving} onClick={() => { setEditing(undefined); setDraft({ name: '', origin: '' }) }}><AddIcon size={17} /></Button></header>
+      <header><div><h2>服务器</h2><p>{deployment?.mode === 'local' ? '保存地址后，在下方登录协作账号；链接图标可打开服务器工作台。' : '打开服务器工作台，使用对应服务器账号登录。'}</p></div><Button ref={addButton} size="sm" type="button" aria-label="添加服务器" title="添加服务器" disabled={!bookReady || saving} onClick={() => { setEditing(undefined); setDraft({ name: '', origin: '' }) }}><AddIcon size={17} /></Button></header>
       {error ? <p role="alert">{error}</p> : null}
       {servers.length ? <ul>{servers.map(server => <li key={server.origin}>
         <IconGlobeOutlineRegular size={18} /><div className="lumo-server-name"><b>{server.name}</b><small>{server.origin}</small></div>
@@ -78,8 +79,9 @@ export function EnvironmentPanel({ deployment, navigate, refresh, loading }: {
         <label>服务器地址<Input aria-label="服务器地址" value={draft.origin} maxLength={512} required placeholder="https://lumo.example.com" onChange={event => setDraft({ ...draft, origin: event.target.value })} /></label>
         <div><Button size="sm" type="submit" disabled={saving || !bookReady}>保存</Button><Button size="sm" type="button" onClick={cancel}>取消</Button></div>
       </form> : null}
-      <small className="lumo-server-note">{nativeBook ? '地址簿与桌宠共享。' : '地址保存在当前浏览器。'}SSH 隧道可填写 http://127.0.0.1:端口；连接后在远端工作台管理项目与集群。</small>
+      <small className="lumo-server-note">{nativeBook ? '地址簿与桌宠共享。' : '地址保存在当前浏览器。'}SSH 隧道可填写 http://127.0.0.1:端口。</small>
     </section>
+    {deployment?.mode === 'local' ? <ConnectedServerPanel servers={servers} /> : null}
     {deployment?.desktop ? <DesktopDevicePanel servers={servers} /> : null}
   </div>
 }

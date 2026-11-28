@@ -132,8 +132,13 @@ func do(t *testing.T, mux *http.ServeMux, method, path, body, user, realm string
 }
 
 func TestHTTPFlowIsolationAndConflict(t *testing.T) {
+	testHTTPFlowIsolationAndConflict(t, &mem{})
+}
+
+func testHTTPFlowIsolationAndConflict(t *testing.T, backend Backend) {
+	t.Helper()
 	mux := http.NewServeMux()
-	(&Handler{B: &mem{}, Log: slog.Default()}).Register(mux)
+	(&Handler{B: backend, Log: slog.Default()}).Register(mux)
 	push := func(payload string, base int, user, realm string) (int, map[string]any) {
 		b := `{"workspace":"` + ws + `","device":"mac1","changes":[{"id":"` + id1 + `","kind":"card","payload":"` + payload + `","hlc":"1764000000000-0001-mac1","deleted":false,"baseSeq":` + itoa(base) + `}]}`
 		return do(t, mux, "POST", "/v1/memory-sync/push", b, user, realm)

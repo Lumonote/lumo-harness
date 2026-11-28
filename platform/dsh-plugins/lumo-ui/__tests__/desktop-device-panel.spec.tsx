@@ -30,3 +30,26 @@ it('migrates browser addresses through an atomic merge and clears legacy data on
   expect((await loadSharedServerBook(true)).native).toBe(true)
   expect(localStorage.getItem(SERVER_BOOK_KEY)).toBeNull()
 })
+it('selects a managed server account for activation and drops it when the Realm no longer matches', async () => {
+  const id = 'a'.repeat(64)
+  const available: DeviceSnapshot = { ...snapshot, config: null, runners: [{ connection_id: id, realm: 'team', user_id: 'alice', origin: 'https://team.example', ready: true, active: 0 }] }
+  const fetcher = vi.fn(async (_path: string, _init?: RequestInit) => Response.json(available)); vi.stubGlobal('fetch', fetcher)
+  await act(async () => root.render(<DesktopDevicePanel servers={[]} />))
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="激活本机设备"]')!.click())
+  expect(host.querySelector<HTMLSelectElement>('[aria-label="设备执行账号"]')!.value).toBe(id)
+  expect(host.querySelector<HTMLInputElement>('[aria-label="设备 Realm"]')!.value).toBe('team')
+  await act(async () => host.querySelector('.lumo-device-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
+  const post = fetcher.mock.calls.find(([path]) => path.endsWith('/activate'))!
+  expect(JSON.parse(String(post[1]!.body)).config).toMatchObject({ connection_id: id, realm: 'team', task_runner_socket: '' })
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="激活本机设备"]')!.click())
+  await act(async () => { const field = host.querySelector<HTMLInputElement>('[aria-label="设备 Realm"]')!; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'other'); field.dispatchEvent(new Event('input', { bubbles: true })) })
+  expect(host.querySelector<HTMLSelectElement>('[aria-label="设备执行账号"]')!.value).toBe('')
+  expect(host.querySelector<HTMLButtonElement>('.lumo-device-form button[type="submit"]')!.disabled).toBe(true)
+})
+it('does not present a connected device channel as an available execution runner', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...snapshot, status: { ...snapshot.status, connected: true, runner_ready: false, runner_source: 'managed', runner_error: '运行器账号已退出' } })))
+  await act(async () => root.render(<DesktopDevicePanel servers={[]} />))
+  expect(host.textContent).toContain('设备通道已连接')
+  expect(host.textContent).toContain('本机运行器未就绪，暂不能执行任务')
+  expect(host.textContent).toContain('运行器账号已退出')
+})

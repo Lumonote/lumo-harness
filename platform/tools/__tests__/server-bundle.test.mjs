@@ -53,8 +53,7 @@ test('pack refuses a tree that is not on the dsh pin', () => {
   assert.throws(() => pack({ tree: fakeTree(), os: 'linux', arch: 'x64', out, dshSha: '1'.repeat(40) }), /pin/u)
 })
 
-const gnuTar = spawnSync('tar', ['--version'], { encoding: 'utf8' }).stdout?.includes('GNU tar')
-test('pack produces tarball, sidecar sha256, manifest and SHA256SUMS', { skip: !gnuTar && 'needs GNU tar' }, () => {
+test('pack produces tarball, sidecar sha256, manifest and SHA256SUMS', () => {
   const t = fakeTree(), out = mkdtempSync(join(tmpdir(), 'lumo-out-'))
   const r = pack({ tree: t, os: 'linux', arch: 'x64', out, now: '2026-11-24T00:00:00Z' })
   const name = bundleName(pin.version, 'linux', 'x64')
@@ -65,6 +64,21 @@ test('pack produces tarball, sidecar sha256, manifest and SHA256SUMS', { skip: !
   assert.ok(!list.some(f => f.includes('/.git/')), '.git must not be shipped')
   assert.equal(r.manifest.dsh.sha, pin.dsh.sha)
   assert.equal(sumsFor(out), `${r.sha256}  ${name}.tar.gz\n`)
+})
+
+test('packs the verified portable macOS runtime and rejects target/version mismatch', () => {
+  const runtime = mkdtempSync(join(tmpdir(), 'lumo-portable-')), out = mkdtempSync(join(tmpdir(), 'lumo-out-'))
+  try {
+    for (const name of ['node', 'lumo-runtime.sh', 'dsh-node/src/index.ts', 'node_modules/@deepseek-ai/dsh/lib/bin.js']) {
+      mkdirSync(join(runtime, name, '..'), { recursive: true }); writeFileSync(join(runtime, name), '# fixture\n')
+    }
+    writeFileSync(join(runtime, 'runtime-manifest.json'), JSON.stringify({ version: pin.version, target: 'darwin-arm64' }))
+    assert.throws(() => pack({ runtime, os: 'darwin', arch: 'x64', out }), /不符/u)
+    const result = pack({ runtime, os: 'darwin', arch: 'arm64', out })
+    const list = spawnSync('tar', ['-tzf', result.tarball], { encoding: 'utf8' }).stdout.split('\n')
+    assert.ok(list.some(name => name.endsWith('/app/runtime/dsh-node/src/index.ts')))
+    assert.ok(list.some(name => name.endsWith('/bin/lumo-node')))
+  } finally { rmSync(runtime, { recursive: true, force: true }); rmSync(out, { recursive: true, force: true }) }
 })
 
 test('fileSums lists every regular file except itself and manifest', () => {

@@ -27,6 +27,7 @@ mod tests;
 mod transport_tests;
 
 use storage::Operation;
+pub(crate) use storage::{current_card_scope, Scope};
 pub use storage::{Request, View};
 use tauri::{AppHandle, WebviewWindow};
 
@@ -129,7 +130,7 @@ struct CardData {
     body: String,
 }
 
-fn payload(card: &Card) -> String {
+pub(crate) fn payload(card: &Card) -> String {
     serde_json::to_string(&CardData {
         category: card.category.clone(),
         title: card.title.clone(),

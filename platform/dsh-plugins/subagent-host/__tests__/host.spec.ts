@@ -170,7 +170,6 @@ function startRequest(h: Harness, overrides: Record<string, unknown> = {}): Reco
     descriptor: { version: 2, mode: 'one-shot', provider: 'spawn', label: 'child task' },
     parent: {
       sessionId: 'parent-sess',
-      cwd: '/tmp',
       delegationDepth: 0,
       provider: 'mock',
       model: 'mock',
@@ -255,7 +254,7 @@ describe('subagent-host —— 承载节点子代理面', () => {
     const child = h.ctx.agents.get(SessionId('child-1'))
     expect(child).toBeTruthy()
     const header = child!.session.header
-    expect(header.cwd).toBe('/tmp')
+    expect(header.cwd).toBeUndefined()
     expect(header.parentSession).toBe(SessionId('parent-sess'))
     expect(header.origin).toBe('subagent')
     expect(header.delegationDepth).toBe(1)

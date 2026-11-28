@@ -12,7 +12,7 @@ import type { DeploymentState } from '../src/client/surface-types.ts'
 const deployment: DeploymentState = { mode: 'local', label: '本地', storage: 'sqlite', middleware: [], distributed: false, desktop: true, clusterReady: false, clusterOnly: false }
 const props = { deployment, navigate: vi.fn(), refresh: vi.fn(), loading: false }
 let container: HTMLDivElement, root: Root
-beforeEach(() => { vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); container = document.createElement('div'); document.body.append(container); root = createRoot(container) })
+beforeEach(() => { sessionStorage.clear(); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); container = document.createElement('div'); document.body.append(container); root = createRoot(container); vi.stubGlobal('fetch', vi.fn(async () => Response.json({ connections: [] }))) })
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); localStorage.clear(); takeOperationsTarget(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 const render = async (node: ReactNode) => act(async () => root.render(node))
 const button = (name: string) => [...container.querySelectorAll('button')].find(el => (el.getAttribute('aria-label') ?? el.textContent) === name)!
@@ -48,7 +48,7 @@ describe('server addresses and isolated login', () => {
     expect(localStorage.getItem(SERVER_BOOK_KEY)).toBe(raw)
   })
   it('saves, edits and removes servers without making cross-origin requests or claiming connection success', async () => {
-    const fetch = vi.fn(); vi.stubGlobal('fetch', fetch)
+    const fetch = vi.fn(async () => Response.json({ connections: [] })); vi.stubGlobal('fetch', fetch)
     await render(<EnvironmentPanel {...props} deployment={{ ...deployment, desktop: false }} />)
     await click('添加服务器')
     await change('服务器名称', '团队')
@@ -65,7 +65,8 @@ describe('server addresses and isolated login', () => {
     expect(readServerBook()).toEqual([{ name: '生产', origin: 'https://team.example' }])
     await click('移除 生产')
     expect(readServerBook()).toEqual([])
-    expect(fetch).not.toHaveBeenCalled()
+    expect(fetch.mock.calls.every(([path]) => String(path).startsWith('/lumo/api/'))).toBe(true)
+    expect(fetch).toHaveBeenCalledTimes(1)
   })
   it('keeps input and explains write failures', async () => {
     await render(<EnvironmentPanel {...props} deployment={{ ...deployment, desktop: false }} />)

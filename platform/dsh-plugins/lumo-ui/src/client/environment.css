@@ -33,4 +33,5 @@
 .lumo-device-form details label { margin-top: 10px; }
 .lumo-device-form summary { cursor: pointer; color: var(--lumo-muted); }
 .lumo-device-form input { width: 100%; min-width: 0; }
+.lumo-device-form select { width:100%; min-width:0; box-sizing:border-box; font:inherit; color:inherit; background:var(--lumo-panel); border:1px solid var(--lumo-line); border-radius:7px; padding:7px 8px; }
 @media(max-width:600px) { .lumo-environment section { padding: 12px; } .lumo-server-form { grid-template-columns: minmax(0,1fr); } .lumo-environment-status code { margin-left: 0; width: 100%; } }

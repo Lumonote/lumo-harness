@@ -89,6 +89,55 @@ afterEach(() => { for (const dispose of cleanups.splice(0)) dispose(); vi.useRea
 describe('desktop companion', () => {
   const toolInventory = (status = 'available') => ['vscode', 'vscode-insiders', 'cursor', 'trae-cn', 'zed', 'claude-code', 'codex', 'gemini'].map(id => ({ id, status, detail: status === 'available' ? '已检测到程序；登录由工具处理' : '标准安装目录未找到程序' }))
 
+  it('clears private card drafts and handoff selections when the verified account scope changes', async () => {
+    let scope: string | null = 'account-a'
+    const card = { id: 'shared-id', category: 'project', title: 'Alice private', body: 'Alice private body', revision: 1 }
+    const pet = fixture(command => {
+      if (command === 'pet_snapshot') return { ...ready, compact: false }
+      if (command === 'pet_dev_tools') return toolInventory()
+      if (command === 'pet_dev_memory') return { entries: [], cardScope: scope, library: { cards: [scope === 'account-a' ? card : { ...card, title: 'Other', body: 'Other body' }], aliases: {} } }
+      if (command === 'pet_dev_handoff') return { text: card.body, digest: 'a'.repeat(64) }
+    })
+    await settle(); pet.element('view-tools').click(); await settle()
+    setField(pet, 'dev-card', card.id, 'change')
+    setField(pet, 'dev-card-body', 'Private unsaved draft')
+    pet.element('dev-handoff-cards').querySelector<HTMLInputElement>('input')!.click()
+    pet.element('dev-handoff-preview').click(); await settle()
+    expect(pet.element<HTMLTextAreaElement>('dev-handoff-text').value).toBe(card.body)
+    expect(pet.invoke).toHaveBeenLastCalledWith('pet_dev_handoff', { workspaceId: 'work', selection: { scope: 'account-a', goal: false, cards: [{ id: card.id, revision: 1 }], transcript: null }, expectedDigest: null })
+    // A manual refresh keeps the selection within one account only.
+    pet.element('dev-refresh').click(); await settle()
+    expect(pet.element<HTMLTextAreaElement>('dev-card-body').value).toBe(card.body)
+    setField(pet, 'dev-card-body', 'Private unsaved draft')
+    scope = 'account-b'
+    pet.element('dev-refresh').click(); await settle()
+    for (const field of ['dev-card-title', 'dev-card-body', 'dev-handoff-text']) expect(pet.element<HTMLInputElement>(field).value).toBe('')
+    expect(pet.element('dev-handoff-cards').querySelector<HTMLInputElement>('input')!.checked).toBe(false)
+    setField(pet, 'dev-card', card.id, 'change')
+    scope = null
+    pet.element('dev-refresh').click(); await settle()
+    expect(pet.element<HTMLTextAreaElement>('dev-card-body').value).toBe('')
+  })
+
+  it('binds card creation, edits and removal to the account shown in the editor', async () => {
+    const card = { id: 'shared-id', category: 'project', title: 'Alice', body: 'Alice draft', revision: 1 }
+    const memory = { entries: [], cardScope: 'account-a', library: { cards: [card], aliases: {} } }
+    const pet = fixture(command => {
+      if (command === 'pet_snapshot') return { ...ready, compact: false }
+      if (command === 'pet_dev_tools') return toolInventory()
+      if (command === 'pet_dev_memory' || command === 'pet_dev_library') return memory
+    })
+    await settle(); pet.element('view-tools').click(); await settle()
+    setField(pet, 'dev-card-title', 'New draft'); setField(pet, 'dev-card-body', 'New body')
+    pet.element('dev-card-save').click(); await settle()
+    expect(pet.invoke).toHaveBeenCalledWith('pet_dev_library', { workspaceId: 'work', edit: { action: 'create', scope: 'account-a', category: 'project', title: 'New draft', body: 'New body' } })
+    setField(pet, 'dev-card', card.id, 'change'); setField(pet, 'dev-card-body', 'Updated draft')
+    pet.element('dev-card-save').click(); await settle()
+    expect(pet.invoke).toHaveBeenCalledWith('pet_dev_library', { workspaceId: 'work', edit: { action: 'update', scope: 'account-a', id: card.id, revision: 1, category: 'project', title: 'Alice', body: 'Updated draft' } })
+    pet.element('dev-card-remove').click(); pet.element('dev-card-remove').click(); await settle()
+    expect(pet.invoke).toHaveBeenCalledWith('pet_dev_library', { workspaceId: 'work', edit: { action: 'remove', scope: 'account-a', id: card.id, revision: 1 } })
+  })
+
   it('detects missing tools without disabling memory, then enables newly installed editors on refresh', async () => {
     const session = 'aaaaaaaa-1111-4111-8111-111111111111'
     let inventory = toolInventory('missing')
@@ -166,7 +215,7 @@ describe('desktop companion', () => {
     Object.defineProperty(pet.element('dev-transcript'), 'files', { value: [{ name: 'gemini.md', size: bytes.byteLength, arrayBuffer: async () => bytes.buffer }], configurable: true })
     pet.element('dev-transcript').dispatchEvent(new pet.view.Event('change', { bubbles: true })); await settle()
     pet.element('dev-handoff-transcript').click(); pet.element('dev-handoff-preview').click(); await settle()
-    expect(pet.invoke).toHaveBeenCalledWith('pet_dev_handoff', { workspaceId: 'work', selection: { goal: false, cards: [], transcript: { provider: 'gemini', session: id } }, expectedDigest: null })
+    expect(pet.invoke).toHaveBeenCalledWith('pet_dev_handoff', { workspaceId: 'work', selection: { scope: null, goal: false, cards: [], transcript: { provider: 'gemini', session: id } }, expectedDigest: null })
   })
 
   it('pins, searches, archives and restores sessions without removing imported history', async () => {
@@ -237,10 +286,10 @@ describe('desktop companion', () => {
     expect(pet.element<HTMLButtonElement>('dev-handoff-preview').disabled).toBe(true)
     pet.element('dev-handoff-cards').querySelector<HTMLInputElement>('input')!.click()
     pet.element('dev-handoff-preview').click(); await settle()
-    expect(pet.invoke).toHaveBeenLastCalledWith('pet_dev_handoff', { workspaceId: 'work', selection: { goal: false, cards: [{ id: 'card-a', revision: 3 }], transcript: null }, expectedDigest: null })
+    expect(pet.invoke).toHaveBeenLastCalledWith('pet_dev_handoff', { workspaceId: 'work', selection: { scope: null, goal: false, cards: [{ id: 'card-a', revision: 3 }], transcript: null }, expectedDigest: null })
     expect(pet.element<HTMLTextAreaElement>('dev-handoff-text').value).toBe('# 项目交接\n完整记忆')
     pet.element('dev-handoff-copy').click(); await settle()
-    expect(pet.invoke).toHaveBeenLastCalledWith('pet_dev_handoff', { workspaceId: 'work', selection: { goal: false, cards: [{ id: 'card-a', revision: 3 }], transcript: null }, expectedDigest: digest })
+    expect(pet.invoke).toHaveBeenLastCalledWith('pet_dev_handoff', { workspaceId: 'work', selection: { scope: null, goal: false, cards: [{ id: 'card-a', revision: 3 }], transcript: null }, expectedDigest: digest })
     pet.element('dev-handoff-goal').click()
     expect(pet.element('dev-handoff-result').hidden).toBe(true)
     expect(pet.element<HTMLButtonElement>('dev-handoff-copy').disabled).toBe(true)

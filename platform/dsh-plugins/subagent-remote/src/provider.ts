@@ -39,8 +39,6 @@ import {
   postChildStart,
   postChildStop,
   postPlacement,
-  postTerminalState,
-  terminalStateOf,
   cancelPlacement,
 } from './client.ts'
 import type { ChildParentDescriptor, StartChildRequest } from '../../../shared/seam-contracts/subagent-host.ts'
@@ -49,6 +47,9 @@ import type { CallbackInbox } from '../../../shared/subagent-receipts.ts'
 import type { PlacementRecovery } from './placement-recovery.ts'
 import type { PlacementResult } from './client.ts'
 import { RemoteSubagentError } from './error.ts'
+import { describeProjectWorkspace } from './project-workspace.ts'
+import { confirmRemoteReceipt, schedulerOutcome } from './result-recovery.ts'
+import { parseProjectWorkspaceBindings, projectWorkspaceCapability, type ProjectWorkspaceBinding } from '../../../shared/seam-contracts/subagent-host.ts'
 
 export interface RemoteConfig {
   readonly connectionString?: string
@@ -80,6 +81,8 @@ export interface RemoteConfig {
   readonly controlRole?: string
   readonly placementTimeoutMs?: number
   readonly placementPollIntervalMs?: number
+  readonly reconciliationIntervalMs?: number
+  readonly projectBindings?: ProjectWorkspaceBinding[]
   readonly placementRecovery?: PlacementRecovery
 }
 
@@ -89,6 +92,13 @@ export class RemoteSubagentProvider implements SubagentProvider {
   readonly inheritsParentContext = false
 
   private readonly pending: Map<string, PendingEntry>
+  private readonly projectBindings: ProjectWorkspaceBinding[]
+  private reconciliationTimer?: ReturnType<typeof setInterval>
+  private reconciliation?: Promise<void>
+  private closed = false
+  private readonly shutdown = new AbortController()
+  private readonly admissions = new Set<Promise<SubagentRun>>()
+  private closing?: Promise<void>
 	private readonly scheduler: string
 	private readonly controlPlaneToken: string | undefined
   private readonly nodeUrls: Readonly<Record<string, string>>
@@ -105,6 +115,8 @@ export class RemoteSubagentProvider implements SubagentProvider {
   private readonly config: RemoteConfig
 
   constructor(config: RemoteConfig, pending: Map<string, PendingEntry>, name = 'lumo-remote', private readonly receipts?: CallbackInbox) {
+    if (config.reconciliationIntervalMs !== undefined && (!Number.isSafeInteger(config.reconciliationIntervalMs) || config.reconciliationIntervalMs < 10)) throw new Error('reconciliationIntervalMs must be at least 10')
+    this.projectBindings = parseProjectWorkspaceBindings(config.projectBindings ?? [])
     this.name = name
     this.pending = pending
     this.config = config
@@ -121,7 +133,19 @@ export class RemoteSubagentProvider implements SubagentProvider {
     this.callbackHost = config.callbackHost ?? '127.0.0.1'
   }
 
-  async start(request: ResolvedSubagentStartRequest): Promise<SubagentRun> {
+  private admit(operation: () => Promise<SubagentRun>): Promise<SubagentRun> {
+    if (this.closed) return Promise.reject(new RemoteSubagentError('Remote provider is closed', 'REMOTE_PROVIDER_CLOSED'))
+    const admission = operation()
+    this.admissions.add(admission)
+    void admission.finally(() => this.admissions.delete(admission)).catch(() => {})
+    return admission
+  }
+
+  start(request: ResolvedSubagentStartRequest): Promise<SubagentRun> {
+    return this.admit(() => this.startRun({ ...request, signal: AbortSignal.any([request.signal, this.shutdown.signal]) }))
+  }
+
+  private async startRun(request: ResolvedSubagentStartRequest): Promise<SubagentRun> {
     const childId = SessionId(randomUUID())
     // per-run 鉴权能力段(评审 Important):secret 随 callbackUrl 下达,承载节点
     // 原样 POST 回执即落地 —— 回调接口网络开放、无调用方认证,能力段即最小鉴权;
@@ -131,6 +155,9 @@ export class RemoteSubagentProvider implements SubagentProvider {
     // 父描述在第一个 await 前同步采集:父切换/策略变更属于父的未来,不属于这个 child
     // (child-agent.ts 同训;captureDelegatedPolicyOverrides 需活 parent,本处即父进程)。
     const parent = describeParent(request.parent)
+    const cwd = request.parent.session.header.cwd === undefined && !this.projectBindings.length ? undefined : request.cwd
+    const project = await describeProjectWorkspace(this.realm, cwd, this.projectBindings)
+    request.signal.throwIfAborted()
     const body: StartChildRequest = {
       childId,
       realm: this.realm,
@@ -143,6 +170,7 @@ export class RemoteSubagentProvider implements SubagentProvider {
         ...(request.label === undefined ? {} : { label: request.label }),
       },
       parent,
+      ...(project ? { project } : {}),
       callbackUrl: `http://${this.callbackHost}:${this.config.callbackPort}/subagent/result/${childId}/${secret}`,
     }
 
@@ -167,7 +195,7 @@ export class RemoteSubagentProvider implements SubagentProvider {
     try {
 			await this.config.placementRecovery?.begin(childId, (this.config.placementTimeoutMs ?? 120_000) + 60_000)
 			placement = await postPlacement({ base: this.scheduler, realm: this.realm, childId, clusterId: this.clusterId,
-        controlPlaneToken: this.controlPlaneToken, signal: request.signal,
+        controlPlaneToken: this.controlPlaneToken, signal: request.signal, requires: project ? [{ key: projectWorkspaceCapability(project) }] : [],
         placementTimeoutMs: this.config.placementTimeoutMs, pollIntervalMs: this.config.placementPollIntervalMs })
 		pendingEntry.attempt = placement.attempt
       pendingEntry.nodeId = placement.nodeId
@@ -187,6 +215,9 @@ export class RemoteSubagentProvider implements SubagentProvider {
       await postChildStart({ base: nodeUrl.replace(/\/+$/, ''), realm: this.realm, token, signal: request.signal,
         request: { ...body, schedulerAttempt: placement.attempt, schedulerNodeId: placement.nodeId } })
       await this.config.placementRecovery?.finish(childId)
+      // Disposal may overlap a successful response or its durable bookkeeping.
+      // Let the catch path persist cancellation before the runtime closes its DB.
+      request.signal.throwIfAborted()
       const directStop = () => postChildStop({ base: nodeUrl.replace(/\/+$/, ''), realm: this.realm, token, childId,
         attempt: placement!.attempt, nodeId: placement!.nodeId })
       const stop = this.config.jobControl === undefined
@@ -202,7 +233,9 @@ export class RemoteSubagentProvider implements SubagentProvider {
             throw new RemoteSubagentError(`远端子代理取消被控制通道拒绝: ${decision.reason}`, 'CONTROL_DENIED')
           }
         }
-      return remoteRunHandle(childId, result, stop)
+      pendingEntry.reconcilable = true
+      this.watch(result)
+      return remoteRunHandle(childId, result, async () => { await stop(); await this.reconcile() })
     } catch (e) {
       // 未被承载侧接受的 child 不存在可结集回执:摘表,不给 mock host 留幽灵
       this.pending.delete(childId)
@@ -217,8 +250,13 @@ export class RemoteSubagentProvider implements SubagentProvider {
   }
 
   /** Explicitly reattach transport state; this never starts or replays a child. */
-  async recover(childId: string, parent: Agent): Promise<SubagentRun> {
+  recover(childId: string, parent: Agent): Promise<SubagentRun> {
+    return this.admit(() => this.recoverRun(childId, parent))
+  }
+
+  private async recoverRun(childId: string, parent: Agent): Promise<SubagentRun> {
     const receipt = await this.receipts?.get(this.realm, childId)
+    if (this.closed) throw new RemoteSubagentError('Remote provider is closed', 'REMOTE_PROVIDER_CLOSED')
     if (!receipt?.attempt || !receipt.nodeId || !this.config.ownerUserId || receipt.ownerUserId !== this.config.ownerUserId
       || !receipt.parentSessionId || receipt.parentSessionId !== String(parent.session.header.id)) {
       throw new RemoteSubagentError('No recoverable child belongs to this parent identity', 'REMOTE_RUN_NOT_RECOVERABLE')
@@ -231,18 +269,70 @@ export class RemoteSubagentProvider implements SubagentProvider {
     const entry: PendingEntry = { secretHash: receipt.secretHash, attempt: receipt.attempt,
       nodeId: receipt.nodeId, settler: settleOf(childId, resolve, reject) }
     this.pending.set(childId, entry)
-    if (receipt.body) {
-      try {
-        await postTerminalState({ base: this.scheduler, realm: this.realm, childId, state: terminalStateOf(receipt.body),
-          attempt: receipt.attempt, nodeId: receipt.nodeId, controlPlaneToken: this.controlPlaneToken })
-        // A callback can settle while the report is in flight. Resolve at most once.
-        if (this.pending.get(childId) === entry) { entry.settler(receipt.body); this.pending.delete(childId) }
-      } catch (error) { this.pending.delete(childId); throw error }
-    }
+    entry.reconcilable = true
+    this.watch(result)
+    await this.reconcile()
     return remoteRunHandle(childId, result, async () => {
       await cancelPlacement({ base: this.scheduler, realm: this.realm, childId, attempt: receipt.attempt,
         nodeId: receipt.nodeId, controlPlaneToken: this.controlPlaneToken })
+      await this.reconcile()
     })
+  }
+
+  private watch(result: Promise<SubagentResult>): void {
+    if (!this.reconciliationTimer && !this.closed) {
+      this.reconciliationTimer = setInterval(() => { void this.reconcile() }, this.config.reconciliationIntervalMs ?? 5_000)
+      this.reconciliationTimer.unref()
+    }
+    void result.finally(() => {
+      // The callback may settle immediately before deleting its pending entry.
+      queueMicrotask(() => { if (!this.pending.size) { clearInterval(this.reconciliationTimer); this.reconciliationTimer = undefined } })
+    }).catch(() => {})
+  }
+
+  /** Reconcile only published runs. Failed network/database reads leave them
+   * waiting; the next pass retries using durable assignment identity. */
+  reconcile(): Promise<void> {
+    if (this.closed) return Promise.resolve()
+    if (this.reconciliation) return this.reconciliation
+    this.reconciliation = (async () => {
+      const entries = [...this.pending].filter(([, entry]) => entry.reconcilable && entry.attempt && entry.nodeId)
+      for (let offset = 0; offset < entries.length; offset += 8) {
+        await Promise.all(entries.slice(offset, offset + 8).map(async ([childId, entry]) => {
+          try {
+            const identity = { base: this.scheduler, realm: this.realm, childId, attempt: entry.attempt!, nodeId: entry.nodeId!, controlPlaneToken: this.controlPlaneToken }
+            let receipt = await this.receipts?.get(this.realm, childId)
+            if (receipt && (receipt.attempt !== entry.attempt || receipt.nodeId !== entry.nodeId)) return
+            let outcome = receipt?.body ? await confirmRemoteReceipt(identity, receipt.body) : await schedulerOutcome(identity)
+            // A callback may have committed while Scheduler was queried. Its
+            // actual result takes precedence over a missing-receipt diagnosis.
+            if (outcome && !receipt?.body && this.receipts) {
+              receipt = await this.receipts.get(this.realm, childId)
+              if (receipt?.body && receipt.attempt === entry.attempt && receipt.nodeId === entry.nodeId) outcome = await confirmRemoteReceipt(identity, receipt.body)
+            }
+            if (outcome && this.pending.get(childId) === entry) {
+              this.pending.delete(childId)
+              entry.settler(outcome)
+            }
+          } catch { /* Connectivity/unknown state is not proof of failure. */ }
+        }))
+      }
+    })().finally(() => { this.reconciliation = undefined })
+    return this.reconciliation
+  }
+
+  close(): Promise<void> {
+    if (this.closing) return this.closing
+    this.closed = true
+    this.shutdown.abort(new RemoteSubagentError('Remote provider is closed', 'REMOTE_PROVIDER_CLOSED'))
+    clearInterval(this.reconciliationTimer)
+    return this.closing = (async () => {
+      await Promise.allSettled(this.admissions)
+      await this.reconciliation
+      for (const [childId, entry] of this.pending) entry.settler({ runId: childId, ok: false,
+        code: 'REMOTE_PARENT_STOPPED', message: 'The parent runtime stopped; recover the durable run after restart.' })
+      this.pending.clear()
+    })()
   }
 
 	private async resolveNodeUrl(nodeId: string): Promise<string | undefined> {
@@ -272,7 +362,6 @@ function describeParent(parent: Agent): ChildParentDescriptor {
   const options = parent.options
   return {
     sessionId: header.id,
-    ...(header.cwd !== undefined ? { cwd: header.cwd } : {}),
     delegationDepth: delegationDepthOf(parent),
     ...(options.provider !== undefined ? { provider: options.provider } : {}),
     ...(options.model !== undefined ? { model: options.model } : {}),
@@ -333,15 +422,11 @@ export function assembleRemote(config: RemoteConfig, receipts?: CallbackInbox): 
     pending,
     realm: config.realm,
     receipts,
-    reportTerminal: (body, attempt, nodeId) => postTerminalState({
-      base: config.schedulerUrl.replace(/\/+$/, ''),
-      controlPlaneToken: config.controlPlaneToken,
-      realm: config.realm,
-      childId: body.runId,
-      state: terminalStateOf(body),
-      attempt,
-      nodeId,
-    }),
+    reportTerminal: (body, attempt, nodeId) => {
+      if (!attempt || !nodeId) throw new RemoteSubagentError('Callback assignment identity is missing', 'RESULT_IDENTITY_MISSING')
+      return confirmRemoteReceipt({ base: config.schedulerUrl.replace(/\/+$/, ''), controlPlaneToken: config.controlPlaneToken,
+        realm: config.realm, childId: body.runId, attempt, nodeId }, body)
+    },
   })
   return { provider: new RemoteSubagentProvider(config, pending, 'lumo-remote', receipts), server }
 }

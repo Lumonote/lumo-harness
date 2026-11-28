@@ -118,8 +118,8 @@ fn independent_workspaces_can_pair_explicitly_and_invalid_pairing_does_not_mutat
 fn authenticated_scopes_restore_progress_and_conflicts_and_token_refresh_does_not_reset() {
     let f = Fixture::new();
     f.configure("w", SERVER, Some("token1"), PROJECT);
-    f.cards("w", |cards| cards.push(card("conflict", "本地")));
     let (original, _) = f.bind("w", "r", "alice");
+    f.cards("w", |cards| cards.push(card("conflict", "本地")));
     let first = f.op(
         "w",
         Operation::Apply {
@@ -230,10 +230,10 @@ fn late_identity_ack_and_pull_are_rejected_after_configuration_changes() {
 fn persistent_overflow_recovers_after_restart_and_newer_tombstones_supersede_queued_items() {
     let f = Fixture::new();
     f.configure("w", SERVER, Some("t"), PROJECT);
+    let (s, _) = f.bind("w", "r", "a");
     f.cards("w", |cards| {
         cards.extend((0..MAX_CARDS).map(|i| card(&format!("k{i}"), "满")))
     });
-    let (s, _) = f.bind("w", "r", "a");
     let v = f.op(
         "w",
         Operation::Apply {
@@ -296,10 +296,10 @@ fn persistent_overflow_recovers_after_restart_and_newer_tombstones_supersede_que
 fn persisted_deferred_replays_without_any_new_remote_changes() {
     let f = Fixture::new();
     f.configure("w", SERVER, Some("t"), PROJECT);
+    let (s, _) = f.bind("w", "r", "a");
     f.cards("w", |cards| {
         cards.extend((0..MAX_CARDS).map(|i| card(&format!("k{i}"), "满")))
     });
-    let (s, _) = f.bind("w", "r", "a");
     f.op(
         "w",
         Operation::Apply {
@@ -348,7 +348,7 @@ fn deferred_replay_preserves_a_concurrent_local_edit_as_conflict() {
 }
 
 #[test]
-fn legacy_cursor_is_not_trusted_and_local_deletion_is_not_resurrected() {
+fn unowned_legacy_cursor_and_deletion_do_not_modify_a_verified_accounts_memory() {
     let f = Fixture::new();
     f.cards("w", |_| {});
     let mut legacy = State {
@@ -378,12 +378,13 @@ fn legacy_cursor_is_not_trusted_and_local_deletion_is_not_resurrected() {
             cursor: 1,
         },
     );
-    assert_eq!(v.conflicts.len(), 1);
+    assert!(v.conflicts.is_empty());
     assert!(super::super::dev_memory::read(&f.root, "w")
         .unwrap()
         .library
         .cards
-        .is_empty());
+        .iter()
+        .any(|card| card.id == "removed"));
     assert_eq!(fs::read(f.dir("w").join("sync.json")).unwrap(), before);
 }
 
@@ -410,7 +411,7 @@ fn state_write_failure_keeps_old_cursor_and_replaying_saved_cards_is_safe() {
     let (s, _) = f.bind("w", "r", "a");
     let temporary = f
         .dir("w")
-        .join("sync-states")
+        .join("sync-states-v2")
         .join(format!("{}.syncing", s.scope.key()));
     fs::create_dir(&temporary).unwrap();
     assert!(handle(
@@ -460,11 +461,11 @@ fn workspace_single_flight_is_released_on_failure_or_drop() {
 fn full_reconciliation_retains_conflicts_and_deferred_versions_across_restart() {
     let f = Fixture::new();
     f.configure("w", SERVER, Some("token"), PROJECT);
+    let (session, _) = f.bind("w", "r", "a");
     f.cards("w", |cards| {
         cards.push(card("conflict", "本机当前"));
         cards.extend((1..MAX_CARDS).map(|i| card(&format!("k{i}"), "占用")));
     });
-    let (session, _) = f.bind("w", "r", "a");
     let original = f.op(
         "w",
         Operation::Apply {
@@ -638,8 +639,8 @@ fn persisted_choices_require_a_new_decision_only_when_cloud_content_changes() {
     for mode in ["incremental", "full", "missing"] {
         let f = Fixture::new();
         f.configure("w", SERVER, Some("token"), PROJECT);
-        f.cards("w", |cards| cards.push(card("a", "本机选择")));
         let (session, _) = f.bind("w", "r", "a");
+        f.cards("w", |cards| cards.push(card("a", "本机选择")));
         let reviewed = item("a", "已经确认", 5, false);
         f.op(
             "w",
@@ -659,7 +660,7 @@ fn persisted_choices_require_a_new_decision_only_when_cloud_content_changes() {
         );
         let path = f
             .dir("w")
-            .join("sync-states")
+            .join("sync-states-v2")
             .join(format!("{}.json", session.scope.key()));
         let saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert_eq!(
@@ -782,4 +783,364 @@ fn a_new_push_conflict_preserves_current_local_and_the_earlier_chosen_version() 
         state.conflicts[0].alternatives[0].payload,
         payload(&card("a", "用户选择"))
     );
+}
+
+#[test]
+fn stale_card_mutations_cannot_write_into_a_new_authenticated_scope() {
+    use super::super::dev_memory::{edit_library, read, LibraryEdit};
+    let f = Fixture::new();
+    f.configure("w", SERVER, Some("alice"), PROJECT);
+    let (alice, _) = f.bind("w", "org", "alice");
+    f.cards("w", |cards| cards.push(card("shared", "Alice private")));
+    let edits = [
+        LibraryEdit::Create {
+            scope: Some(alice.scope.key()),
+            category: "project".into(),
+            title: "Alice draft".into(),
+            body: "Private".into(),
+        },
+        LibraryEdit::Update {
+            scope: Some(alice.scope.key()),
+            id: "shared".into(),
+            revision: 1,
+            category: "project".into(),
+            title: "Alice draft".into(),
+            body: "Private".into(),
+        },
+        LibraryEdit::Remove {
+            scope: Some(alice.scope.key()),
+            id: "shared".into(),
+            revision: 1,
+        },
+    ];
+    f.configure("w", SERVER, Some("bob"), PROJECT);
+    let (bob, _) = f.bind("w", "org", "bob");
+    f.cards("w", |cards| cards.push(card("shared", "Bob record")));
+    for edit in edits {
+        assert!(
+            edit_library(&f.root, "w", edit).is_err(),
+            "stale card editor must not target the newly selected account"
+        );
+    }
+    let memory = read(&f.root, "w").unwrap();
+    assert_eq!(memory.library.cards.len(), 1);
+    assert_eq!(memory.library.cards[0].title, "Bob record");
+    edit_library(
+        &f.root,
+        "w",
+        LibraryEdit::Update {
+            scope: Some(bob.scope.key()),
+            id: "shared".into(),
+            revision: 1,
+            category: "project".into(),
+            title: "Bob edited".into(),
+            body: "New body".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        read(&f.root, "w").unwrap().library.cards[0].title,
+        "Bob edited"
+    );
+}
+
+#[test]
+fn stale_handoff_selection_cannot_preview_another_accounts_matching_card() {
+    use super::super::dev_memory::{selected_handoff, CardSelection, HandoffSelection};
+    let f = Fixture::new();
+    f.configure("w", SERVER, Some("alice"), PROJECT);
+    let (alice, _) = f.bind("w", "org", "alice");
+    f.cards("w", |cards| cards.push(card("shared", "Alice private")));
+    let selection = HandoffSelection {
+        scope: Some(alice.scope.key()),
+        goal: false,
+        cards: vec![CardSelection {
+            id: "shared".into(),
+            revision: 1,
+        }],
+        transcript: None,
+    };
+    f.configure("w", SERVER, Some("bob"), PROJECT);
+    let (bob, _) = f.bind("w", "org", "bob");
+    f.cards("w", |cards| cards.push(card("shared", "Bob private")));
+    assert!(
+        selected_handoff(&f.root, "w", selection, None).is_err(),
+        "a stale selection must not export matching ids from a different account"
+    );
+    let current = HandoffSelection {
+        scope: Some(bob.scope.key()),
+        goal: false,
+        cards: vec![CardSelection {
+            id: "shared".into(),
+            revision: 1,
+        }],
+        transcript: None,
+    };
+    assert!(selected_handoff(&f.root, "w", current, None)
+        .unwrap()
+        .text
+        .contains("Bob private"));
+}
+
+#[test]
+fn switching_verified_identity_never_requeues_previous_private_cards() {
+    let f = Fixture::new();
+    f.configure("w", SERVER, Some("alice-token"), PROJECT);
+    let (alice, _) = f.bind("w", "org-a", "alice");
+    f.op(
+        "w",
+        Operation::Apply {
+            session: alice.clone(),
+            items: vec![item("private", "Alice private fixture", 1, false)],
+            cursor: 1,
+        },
+    );
+    assert_eq!(
+        super::super::dev_memory::read(&f.root, "w")
+            .unwrap()
+            .library
+            .cards
+            .len(),
+        1
+    );
+    f.configure("w", SERVER, Some("bob-token"), PROJECT);
+    assert!(
+        super::super::dev_memory::read(&f.root, "w")
+            .unwrap()
+            .library
+            .cards
+            .is_empty(),
+        "changed credential must hide the old identity before authentication"
+    );
+    let (bob, _) = f.bind("w", "org-b", "bob");
+    assert!(
+        f.op("w", Operation::Prepare(bob))
+            .changes
+            .unwrap()
+            .is_empty(),
+        "new identity must never upload another account's card"
+    );
+    f.configure("w", SERVER, Some("alice-refreshed"), PROJECT);
+    let (alice, _) = f.bind("w", "org-a", "alice");
+    assert_eq!(
+        super::super::dev_memory::read(&f.root, "w")
+            .unwrap()
+            .library
+            .cards[0]
+            .title,
+        "Alice private fixture"
+    );
+    assert!(f
+        .op("w", Operation::Prepare(alice))
+        .changes
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn body_isolation_covers_realm_server_project_logout_and_other_workspaces() {
+    let f = Fixture::new();
+    f.configure("w", SERVER, Some("token"), PROJECT);
+    let (original, _) = f.bind("w", "org-a", "alice");
+    f.op(
+        "w",
+        Operation::Apply {
+            session: original.clone(),
+            items: vec![item("private", "Original secret", 1, false)],
+            cursor: 1,
+        },
+    );
+    f.configure("other-workspace", SERVER, None, PROJECT);
+    let (other_workspace, _) = f.bind("other-workspace", "org-a", "alice");
+    f.op(
+        "other-workspace",
+        Operation::Apply {
+            session: other_workspace,
+            items: vec![item("other-private", "Other workspace secret", 2, false)],
+            cursor: 2,
+        },
+    );
+    for (server, realm, project) in [
+        (SERVER, "org-b", PROJECT.to_string()),
+        ("https://elsewhere.example", "org-a", PROJECT.to_string()),
+        (SERVER, "org-a", "b".repeat(64)),
+    ] {
+        f.configure("w", server, Some("changed-token"), &project);
+        let (session, _) = f.bind("w", realm, "alice");
+        assert!(super::super::dev_memory::read(&f.root, "w")
+            .unwrap()
+            .library
+            .cards
+            .is_empty());
+        assert!(f
+            .op("w", Operation::Prepare(session))
+            .changes
+            .unwrap()
+            .is_empty());
+        assert!(
+            super::super::dev_memory::read(&f.root, "other-workspace")
+                .unwrap()
+                .library
+                .cards
+                .is_empty(),
+            "global credential changes invalidate other workspace views too"
+        );
+    }
+    f.configure("w", SERVER, Some("restored"), PROJECT);
+    let (_, restored) = f.bind("w", "org-a", "alice");
+    assert_eq!(restored.cursor, 1);
+    f.op(
+        "w",
+        Operation::Page(Request::Configure {
+            enabled: false,
+            server: SERVER.into(),
+            token: Some(String::new()),
+            project_id: PROJECT.into(),
+        }),
+    );
+    assert!(super::super::dev_memory::read(&f.root, "w")
+        .unwrap()
+        .library
+        .cards
+        .is_empty());
+    f.cards("w", |cards| {
+        cards.push(card("offline", "Written after logout"))
+    });
+    f.configure("w", SERVER, Some("restored-again"), PROJECT);
+    let (session, view) = f.bind("w", "org-a", "alice");
+    let memory = super::super::dev_memory::read(&f.root, "w").unwrap();
+    assert_eq!(memory.library.cards.len(), 1);
+    assert_eq!(memory.library.cards[0].title, "Original secret");
+    assert_eq!(view.local_cards.len(), 1);
+    assert_eq!(view.local_cards[0].title, "Written after logout");
+    assert!(f
+        .op("w", Operation::Prepare(session))
+        .changes
+        .unwrap()
+        .is_empty());
+    let serialized = serde_json::to_string(&memory).unwrap();
+    let projected: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+    assert_eq!(projected["cardScope"], original.scope.key());
+    assert!(!serialized.contains("Other workspace secret"));
+    assert!(!serialized.contains("Written after logout"));
+    assert!(!serialized.contains("card_vault"));
+}
+
+#[test]
+fn explicit_local_import_is_revision_checked_scoped_idempotent_and_preserves_provenance() {
+    use super::super::dev_memory::CardSelection;
+    let f = Fixture::new();
+    f.cards("w", |cards| cards.push(card("local", "Offline selected")));
+    f.configure("w", SERVER, Some("alice"), PROJECT);
+    let (alice, view) = f.bind("w", "org-a", "alice");
+    assert_eq!(view.local_cards.len(), 1);
+    assert_eq!(view.pending, 0);
+    assert!(handle(
+        &f.root,
+        "w",
+        Operation::Page(Request::ImportLocal {
+            scope: alice.scope.key(),
+            cards: vec![CardSelection {
+                id: "local".into(),
+                revision: 0
+            }]
+        })
+    )
+    .is_err());
+    let request = || {
+        Operation::Page(Request::ImportLocal {
+            scope: alice.scope.key(),
+            cards: vec![CardSelection {
+                id: "local".into(),
+                revision: 1,
+            }],
+        })
+    };
+    f.op("w", request());
+    f.op("w", request());
+    assert_eq!(
+        super::super::dev_memory::read(&f.root, "w")
+            .unwrap()
+            .library
+            .cards
+            .len(),
+        1
+    );
+    let changes = f
+        .op("w", Operation::Prepare(alice.clone()))
+        .changes
+        .unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].base_seq, 0);
+    let vault: serde_json::Value =
+        serde_json::from_slice(&fs::read(f.dir("w").join("card-vault-v2.json")).unwrap()).unwrap();
+    assert_eq!(vault["local"][0]["title"], "Offline selected");
+    assert_eq!(
+        vault["scopes"][alice.scope.key()]["imports"]["local"]["source"],
+        "local-explicit-selection"
+    );
+    assert_eq!(
+        vault["scopes"][alice.scope.key()]["imports"]["local"]["source_revision"],
+        1
+    );
+    f.configure("w", SERVER, Some("bob"), PROJECT);
+    let (bob, _) = f.bind("w", "org-a", "bob");
+    assert!(
+        handle(&f.root, "w", request()).is_err(),
+        "a stale import approval cannot cross accounts"
+    );
+    assert!(f
+        .op("w", Operation::Prepare(bob))
+        .changes
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn legacy_library_and_baselines_are_preserved_but_never_adopted_by_first_authenticated_account() {
+    let f = Fixture::new();
+    fs::create_dir_all(f.dir("w").join("history")).unwrap();
+    write_json(&f.dir("w").join("library.json"), &serde_json::json!({"cards": [card("legacy", "Unowned old account")], "aliases": {"test":"preserved"}})).unwrap();
+    let old = serde_json::json!({"cursor":55,"hlc_ms":0,"hlc_counter":0,"synced":{"legacy":{"seq":55,"hash":"old","deleted":false}},"conflicts":[]});
+    write_json(&f.dir("w").join("sync.json"), &old).unwrap();
+    let scope = Scope {
+        server: SERVER.into(),
+        identity: Identity {
+            realm: "realm".into(),
+            user_id: "new-account".into(),
+        },
+        project: PROJECT.into(),
+    };
+    fs::create_dir_all(f.dir("w").join("sync-states")).unwrap();
+    let old_state_path = f
+        .dir("w")
+        .join("sync-states")
+        .join(format!("{}.json", scope.key()));
+    write_json(
+        &old_state_path,
+        &serde_json::json!({"scope":scope,"state":old}),
+    )
+    .unwrap();
+    let old_state = fs::read(&old_state_path).unwrap();
+    f.configure("w", SERVER, Some("new-token"), PROJECT);
+    let (session, view) = f.bind("w", "realm", "new-account");
+    assert_eq!(view.cursor, 0);
+    assert_eq!(view.local_cards[0].title, "Unowned old account");
+    assert!(
+        f.op("w", Operation::Prepare(session))
+            .changes
+            .unwrap()
+            .is_empty(),
+        "untrusted old baseline cannot create uploads or deletions"
+    );
+    let memory = super::super::dev_memory::read(&f.root, "w").unwrap();
+    assert!(memory.library.cards.is_empty());
+    assert_eq!(memory.library.aliases["test"], "preserved");
+    assert_eq!(fs::read(&old_state_path).unwrap(), old_state);
+    let legacy: serde_json::Value =
+        serde_json::from_slice(&fs::read(f.dir("w").join("library.json")).unwrap()).unwrap();
+    assert_eq!(legacy["cards"], serde_json::json!([]));
+    let vault: serde_json::Value =
+        serde_json::from_slice(&fs::read(f.dir("w").join("card-vault-v2.json")).unwrap()).unwrap();
+    assert_eq!(vault["local"][0]["title"], "Unowned old account");
 }
