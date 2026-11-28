@@ -14,9 +14,29 @@
 import { randomUUID } from 'node:crypto'
 import { sameScope, type SessionScope } from './session-scope.ts'
 import { transition, type Ask, type AskEvent, type AskEventType } from '../../../shared/seam-contracts/asks.ts'
-import type { PermissionOption, RequestPermissionRequest, RequestPermissionResponse } from './acp-protocol.ts'
+import type { PermissionOption, RequestPermissionRequest, RequestPermissionResponse, ToolKind } from './acp-protocol.ts'
+import type { SessionEvent } from './engine-host.ts'
 
 export interface PermissionContext { realm: string; userId: string; projectId?: string; lumoSessionId: string; runId?: string; engineId: string }
+
+/** Some agents omit approval details already emitted by the same tool. Display only;
+ * never borrow prior-turn context or change the native choices/permission decision. */
+export function permissionWithToolContext(request: RequestPermissionRequest, sessionId: string, events: ReadonlyArray<{ event: SessionEvent }>): RequestPermissionRequest {
+  const toolCall = { ...request.toolCall }
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]!.event
+    if (event.sessionId !== sessionId) continue
+    if (event.type === 'turn.started' || event.type === 'turn.ended') break
+    if ((event.type !== 'tool.call' && event.type !== 'tool.update') || event.toolCallId !== toolCall.toolCallId) continue
+    if (toolCall.rawInput === undefined && event.input !== undefined) toolCall.rawInput = event.input
+    if (toolCall.title === undefined && event.title !== undefined) toolCall.title = event.title
+    if (event.type === 'tool.call') {
+      if (toolCall.kind === undefined && event.kind && ['read', 'edit', 'delete', 'move', 'search', 'execute', 'think', 'fetch', 'switch_mode', 'other'].includes(event.kind)) toolCall.kind = event.kind as ToolKind
+      break
+    }
+  }
+  return { ...request, toolCall }
+}
 
 interface PendingAsk { ask: Ask; options: PermissionOption[]; resolve: (response: RequestPermissionResponse) => void; timer?: ReturnType<typeof setTimeout> }
 

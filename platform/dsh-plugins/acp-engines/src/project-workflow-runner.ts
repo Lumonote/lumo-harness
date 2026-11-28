@@ -3,6 +3,7 @@ import { realpathSync } from 'node:fs'
 import { loadProjectRules, projectRulesPrompt } from './project-practice-rules.ts'
 import { ProjectWorktrees } from './project-worktrees.ts'
 import { runProjectCheck } from './project-workflow-checks.ts'
+import { reviewJson } from './project-workflow-review.ts'
 import { defaultProjectTasks, parsePlannerReply, plannerPrompt, routeProjectTasks } from './project-workflow-planner.ts'
 import { assertProjectWorkflowBudget, decodeProjectWorkflow, PROJECT_WORKFLOW_LIMITS, parseProjectChecks, parseProjectTasks, workflowIdentifier, workflowSessions, type ProjectWorkflow, type ProjectTask } from './project-workflow-model.ts'
 import { promptContext, type AgentSkills } from './prompt-context.ts'
@@ -230,7 +231,7 @@ export class ProjectWorkflowRunner {
     const checked = await this.worktrees.collect(run.repository, run.reviewWorkspace)
     if (checked.head !== run.commit || checked.status.trim()) throw new Error('评审成员修改了待审代码，评审不能作为通过证据')
     if (truncated) throw new Error('评审结果被截断，不能确认通过')
-    const result = record(JSON.parse(reply.trim().replace(/^```(?:json)?\s*/u, '').replace(/\s*```$/u, '')))
+    const result = record(reviewJson(reply))
     if (!['approved', 'changes_requested'].includes(String(result.verdict)) || typeof result.summary !== 'string' || !result.summary.trim() || result.summary.length > 4000
       || !Array.isArray(result.findings) || result.findings.length > 20 || result.findings.some(f => typeof f !== 'string' || !f.trim() || f.length > 1000)) throw new Error('评审未返回有效结论')
     run.review = { verdict: result.verdict as 'approved' | 'changes_requested', summary: result.summary, findings: result.findings as string[], commit: run.commit!, roleId: role.id }; save()

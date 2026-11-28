@@ -44,6 +44,21 @@ describe('Codex turn cancellation', () => {
     await expect(acp.request(ACP_METHODS.sessionPrompt, { sessionId: 'thread', prompt: [] })).rejects.toThrow('start failed')
   })
 
+  it.each(['before', 'after'])('propagates failed turn details arriving %s the start response', async completedAt => {
+    const { peer, acp } = setup()
+    let start!: (value: unknown) => void
+    peer.onRequest(CODEX_METHODS.turnStart, () => new Promise(resolve => { start = resolve }))
+    const pending = acp.request(ACP_METHODS.sessionPrompt, { sessionId: 'thread', prompt: [] })
+    const assertion = expect(pending).rejects.toThrow('403 Forbidden: This account only allows Codex official clients')
+    await flush()
+    const failed = () => peer.notify(CODEX_METHODS.turnCompleted, { threadId: 'thread', turn: { id: 'failed-turn', status: 'failed', error: { message: '403 Forbidden: This account only allows Codex official clients' } } })
+    if (completedAt === 'before') failed()
+    start({ turn: { id: 'failed-turn' } })
+    await flush()
+    if (completedAt === 'after') failed()
+    await assertion
+  })
+
   it.each(['before', 'after'])('isolates stale completions arriving %s the next start response', async staleAt => {
     const { peer, acp } = setup()
     let start!: (value: unknown) => void

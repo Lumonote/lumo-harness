@@ -147,6 +147,38 @@ describe('permission → Ask', () => {
 describe('EngineHost（假 ACP agent）', () => {
   const cwd = mkdtempSync(`${tmpdir()}/acp-`)
 
+  it('fills sparse native approvals from the same tool in the current turn only', async () => {
+    let turn = 0
+    const { host: h, asks } = host(() => {
+      const [client, peer] = memoryTransportPair(), rpc = new JsonRpcConnection(peer, 0)
+      rpc.onRequest(ACP_METHODS.initialize, () => ({ protocolVersion: 1 }))
+      rpc.onRequest(ACP_METHODS.sessionNew, () => ({ sessionId: 'sparse' }))
+      rpc.onRequest(ACP_METHODS.sessionPrompt, async () => {
+        turn++
+        if (turn !== 2) {
+          rpc.notify(ACP_METHODS.sessionUpdate, { sessionId: 'sparse', update: { sessionUpdate: 'tool_call', toolCallId: 'write', title: 'Write File', kind: 'edit', rawInput: { path: '/fixture/earlier.txt' } } })
+          rpc.notify(ACP_METHODS.sessionUpdate, { sessionId: 'sparse', update: { sessionUpdate: 'tool_call_update', toolCallId: 'write', rawInput: { path: '/fixture/left.txt', text: 'left\n' } } })
+          rpc.notify(ACP_METHODS.sessionUpdate, { sessionId: 'sparse', update: { sessionUpdate: 'tool_call', toolCallId: 'unrelated', kind: 'delete', rawInput: { path: '/fixture/unrelated.txt' } } })
+        }
+        await rpc.request(ACP_METHODS.requestPermission, { sessionId: 'sparse', toolCall: { toolCallId: 'write', title: 'Write File', ...(turn === 3 ? { kind: 'read', rawInput: { path: '/fixture/explicit.txt' } } : {}) }, options: [{ optionId: 'ok', name: 'Allow', kind: 'allow_once' }] })
+        return { stopReason: 'end_turn' }
+      })
+      return client
+    })
+    const scope = { realm: 'r', userId: 'u' }, session = await h.createSession({ ...scope, engineId: 'fake', cwd })
+    try {
+      for (let index = 1; index <= 3; index++) {
+        h.prompt(session.id, scope, 'fixture')
+        await until(() => asks.list(scope, { status: 'pending' }).length === 1)
+        const ask = asks.list(scope, { status: 'pending' })[0]!
+        if (index === 1) { expect(ask.source.operation).toBe('edit'); expect(JSON.parse(ask.detail!)).toEqual({ path: '/fixture/left.txt', text: 'left\n' }) }
+        if (index === 2) { expect(ask.detail).toBeUndefined(); expect(ask.source.operation).toBe('other') }
+        if (index === 3) { expect(ask.source.operation).toBe('read'); expect(JSON.parse(ask.detail!)).toEqual({ path: '/fixture/explicit.txt' }) }
+        asks.answer(ask.id, 'ok', scope); await until(() => h.get(session.id, scope)?.state === 'idle')
+      }
+    } finally { h.closeAll() }
+  })
+
   it('initialize → session/new → prompt 流式 → 权限 Ask → 运行树', async () => {
     const sink = new TreeSink()
     const { host: h, asks } = host(fakeAcpAgent, sink)
