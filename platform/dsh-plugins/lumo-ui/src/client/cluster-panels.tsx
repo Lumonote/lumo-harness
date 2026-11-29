@@ -867,14 +867,11 @@ function TaskArtifactsPanel({ request, taskID, runID }: { request: Request; task
     if (!file) return
     setBusy(true); setError(''); setNotice('')
     try {
-      const response = await fetch(`/lumo/api/tasks/${encodeURIComponent(taskID)}/runs/${encodeURIComponent(runID)}/artifacts`, { method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-Lumo-File-Name': encodeURIComponent(file.name) }, body: file })
-      const text = await response.text(); let body: unknown = null
-      try { body = text ? JSON.parse(text) as unknown : null } catch { body = text }
-      if (!response.ok) {
-        const detail = typeof body === 'object' && body !== null && typeof (body as { error?: unknown }).error === 'string'
-          ? (body as { error: string }).error : `上传失败 (${response.status})`
-        throw new Error(detail)
-      }
+      await request(`/lumo/api/tasks/${encodeURIComponent(taskID)}/runs/${encodeURIComponent(runID)}/artifacts`, {
+        method: 'POST',
+        headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-Lumo-File-Name': encodeURIComponent(file.name) },
+        body: file,
+      })
       setNotice(`已保存产物「${file.name}」。`); await load()
     } catch (reason) { setError(message(reason)) }
     finally { setBusy(false) }

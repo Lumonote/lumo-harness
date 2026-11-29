@@ -700,7 +700,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            MENU_SHOW | MENU_LOCAL => server_workspace::return_local(app),
+            MENU_SHOW => server_workspace::show_active_workspace(app),
+            MENU_LOCAL => server_workspace::return_local(app),
             MENU_LOG => reveal_runtime_log(app),
             MENU_PET_SHOW => {
                 if let Err(error) = pet::show(app) {
@@ -796,8 +797,8 @@ fn main() {
                 }
                 if window.label() == MAIN_WINDOW {
                     let app = window.app_handle();
-                    log_stage(&app, "主窗口关闭，退出应用并清理 runtime");
-                    kill_runtime(&app);
+                    log_stage(app, "主窗口关闭，退出应用并清理 runtime");
+                    kill_runtime(app);
                     app.exit(0);
                 }
                 if server_workspace::is_server_window(window.label()) {
@@ -834,7 +835,7 @@ fn main() {
 
     app.run(|app, event| match event {
         #[cfg(target_os = "macos")]
-        RunEvent::Reopen { .. } => server_workspace::return_local(app),
+        RunEvent::Reopen { .. } => server_workspace::show_active_workspace(app),
         RunEvent::ExitRequested { .. } | RunEvent::Exit => {
             let _ = pet::persist(app);
             kill_runtime(app);

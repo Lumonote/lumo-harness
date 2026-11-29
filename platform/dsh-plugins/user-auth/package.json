@@ -29,6 +29,8 @@
     "@deepseek-ai/dsh-api-gateway": "link:../../../deepseek-harness/packages/api/gateway",
     "@deepseek-ai/dsh-api-remote-access": "link:../../../deepseek-harness/packages/api/remote-access",
     "@deepseek-ai/dsh-attachment": "link:../../../deepseek-harness/packages/attachment/attachment",
+    "@deepseek-ai/dsh-client-connection": "link:../../../deepseek-harness/packages/client/connection",
+    "@deepseek-ai/dsh-host-authentication-token": "link:../../../deepseek-harness/packages/host/authentication-token",
     "@deepseek-ai/dsh-user-questions": "link:../../../deepseek-harness/packages/interaction/user-questions"
   }
 }

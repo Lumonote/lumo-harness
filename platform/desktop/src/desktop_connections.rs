@@ -107,10 +107,10 @@ fn validate(config: &mut ConnectionConfig) -> Result<(), String> {
     let trust: Value =
         serde_json::from_slice(&fs::read(&config.trust_file).map_err(|e| e.to_string())?)
             .map_err(|_| "发布者信任文件不是 JSON")?;
-    if !trust
+    if trust
         .get("publishers")
         .and_then(Value::as_array)
-        .is_some_and(|p| !p.is_empty())
+        .is_none_or(|p| p.is_empty())
     {
         return Err("发布者信任文件必须包含已独立批准的 publishers；不能使用空信任表".into());
     }

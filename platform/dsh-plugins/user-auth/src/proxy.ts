@@ -314,7 +314,11 @@ async function proxyUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, 
     socket.once('close', () => upstreamSocket.destroy())
     upstreamSocket.pipe(socket).pipe(upstreamSocket)
   })
-  upstream.on('response', response => { response.resume(); rejectUpgrade(socket, response.statusCode ?? 502, 'Bad Gateway') })
+  upstream.on('response', response => {
+    response.resume()
+    if (response.statusCode === 401 && carrierCookie) options.carrierRejected?.()
+    rejectUpgrade(socket, response.statusCode ?? 502, 'Bad Gateway')
+  })
   upstream.on('error', () => rejectUpgrade(socket, 502, 'Bad Gateway'))
   upstream.end()
 }

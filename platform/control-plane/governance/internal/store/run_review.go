@@ -392,7 +392,7 @@ func requireProvenTaskHistoryTx(ctx context.Context, tx pgx.Tx, realm, taskID st
 	 LEFT JOIN governance_run_output_manifests m ON m.realm=r.realm AND m.run_id=r.id AND m.task_id=r.task_id
 	 WHERE r.realm=$1 AND r.task_id=$2 AND (
 	   (s.run_id IS NOT NULL AND NOT COALESCE(s.snapshot->>'output_profile'=ANY($3::text[]),false))
-	   OR EXISTS(SELECT 1 FROM governance_task_artifacts a WHERE a.realm=r.realm AND a.run_id=r.id)
+	   OR EXISTS(SELECT 1 FROM governance_task_artifacts a WHERE a.realm=r.realm AND a.run_id=r.id AND a.revoked_at IS NULL)
 	   OR ((r.started_at IS NOT NULL OR r.state='COMPLETED'
 	       OR EXISTS(SELECT 1 FROM governance_task_results e WHERE e.realm=r.realm AND e.run_id=r.id))
 	     AND NOT COALESCE(s.snapshot->>'output_profile'=ANY($3::text[]) AND s.snapshot->>'realm'=r.realm

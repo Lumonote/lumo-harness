@@ -33,6 +33,7 @@ func NewReverseProxy(target *url.URL, transport http.RoundTripper) *httputil.Rev
 		FlushInterval: 0,
 		Transport:     transport,
 		Director: func(req *http.Request) {
+			origHost := req.Host
 			req.URL.Scheme = target.Scheme
 			req.URL.Host = target.Host
 			req.Host = target.Host
@@ -41,9 +42,11 @@ func NewReverseProxy(target *url.URL, transport http.RoundTripper) *httputil.Rev
 			// httputil.ReverseProxy 自动按 RFC 7239 追加「直连 peer」——我们
 			// 在此先删掉客户端自报的 XFF，避免上游被伪造的整条链误导；ReverseProxy
 			// 随后只会写入真实直连 IP。X-Forwarded-Host / -Proto 官方 ReverseProxy
-			// 不管，我们补上，让上游拿到「客户端看到的 Host/协议」。
+			// 不管，我们补上，让上游拿到「客户端看到的原始 Host/协议」。
 			req.Header.Del("X-Forwarded-For")
-			req.Header.Set("X-Forwarded-Host", req.Host)
+			if origHost != "" {
+				req.Header.Set("X-Forwarded-Host", origHost)
+			}
 			if req.TLS != nil {
 				req.Header.Set("X-Forwarded-Proto", "https")
 			} else {

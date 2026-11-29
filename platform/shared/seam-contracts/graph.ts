@@ -52,6 +52,8 @@ export interface NeighborhoodQuery {
   edgeKinds?: string[]
   /** 结果节点上限（防失控遍历，与 §5.3.4 查询安全同源） */
   maxNodes: number
+  /** 允许遍历的知识空间白名单；传参时文档节点仅允许命中该空间集合（防跨空间/跨项目泄露） */
+  spaces?: readonly string[]
 }
 
 export interface GraphSeam {

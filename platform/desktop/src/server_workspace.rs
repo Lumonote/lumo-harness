@@ -46,6 +46,17 @@ pub fn is_server_window(label: &str) -> bool {
     label.starts_with(PREFIX)
 }
 
+pub fn show_active_workspace(app: &AppHandle) {
+    for (label, window) in app.webview_windows() {
+        if is_server_window(&label) && window.is_visible().unwrap_or(false) {
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+            return;
+        }
+    }
+    return_local(app);
+}
+
 pub fn return_local(app: &AppHandle) {
     for (label, window) in app.webview_windows() {
         if is_server_window(&label) {

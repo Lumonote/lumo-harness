@@ -709,8 +709,24 @@ function pruneStagedRuntime() {
     for (const entry of readdirSync(onnxWebDist, { withFileTypes: true })) {
       if (entry.isFile() && entry.name.endsWith('.wasm')) removeFile(join(onnxWebDist, entry.name))
     }
+    const nestedOnnxWebDist = join(modulesRoot, '@xenova', 'node_modules', 'onnxruntime-web', 'dist')
+    if (existsSync(nestedOnnxWebDist)) {
+      for (const entry of readdirSync(nestedOnnxWebDist, { withFileTypes: true })) {
+        if (entry.isFile() && entry.name.endsWith('.wasm')) removeFile(join(nestedOnnxWebDist, entry.name))
+      }
+    }
   } else if (!hasTargetOnnx && existsSync(onnxWebDist)) {
     console.warn(`Lumo: [WARN] onnxruntime-node 缺少 ${buildTarget} 原生 binding，保留 onnxruntime-web WASM fallback`)
+  }
+  // 2.5) 当目标平台原生 LibreOfficeKit 存在时，移除 145 MiB 的 WASM 冗余副本。
+  const nativeLokiPkg = join(modulesRoot, '@deepseek-ai', `libreoffice-kit-${targetPlatform}-${targetArch}`)
+  const wasmLokiPkg = join(modulesRoot, '@deepseek-ai', 'libreoffice-kit-wasm')
+  if (existsSync(nativeLokiPkg) && existsSync(wasmLokiPkg)) {
+    removeTree(wasmLokiPkg)
+  }
+  // 2.6) 未启用 Computer Use 时，移除残留的 50 MiB 原生 CUA driver。
+  if (!computerUse.available) {
+    removeTree(join(modulesRoot, '@trycua'))
   }
   // 3) 全树死重：sourcemap、测试/文档/示例目录。
   pruneDeadWeight(modulesRoot, removeTree, removeFile, { isPackageRoot: false })

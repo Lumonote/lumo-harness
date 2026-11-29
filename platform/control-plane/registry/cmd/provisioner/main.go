@@ -22,6 +22,7 @@ func main() {
 	registry := flag.String("registry", env("REGISTRY_URL", "http://127.0.0.1:8084"), "registry URL")
 	dir := flag.String("dir", env("PROVISIONER_INSTALL_DIR", "/var/lib/lumo/artifacts"), "install directory")
 	shapeRaw := flag.String("shape", env("PROVISIONER_SHAPE", `{"object":true}`), "target shape JSON")
+	trustFile := flag.String("trust-file", env("PROVISIONER_TRUST_FILE", env("REGISTRY_TRUST_FILE", "")), "publisher trust file for local Ed25519 signature verification")
 	interval := flag.Duration("interval", durationEnv("PROVISIONER_INTERVAL", 0), "reconcile interval; 0 performs one install/reconcile")
 	flag.Parse()
 	var shape plan.Shape
@@ -33,6 +34,7 @@ func main() {
 	installer := provisioner.New(*registry, *dir)
 	installer.NodeID = env("PROVISIONER_NODE_ID", "")
 	installer.ControlPlaneToken = env("LUMO_CONTROL_PLANE_TOKEN", "")
+	installer.TrustFile = *trustFile
 	reconcile := func() error {
 		targetVersion := *version
 		if *channel != "" {

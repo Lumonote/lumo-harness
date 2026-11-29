@@ -6,9 +6,7 @@ package server
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -715,8 +713,10 @@ func (s *Server) placeRun(ctx context.Context, realm, taskID string, schedule *d
 			return schedulerPlacement{}, errors.New("task has no governed execution worker")
 		}
 	}
-	if strings.HasPrefix(workerID, "user:") && (schedule == nil || len(schedule.Requires) == 0) {
-		requires = []schedulerRequirement{{Key: "desktop-task"}}
+	if strings.HasPrefix(workerID, "user:") {
+		if schedule == nil || len(schedule.Requires) == 0 || (len(schedule.Requires) == 1 && schedule.Requires[0].Key == "subagent") {
+			requires = []schedulerRequirement{{Key: "desktop-task"}}
+		}
 	}
 	payload, err := json.Marshal(map[string]any{
 		"task_id": taskID, "cluster_id": clusterID, "requires": requires,
@@ -2496,32 +2496,4 @@ func (s *Server) respondStoreError(w http.ResponseWriter, err error) {
 		s.log.Error("governance request failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal", "internal service error")
 	}
-}
-
-func decodeJSON(w http.ResponseWriter, r *http.Request, target any) bool {
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body: "+err.Error())
-		return false
-	}
-	return true
-}
-
-func writeJSON(w http.ResponseWriter, status int, value any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
-}
-
-func writeError(w http.ResponseWriter, status int, code, message string) {
-	writeJSON(w, status, map[string]string{"error": code, "message": message})
-}
-
-func newID(prefix string) string {
-	var raw [8]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano())
-	}
-	return prefix + "-" + strings.ToLower(hex.EncodeToString(raw[:]))
 }

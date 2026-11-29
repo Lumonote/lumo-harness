@@ -331,9 +331,6 @@ importers:
       '@deepseek-ai/dsh-client-connection':
         specifier: link:../../../deepseek-harness/packages/client/connection
         version: link:../../../deepseek-harness/packages/client/connection
-      '@deepseek-ai/dsh-credentials':
-        specifier: link:../../../deepseek-harness/packages/credentials/credentials
-        version: link:../../../deepseek-harness/packages/credentials/credentials
       '@deepseek-ai/dsh-client-ui-conversation':
         specifier: link:../../../deepseek-harness/packages/client/ui-conversation
         version: link:../../../deepseek-harness/packages/client/ui-conversation
@@ -358,6 +355,9 @@ importers:
       '@deepseek-ai/dsh-client-ui-theme':
         specifier: link:../../../deepseek-harness/packages/client/ui-theme
         version: link:../../../deepseek-harness/packages/client/ui-theme
+      '@deepseek-ai/dsh-credentials':
+        specifier: link:../../../deepseek-harness/packages/credentials/credentials
+        version: link:../../../deepseek-harness/packages/credentials/credentials
       '@deepseek-ai/dsh-host-authentication-token':
         specifier: link:../../../deepseek-harness/packages/host/authentication-token
         version: link:../../../deepseek-harness/packages/host/authentication-token
@@ -386,12 +386,12 @@ importers:
       '@types/node':
         specifier: link:../../../deepseek-harness/node_modules/@types/node
         version: link:../../../deepseek-harness/node_modules/@types/node
-      '@types/react-dom':
-        specifier: link:../../../deepseek-harness/node_modules/@types/react-dom
-        version: link:../../../deepseek-harness/node_modules/@types/react-dom
       '@types/react':
         specifier: ~18.3.1
         version: 18.3.31
+      '@types/react-dom':
+        specifier: link:../../../deepseek-harness/node_modules/@types/react-dom
+        version: link:../../../deepseek-harness/node_modules/@types/react-dom
 
   dsh-plugins/mailbox:
     dependencies:
@@ -523,7 +523,7 @@ importers:
         version: link:../../../deepseek-harness/packages/skill/skill
       ruflo:
         specifier: 3.38.20
-        version: 3.38.20(@modelcontextprotocol/sdk@1.30.0(zod@3.25.76))(@opentelemetry/api@1.9.1)(@ruvector/router@0.1.30)(@ruvector/ruvllm@2.6.2)(@types/node@26.2.0)(debug@4.4.3)(metaharness@0.4.2)
+        version: 3.38.20(@modelcontextprotocol/sdk@1.30.0(zod@3.22.0))(@opentelemetry/api@1.9.1)(@ruvector/router@0.1.30)(@ruvector/ruvllm@2.6.2)(@types/node@26.2.0)(debug@4.4.3)(metaharness@0.4.2)
 
   dsh-plugins/seam-host:
     dependencies:
@@ -719,12 +719,18 @@ importers:
       '@deepseek-ai/dsh-api-remote-access':
         specifier: link:../../../deepseek-harness/packages/api/remote-access
         version: link:../../../deepseek-harness/packages/api/remote-access
-      '@deepseek-ai/dsh-attachment':
-        specifier: link:../../../deepseek-harness/packages/attachment/attachment
-        version: link:../../../deepseek-harness/packages/attachment/attachment
       '@deepseek-ai/dsh-atomic-write':
         specifier: link:../../../deepseek-harness/packages/util/atomic-write
         version: link:../../../deepseek-harness/packages/util/atomic-write
+      '@deepseek-ai/dsh-attachment':
+        specifier: link:../../../deepseek-harness/packages/attachment/attachment
+        version: link:../../../deepseek-harness/packages/attachment/attachment
+      '@deepseek-ai/dsh-client-connection':
+        specifier: link:../../../deepseek-harness/packages/client/connection
+        version: link:../../../deepseek-harness/packages/client/connection
+      '@deepseek-ai/dsh-host-authentication-token':
+        specifier: link:../../../deepseek-harness/packages/host/authentication-token
+        version: link:../../../deepseek-harness/packages/host/authentication-token
       '@deepseek-ai/dsh-host-webserver':
         specifier: link:../../../deepseek-harness/packages/host/webserver
         version: link:../../../deepseek-harness/packages/host/webserver
@@ -2262,47 +2268,47 @@ packages:
     engines: {node: '>=18.0.0'}
 
   '@ruvector/graph-transformer-darwin-arm64@2.0.4':
-    resolution: {integrity: sha512-VbPWnJHN//1MD5SIn5tEbgV+AUOUtEXpN6q648J+OKjEqJykGVyCg7TKrMOgNtAsAY3vU1S3BlaKIcj2O3ijEw==}
+    resolution: {integrity: sha512-VbPWnJHN//1MD5SIn5tEbgV+AUOUtEXpN6q648J+OKjEqJykGVyCg7TKrMOgNtAsAY3vU1S3BlaKIcj2O3ijEw==, tarball: https://registry.npmjs.org/@ruvector/graph-transformer-darwin-arm64/-/graph-transformer-darwin-arm64-2.0.4.tgz}
     engines: {node: '>= 10'}
     cpu: [arm64]
     os: [darwin]
 
   '@ruvector/graph-transformer-darwin-x64@2.0.4':
-    resolution: {integrity: sha512-Ol4HYLHV93Scy7GT3kSFFPCmnYiZvDigUaq2l4sVLrGav8BGLMfFcnSRrY9imL3Pq5zFw8bilfaFCg1GF6ntxw==}
+    resolution: {integrity: sha512-Ol4HYLHV93Scy7GT3kSFFPCmnYiZvDigUaq2l4sVLrGav8BGLMfFcnSRrY9imL3Pq5zFw8bilfaFCg1GF6ntxw==, tarball: https://registry.npmjs.org/@ruvector/graph-transformer-darwin-x64/-/graph-transformer-darwin-x64-2.0.4.tgz}
     engines: {node: '>= 10'}
     cpu: [x64]
     os: [darwin]
 
   '@ruvector/graph-transformer-linux-arm64-gnu@2.0.4':
-    resolution: {integrity: sha512-f8GatsWNtQWGkYQ4ZXsqnQZ1//5S/sH+5j2Kc6sC2DLIgN0PJamhNN4f2VBwu3toIZHbvk/O/3SQhlIYgBGtAg==}
+    resolution: {integrity: sha512-f8GatsWNtQWGkYQ4ZXsqnQZ1//5S/sH+5j2Kc6sC2DLIgN0PJamhNN4f2VBwu3toIZHbvk/O/3SQhlIYgBGtAg==, tarball: https://registry.npmjs.org/@ruvector/graph-transformer-linux-arm64-gnu/-/graph-transformer-linux-arm64-gnu-2.0.4.tgz}
     engines: {node: '>= 10'}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
   '@ruvector/graph-transformer-linux-arm64-musl@2.0.4':
-    resolution: {integrity: sha512-AMrLREncC4RBQqWMGSZRAaXyP9BrbZG7DDKbSBI86ov1+NvzJs8uoCI1U+x/vSnFcAGB4rq/Z3lDnrj2NP6fpg==}
+    resolution: {integrity: sha512-AMrLREncC4RBQqWMGSZRAaXyP9BrbZG7DDKbSBI86ov1+NvzJs8uoCI1U+x/vSnFcAGB4rq/Z3lDnrj2NP6fpg==, tarball: https://registry.npmjs.org/@ruvector/graph-transformer-linux-arm64-musl/-/graph-transformer-linux-arm64-musl-2.0.4.tgz}
     engines: {node: '>= 10'}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
   '@ruvector/graph-transformer-linux-x64-gnu@2.0.4':
-    resolution: {integrity: sha512-daXYvA8eG6kKM42gQYvVXUKdgOq6mJmvqHbf024E8M68dFLQaQP6RepAn6CrhUo+dth7AC/pCzcl0YPf2yTVyg==}
+    resolution: {integrity: sha512-daXYvA8eG6kKM42gQYvVXUKdgOq6mJmvqHbf024E8M68dFLQaQP6RepAn6CrhUo+dth7AC/pCzcl0YPf2yTVyg==, tarball: https://registry.npmjs.org/@ruvector/graph-transformer-linux-x64-gnu/-/graph-transformer-linux-x64-gnu-2.0.4.tgz}
     engines: {node: '>= 10'}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
   '@ruvector/graph-transformer-linux-x64-musl@2.0.4':
-    resolution: {integrity: sha512-w2lbMFm0cBKP12/cheGs16Yb+QQldRS79iBGeaWUnGfUBSZxQS2XryVUMnq60B8R807y6Kv8y5JIOx1ZAeKfRA==}
+    resolution: {integrity: sha512-w2lbMFm0cBKP12/cheGs16Yb+QQldRS79iBGeaWUnGfUBSZxQS2XryVUMnq60B8R807y6Kv8y5JIOx1ZAeKfRA==, tarball: https://registry.npmjs.org/@ruvector/graph-transformer-linux-x64-musl/-/graph-transformer-linux-x64-musl-2.0.4.tgz}
     engines: {node: '>= 10'}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
   '@ruvector/graph-transformer-win32-x64-msvc@2.0.4':
-    resolution: {integrity: sha512-dPnAdkr9n9g2FttFpmxtoffHNQVHxkbvZbEn3diot2IqTjXHHMJQYizVxTdZ6Dtur0T95PLpMz+XoW/qxus2xQ==}
+    resolution: {integrity: sha512-dPnAdkr9n9g2FttFpmxtoffHNQVHxkbvZbEn3diot2IqTjXHHMJQYizVxTdZ6Dtur0T95PLpMz+XoW/qxus2xQ==, tarball: https://registry.npmjs.org/@ruvector/graph-transformer-win32-x64-msvc/-/graph-transformer-win32-x64-msvc-2.0.4.tgz}
     engines: {node: '>= 10'}
     cpu: [x64]
     os: [win32]
@@ -3187,6 +3193,10 @@ packages:
     resolution: {integrity: sha512-Q0n9HRi4m6JuGIV1eFlmvJB7ZEVxu93IrMyiMsGC0lrMJMWzRgx6WGquyfQgZVb31vhGgXnfmPNNXmxnOkRBrg==}
     engines: {node: '>= 0.8'}
 
+  encodeurl@2.0.3:
+    resolution: {integrity: sha512-mIteYONiEfc4xWf2F1WXovh1c8npzS00vNeiUPdwFF+QlVJni+gNvpQltLMQhob8rew/bWWc/bGTuUr0EUGt0w==}
+    engines: {node: '>= 0.8'}
+
   end-of-stream@1.4.5:
     resolution: {integrity: sha512-ooEGc6HP26xXq/N+GCGOT0JKCLDGrq2bQUZrQ7gyrJiZANJ/8YDTxTpQBXGMn+WbIQXNVpyWymm7KYVICQnyOg==}
 
@@ -3972,8 +3982,8 @@ packages:
     resolution: {integrity: sha512-rJgTQnkUnH1sFw8yT6VSU3zD3sWmu6sZhIseY8VX+GRu3P6F7Fu+JNDoXfklElbLJSnc3FUQHVe4cU5hj+BcUg==}
     engines: {node: '>=0.10.0'}
 
-  object-inspect@1.13.4:
-    resolution: {integrity: sha512-W67iLl4J2EXEGTbfeHCffrjDfitvLANg0UlX3wFUUSTx92KXRFegMHUVgSqE+wvhAbi4WqjGg9czysTV2Epbew==}
+  object-inspect@1.14.0:
+    resolution: {integrity: sha512-IVgHNlp/jwQX271+Xzoq9LZNTWXxZK+cEOrGBOBxXNbn7fapnZ+Ts6TVMgNOuAezwG2wdtnMX97tTPK6VEnuOQ==}
     engines: {node: '>= 0.4'}
 
   object-keys@1.1.1:
@@ -3986,6 +3996,10 @@ packages:
 
   on-finished@2.4.1:
     resolution: {integrity: sha512-oVlzkg3ENAhCk2zdv7IJwd/QUD4z2RxRwpkcGY8psCVcCYZNq4wYnVWALHM+brtuJjePWiYF/ClmuDr8Ch5+kg==}
+    engines: {node: '>= 0.8'}
+
+  on-finished@2.4.2:
+    resolution: {integrity: sha512-ATWUv387i+nLD49EiDoOft5scf32Vsdz3ktrQJG9bi7jRFmaXTssvyvj1EmeKVVgvesbqUtvQQvaS2TpTukAZQ==}
     engines: {node: '>= 0.8'}
 
   once@1.4.0:
@@ -4120,6 +4134,10 @@ packages:
     resolution: {integrity: sha512-ueGLflrrnvwB3xuo/uGob5pd5FN7l0MsLf0Z87o/UQmRtwjvfylfc9MurIxRAWywCYTgrvpXBcqjV4OfCYGCIQ==}
     engines: {node: '>=16.20.0'}
 
+  pkce-challenge@5.0.2:
+    resolution: {integrity: sha512-vCc54+qyIfKC5e2UN28AZKElwqjLINgiIV3RKI8pDu93TjaAJoB3QrgMzEBouy8yOKsXVXdAinO1QArJf9x5WA==}
+    engines: {node: '>=16.20.0'}
+
   platform@1.3.6:
     resolution: {integrity: sha512-fnWVljUchTro6RiCFvCXBbNhJc2NijN7oIQxbwsyL0buWJPG85v81ehlHI9fXrJsMNgTofEoWIQeClKpgxFLrg==}
 
@@ -4165,8 +4183,8 @@ packages:
     resolution: {integrity: sha512-dYDWdjSl5RNb7SgPxGQcRU+GtvP7s2fpkrY0r432PcOIaZ0/rBcxEZnQN67iJhFuQiVw754JDoPruPCNdGsbjg==}
     engines: {node: '>=12.0.0'}
 
-  proxy-addr@2.0.7:
-    resolution: {integrity: sha512-llQsMLSUDUPT44jdrU/O37qlnifitDP+ZwrmmZcoSKyLKvtZxpyV0n2/bD/N4tBAAZ/gJEdZU7KMraoK1+XYAg==}
+  proxy-addr@2.0.8:
+    resolution: {integrity: sha512-5nnx0yGyVUcY6t9RnWcARWtwT9F1D8O9rt08htPvnd49W1IgZtmLkhu9WfMzQj1cFxjHIO6connUNVW5k7AVyQ==}
     engines: {node: '>= 0.10'}
 
   proxy-from-env@2.1.0:
@@ -4248,8 +4266,8 @@ packages:
     engines: {node: ^20.19.0 || >=22.12.0}
     hasBin: true
 
-  router@2.2.0:
-    resolution: {integrity: sha512-nLTrUKm2UyiL7rlhapu/Zl45FwNgkZGaCpZbIHajDYgwlJCOzLSk+cIPAnsEqV955GjILJnKbdQC1nVPz+gAYQ==}
+  router@2.3.0:
+    resolution: {integrity: sha512-bpowRfGjEPe8t9R6fJIzhwmyCGAXwKvxBUsgJm+bJukwdcWmUXbMo7p22w7aYmQBPQTUMNqMV39YX0kMou3z8w==}
     engines: {node: '>= 18'}
 
   ruflo@3.38.20:
@@ -4435,6 +4453,10 @@ packages:
   source-map-js@1.2.1:
     resolution: {integrity: sha512-UXWMKhLOwVKb728IUtQPXxfYU+usdybtUrK/8uGE8CQMvrhOpwvzDBwj0QhSL7MQc7vIsISBG8VQ8+IDQxpfQA==}
     engines: {node: '>=0.10.0'}
+
+  source-map-js@1.2.4:
+    resolution: {integrity: sha512-J7ZjMvHd9O1fcT/5V09QWaaSl2BbWx3F6O08spde82Namf9UB0GxRVIPiNbVsdKkoizHiSpTodo3vp2bAy91MA==}
+    engines: {node: '>=6.0.0'}
 
   split-on-first@1.1.0:
     resolution: {integrity: sha512-43ZssAJaMusuKWL8sKUBQXHWOpq8d6CfN/u1p4gUzfJkM05C8rxTmYrkIPTXapZpORA6LkkzcUulJ8FqA7Uudw==}
@@ -5056,7 +5078,7 @@ snapshots:
 
   '@claude-flow/cli-core@3.7.0-alpha.5': {}
 
-  '@claude-flow/cli@3.38.20(@modelcontextprotocol/sdk@1.30.0(zod@3.25.76))(@opentelemetry/api@1.9.1)(@ruvector/router@0.1.30)(@ruvector/ruvllm@2.6.2)(@types/node@26.2.0)(debug@4.4.3)(metaharness@0.4.2)':
+  '@claude-flow/cli@3.38.20(@modelcontextprotocol/sdk@1.30.0(zod@3.22.0))(@opentelemetry/api@1.9.1)(@ruvector/router@0.1.30)(@ruvector/ruvllm@2.6.2)(@types/node@26.2.0)(debug@4.4.3)(metaharness@0.4.2)':
     dependencies:
       '@claude-flow/cli-core': 3.7.0-alpha.5
       '@claude-flow/neural': 3.0.0-alpha.9(@types/node@26.2.0)(zod@3.22.0)
@@ -5090,7 +5112,7 @@ snapshots:
       '@metaharness/turn-credit': 0.1.0
       '@napi-rs/keyring': 1.3.0
       agentdb: 3.0.0-alpha.20(@types/node@26.2.0)(zod@3.22.0)
-      agentic-flow: 3.0.0-alpha.2(@modelcontextprotocol/sdk@1.30.0(zod@3.25.76))(@opentelemetry/api@1.9.1)(debug@4.4.3)
+      agentic-flow: 3.0.0-alpha.2(@modelcontextprotocol/sdk@1.30.0(zod@3.22.0))(@opentelemetry/api@1.9.1)(debug@4.4.3)
       better-sqlite3: 12.11.1
       metaharness: 0.4.2
       ruvector: 0.2.41(@ruvector/router@0.1.30)(@ruvector/ruvllm@2.6.2)(zod@3.22.0)
@@ -5269,14 +5291,14 @@ snapshots:
 
   '@exodus/bytes@1.16.0': {}
 
-  '@google/genai@1.52.0(@modelcontextprotocol/sdk@1.30.0(zod@3.25.76))':
+  '@google/genai@1.52.0(@modelcontextprotocol/sdk@1.30.0(zod@3.22.0))':
     dependencies:
       google-auth-library: 10.9.1
       p-retry: 4.6.2
       protobufjs: 7.6.6
       ws: 8.21.3
     optionalDependencies:
-      '@modelcontextprotocol/sdk': 1.30.0(zod@3.25.76)
+      '@modelcontextprotocol/sdk': 1.30.0(zod@3.22.0)
     transitivePeerDependencies:
       - bufferutil
       - supports-color
@@ -5675,7 +5697,7 @@ snapshots:
       hono: 4.13.5
       jose: 6.2.10
       json-schema-typed: 8.0.2
-      pkce-challenge: 5.0.0
+      pkce-challenge: 5.0.2
       raw-body: 3.0.2
       zod: 3.22.0
       zod-to-json-schema: 3.25.2(zod@3.22.0)
@@ -5697,7 +5719,7 @@ snapshots:
       hono: 4.13.5
       jose: 6.2.10
       json-schema-typed: 8.0.2
-      pkce-challenge: 5.0.0
+      pkce-challenge: 5.0.2
       raw-body: 3.0.2
       zod: 3.25.76
       zod-to-json-schema: 3.25.2(zod@3.25.76)
@@ -5720,7 +5742,7 @@ snapshots:
       hono: 4.13.5
       jose: 6.2.10
       json-schema-typed: 8.0.2
-      pkce-challenge: 5.0.0
+      pkce-challenge: 5.0.2
       raw-body: 3.0.2
       zod: 4.5.2
       zod-to-json-schema: 3.25.2(zod@4.5.2)
@@ -6414,7 +6436,7 @@ snapshots:
   '@ruvector/ruvllm@2.6.2':
     dependencies:
       chalk: 4.1.2
-      commander: 12.1.0
+      commander: 12.0.0
       ora: 5.4.1
     optionalDependencies:
       '@ruvector/ruvllm-darwin-arm64': 2.0.1
@@ -6697,8 +6719,7 @@ snapshots:
   '@types/validator@13.15.10':
     optional: true
 
-  '@ubjs/core@0.31.0-3':
-    optional: true
+  '@ubjs/core@0.31.0-3': {}
 
   '@ubjs/node-darwin-arm64@0.31.0-3':
     optional: true
@@ -6734,7 +6755,6 @@ snapshots:
       '@ubjs/node-linux-x64-musl': 0.31.0-3
       '@ubjs/node-win32-arm64-msvc': 0.31.0-3
       '@ubjs/node-win32-x64-msvc': 0.31.0-3
-    optional: true
 
   '@vitest/expect@4.1.11':
     dependencies:
@@ -6867,12 +6887,12 @@ snapshots:
       - supports-color
       - zod
 
-  agentic-flow@3.0.0-alpha.2(@modelcontextprotocol/sdk@1.30.0(zod@3.25.76))(@opentelemetry/api@1.9.1)(debug@4.4.3):
+  agentic-flow@3.0.0-alpha.2(@modelcontextprotocol/sdk@1.30.0(zod@3.22.0))(@opentelemetry/api@1.9.1)(debug@4.4.3):
     dependencies:
       '@ai-sdk/google': 3.0.118(zod@3.25.76)
       '@anthropic-ai/claude-agent-sdk': 0.1.77(zod@3.25.76)
       '@anthropic-ai/sdk': 0.65.0(zod@3.25.76)
-      '@google/genai': 1.52.0(@modelcontextprotocol/sdk@1.30.0(zod@3.25.76))
+      '@google/genai': 1.52.0(@modelcontextprotocol/sdk@1.30.0(zod@3.22.0))
       '@octokit/rest': 21.1.1
       '@ruvector/graph-node': 2.1.0
       '@supabase/supabase-js': 2.112.4(@opentelemetry/api@1.9.1)
@@ -7036,7 +7056,7 @@ snapshots:
       debug: 4.4.3
       http-errors: 2.0.1
       iconv-lite: 0.7.3
-      on-finished: 2.4.1
+      on-finished: 2.4.2
       qs: 6.15.3
       raw-body: 3.0.2
       type-is: 2.1.0
@@ -7306,7 +7326,10 @@ snapshots:
 
   emoji-regex@9.2.2: {}
 
-  encodeurl@2.0.0: {}
+  encodeurl@2.0.0:
+    optional: true
+
+  encodeurl@2.0.3: {}
 
   end-of-stream@1.4.5:
     dependencies:
@@ -7430,7 +7453,7 @@ snapshots:
       cookie-signature: 1.2.2
       debug: 4.4.3
       depd: 2.0.0
-      encodeurl: 2.0.0
+      encodeurl: 2.0.3
       escape-html: 1.0.3
       etag: 1.8.1
       finalhandler: 2.1.1
@@ -7438,13 +7461,13 @@ snapshots:
       http-errors: 2.0.1
       merge-descriptors: 2.0.0
       mime-types: 3.0.2
-      on-finished: 2.4.1
+      on-finished: 2.4.2
       once: 1.4.0
       parseurl: 1.3.3
-      proxy-addr: 2.0.7
+      proxy-addr: 2.0.8
       qs: 6.15.3
       range-parser: 1.3.0
-      router: 2.2.0
+      router: 2.3.0
       send: 1.2.1
       serve-static: 2.2.1
       statuses: 2.0.2
@@ -7552,9 +7575,9 @@ snapshots:
   finalhandler@2.1.1:
     dependencies:
       debug: 4.4.3
-      encodeurl: 2.0.0
+      encodeurl: 2.0.3
       escape-html: 1.0.3
-      on-finished: 2.4.1
+      on-finished: 2.4.2
       parseurl: 1.3.3
       statuses: 2.0.2
     transitivePeerDependencies:
@@ -8273,7 +8296,7 @@ snapshots:
 
   object-assign@4.1.1: {}
 
-  object-inspect@1.13.4: {}
+  object-inspect@1.14.0: {}
 
   object-keys@1.1.1:
     optional: true
@@ -8281,6 +8304,11 @@ snapshots:
   obug@2.1.4: {}
 
   on-finished@2.4.1:
+    dependencies:
+      ee-first: 1.1.1
+    optional: true
+
+  on-finished@2.4.2:
     dependencies:
       ee-first: 1.1.1
 
@@ -8445,7 +8473,10 @@ snapshots:
       - supports-color
     optional: true
 
-  pkce-challenge@5.0.0: {}
+  pkce-challenge@5.0.0:
+    optional: true
+
+  pkce-challenge@5.0.2: {}
 
   platform@1.3.6:
     optional: true
@@ -8454,7 +8485,7 @@ snapshots:
     dependencies:
       nanoid: 3.3.18
       picocolors: 1.1.1
-      source-map-js: 1.2.1
+      source-map-js: 1.2.4
 
   postgres-array@2.0.0: {}
 
@@ -8524,7 +8555,7 @@ snapshots:
       long: 5.3.2
     optional: true
 
-  proxy-addr@2.0.7:
+  proxy-addr@2.0.8:
     dependencies:
       forwarded: 0.2.0
       ipaddr.js: 1.9.1
@@ -8642,7 +8673,7 @@ snapshots:
       '@rolldown/binding-win32-arm64-msvc': 1.2.5
       '@rolldown/binding-win32-x64-msvc': 1.2.5
 
-  router@2.2.0:
+  router@2.3.0:
     dependencies:
       debug: 4.4.3
       depd: 2.0.0
@@ -8652,9 +8683,9 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  ruflo@3.38.20(@modelcontextprotocol/sdk@1.30.0(zod@3.25.76))(@opentelemetry/api@1.9.1)(@ruvector/router@0.1.30)(@ruvector/ruvllm@2.6.2)(@types/node@26.2.0)(debug@4.4.3)(metaharness@0.4.2):
+  ruflo@3.38.20(@modelcontextprotocol/sdk@1.30.0(zod@3.22.0))(@opentelemetry/api@1.9.1)(@ruvector/router@0.1.30)(@ruvector/ruvllm@2.6.2)(@types/node@26.2.0)(debug@4.4.3)(metaharness@0.4.2):
     dependencies:
-      '@claude-flow/cli': 3.38.20(@modelcontextprotocol/sdk@1.30.0(zod@3.25.76))(@opentelemetry/api@1.9.1)(@ruvector/router@0.1.30)(@ruvector/ruvllm@2.6.2)(@types/node@26.2.0)(debug@4.4.3)(metaharness@0.4.2)
+      '@claude-flow/cli': 3.38.20(@modelcontextprotocol/sdk@1.30.0(zod@3.22.0))(@opentelemetry/api@1.9.1)(@ruvector/router@0.1.30)(@ruvector/ruvllm@2.6.2)(@types/node@26.2.0)(debug@4.4.3)(metaharness@0.4.2)
     transitivePeerDependencies:
       - '@cfworker/json-schema'
       - '@metaharness/kernel'
@@ -8763,14 +8794,14 @@ snapshots:
   send@1.2.1:
     dependencies:
       debug: 4.4.3
-      encodeurl: 2.0.0
+      encodeurl: 2.0.3
       escape-html: 1.0.3
       etag: 1.8.1
       fresh: 2.0.0
       http-errors: 2.0.1
       mime-types: 3.0.2
       ms: 2.1.3
-      on-finished: 2.4.1
+      on-finished: 2.4.2
       range-parser: 1.3.0
       statuses: 2.0.2
     transitivePeerDependencies:
@@ -8783,7 +8814,7 @@ snapshots:
 
   serve-static@2.2.1:
     dependencies:
-      encodeurl: 2.0.0
+      encodeurl: 2.0.3
       escape-html: 1.0.3
       parseurl: 1.3.3
       send: 1.2.1
@@ -8878,27 +8909,27 @@ snapshots:
   side-channel-list@1.0.1:
     dependencies:
       es-errors: 1.3.0
-      object-inspect: 1.13.4
+      object-inspect: 1.14.0
 
   side-channel-map@1.0.1:
     dependencies:
       call-bound: 1.0.4
       es-errors: 1.3.0
       get-intrinsic: 1.3.0
-      object-inspect: 1.13.4
+      object-inspect: 1.14.0
 
   side-channel-weakmap@1.0.2:
     dependencies:
       call-bound: 1.0.4
       es-errors: 1.3.0
       get-intrinsic: 1.3.0
-      object-inspect: 1.13.4
+      object-inspect: 1.14.0
       side-channel-map: 1.0.1
 
   side-channel@1.1.1:
     dependencies:
       es-errors: 1.3.0
-      object-inspect: 1.13.4
+      object-inspect: 1.14.0
       side-channel-list: 1.0.1
       side-channel-map: 1.0.1
       side-channel-weakmap: 1.0.2
@@ -8928,6 +8959,8 @@ snapshots:
     optional: true
 
   source-map-js@1.2.1: {}
+
+  source-map-js@1.2.4: {}
 
   split-on-first@1.1.0: {}
 

@@ -33,6 +33,13 @@ if "%COREPACK_HOME%"=="" set "COREPACK_HOME=%LUMO_RUNTIME_STATE_DIR%\corepack"
 set "COREPACK_ENABLE_PROJECT_SPEC=0"
 set "COREPACK_ENABLE_DOWNLOAD_PROMPT=0"
 if not exist "%COREPACK_HOME%" mkdir "%COREPACK_HOME%"
+if not exist "%COREPACK_HOME%\lastKnownGood.json" (
+  if exist "%runtime_root%bin\corepack.cmd" (
+    call "%runtime_root%bin\corepack.cmd" install --global pnpm@11.7.0 >nul 2>&1
+  ) else if exist "%runtime_root%bin\corepack" (
+    "%runtime_root%node.exe" "%runtime_root%bin\corepack" install --global pnpm@11.7.0 >nul 2>&1
+  )
+)
 
 "%runtime_root%node.exe" --experimental-strip-types "%runtime_root%dsh-node\src\index.ts"
 exit /b %ERRORLEVEL%

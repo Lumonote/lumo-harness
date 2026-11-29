@@ -80,9 +80,10 @@ func TestRolloutRejectsInvalidCommandsBeforeStoreAccess(t *testing.T) {
 		{http.MethodGet, "/v1/rollouts/stable?limit=0", "", nil, http.StatusBadRequest},
 		{http.MethodGet, "/v1/rollouts/bad%20channel", "", nil, http.StatusBadRequest},
 		{http.MethodPut, "/v1/rollouts/stable/demo-skill", `{"version":"1.0.0","percent":100}`, nil, http.StatusUnauthorized},
-		{http.MethodPut, "/v1/rollouts/stable/demo-skill", `{"version":"1.0.0","percent":-1}`, http.Header{"X-Lumo-User": []string{"admin"}, "X-Lumo-Realm": []string{"dev"}, "X-Lumo-Roles": []string{"realm_admin"}}, http.StatusBadRequest},
-		{http.MethodPut, "/v1/rollouts/stable/demo-skill", `{"version":"1.0.0","percent":101}`, http.Header{"X-Lumo-User": []string{"admin"}, "X-Lumo-Realm": []string{"dev"}, "X-Lumo-Roles": []string{"realm_admin"}}, http.StatusBadRequest},
-		{http.MethodPut, "/v1/rollouts/stable/demo-skill", `{"version":"1.0.0","percent":100,"unexpected":true}`, http.Header{"X-Lumo-User": []string{"admin"}, "X-Lumo-Realm": []string{"dev"}, "X-Lumo-Roles": []string{"realm_admin"}}, http.StatusBadRequest},
+		{http.MethodPut, "/v1/rollouts/stable/demo-skill", `{"version":"1.0.0","percent":-1}`, http.Header{"X-Lumo-User": []string{"admin"}, "X-Lumo-Realm": []string{"dev"}, "X-Lumo-Roles": []string{"platform_admin"}}, http.StatusBadRequest},
+		{http.MethodPut, "/v1/rollouts/stable/demo-skill", `{"version":"1.0.0","percent":101}`, http.Header{"X-Lumo-User": []string{"admin"}, "X-Lumo-Realm": []string{"dev"}, "X-Lumo-Roles": []string{"platform_admin"}}, http.StatusBadRequest},
+		{http.MethodPut, "/v1/rollouts/stable/demo-skill", `{"version":"1.0.0","percent":100,"unexpected":true}`, http.Header{"X-Lumo-User": []string{"admin"}, "X-Lumo-Realm": []string{"dev"}, "X-Lumo-Roles": []string{"platform_admin"}}, http.StatusBadRequest},
+		{http.MethodPut, "/v1/rollouts/stable/demo-skill", `{"version":"1.0.0","percent":100}`, http.Header{"X-Lumo-User": []string{"admin"}, "X-Lumo-Realm": []string{"dev"}, "X-Lumo-Roles": []string{"realm_admin"}}, http.StatusForbidden},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body))
 		for key, values := range tc.header {

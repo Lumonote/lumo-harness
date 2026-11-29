@@ -21,6 +21,10 @@ on:
       - 'platform/**'
       - '.github/workflows/**'
 
+concurrency:
+  group: platform-ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   desktop-unit:
     strategy:
@@ -100,7 +104,9 @@ jobs:
         with:
           node-version: '24'
           cache: 'pnpm'
-          cache-dependency-path: platform/pnpm-lock.yaml
+          cache-dependency-path: |
+            platform/pnpm-lock.yaml
+            deepseek-harness/pnpm-lock.yaml
 
       # 自定义工程守卫（tools/guards，纯 Node 静态检查）：体积棘轮、DSH 边界、备份文件、
       # --lumo-* 变量、迁移只追加、写死颜色（仅警告）。放在装依赖之前，几秒内失败。
@@ -108,6 +114,8 @@ jobs:
         run: |
           node --test tools/guards/__tests__/*.test.mjs
           pnpm run guard
+          pnpm run check:plugin-baseline
+          pnpm run check:skillhub-seed
 
       - name: Check all DSH overlay anchors
         run: node dsh-overrides/check-compatibility.mjs ../deepseek-harness

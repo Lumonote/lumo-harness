@@ -80,17 +80,54 @@ func Serve(srv *http.Server) error {
 	return srv.ListenAndServeTLS("", "")
 }
 
-// HTTPClientFromEnv returns a client that verifies the configured CA and
-// presents a client certificate. It fails closed when only part of the bundle
-// is configured; callers should use it for north/south and control-plane calls.
-func HTTPClientFromEnv() (*http.Client, error) {
+type cachedTransportKey struct {
+	cert, key, ca, serverName string
+	certMod, keyMod, caMod    int64
+}
+
+var (
+	clientTransportMu  sync.RWMutex
+	clientTransportKey cachedTransportKey
+	clientTransportVal http.RoundTripper
+)
+
+func sharedTransportFromEnv() (http.RoundTripper, error) {
 	cert, key, ca := os.Getenv("LUMO_TLS_CERT_FILE"), os.Getenv("LUMO_TLS_KEY_FILE"), os.Getenv("LUMO_TLS_CA_FILE")
+	serverName := os.Getenv("LUMO_TLS_SERVER_NAME")
 	if cert == "" && key == "" && ca == "" {
-		return &http.Client{Timeout: 30 * time.Second}, nil
+		return http.DefaultTransport, nil
 	}
 	if cert == "" || key == "" || ca == "" {
 		return nil, errors.New("LUMO_TLS_CERT_FILE, LUMO_TLS_KEY_FILE and LUMO_TLS_CA_FILE must be configured together")
 	}
+	statMod := func(p string) (int64, error) {
+		info, err := os.Stat(p)
+		if err != nil {
+			return 0, err
+		}
+		return info.ModTime().UnixNano(), nil
+	}
+	cMod, err := statMod(cert)
+	if err != nil {
+		return nil, fmt.Errorf("stat client certificate: %w", err)
+	}
+	kMod, err := statMod(key)
+	if err != nil {
+		return nil, fmt.Errorf("stat client key: %w", err)
+	}
+	caMod, err := statMod(ca)
+	if err != nil {
+		return nil, fmt.Errorf("stat server CA: %w", err)
+	}
+	want := cachedTransportKey{cert: cert, key: key, ca: ca, serverName: serverName, certMod: cMod, keyMod: kMod, caMod: caMod}
+	clientTransportMu.RLock()
+	if clientTransportVal != nil && clientTransportKey == want {
+		tr := clientTransportVal
+		clientTransportMu.RUnlock()
+		return tr, nil
+	}
+	clientTransportMu.RUnlock()
+
 	pem, err := os.ReadFile(ca)
 	if err != nil {
 		return nil, fmt.Errorf("read server CA: %w", err)
@@ -103,7 +140,31 @@ func HTTPClientFromEnv() (*http.Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load client certificate: %w", err)
 	}
-	return &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool, Certificates: []tls.Certificate{pair}, ServerName: os.Getenv("LUMO_TLS_SERVER_NAME")}}}, nil
+	base, ok := http.DefaultTransport.(*http.Transport)
+	var tr *http.Transport
+	if ok {
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{}
+	}
+	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool, Certificates: []tls.Certificate{pair}, ServerName: serverName}
+	clientTransportMu.Lock()
+	clientTransportKey = want
+	clientTransportVal = tr
+	clientTransportMu.Unlock()
+	return tr, nil
+}
+
+// HTTPClientFromEnv returns a client that verifies the configured CA and
+// presents a client certificate, reusing a shared pooled Transport keyed on
+// cert/key/CA file paths and modification timestamps so rotation stays live
+// without leaking connections or reading disk per request.
+func HTTPClientFromEnv() (*http.Client, error) {
+	tr, err := sharedTransportFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	return &http.Client{Timeout: 30 * time.Second, Transport: tr}, nil
 }
 
 func ConfiguredHTTPClient(timeout time.Duration) *http.Client {

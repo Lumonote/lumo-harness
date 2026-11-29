@@ -23,8 +23,8 @@ fn attachment_bytes(file: &PetAttachment) -> Result<usize, String> {
         || file.mime_type.len() > 255
         || file.mime_type.chars().any(char::is_control)
         || raw.is_empty()
-        || raw.len() > (PET_FILE_BYTES + 2) / 3 * 4
-        || raw.len() % 4 != 0
+        || raw.len() > PET_FILE_BYTES.div_ceil(3) * 4
+        || !raw.len().is_multiple_of(4)
     {
         return Err("附件名称、类型或大小无效".into());
     }
@@ -131,7 +131,7 @@ mod tests {
                 "",
                 Some("workspace-1"),
                 Some("request-1"),
-                &[file.clone()]
+                std::slice::from_ref(&file)
             ),
             Ok(true)
         );

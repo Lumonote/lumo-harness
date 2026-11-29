@@ -76,8 +76,9 @@ export async function previewExecution(request: RemoteRequest, intent: string, p
 
 export function executionPayload(intent: string, projectId: string, workerId: string, clusterId = ''): RemoteTaskPayload {
   if (!intent.trim() || !executionID(projectId) || !executionID(workerId) || (clusterId && !executionID(clusterId))) throw new Error('远程任务参数不完整')
+  const requires = workerId.startsWith('user:') ? [{ key: 'desktop-task' }] : [{ key: 'subagent' }]
   return { title: intent.trim().split('\n')[0]!.slice(0, 120), intent: intent.trim(), project_id: projectId, required_tags: [], required_skills: [], assignee_worker_id: workerId, auto_assign: false,
-    schedule: { cluster_id: clusterId, requires: [{ key: 'subagent' }], queue: 'delegated', weight: 1, avoid_nodes: [] } }
+    schedule: { cluster_id: clusterId, requires, queue: 'delegated', weight: 1, avoid_nodes: [] } }
 }
 
 function validTask(value: unknown): value is ExecutionTask { return object(value) && executionID(value.id) && typeof value.state === 'string' && typeof value.title === 'string' }

@@ -156,17 +156,22 @@ func (g *Gateway) ChatStream(ctx context.Context, up Upstream, body []byte, w ht
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		// 断流：已转发的部分留在客户端；usage 若已见则照计（部分输出的钱也是钱）
+		// 断流：已转发的部分留在客户端；usage 若已见则照计（部分输出的钱也是钱）。
+		// 使用 WithoutCancel 防止客户端主动断连取消请求 ctx 导致逃单。
 		if usage == nil {
 			g.onWarn("上游断流且未见 usage（计 0）: %v", err)
 		}
 		if meter != nil {
-			meter(ctx, usage, model)
+			meterCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			meter(meterCtx, usage, model)
 		}
 		return err
 	}
 	if meter != nil {
-		meter(ctx, usage, model)
+		meterCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		meter(meterCtx, usage, model)
 	}
 	if usage == nil {
 		g.onWarn("流结束但未见 usage（计 0——检查上游是否支持 stream_options.include_usage）")

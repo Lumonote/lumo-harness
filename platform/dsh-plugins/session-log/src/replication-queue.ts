@@ -4,10 +4,11 @@ import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { FencedOutError, LogForkError, type LogRecord } from '../../../shared/seam-contracts/session-log.ts'
 
-export interface ReplicationHealth { ready: boolean; pending: number; lastError?: string }
+export interface ReplicationHealth { ready: boolean; pending: number; lastError?: string; quarantinedSessions?: number }
 export interface SessionLogReplication {
   health(): ReplicationHealth
   flush(): Promise<void>
+  clearQuarantine?(sessionRef: string): void
 }
 
 const sessionKey = (sessionRef: string) => createHash('sha256').update(sessionRef).digest('hex')
@@ -34,6 +35,12 @@ export class DiskReplicationSpool {
   }
   quarantine(sessionRef: string, reason: string): void {
     this.writeDurable(`${sessionKey(sessionRef)}.fenced`, { sessionRef, reason })
+  }
+  removeFence(sessionRef: string): void {
+    try { unlinkSync(join(this.directory, `${sessionKey(sessionRef)}.fenced`)) } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    this.syncDirectory()
   }
   put(record: LogRecord): void { this.writeDurable(fileName(record), record) }
   private writeDurable(name: string, value: unknown): void {
@@ -160,10 +167,26 @@ export class ReplicationQueue implements SessionLogReplication {
     await Promise.all([...new Set([...this.pending.keys(), ...this.errors.keys()])].map(session => this.flushSession(session)))
   }
 
+  clearQuarantine(sessionRef: string): void {
+    const records = this.pending.get(sessionRef)
+    if (records) {
+      for (const record of records.values()) this.options.spool.remove(record)
+      this.pending.delete(sessionRef)
+    }
+    this.options.spool.removeFence(sessionRef)
+    this.fatal.delete(sessionRef)
+    this.errors.delete(sessionRef)
+  }
+
   health(): ReplicationHealth {
     const pending = [...this.pending.values()].reduce((sum, records) => sum + records.size, 0)
     const lastError = this.errors.values().next().value
-    return { ready: !this.closed && !pending && !lastError, pending, ...(lastError ? { lastError } : {}) }
+    return {
+      ready: !this.closed && !pending && !lastError,
+      pending,
+      ...(lastError ? { lastError } : {}),
+      ...(this.fatal.size > 0 ? { quarantinedSessions: this.fatal.size } : {}),
+    }
   }
 
   async close(): Promise<void> {

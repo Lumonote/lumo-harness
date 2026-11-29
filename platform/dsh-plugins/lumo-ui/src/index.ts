@@ -31,7 +31,7 @@ import { handleDualRoute, type DualHost } from '../../dual-plugins/src/index.ts'
 import { registerDesktopPetReceiptRoutes } from './desktop-pet-receipts.ts'
 import { discoverSkillDemos, resolveSkillDemoAsset, type SkillDemo } from './skill-demos.ts'
 import { allowedAssetUrl, createUpstreamDemoService, type GallerySkill, type UpstreamDemoService } from './upstream-demos.ts'
-import { loadCatalog, installItem, searchCatalog, type SkillHubConfig, type SkillHubKind } from './skillhub.ts'
+import { handleSkillHubRoute } from './skillhub-routes.ts'
 import { registerSkillHubRuntime, type SkillHubRuntime } from './skillhub-runtime.ts'
 import { LocalAssetError, LocalAssetStore } from './local-assets.ts'
 import {publishReviewedRepository,reconcileReviewedRepository,type RepositoryPublicationPermit} from './repository-publication.ts'
@@ -1094,6 +1094,7 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
             'content-type': 'application/pdf',
             'content-disposition': `inline; filename*=UTF-8''${encodeURIComponent(file.filename.replace(/\.(docx|pptx)$/iu, '.pdf'))}`,
             'content-length': String(rendered.pdf.byteLength), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+            'content-security-policy': "default-src 'none'; sandbox",
           })
           res.end(rendered.pdf)
         } catch (error) {
@@ -1117,6 +1118,7 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
         'content-type': isDownload ? 'application/octet-stream' : safeInline ? file.mimeType : 'text/plain; charset=utf-8',
         'content-disposition': `${isDownload ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
         'content-length': String(stored.body.length), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+        'content-security-policy': "default-src 'none'; sandbox",
       })
       res.end(stored.body)
     } catch (error) { writeJson(res, 502, { error: error instanceof Error ? error.message : '资料文件读取失败' }) }
@@ -1880,7 +1882,7 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
       const filename = safeUploadFilename(typeof ref.name === 'string' ? encodeURIComponent(ref.name) : undefined)
       const encodedFilename = encodeURIComponent(filename).replaceAll("'", '%27')
       const mimeType = typeof ref.content_type === 'string' && /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/u.test(ref.content_type) ? ref.content_type : 'application/octet-stream'
-      res.writeHead(200, { 'content-type': mimeType, 'content-length': String(stored.body.length), 'content-disposition': `attachment; filename*=UTF-8''${encodedFilename}`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' })
+      res.writeHead(200, { 'content-type': mimeType, 'content-length': String(stored.body.length), 'content-disposition': `attachment; filename*=UTF-8''${encodedFilename}`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox" })
       res.end(stored.body)
       return
     }
@@ -1942,6 +1944,15 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
       }
       return
     }
+  }
+
+  const taskTransition = pathname.match(/^\/lumo\/api\/tasks\/([^/]+)\/transition$/u)
+  if (req.method === 'POST' && taskTransition !== null) {
+    const taskID = safeID(taskTransition[1])
+    if (taskID === undefined) { writeJson(res, 400, { error: 'invalid task id' }); return }
+    const body = await readBody(req)
+    writeUpstream(res, await upstream(config, identity, 'governance', `/v1/tasks/${encodeURIComponent(taskID)}/transition`, req, 'POST', body))
+    return
   }
 
   // The collaboration view and the full run result are separate governance
@@ -2404,56 +2415,7 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
     try { writeUpstream(res, await upstream(config, identity, 'connector', '/web/fetch', req, 'POST', await readBody(req))) } catch (error) { writeJson(res, 413, { error: error instanceof Error ? error.message : 'invalid request body' }) }
     return
   }
-  // Desktop installs use the same root as the native filesystem skill provider.
-  const skillhubUrl = new URL(req.url ?? '/', 'http://lumo.local')
-  const skillhubConfig = (): SkillHubConfig => ({
-    catalogFile: resolve(config.skillhubCatalogFile ?? '.lumo/skillhub-catalog.json'),
-    installFile: resolve(config.skillhubInstallFile ?? '.lumo/skillhub-installs.json'),
-    root: resolve(config.skillhubRoot ?? '.lumo/skills'),
-    snapshotFile: resolve(config.skillhubSnapshotFile ?? '.lumo/skill-snapshot.json'),
-    apiBase: config.skillhubApiBase ?? 'https://api.skillhub.cn',
-    command: config.skillhubCommand ?? 'skillhub',
-    runtime: skillhubRuntime,
-    preinstalledRepositories: [
-      'https://github.com/dsh-market/dsh-market.git',
-      'RevolutionLA/dsh-dream-skin',
-      'bowenliang123/dsh-context',
-      'Han-1413141/dsh-cost-meter',
-      'liustack/modlens',
-      'NanmiCoder/dsh-agent-teams',
-    ],
-  })
-  // `catalog` queries SkillHub live (falling back to the on-disk cache, then the
-  // seed); `catalog?cached=1` reads only local state; `refresh` is an alias that
-  // always goes to the network.
-  if (req.method === 'GET' && (pathname === '/lumo/api/skillhub/catalog' || pathname === '/lumo/api/skillhub/refresh')) {
-    const cachedOnly = pathname === '/lumo/api/skillhub/catalog' && skillhubUrl.searchParams.get('cached') === '1'
-    try { writeJson(res, 200, { ...await loadCatalog(skillhubConfig(), cachedOnly), canInstall: config.deploymentMode !== 'cluster' || isRealmAdmin(identity) }) } catch (error) { writeJson(res, 502, { error: error instanceof Error ? error.message : 'skillhub catalog unavailable' }) }
-    return
-  }
-  // Live search against SkillHub: `?kind=skill|pack|plugin&q=...&category=...&page=n` (only plugins page server-side).
-  if (req.method === 'GET' && pathname === '/lumo/api/skillhub/search') {
-    const kind = skillhubUrl.searchParams.get('kind') ?? 'skill'
-    if (kind !== 'skill' && kind !== 'pack' && kind !== 'plugin') { writeJson(res, 400, { error: 'invalid kind' }); return }
-    const q = (skillhubUrl.searchParams.get('q') ?? '').slice(0, 120)
-    const category = (skillhubUrl.searchParams.get('category') ?? '').slice(0, 40)
-    const limit = Number.parseInt(skillhubUrl.searchParams.get('limit') ?? '60', 10)
-    const page = Number.parseInt(skillhubUrl.searchParams.get('page') ?? '1', 10)
-    try { writeJson(res, 200, await searchCatalog(skillhubConfig(), { kind: kind as SkillHubKind, q, category, limit: Number.isFinite(limit) ? limit : 60, page: Number.isFinite(page) && page > 0 ? page : 1 })) } catch (error) { writeJson(res, 502, { error: error instanceof Error ? error.message : 'skillhub search failed' }) }
-    return
-  }
-  if (req.method === 'POST' && pathname === '/lumo/api/skillhub/install') {
-    if (config.deploymentMode === 'cluster' && !isRealmAdmin(identity)) {
-      writeJson(res, 403, { error: 'forbidden', message: '共享运行时的技能、专家包和插件安装需要管理员权限' }); return
-    }
-    let body: Record<string, unknown>
-    try { body = await readJson(req) } catch (error) { writeJson(res, 413, { error: error instanceof Error ? error.message : 'invalid request body' }); return }
-    const kind = body['kind']; const id = body['id']
-    if (kind !== 'skill' && kind !== 'pack' && kind !== 'plugin') { writeJson(res, 400, { error: 'invalid kind' }); return }
-    if (typeof id !== 'string' || id.length === 0 || id.length > 128) { writeJson(res, 400, { error: 'invalid id' }); return }
-    try { writeJson(res, 200, await installItem(skillhubConfig(), kind, id)) } catch (error) { writeJson(res, error instanceof TypeError ? 400 : 502, { error: error instanceof Error ? error.message : 'install failed' }) }
-    return
-  }
+  if (await handleSkillHubRoute(req, res, pathname, { config, identity, skillhubRuntime, isRealmAdmin, readJson, writeJson })) return
 
   res.setHeader('allow', 'GET, POST, PUT, PATCH, DELETE')
   if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method ?? '')) { res.writeHead(405); res.end(); return }
@@ -2521,7 +2483,11 @@ export function apply(ctx: Context, config: Config): void {
           runtimeCtx.get('officeToPdf') as OfficeToPdfService | undefined,
           runtimeCtx.get('agentThreads') as AgentThreadReader | undefined,
           runtimeCtx.get('projectBudgets') as ProjectBudgetService | undefined,
-        ),
+        ).catch((error: unknown) => {
+          runtimeCtx.logger?.error?.('lumo-api unhandled error: %s', error)
+          if (!res.headersSent) writeJson(res, 500, { error: 'internal_error' })
+          else if (!res.writableEnded) res.end()
+        }),
       })
       const disposeOps = runtimeCtx.webServer.register({ kind: 'exact', path: '/lumo/ops', handler: ops })
       return () => { disposeApi(); disposeOps() }

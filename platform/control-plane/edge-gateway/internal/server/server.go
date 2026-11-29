@@ -42,8 +42,9 @@ type Server struct {
 	mu       sync.RWMutex
 	compiled *routing.Compiled
 	byRoute  map[*routing.CompiledRoute]http.Handler
-	factory  *proxyFactory
-	opts     Options
+	factory   *proxyFactory
+	connLimit *gate.ConnLimit
+	opts      Options
 }
 
 type proxyFactory struct {
@@ -75,8 +76,9 @@ func New(opts Options) *Server {
 		opts.ProxyClient = &http.Client{Transport: http.DefaultTransport}
 	}
 	s := &Server{
-		opts:    opts,
-		factory: &proxyFactory{transport: opts.ProxyClient.Transport, cache: make(map[string]*httputil.ReverseProxy)},
+		opts:      opts,
+		connLimit: gate.NewConnLimit(opts.MaxConns),
+		factory:   &proxyFactory{transport: opts.ProxyClient.Transport, cache: make(map[string]*httputil.ReverseProxy)},
 	}
 	s.Swap(opts.Compiled)
 	return s
@@ -106,7 +108,7 @@ func (s *Server) buildHandler(cr *routing.CompiledRoute) http.Handler {
 	if cr.Raw.Identity == "session" {
 		inner = sessionIdentity(s.opts.SessionIdentity)(inner)
 	}
-	h := gate.NewConnLimit(s.opts.MaxConns).Wrap(
+	h := s.connLimit.Wrap(
 		gate.CORS(s.opts.CORSOrigins, s.opts.CORSMethods)(
 			gate.RateLimit(s.opts.Limiter, s.globalLimitOpts())(
 				gate.RateLimit(s.opts.Limiter, s.routeLimitOpts(cr))(inner))))

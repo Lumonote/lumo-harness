@@ -27,6 +27,16 @@ deepseek-harness/.build
 deepseek-harness/.release
 platform/desktop/lumo-upstream-plugins
 platform/upstream/skills/**/.venv*
+# Local runtime/AI tool state, Python caches, incremental TS state, and large marketing assets.
+.lumo
+**/.lumo
+.omc
+**/.omc
+.superpowers
+.pnpm-store
+**/__pycache__
+**/*.tsbuildinfo
+docs/guide
 # Runtime credentials belong to the mounted DSH home or deployment Secrets.
 # Keep only explicitly named environment templates in the image build context.
 **/.env

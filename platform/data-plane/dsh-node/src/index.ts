@@ -792,8 +792,9 @@ const forwardSignal = (signal: NodeJS.Signals): void => {
   void (async () => {
     if (!localMode && role === 'node') {
       const timeoutMS=integerEnv('LUMO_DRAIN_TIMEOUT_MS',150000)
+      const drainHost = hostBind && hostBind !== '0.0.0.0' && hostBind !== '::' ? hostBind : '127.0.0.1'
       try {
-        const response=await fetch(`http://127.0.0.1:${hostPort}/drain`,{
+        const response=await fetch(`http://${drainHost}:${hostPort}/drain`,{
           method:'POST',headers:{'content-type':'application/json','x-lumo-realm':subagentRealm,'x-lumo-seam-token':hostToken},
           body:JSON.stringify({timeout_ms:timeoutMS}),signal:AbortSignal.timeout(timeoutMS+5000),
         })

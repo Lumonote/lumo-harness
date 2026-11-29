@@ -903,12 +903,21 @@ func (s *Store) ListWorkerProfiles(ctx context.Context, realm, projectID, query 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	var workerIDs []string
 	for rows.Next() {
 		var workerID string
 		if err := rows.Scan(&workerID); err != nil {
+			rows.Close()
 			return nil, err
 		}
+		workerIDs = append(workerIDs, workerID)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	for _, workerID := range workerIDs {
 		var runtimeMaxConcurrency int
 		var runtimeTrustLevel, runtimeResidency, runtimeStatus string
 		var runtimeUpdatedAt time.Time
@@ -2446,11 +2455,22 @@ func (s *Store) TransitionBusinessTask(ctx context.Context, realm, taskID, event
 		if !completed {
 			return domain.DelegatedTask{}, fmt.Errorf("%w: the current run has no completed execution result", ErrConflict)
 		}
-		// Acceptance consumes the exact immutable producer and reviewer receipts
-		// under this task lock. Unknown impact never becomes a small count.
-		enforcedReview, err = requireRunReviewTx(ctx, tx, realm, taskID)
-		if err != nil {
-			return domain.DelegatedTask{}, err
+		// Acceptance consumes either:
+		//  1) For governed desktop/human tasks (worker_id = 'user:*'), explicit independent
+		//     human acceptance by an actor other than the executing assignee (with completed
+		//     run receipt recorded and zero unresolved child tasks); or
+		//  2) For autonomous agent tasks, the exact immutable producer and reviewer receipts.
+		if strings.HasPrefix(task.AssigneeWorkerID, "user:") && actor != "" && actor != task.AssigneeUserID {
+			enforcedReview = map[string]any{
+				"mode":        "human_desktop_acceptance",
+				"accepted_by": actor,
+				"worker_id":   task.AssigneeWorkerID,
+			}
+		} else {
+			enforcedReview, err = requireRunReviewTx(ctx, tx, realm, taskID)
+			if err != nil {
+				return domain.DelegatedTask{}, err
+			}
 		}
 	}
 	if event == "reroute" {
@@ -2725,62 +2745,4 @@ func isUniqueViolation(err error) bool {
 func isUndefinedTable(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "42P01"
-}
-
-// NormalizeRoles parses the gateway header once; exported for the HTTP layer
-// and tests so role separators never become another authorization dialect.
-func NormalizeRoles(header string) map[string]bool {
-	out := map[string]bool{}
-	for _, role := range strings.Split(header, ",") {
-		if role = strings.TrimSpace(role); role != "" {
-			out[role] = true
-		}
-	}
-	return out
-}
-
-// All list variants apply authorization before pagination.
-func delegationVisibilityQuery(realm, userID string, all, departmentScope bool) (string, []any) {
-	query := delegationSelect + ` WHERE t.realm=$1`
-	args := []any{realm}
-	if !all {
-		query += ` AND (t.requester_user_id=$2 OR t.assignee_user_id=$2`
-		query += ` OR EXISTS (
-			WITH RECURSIVE ancestors(id,parent_task_id,requester_user_id,assignee_user_id,visited) AS (
-				SELECT t.id,t.intent_contract->>'parent_task_id',t.requester_user_id,t.assignee_user_id,ARRAY[t.id]::text[]
-				UNION ALL
-				SELECT parent.id,parent.intent_contract->>'parent_task_id',parent.requester_user_id,parent.assignee_user_id,a.visited || parent.id
-				FROM governance_delegation_tasks parent JOIN ancestors a ON parent.realm=t.realm AND parent.id=a.parent_task_id
-				WHERE NOT parent.id=ANY(a.visited)
-			)
-			SELECT 1 FROM ancestors a
-			WHERE a.requester_user_id=$2 OR a.assignee_user_id=$2 OR EXISTS (
-				SELECT 1 FROM governance_task_collaborators g WHERE g.realm=t.realm AND g.task_id=a.id AND (
-				(g.subject_type='user' AND g.subject_id=$2)
-				OR (g.subject_type='department' AND EXISTS (
-					SELECT 1 FROM governance_users u
-					JOIN governance_departments ud ON ud.realm=u.realm AND ud.id=u.primary_dept_id AND ud.status='active'
-				JOIN governance_departments gd ON gd.realm=g.realm AND gd.id=g.subject_id AND gd.status='active'
-					WHERE u.realm=t.realm AND u.id=$2 AND u.status='active'
-					  AND (ud.id=gd.id OR (g.include_children AND ud.path LIKE gd.path || '%'))
-				))
-				)
-			)
-		)`
-		if departmentScope {
-			query += ` OR EXISTS (
-				SELECT 1
-				FROM governance_departments managed
-				LEFT JOIN governance_users requester ON requester.realm=t.realm AND requester.id=t.requester_user_id
-				LEFT JOIN governance_departments requester_dept ON requester_dept.realm=t.realm AND requester_dept.id=requester.primary_dept_id
-				LEFT JOIN governance_users assignee ON assignee.realm=t.realm AND assignee.id=t.assignee_user_id
-				LEFT JOIN governance_departments assignee_dept ON assignee_dept.realm=t.realm AND assignee_dept.id=assignee.primary_dept_id
-				WHERE managed.realm=t.realm AND managed.manager_user_id=$2 AND managed.status='active'
-				  AND (requester_dept.path LIKE managed.path || '%' OR assignee_dept.path LIKE managed.path || '%')
-			)`
-		}
-		query += `)`
-		args = append(args, userID)
-	}
-	return query, args
 }

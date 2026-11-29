@@ -17,6 +17,11 @@ export interface MemorySyncProxyDeps {
 const PUSH_MAX_BYTES = 4 << 20
 
 export async function handleMemorySyncRoute(req: IncomingMessage, _res: ServerResponse, pathname: string, deps: MemorySyncProxyDeps): Promise<boolean> {
+  if (pathname === '/lumo/api/memory-sync/identity') {
+    if (req.method !== 'GET') { deps.reject(405, 'method not allowed'); return true }
+    await deps.forward('/v1/memory-sync/identity', 'GET')
+    return true
+  }
   if (pathname === '/lumo/api/memory-sync/changes') {
     if (req.method !== 'GET') { deps.reject(405, 'method not allowed'); return true }
     const incoming = new URL(req.url ?? '/', 'http://lumo.local').searchParams

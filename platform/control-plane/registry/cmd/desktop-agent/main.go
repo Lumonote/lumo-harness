@@ -357,7 +357,18 @@ func finishDeviceTask(ctx context.Context, write func(message) error, socket, no
 		return
 	}
 	if err = write(message{Type: "task_result", CommandID: commandID, Result: payload}); err != nil {
-		log.Printf("desktop-agent: task result for %s was not delivered: %v", task.RunID, err)
+		log.Printf("desktop-agent: task result for %s was not delivered (retained for retry on reconnect): %v", task.RunID, err)
+		return
+	}
+	markReceiptDelivered(inbox, task.RunID)
+}
+
+const taskDeliveredSuffix = ".delivered"
+
+func markReceiptDelivered(dir, runID string) {
+	p := filepath.Join(dir, runID+taskDeliveredSuffix)
+	if err := os.WriteFile(p, []byte("ok\n"), 0o600); err != nil {
+		log.Printf("desktop-agent: could not mark receipt %s delivered: %v", runID, err)
 	}
 }
 
@@ -430,9 +441,26 @@ func recoverTaskInbox(dir string, nodeID string, write func(message) error) {
 			continue
 		}
 		runID := strings.TrimSuffix(entry.Name(), taskInboxSuffix)
+		deliveredPath := filepath.Join(dir, runID+taskDeliveredSuffix)
+		if _, err := os.Stat(deliveredPath); err == nil {
+			continue // already delivered to the control plane
+		}
 		receiptPath := filepath.Join(dir, runID+taskReceiptSuffix)
-		if _, err := os.Stat(receiptPath); err == nil {
-			continue // already finished, and reported when it finished
+		if rawReceipt, err := os.ReadFile(receiptPath); err == nil {
+			var existing taskReceipt
+			if json.Unmarshal(rawReceipt, &existing) == nil && existing.Version == 1 && existing.Task.RunID == runID {
+				payload, encErr := taskResultPayload(existing, nodeID)
+				if encErr != nil {
+					log.Printf("desktop-agent: undelivered receipt for %s could not be encoded: %v", runID, encErr)
+					continue
+				}
+				if sendErr := write(message{Type: "task_result", CommandID: existing.CommandID, Result: payload}); sendErr != nil {
+					log.Printf("desktop-agent: redelivery of receipt for %s failed: %v", runID, sendErr)
+					continue
+				}
+				markReceiptDelivered(dir, runID)
+			}
+			continue
 		} else if !errors.Is(err, os.ErrNotExist) {
 			log.Printf("desktop-agent: task receipt for %s could not be checked: %v", runID, err)
 			continue
@@ -467,6 +495,8 @@ func recoverTaskInbox(dir string, nodeID string, write func(message) error) {
 		}
 		if err := write(message{Type: "task_result", CommandID: record.CommandID, Result: payload}); err != nil {
 			log.Printf("desktop-agent: recovered result for %s was not delivered: %v", runID, err)
+		} else {
+			markReceiptDelivered(dir, runID)
 		}
 	}
 }
