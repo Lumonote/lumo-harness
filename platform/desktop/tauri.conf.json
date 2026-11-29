@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "DeepSeek Harness",
+  "productName": "Lumo",
   "version": "1.2.3",
   "identifier": "io.lumo.desktop",
   "build": {

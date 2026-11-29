@@ -25,8 +25,13 @@ elif [[ "$cluster_topology" == "full" ]]; then
   compose+=(--profile cluster-full)
   # full：scheduler-0 是独立容器，宿主端口 18096（避开 api-bundle 的 18080-18095）。
   LUMO_SCHEDULER_PROBE_PORT="${LUMO_SCHEDULER_PROBE_PORT:-18096}"
+elif [[ "$cluster_topology" == "single" ]]; then
+  compose_files+=("$script_dir/compose.cluster.single.yml")
+  compose+=(-f "$script_dir/compose.cluster.single.yml")
+  export LUMO_PROBE_PROFILES=cluster-single
+  LUMO_SCHEDULER_PROBE_PORT="${LUMO_SCHEDULER_PROBE_PORT:-18083}"
 else
-  echo "smoke: LUMO_CLUSTER_TOPOLOGY must be compact or full" >&2
+  echo "smoke: LUMO_CLUSTER_TOPOLOGY must be compact, full, or single" >&2
   exit 64
 fi
 export LUMO_SCHEDULER_PROBE_PORT
@@ -35,7 +40,7 @@ if [[ -f "$env_file" ]]; then
   for file in "${compose_files[@]}"; do compose+=(-f "$file"); done
   if [[ "$cluster_topology" == "compact" ]]; then
     compose+=(--profile cluster-compact)
-  else
+  elif [[ "$cluster_topology" == "full" ]]; then
     compose+=(--profile cluster-full)
   fi
 fi
@@ -199,6 +204,8 @@ if [[ "$web_status" != 401 ]]; then
   exit 1
 fi
 echo "smoke: DSH web authentication boundary ok"
-wait_http "Prometheus ready" "http://127.0.0.1:${LUMO_PROMETHEUS_PORT:-9090}/-/ready"
+if [[ "$cluster_topology" != "single" ]]; then
+  wait_http "Prometheus ready" "http://127.0.0.1:${LUMO_PROMETHEUS_PORT:-9090}/-/ready"
+fi
 
 echo "smoke: cluster acceptance passed"

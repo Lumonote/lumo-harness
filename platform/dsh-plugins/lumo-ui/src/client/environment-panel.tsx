@@ -10,6 +10,7 @@ import { openSurface } from './surface-navigation.ts'
 import { queueOperationsTarget, OPERATIONS_TARGET_EVENT, type OperationsArea } from './operations-navigation.ts'
 import type { DeploymentState } from './surface-types.ts'
 import './environment.css'
+import { desktopWorkspaceMode, localWorkspaceLink, serverWorkspaceLink } from './server-workspace.ts'
 
 export function openEnvironment() {
   queueOperationsTarget({ kind: 'area', area: 'connections' })
@@ -19,6 +20,7 @@ export function openEnvironment() {
 
 export function EnvironmentEntry({ wide = true }: { wide?: boolean }) {
   const { state } = useEnvironmentConnection()
+  if (desktopWorkspaceMode() === 'server') return <div className="lumo-native-content lumo-environment-entry"><a className="lumo-mode-return" href={localWorkspaceLink} aria-label="返回本地模式"><IconGlobeOutlineRegular size={17} />{wide ? <span>服务器模式 · 返回本地</span> : null}</a></div>
   return <div className="lumo-native-content lumo-environment-entry"><Button size="sm" type="button" aria-label="环境与连接" title="环境与连接" onClick={openEnvironment}>
     <IconGlobeOutlineRegular size={17} />{wide ? <span className="lumo-environment-entry-label">环境与连接</span> : null}{state ? <StateDot size={8} state={state === 'connected' ? 'done' : state === 'connecting' ? 'ongoing' : 'error'} /> : null}
   </Button></div>
@@ -35,6 +37,9 @@ export function EnvironmentPanel({ deployment, navigate, refresh, loading }: {
   const [draft, setDraft] = useState<SavedServer | null>(null), [editing, setEditing] = useState<string>()
   const [nativeBook, setNativeBook] = useState(false), [saving, setSaving] = useState(false)
   const [bookReady, setBookReady] = useState(false)
+  const [choosingServer, setChoosingServer] = useState(false)
+  const shellMode = desktopWorkspaceMode()
+  const nativeWorkspace = shellMode === 'local' && nativeBook
   const nameInput = useRef<HTMLInputElement>(null), addButton = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     let disposed = false
@@ -60,17 +65,19 @@ export function EnvironmentPanel({ deployment, navigate, refresh, loading }: {
       <div className="lumo-environment-status">{state ? <StateDot size={9} state={state === 'connected' ? 'done' : state === 'connecting' ? 'ongoing' : 'error'} /> : null}<span>{state ? STATUS[state] : '连接状态由宿主管理'}</span><code>{window.location.origin}</code></div>
       <p>{!deployment ? '可重试当前连接，或从地址簿打开其他服务器。' : deployment.mode === 'local' ? '本机运行引擎，项目与对话保存在本地。' : deployment.mode === 'cluster' ? deployment.clusterReady ? '集群已就绪，按当前账户权限使用协作与管理能力。' : '集群尚未就绪，可在集群与服务中查看状态。' : '当前服务以单实例运行，集群能力取决于服务器装配。'}</p>
       <div className="lumo-environment-actions">
+        {deployment?.mode === 'local' ? <Button size="sm" type="button" aria-expanded={choosingServer} onClick={() => { setChoosingServer(true); if (!servers.length && bookReady) { setEditing(undefined); setDraft({ name: '', origin: '' }) } }}>切换到服务器模式</Button> : null}
+        {shellMode === 'server' ? <a className="lumo-mode-return" href={localWorkspaceLink}>返回本地模式</a> : null}
         {reconnect ? <Button size="sm" type="button" disabled={state === 'connecting'} onClick={reconnect}><RefreshIcon size={14} />重新连接</Button> : null}
         {deployment ? <Button size="sm" type="button" onClick={() => navigate(deployment.mode === 'local' ? 'local' : 'operations')}><SettingsIcon size={14} />{deployment.mode === 'local' ? '本机管理' : '集群与服务'}</Button> : null}
         {deployment?.mode === 'local' ? <Button size="sm" type="button" onClick={() => navigate('hosts')}><IconLinkOutlineRegular size={14} />SSH 远端机器</Button> : null}
       </div>
     </section>
     <section className="lumo-server-book" aria-label="服务器地址簿">
-      <header><div><h2>服务器</h2><p>{deployment?.mode === 'local' ? '保存地址后，在下方登录协作账号；链接图标可打开服务器工作台。' : '打开服务器工作台，使用对应服务器账号登录。'}</p></div><Button ref={addButton} size="sm" type="button" aria-label="添加服务器" title="添加服务器" disabled={!bookReady || saving} onClick={() => { setEditing(undefined); setDraft({ name: '', origin: '' }) }}><AddIcon size={17} /></Button></header>
+      <header><div><h2>{choosingServer ? '选择服务器' : '服务器模式'}</h2><p>{shellMode === 'local' ? '选择服务器后，在应用内使用 Lumo 平台账号登录。本地项目与对话保留，可随时返回。' : '打开服务器工作台，使用对应服务器的 Lumo 平台账号登录。'}</p></div><Button ref={addButton} size="sm" type="button" aria-label="添加服务器" title="添加服务器" disabled={!bookReady || saving} onClick={() => { setEditing(undefined); setDraft({ name: '', origin: '' }) }}><AddIcon size={17} /></Button></header>
       {error ? <p role="alert">{error}</p> : null}
       {servers.length ? <ul>{servers.map(server => <li key={server.origin}>
         <IconGlobeOutlineRegular size={18} /><div className="lumo-server-name"><b>{server.name}</b><small>{server.origin}</small></div>
-        {server.origin === window.location.origin ? <span className="lumo-server-active">当前</span> : <a href={server.origin} target="_blank" rel="noopener noreferrer" aria-label={`连接 ${server.name}`} title="在浏览器中连接服务器"><IconLinkOutlineRegular size={16} /></a>}
+        {server.origin === window.location.origin ? <span className="lumo-server-active">当前</span> : <a href={serverWorkspaceLink(server.origin, nativeWorkspace)} target={nativeWorkspace ? undefined : '_blank'} rel="noopener noreferrer" aria-label={`连接 ${server.name}`} title={nativeWorkspace ? '切换到服务器模式' : '打开服务器登录'}><IconLinkOutlineRegular size={16} /><span>登录并连接</span></a>}
         <Button size="sm" type="button" aria-label={`编辑 ${server.name}`} title="编辑" onClick={() => { setEditing(server.origin); setDraft(server) }}><IconEditOutlineRegular size={15} /></Button>
         <Button size="sm" type="button" aria-label={`移除 ${server.name}`} title="移除地址" disabled={saving || !bookReady} onClick={async () => { setSaving(true); try { setServers(await saveSharedServerBook(nativeBook, { remove: server.origin })); if (editing === server.origin) cancel() } catch (reason) { setError(reason instanceof Error ? reason.message : '移除失败。') } finally { setSaving(false) } }}><IconTrashOutlineRegular size={15} /></Button>
       </li>)}</ul> : <p className="lumo-server-empty">添加已部署的单实例或分布式服务器地址。</p>}

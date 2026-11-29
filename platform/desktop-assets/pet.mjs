@@ -1,4 +1,4 @@
-import { BREACH_DURATION, mountWhaleMotion } from './pet-motion.mjs'
+import { GLOW_DURATION, mountLumoMotion } from './pet-motion.mjs'
 import { mountDevTools } from './dev-tools.mjs'
 import { mountMemorySync } from './memory-sync.mjs'
 
@@ -330,19 +330,19 @@ export function mountPet(view) {
   const play = (automatic = false) => {
     if (disposed || busy || playing || dragging || dragOrigin) return
     playing = true
-    root.dataset.action = 'breach'
+    root.dataset.action = 'glow'
     motion?.play()
-    if (!automatic) $('play-feedback').textContent = '巨鲸潜入海中，甩尾破水跃起。'
+    if (!automatic) $('play-feedback').textContent = 'Lumo 正在闪耀。'
     controls()
     const reduced = view.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
     playTimer = view.setTimeout(() => {
       if (disposed) return
       stopPlay()
-      if (!automatic) $('play-feedback').textContent = '巨鲸落入海中，溅起水花。'
+      if (!automatic) $('play-feedback').textContent = 'Lumo 随时准备帮助你。'
       controls()
-    }, reduced ? 1400 : BREACH_DURATION)
+    }, reduced ? 1400 : GLOW_DURATION)
   }
-  motion = mountWhaleMotion(view, { onIdle: () => { if (!expanded) play(true) } })
+  motion = mountLumoMotion(view, { onIdle: () => { if (!expanded) play(true) } })
   listen($('jump'), 'click', event => { event.stopPropagation(); play() })
   listen($('whale'), 'pointerdown', event => {
     if (event.button !== 0 || event.isPrimary === false || busy) return

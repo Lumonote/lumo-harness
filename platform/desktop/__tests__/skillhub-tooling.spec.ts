@@ -81,7 +81,7 @@ describe('packaged SkillHub CLI', () => {
     expect(manifest.version).toBe('skillhub fixture 1.0')
     expect(manifest.sha256).toMatch(/^[a-f0-9]{64}$/)
     expect(existsSync(join(runtime, 'skillhub', 'release.py'))).toBe(true)
-    const moved = join(root, '应用 (&)', 'DeepSeek Harness.app', 'Contents', 'Resources', 'runtime')
+    const moved = join(root, '应用 (&)', 'Lumo.app', 'Contents', 'Resources', 'runtime')
     mkdirSync(dirname(moved), { recursive: true })
     renameSync(runtime, moved)
     expect(verifySkillHubRuntime(moved)).toBe('skillhub fixture 1.0')

@@ -12,7 +12,7 @@ env_file="${LUMO_ENV_FILE:-$script_dir/.env}"
 usage() {
   echo "usage: $0 {cluster|standalone} [--strict]" >&2
   echo "  --strict rejects development defaults before a production deployment." >&2
-  echo "  cluster defaults to compact bundles; set LUMO_CLUSTER_TOPOLOGY=full for per-process containers." >&2
+  echo "  LUMO_CLUSTER_TOPOLOGY=compact (default), full, or single (one execution node)." >&2
   exit 64
 }
 
@@ -81,7 +81,8 @@ if [[ "$shape" == "cluster" ]]; then
   case "$cluster_topology" in
     compact) compose+=(-f "$compact_file" --profile cluster-compact) ;;
     full) compose+=(--profile cluster-full) ;;
-    *) fail "LUMO_CLUSTER_TOPOLOGY must be compact or full" ;;
+    single) compose+=(-f "$script_dir/compose.cluster.single.yml") ;;
+    *) fail "LUMO_CLUSTER_TOPOLOGY must be compact, full, or single" ;;
   esac
 fi
 if [[ -r "$env_file" ]]; then
@@ -89,6 +90,8 @@ if [[ -r "$env_file" ]]; then
   if [[ "$shape" == "cluster" ]]; then
     if [[ "$cluster_topology" == "compact" ]]; then
       compose+=(-f "$script_dir/compose.cluster.compact.yml" --profile cluster-compact)
+    elif [[ "$cluster_topology" == "single" ]]; then
+      compose+=(-f "$script_dir/compose.cluster.single.yml")
     else
       compose+=(--profile cluster-full)
     fi
@@ -121,7 +124,9 @@ if [[ "$strict" == "--strict" ]]; then
   if ! is_known_dev_secret "$control_token" && [[ ${#control_token} -ge 20 ]]; then pass "control-plane token is not a development default"; else fail "LUMO_CONTROL_PLANE_TOKEN is empty, short, or a known development value"; fi
   if ! is_known_dev_secret "$bootstrap_password" && [[ ${#bootstrap_password} -ge 12 ]]; then pass "bootstrap password is not a development default"; else fail "LUMO_AUTH_BOOTSTRAP_PASSWORD is empty, short, or a known development value"; fi
   if ! is_known_dev_secret "$minio_password" && [[ ${#minio_password} -ge 12 ]]; then pass "MinIO password is not a development default"; else fail "LUMO_MINIO_ROOT_PASSWORD is empty, short, or a known development value"; fi
-  if ! is_known_dev_secret "$vault_token" && [[ ${#vault_token} -ge 20 ]]; then pass "Vault token is not a development default"; else fail "LUMO_VAULT_TOKEN is empty, short, or a known development value"; fi
+  if [[ "$shape" == "cluster" && "$cluster_topology" != "single" ]]; then
+    if ! is_known_dev_secret "$vault_token" && [[ ${#vault_token} -ge 20 ]]; then pass "Vault token is not a development default"; else fail "LUMO_VAULT_TOKEN is empty, short, or a known development value"; fi
+  fi
   if [[ "$trust_file" == "$script_dir/registry-trust.dev.json" ]]; then fail "strict mode rejects registry-trust.dev.json"; fi
 fi
 
@@ -151,6 +156,11 @@ if command -v docker >/dev/null 2>&1 && [[ -r "$compose_file" ]]; then
           postgres redis minio rocketmq nacos prometheus api-bundle
           etcd milvus opa tei tei-rerank vault
           dsh-web cluster-a-bundle cluster-b-bundle
+        )
+      elif [[ "$cluster_topology" == "single" ]]; then
+        required_services=(
+          postgres redis minio rocketmq nacos api-bundle opa tei
+          dsh-web cluster-a-dsh-1
         )
       else
         required_services=(

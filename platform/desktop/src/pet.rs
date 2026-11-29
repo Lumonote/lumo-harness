@@ -172,18 +172,7 @@ pub fn asset(request: tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Ve
             include_bytes!("../../desktop-assets/dev-tools.mjs"),
         ),
         "/memory-sync.mjs" => ("text/javascript; charset=utf-8", include_bytes!("../../desktop-assets/memory-sync.mjs")),
-        "/pet-whale.svg" => (
-            "image/svg+xml",
-            include_bytes!("../../desktop-assets/pet-whale.svg"),
-        ),
-        "/pet-breach-atlas.webp" => (
-            "image/webp",
-            include_bytes!("../../desktop-assets/pet-breach-atlas.webp"),
-        ),
-        "/pet-artwork.NOTICE" => (
-            "text/plain; charset=utf-8",
-            include_bytes!("../../desktop-assets/pet-artwork.NOTICE"),
-        ),
+        "/lumo-logo.png" => ("image/png", include_bytes!("../../desktop-assets/lumo-logo.png")),
         _ => {
             return tauri::http::Response::builder()
                 .status(404)
@@ -219,7 +208,7 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     });
     let url = format!("{SCHEME}://localhost/pet.html").parse()?;
     let window = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::CustomProtocol(url))
-        .title("DeepSeek · 桌面伙伴")
+        .title("Lumo · 桌面伙伴")
         .inner_size(COMPACT_SIZE.0, COMPACT_SIZE.1)
         .decorations(false)
         .transparent(true)
@@ -1516,7 +1505,7 @@ mod tests {
     }
 
     #[test]
-    fn standalone_assets_include_every_pet_module_and_original_artwork() {
+    fn standalone_assets_include_every_pet_module_and_lumo_image() {
         for (path, mime) in [
             ("/pet.html", "text/html; charset=utf-8"),
             ("/pet.css", "text/css; charset=utf-8"),
@@ -1524,9 +1513,7 @@ mod tests {
             ("/pet-motion.mjs", "text/javascript; charset=utf-8"),
             ("/dev-tools.mjs", "text/javascript; charset=utf-8"),
             ("/memory-sync.mjs", "text/javascript; charset=utf-8"),
-            ("/pet-whale.svg", "image/svg+xml"),
-            ("/pet-breach-atlas.webp", "image/webp"),
-            ("/pet-artwork.NOTICE", "text/plain; charset=utf-8"),
+            ("/lumo-logo.png", "image/png"),
         ] {
             let response = asset(
                 tauri::http::Request::builder()
@@ -1542,17 +1529,7 @@ mod tests {
             );
             assert!(!response.body().is_empty(), "{path}");
         }
-        let atlas = asset(
-            tauri::http::Request::builder()
-                .uri("/pet-breach-atlas.webp")
-                .body(Vec::new())
-                .unwrap(),
-        );
-        assert_eq!(
-            atlas.body().as_slice(),
-            include_bytes!("../../desktop-assets/pet-breach-atlas.webp").as_slice()
-        );
-        for path in ["/missing.mjs", "/../pet.html", "/runtime.log"] {
+        for path in ["/missing.mjs", "/../pet.html", "/runtime.log", "/pet-whale.svg", "/pet-breach-atlas.webp"] {
             let response = asset(
                 tauri::http::Request::builder()
                     .uri(path)

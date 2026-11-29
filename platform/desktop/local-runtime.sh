@@ -15,7 +15,6 @@ deepseek_root="${platform_root}/.build/deepseek-harness"
 if [[ "${LUMO_AUTO_BUILD_WEB:-1}" == "1" ]]; then
   node "${script_dir}/build-preview.mjs"
 else
-  node "${platform_root}/dsh-overrides/prepare-runtime.mjs" "${deepseek_source_root}" "${deepseek_root}"
   web_index="${deepseek_root}/apps/web/dist/index.html"
   if [[ ! -f "${web_index}" ]]; then
     echo "Lumo: missing DSH Web frontend: ${web_index}" >&2
@@ -24,11 +23,8 @@ else
 fi
 node "${platform_root}/dsh-overrides/brand-web.mjs" "${deepseek_root}"
 
-# The Web build above runs inside the staged copy, whose node_modules are
-# symlinked back to the source checkout. Invoke the installed tools directly
-# so pnpm cannot relink source dependencies into this snapshot. Re-verify before the
-# runtime starts, so a write-back is reported here rather than discovered as
-# untracked .js/.d.ts files days later.
+# Build tools own their staged dependency directories; verify source isolation
+# again before runtime starts. Disabling auto-build consumes the existing stage.
 node "${platform_root}/dsh-overrides/assert-pristine.mjs" "${deepseek_source_root}"
 
 # This wrapper is for the repository-built desktop preview. A release build

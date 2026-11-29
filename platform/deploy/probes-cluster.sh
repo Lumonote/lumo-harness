@@ -60,8 +60,12 @@ else
   if [[ "${LUMO_CLUSTER_TOPOLOGY:-compact}" == "compact" ]]; then
     topology_files+=("$script_dir/compose.cluster.compact.yml")
     topology_label+=" + compact overlay"
+  elif [[ "${LUMO_CLUSTER_TOPOLOGY:-compact}" == "single" ]]; then
+    topology_files+=("$script_dir/compose.cluster.single.yml")
+    topology_label+=" + single overlay"
+    export LUMO_PROBE_PROFILES=cluster-single
   elif [[ "${LUMO_CLUSTER_TOPOLOGY:-compact}" != "full" ]]; then
-    echo "probes: LUMO_CLUSTER_TOPOLOGY must be compact or full" >&2
+    echo "probes: LUMO_CLUSTER_TOPOLOGY must be compact, full, or single" >&2
     exit 64
   fi
 fi

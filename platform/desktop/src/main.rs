@@ -34,6 +34,7 @@ mod device_exec;
 mod device_server;
 mod desktop_connections;
 mod server_book;
+mod server_workspace;
 mod pet;
 mod pet_acp;
 
@@ -41,6 +42,7 @@ const MAIN_WINDOW: &str = "main";
 const TRAY_ID: &str = "lumo-tray";
 const MENU_SHOW: &str = "show";
 const MENU_LOG: &str = "log";
+const MENU_LOCAL: &str = "local-mode";
 const MENU_PET_SHOW: &str = "pet-show";
 const MENU_PET_HIDE: &str = "pet-hide";
 const MENU_QUIT: &str = "quit";
@@ -537,7 +539,7 @@ fn report_boot_failure(app: &AppHandle, message: &str) {
         ),
     );
     if let Some(window) = main_window(app) {
-        let _ = window.set_title("DeepSeek Harness — 本地运行时未启动");
+        let _ = window.set_title("Lumo — 本地运行时未启动");
     }
 }
 
@@ -643,7 +645,14 @@ fn terminate_process_tree(process: &mut Child) {
 }
 
 #[tauri::command]
-fn open_runtime_log(app: AppHandle) -> Result<(), String> {
+fn open_runtime_log(app: AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("仅本地窗口可以打开运行时日志".into());
+    }
+    open_runtime_log_path(&app)
+}
+
+fn open_runtime_log_path(app: &AppHandle) -> Result<(), String> {
     let path = app.state::<RuntimeLogPath>().0.clone();
     #[cfg(target_os = "macos")]
     let result = Command::new("open").arg("-R").arg(&path).spawn();
@@ -661,19 +670,21 @@ fn open_runtime_log(app: AppHandle) -> Result<(), String> {
 }
 
 fn reveal_runtime_log(app: &AppHandle) {
-    if let Err(error) = open_runtime_log(app.clone()) {
+    if let Err(error) = open_runtime_log_path(app) {
         eprintln!("lumo-desktop: {error}");
     }
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let show = MenuItemBuilder::with_id(MENU_SHOW, "显示 DeepSeek Harness").build(app)?;
+    let show = MenuItemBuilder::with_id(MENU_SHOW, "显示 Lumo").build(app)?;
+    let local = MenuItemBuilder::with_id(MENU_LOCAL, "返回本地模式").build(app)?;
     let log = MenuItemBuilder::with_id(MENU_LOG, "查看运行时日志").build(app)?;
     let pet_show = MenuItemBuilder::with_id(MENU_PET_SHOW, "显示桌面伙伴").build(app)?;
     let pet_hide = MenuItemBuilder::with_id(MENU_PET_HIDE, "隐藏桌面伙伴").build(app)?;
-    let quit = MenuItemBuilder::with_id(MENU_QUIT, "退出 DeepSeek Harness").build(app)?;
+    let quit = MenuItemBuilder::with_id(MENU_QUIT, "退出 Lumo").build(app)?;
     let menu = MenuBuilder::new(app)
         .item(&show)
+        .item(&local)
         .item(&pet_show)
         .item(&pet_hide)
         .item(&log)
@@ -684,12 +695,12 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let icon = Image::from_bytes(include_bytes!("../icons/tray.png"))?;
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
-        .icon_as_template(true)
-        .tooltip("DeepSeek Harness")
+        .icon_as_template(false)
+        .tooltip("Lumo")
         .menu(&menu)
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            MENU_SHOW => show_main_window(app),
+            MENU_SHOW | MENU_LOCAL => server_workspace::return_local(app),
             MENU_LOG => reveal_runtime_log(app),
             MENU_PET_SHOW => {
                 if let Err(error) = pet::show(app) {
@@ -737,7 +748,7 @@ fn main() {
             let navigation_handle = handle.clone();
             let popup_handle = handle.clone();
             WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::App("boot.html".into()))
-                .title("DeepSeek Harness")
+                .title("Lumo")
                 .theme(Some(tauri::Theme::Dark))
                 .background_color(tauri::window::Color(0x0b, 0x0e, 0x11, 0xff))
                 .inner_size(1440.0, 920.0)
@@ -747,6 +758,12 @@ fn main() {
                 .initialization_script("window.__LUMO_DESKTOP__ = true;")
                 .initialization_script(pet::EXTERNAL_LINKS_SCRIPT)
                 .on_navigation(move |url| {
+                    if url.scheme() == "lumo-workspace" {
+                        if let Err(error) = server_workspace::handle_local_request(&navigation_handle, url) {
+                            log_stage(&navigation_handle, &error);
+                        }
+                        return false;
+                    }
                     if pet::allow_main_navigation(&navigation_handle, url) {
                         return true;
                     }
@@ -783,6 +800,9 @@ fn main() {
                     kill_runtime(&app);
                     app.exit(0);
                 }
+                if server_workspace::is_server_window(window.label()) {
+                    server_workspace::return_local(window.app_handle());
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -814,7 +834,7 @@ fn main() {
 
     app.run(|app, event| match event {
         #[cfg(target_os = "macos")]
-        RunEvent::Reopen { .. } => show_main_window(app),
+        RunEvent::Reopen { .. } => server_workspace::return_local(app),
         RunEvent::ExitRequested { .. } | RunEvent::Exit => {
             let _ = pet::persist(app);
             kill_runtime(app);

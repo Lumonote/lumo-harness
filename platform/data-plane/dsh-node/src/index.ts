@@ -445,12 +445,25 @@ ${isWebProfile ? `${localMode ? `# Local desktop serves the native DSH Web shell
   config:
     host: 127.0.0.1
     port: ${localMode ? webPort : 0}
+# Lumo supplies branding via the public sidebar slots and static assets.
+- id: ui-brand-official
+  disabled: true
 - id: web-runtime
   config:
     openBrowser: false
     printUrl: false
     surfaceContext: false
     trustedHosts: []
+${localMode ? '' : `# Platform sessions own server login. Keep model settings available without
+# the separate Harness account menu, sign-in surfaces or automatic onboarding.
+- id: ui-settings-account
+  disabled: true
+- id: ui-account-notifications
+  disabled: true
+- id: ui-settings-models
+  config:
+    credentialOnboarding: false
+`}
 ${webFetchFakeIpPatchRow}` : ''}${localMode ? '' : `- id: attachment-local
   disabled: true
 - id: spill-local

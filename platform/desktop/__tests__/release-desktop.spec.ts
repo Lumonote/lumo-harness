@@ -175,7 +175,7 @@ describe('desktop installers without distribution certificates', () => {
 
   it.skipIf(process.platform === 'win32')('builds an unsigned DMG through the real script from another working directory and writes matching evidence', () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'lumo dmg (&) '))); roots.push(root)
-    const bin = join(root, 'tools'), app = join(root, 'target/release/bundle/macos/DeepSeek Harness.app')
+    const bin = join(root, 'tools'), app = join(root, 'target/release/bundle/macos/Lumo.app')
     mkdirSync(bin); mkdirSync(app, { recursive: true }); writeFileSync(join(app, 'payload.txt'), 'app')
     for (const name of ['make-dmg.sh', 'release-desktop.mjs', 'cua-helper.mjs', 'runtime-size.mjs']) copyFileSync(fileURLToPath(new URL(`../${name}`, import.meta.url)), join(root, name))
     writeFileSync(join(root, 'tauri.conf.json'), '{\n  "version": "1.2.1"\n}\n')
@@ -190,9 +190,9 @@ describe('desktop installers without distribution certificates', () => {
     const result = spawnSync('bash', [join(root, 'make-dmg.sh')], { cwd: tmpdir(), encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`,
       LUMO_RELEASE_SIGNING_REQUIRED: '0', LUMO_RELEASE_SIGNING_MODE: 'unsigned' } })
     expect(result.status, result.stderr).toBe(0)
-    const artifact = join(root, 'target/release/bundle/dmg/DeepSeek-Harness_1.2.1_aarch64-unsigned.dmg')
+    const artifact = join(root, 'target/release/bundle/dmg/Lumo_1.2.1_aarch64-unsigned.dmg')
     const evidence = JSON.parse(readFileSync(`${artifact}.release.json`, 'utf8'))
-    expect(evidence.artifact).toBe('DeepSeek-Harness_1.2.1_aarch64-unsigned.dmg')
+    expect(evidence.artifact).toBe('Lumo_1.2.1_aarch64-unsigned.dmg')
     expect(evidence.bytes).toBe(readFileSync(artifact).length)
     expect(evidence.notarization.status).toBe('not-performed')
   })

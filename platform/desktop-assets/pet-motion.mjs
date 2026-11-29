@@ -1,47 +1,24 @@
-/** Desktop playback of the unchanged official home-whale frame atlas. See pet-artwork.NOTICE. */
-export const BREACH_DURATION = 5700
-export const WHALE_ATLAS = Object.freeze({ width: 192, height: 108, columns: 12, frames: 137 })
-const HOLD_FRAME = 61
-const ATLAS_URL = new URL('./pet-breach-atlas.webp', import.meta.url).href
+/** Lumo companion motion uses the same brand asset as the application. */
+export const GLOW_DURATION = 2400
+const LOGO_URL = new URL('./lumo-logo.png', import.meta.url).href
 
-/** Keep official frame positions and timing; fuller dots and a lifted alpha curve make the desktop silhouette solid. */
-export function paintWhaleFrame(context, pixels, frame, width, height, color) {
-  const { width: cells, height: rows, columns, frames } = WHALE_ATLAS
-  const index = Math.min(frames - 1, Math.max(0, Math.floor(frame)))
-  const cell = Math.min(width / cells, height / rows) * .98
-  const left = (width - cells * cell) / 2
-  const top = (height - rows * cell) / 2
-  const originX = index % columns * cells
-  const originY = Math.floor(index / columns) * rows
-  const stride = cells * columns
+export function paintLumoFrame(context, image, progress, width, height) {
+  const lift = Math.sin(Math.PI * Math.max(0, Math.min(1, progress)))
+  const size = Math.min(width, height) * (.48 + lift * .035)
   context.clearRect(0, 0, width, height)
-  context.fillStyle = color
-  for (let y = 0; y < rows; y++) {
-    for (let x = 0; x < cells; x++) {
-      const offset = ((originY + y) * stride + originX + x) * 4
-      const alpha = pixels[offset + 1] / 255
-      if (alpha < .015) continue
-      const radius = Math.min(pixels[offset] / 255 * 1.6, .64) * cell
-      if (radius === 0) continue
-      context.globalAlpha = Math.min(1, Math.sqrt(alpha) * 1.6)
-      context.beginPath()
-      context.arc(left + (x + .5) * cell, top + (y + .5) * cell, radius, 0, Math.PI * 2)
-      context.fill()
-    }
-  }
-  context.globalAlpha = 1
+  context.drawImage(image, (width - size) / 2, (height - size) / 2 - lift * height * .08, size, size)
 }
 
 /** Own only temporary Canvas resources; hidden, paused and reduced-motion surfaces do no frame work. */
-export function mountWhaleMotion(view, { onIdle = () => {} } = {}) {
+export function mountLumoMotion(view, { onIdle = () => {} } = {}) {
   const doc = view.document
   const canvas = doc.getElementById('whale-canvas')
   const media = view.matchMedia?.('(prefers-reduced-motion: reduce)')
   let context
-  try { context = canvas?.getContext('2d') } catch { /* A static official mark remains available without Canvas. */ }
+  try { context = canvas?.getContext('2d') } catch { /* A static Lumo mark remains available without Canvas. */ }
   if (!context) return { play() {}, stop() {}, pause() {}, dispose() {} }
   const image = new view.Image()
-  let pixels
+  let loaded = false
   let disposed = false
   let failed = false
   let paused = false
@@ -62,13 +39,12 @@ export function mountWhaleMotion(view, { onIdle = () => {} } = {}) {
     if (idleTimer !== undefined) view.clearTimeout(idleTimer)
     idleTimer = undefined
   }
-  const drawable = () => !disposed && !failed && !paused && !doc.hidden && pixels !== undefined
-  const color = () => view.getComputedStyle(canvas).color || '#405ce8'
-  function paint(frame) {
-    if (!pixels || disposed) return
-    paintWhaleFrame(context, pixels, frame, width, height, color())
+  const drawable = () => !disposed && !failed && !paused && !doc.hidden && loaded
+  function paint(progress) {
+    if (!loaded || disposed) return
+    paintLumoFrame(context, image, progress, width, height)
   }
-  function hold() { if (!doc.hidden) paint(HOLD_FRAME) }
+  function hold() { if (!doc.hidden) paint(0) }
   function scheduleIdle(delay = 10500) {
     cancelIdle()
     if (!drawable() || reduced) return
@@ -80,10 +56,10 @@ export function mountWhaleMotion(view, { onIdle = () => {} } = {}) {
   function tick(now) {
     raf = undefined
     if (!drawable() || reduced || started === null) return
-    const progress = (now - started) / BREACH_DURATION
+    const progress = (now - started) / GLOW_DURATION
     if (progress >= 1) { started = null; hold(); scheduleIdle(); return }
     if (now - lastFrame >= 1000 / 24 - .5) {
-      paint(Math.floor(progress * WHALE_ATLAS.frames))
+      paint(progress)
       lastFrame = now
     }
     raf = view.requestAnimationFrame(tick)
@@ -91,7 +67,7 @@ export function mountWhaleMotion(view, { onIdle = () => {} } = {}) {
   function play() {
     if (disposed || failed || paused || doc.hidden || started !== null) return
     cancelIdle()
-    if (!pixels) { pendingPlay = true; return }
+    if (!loaded) { pendingPlay = true; return }
     if (reduced) { hold(); return }
     started = view.performance.now()
     lastFrame = -Infinity
@@ -144,26 +120,19 @@ export function mountWhaleMotion(view, { onIdle = () => {} } = {}) {
   }
   image.onload = () => {
     if (disposed) return
-    const source = doc.createElement('canvas')
-    source.width = image.naturalWidth
-    source.height = image.naturalHeight
     try {
-      if (source.width !== WHALE_ATLAS.width * WHALE_ATLAS.columns
-        || source.height !== WHALE_ATLAS.height * Math.ceil(WHALE_ATLAS.frames / WHALE_ATLAS.columns)) throw Error('invalid_whale_atlas')
-      const reader = source.getContext('2d', { willReadFrequently: true })
-      if (!reader) throw Error('whale_canvas_unavailable')
-      reader.drawImage(image, 0, 0)
-      pixels = reader.getImageData(0, 0, source.width, source.height).data
+      if (image.naturalWidth !== 512 || image.naturalHeight !== 512) throw Error('invalid_lumo_logo')
+      loaded = true
       resize()
       canvas.dataset.ready = 'true'
       if (pendingPlay) { pendingPlay = false; play() }
       else scheduleIdle(600)
-    } catch { fail() }
-    finally { source.width = source.height = 0; image.removeAttribute('src') }
+    } catch { loaded = false; fail() }
   }
+
   image.onerror = fail
   resize()
-  image.src = ATLAS_URL
+  image.src = LOGO_URL
   return {
     play, stop, pause,
     dispose() {
@@ -173,7 +142,7 @@ export function mountWhaleMotion(view, { onIdle = () => {} } = {}) {
       cancelIdle()
       image.onload = image.onerror = null
       image.removeAttribute('src')
-      pixels = undefined
+      loaded = false
       canvas.width = canvas.height = 0
       sizeObserver?.disconnect()
       view.removeEventListener('resize', resize)

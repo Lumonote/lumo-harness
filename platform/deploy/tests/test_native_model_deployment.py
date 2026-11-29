@@ -15,6 +15,8 @@ SHAPES = {
     'standalone': (['standalone', 'models.standalone'], None, {'dsh-node': ['/root/.dsh']}),
     'full': (['cluster', 'models.cluster'], 'cluster-full',
              {name: ['/root/.dsh'] for name in ['dsh-web'] + NODE_NAMES}),
+    'single': (['cluster', 'cluster.single', 'models.cluster'], None,
+               {name: ['/root/.dsh'] for name in ['dsh-web', 'cluster-a-dsh-1']}),
     'compact': (['cluster', 'cluster.compact', 'models.cluster.compact'], 'cluster-compact', {
         'dsh-web': ['/root/.dsh'],
         **{f'cluster-{c}-bundle': [f'/var/lib/lumo/dsh/cluster-{c}-dsh-{i}' for i in (0, 1)]

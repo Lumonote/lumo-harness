@@ -257,7 +257,12 @@ describe('Lumo native Harness integration', () => {
     const overlay = registered.find(item => item.name === 'shell.overlay')
     expect(entries.map(item => item.id)).toEqual(['lumo-navigation'])
     // 品牌名槽由 Lumo 占下产品名，避免外壳回退到「DSH 本地构建」文案。
-    expect(registered.some(item => item.name === 'sidebar.brand.name')).toBe(true)
+    const BrandName = registered.find(item => item.name === 'sidebar.brand.name')!.Component
+    const BrandMark = registered.find(item => item.name === 'sidebar.brand.mark')!.Component
+    const brand = render(<div><BrandName /><BrandMark size={24} /></div>)
+    expect(brand.getByText('Lumo')).toBeTruthy()
+    expect(brand.container.querySelector('img')?.getAttribute('src')).toBe('/branding/logo.png')
+    brand.unmount()
     expect(overlay).toBeDefined()
     const Overlay = overlay!.Component
     const Settings = registered.find(item => item.name === 'settings.section')!.Component
