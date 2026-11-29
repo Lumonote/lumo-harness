@@ -170,6 +170,9 @@ jobs:
       - name: Build client artifacts
         run: |
           node dsh-overrides/build-client.mjs ../deepseek-harness
+          # Compile CSS modules with the upstream package's own preset. A tsc
+          # re-export alone points at styles absent from lib/types on clean CI.
+          pnpm --dir ../deepseek-harness/packages/client/ui-primitives exec tsdown
           # The assembly regression loads the public browser module factory.
           pnpm --dir ../deepseek-harness --filter @deepseek-ai/dsh-client-ui-renderer run bundle
 
