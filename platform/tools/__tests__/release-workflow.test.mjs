@@ -43,6 +43,9 @@ export function releaseContract(release, ci, cluster) {
   assert.match(job(release, 'release'), /needs: \[basic-validation, desktop, server, cluster-validation\]/u)
   assert.equal(job(release, 'server-bundle'), undefined)
   assert.match(job(release, 'server'), /docker build --target dsh-node/u)
+  const server = job(release, 'server')
+  const snapshots = server.indexOf('bash platform/upstream/install-components.sh --snapshots-only')
+  assert.ok(snapshots >= 0 && snapshots < server.indexOf('docker build --target dsh-node'), 'server Docker context must contain pinned skill snapshots before the build')
   assert.match(job(release, 'server'), /pack-server\.mjs --tree/u)
   assert.match(job(release, 'desktop'), /pack-server\.mjs --runtime platform\/desktop\/lumo-runtime/u)
   for (const value of ['linux-x64 linux-arm64 darwin-x64 darwin-arm64', 'sha256sum --check', 'pack-server.mjs --sums server-bundles']) {
@@ -68,6 +71,7 @@ test('release contract rejects missing CI dependency, independent master and fai
     release.replace(dependencies, 'needs: [basic-validation, desktop, cluster-validation]'),
     release.replace('ref: ${{ needs.source-identity.outputs.upstream-sha }}', 'ref: master'),
     release.replace('sha256sum --check', 'true'),
+    release.replace('bash platform/upstream/install-components.sh --snapshots-only', 'true'),
     release.replace("  release:\n    if:", "  release:\n    continue-on-error: true\n    if:"),
   ]) {
     assert.notEqual(mutation, release, 'negative fixture must change the workflow')

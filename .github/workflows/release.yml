@@ -111,6 +111,10 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
+      # Skill snapshots are git-ignored; populate the Docker context on clean runners.
+      - name: Prepare pinned skill snapshots
+        shell: bash
+        run: bash platform/upstream/install-components.sh --snapshots-only
       - name: Build and package the server runtime
         shell: bash
         run: |
