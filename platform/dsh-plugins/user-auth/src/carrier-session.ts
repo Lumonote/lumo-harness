@@ -1,10 +1,10 @@
 /**
  * 浏览器侧的 dsh Web carrier 会话交接。
  *
- * dsh Web 的 carrier（`client-connection` 的 browser-auth）对 `/` 与 `/api/*` 只认两样东西：
+ * dsh Web 的 token 认证提供者接受两种浏览器凭据：
  * 进程启动时随机生成的 launch token（`?token=…`，一次性换签名 cookie），或那个签名 cookie
  * 本身。桌面壳拿到的是带 token 的入口 URL（`lumo-ui` 的 desktop-handoff 把
- * `connection.authenticatedUrl()` 写进壳指定的文件），所以桌面形态不需要这一层。
+ * `webserver/entry-url` 发布的入口写进壳指定的文件），所以桌面形态不需要这一层。
  *
  * 服务端形态没有那个壳：`@lumo/user-auth` 是唯一的对外面（carrier 绑定在 0 号端口、
  * OS 分配的回环端口上），它认证完浏览器之后直接把请求转给 carrier——于是浏览器拿到的是
@@ -12,7 +12,7 @@
  * 没有人做交换**。2026-09-20 实测（standalone，登录成功后）：`GET /` 与 `GET /api/config`
  * 是 401，而 `/lumo/api/*`（Lumo 插件自己的路由，认身份断言）200。
  *
- * 做法：进程内调 `connection.authenticatedUrl()` 取到带 token 的回环入口，由代理**服务端**
+ * 做法：通过 `webserver/entry-url` 取到带 token 的回环入口，由代理**服务端**
  * 走一遍它（carrier 回 303 + Set-Cookie），把那个 cookie 缓存下来、附在每个转发给 carrier
  * 的请求上。token 因此不进浏览器、不进 URL 历史；浏览器只跟 `@lumo/user-auth` 打交道。
  *
@@ -28,8 +28,8 @@ const FALLBACK_MAX_AGE_SECONDS = 30 * 60
 
 export interface CarrierSessionOptions {
   /**
-   * 带 launch token 的回环入口（`connection.authenticatedUrl()`）。
-   * `connection` 服务未装配时返回 undefined——那种形态下没有 carrier 可交接。
+   * 当前 WebServer 通过 `webserver/entry-url` 发布的带 launch token 回环入口。
+   * 没有 token 认证提供者时返回 undefined。
    */
   authenticatedUrl: () => string | undefined
   logger: { warn: (format: string, ...args: readonly unknown[]) => void }

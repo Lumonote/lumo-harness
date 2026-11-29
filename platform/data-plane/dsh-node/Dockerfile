@@ -74,8 +74,8 @@ RUN cd /workspace/deepseek-harness \
            rm -rf "$d"; \
          fi; \
        done
-COPY platform/dsh-overrides /workspace/platform/dsh-overrides
-COPY platform/desktop-assets/lumo-logo.png /workspace/platform/desktop-assets/lumo-logo.png
+COPY platform/dsh-overrides/apply.mjs /workspace/platform/dsh-overrides/apply.mjs
+COPY platform/dsh-overrides/sidebar-documentpreview /workspace/platform/dsh-overrides/sidebar-documentpreview
 RUN node /workspace/platform/dsh-overrides/apply.mjs /workspace/deepseek-harness
 RUN cd /workspace/deepseek-harness && pnpm install --frozen-lockfile --prefer-offline
 # The source checkout can carry ignored lib/ bundles from an older dsh commit.
@@ -115,10 +115,9 @@ RUN cd /workspace/deepseek-harness \
        else \
          dsh_commit_hash="$(cat .git/HEAD)"; \
        fi \
-    # Keep aggregate checks and artifact compilers sequential in the bounded
-    # Docker VM; overlapping 8 GiB compiler heaps can kill an otherwise valid build.
-    && DSH_CLIENT_COMMIT_HASH="$dsh_commit_hash" pnpm build --serial \
-    && node /workspace/platform/dsh-overrides/brand-web.mjs /workspace/deepseek-harness
+    # Use upstream's artifact graph once. Aggregate test checks belong to CI;
+    # package compilation still checks types. Lumo changes stay in later layers.
+    && DSH_CLIENT_TITLE=Lumo DSH_CLIENT_COMMIT_HASH="$dsh_commit_hash" pnpm build --scope artifacts --serial
 
 COPY platform/pnpm-lock.yaml /workspace/platform/pnpm-lock.yaml
 COPY platform/pnpm-workspace.yaml /workspace/platform/pnpm-workspace.yaml
@@ -135,6 +134,8 @@ RUN python3 -m venv /opt/lumo-ppt \
 # Source edits do not invalidate the Python or package download layers.
 FROM dsh-dependencies AS dsh-build
 COPY platform /workspace/platform
+# Brand artwork changes should not invalidate the full upstream compiler cache.
+RUN node /workspace/platform/dsh-overrides/brand-web.mjs /workspace/deepseek-harness
 RUN cd /workspace/platform && pnpm install --frozen-lockfile --prefer-offline
 RUN cd /workspace/platform && pnpm --filter @lumo/dsh-platform-ui run bundle
 # Profile plugin management follows the pnpm version pinned by the platform

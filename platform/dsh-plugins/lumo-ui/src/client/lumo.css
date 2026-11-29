@@ -163,7 +163,9 @@
 .lumo-spark i { --spark-angle: 0deg; position: absolute; left: 0; top: 0; width: 12px; height: 1.5px; border-radius: 2px; background: linear-gradient(90deg, var(--lumo-mint), transparent); transform: rotate(var(--spark-angle)); transform-origin: 0 50%; animation: lumo-spark .6s cubic-bezier(.18, .8, .2, 1) forwards; }
 @keyframes lumo-spark { 0% { opacity: 1; transform: rotate(var(--spark-angle)) translateX(2px) scaleX(.45); } 75% { opacity: .8; } 100% { opacity: 0; transform: rotate(var(--spark-angle)) translateX(28px) scaleX(1); } }
 
-.lumo-backdrop { position: absolute; inset: 0; overflow: hidden; background: var(--lumo-bg); animation: none; }
+/* Full-page workspaces must cover the conversation even when a skin publishes
+   translucent base colors. Canvas is the opaque fallback for older engines. */
+.lumo-backdrop { position: absolute; inset: 0; overflow: hidden; background: Canvas; background: rgb(from var(--lumo-bg) r g b / 1); animation: none; }
 .lumo-backdrop::before { position: absolute; inset: 0; content: ""; pointer-events: none; opacity: .44; background-image: linear-gradient(var(--lumo-cyan-soft) 1px, transparent 1px), linear-gradient(90deg, var(--lumo-cyan-soft) 1px, transparent 1px); background-size: 32px 32px;  display: none; }
 @keyframes lumo-fade-in { from { opacity: 0; } to { opacity: 1; } }
 

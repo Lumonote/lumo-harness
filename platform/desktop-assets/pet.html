@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <title>DeepSeek</title>
+  <title>Lumo</title>
   <link rel="stylesheet" href="pet.css?v=20261109">
   <script type="module" src="pet.mjs"></script>
 </head>
@@ -12,7 +12,7 @@
   <main class="pet" data-pet-root data-runtime="starting" data-expanded="false">
     <section class="assistant" id="assistant" aria-label="桌面快捷助手" hidden>
       <header class="assistant-header">
-        <div class="identity"><img src="pet-whale.svg" alt="" width="28" height="23"><span>DeepSeek</span></div>
+        <div class="identity"><img src="lumo-logo.png" alt="" width="28" height="28"><span>Lumo</span></div>
         <button class="icon-button" id="collapse" type="button" aria-label="收起桌面助手" title="收起 · Esc"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg></button>
       </header>
       <div class="assistant-content">
@@ -124,11 +124,11 @@
       <footer class="assistant-footer"><button id="open-home" type="button">打开工作台 <span aria-hidden="true">↗</span></button><div><button id="settings" class="icon-button" type="button" aria-label="桌宠设置" aria-controls="preferences" aria-expanded="false" title="桌宠设置"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m8 3-.5 2-2 .8-1.8-.5-1.5 2.6 1.4 1.4v2L2.2 13l1.5 2.6 1.8-.5 2 .8.5 2h3l.5-2 2-.8 1.8.5 1.5-2.6-1.4-1.4v-2l1.4-1.4-1.5-2.6-1.8.5-2-.8-.5-2H8Z"/><circle cx="9.5" cy="10.5" r="2.5"/></svg></button><button id="hide" class="icon-button" type="button" aria-label="暂时隐藏桌宠" title="暂时隐藏，可从托盘找回"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M5 10h10"/></svg></button><button id="open-log" type="button" hidden>查看日志</button></div></footer>
     </section>
     <div class="companion">
-      <button class="whale-button" id="whale" type="button" aria-label="打开助手，拖动可移动鲸鱼" aria-expanded="false" aria-controls="assistant" title="点击打开助手 · 拖动移动">
-        <canvas id="whale-canvas" class="ocean-stage" width="640" height="360" aria-hidden="true"></canvas><img class="whale-fallback" src="pet-whale.svg" alt="" draggable="false">
+      <button class="whale-button" id="whale" type="button" aria-label="打开 Lumo 助手，拖动可移动" aria-expanded="false" aria-controls="assistant" title="点击打开助手 · 拖动移动">
+        <canvas id="whale-canvas" class="ocean-stage" width="640" height="360" aria-hidden="true"></canvas><img class="whale-fallback" src="lumo-logo.png" alt="" draggable="false">
       </button>
       <span class="sr-only" id="compact-status" role="status" aria-live="polite"><span id="runtime-label">连接中</span></span>
-      <button id="jump" class="sea-touch" type="button" aria-label="播放鲸鱼跃海" title="点击重播鲸鱼跃海"></button>
+      <button id="jump" class="sea-touch" type="button" aria-label="播放 Lumo 动画" title="点击重播 Lumo 动画"></button>
       <span id="play-feedback" class="sr-only" role="status" aria-live="polite"></span>
     </div>
   </main>

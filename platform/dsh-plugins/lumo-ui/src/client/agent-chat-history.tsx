@@ -68,7 +68,7 @@ export function AgentChatHistory({ rooms, sessions, query, selected, disabled, s
     return () => { clearInterval(timer); window.removeEventListener('focus', tick) }
   }, [])
   const entries: HistoryEntry[] = [
-    ...native.map(entry => ({ id: entry.id, kind: 'native' as const, name: entry.title || entry.displayTitle, cwd: entry.cwd ?? '', updatedAt: timestamp(entry.updatedAt), detail: entry.running ? '正在回复…' : 'DeepSeek Harness', native: entry })),
+    ...native.map(entry => ({ id: entry.id, kind: 'native' as const, name: entry.title || entry.displayTitle, cwd: entry.cwd ?? '', updatedAt: timestamp(entry.updatedAt), detail: entry.running ? '正在回复…' : 'Lumo', native: entry })),
     ...rooms.map(room => ({ id: room.id, kind: 'room' as const, name: room.name, cwd: room.cwd, updatedAt: room.updatedAt ?? '', detail: room.busy ? '正在回复…' : room.preview || '群组对话', room })),
     // A new group member receives its room binding after engine initialization.
     // Keep provisional sessions out of the directory until that binding is known.

@@ -54,10 +54,27 @@ macOS 构建结果位于 `target/debug/bundle/macos/Lumo.app`。Tauri 构建前�
 不依赖当前 checkout、pnpm 或开发机上的 Node。应用数据和 SQLite 文件仍保存在系统应用
 数据目录，且不连接服务器中间件。
 
-隔离构建会排除覆盖层包的旧 `lib/`，并在每个 tsdown 阶段前重新编译对应的 TypeScript
-产物。新增覆盖层包需登记到 `dsh-overrides/apply.mjs` 的 `overriddenPackageDirectories`；
-同时包含主机与客户端代码的包使用 `tsconfig.host.json` 和 `tsconfig.client.json`，
-桌面构建会分别编译两个配置，避免全新快照缺少 `lib/types/index.js`。
+预览和正式打包共用 `desktop/build-upstream.mjs`：在 Lumo 暂存目录执行上游原生
+`pnpm run build --scope artifacts --serial`，由上游决定 Native、Typert、Host、Desktop、Client
+和 Web 的依赖顺序。Lumo 不再自行拼装一套基础包编译步骤。构建机 Node 必须满足上游
+`package.json` 的 engines，并包含 `include/node` 开发头文件；当前基线为 Node 24.22.3。
+
+成功构建后写入 `.build/deepseek-harness/.lumo-upstream-build.json`，以原生版本、覆盖层、
+Node/系统架构、公开客户端环境和全部基础产物的摘要校验复用。只改 Lumo 插件、启动页或图片，
+会跳过基础构建，刷新插件与品牌资源后打包；原生输入变化、产物缺失或内容被改动时重新构建。
+失败不写成功记录。依赖目录独立，复用已安装的上游依赖，并关闭 pnpm 在构建前自动重复安装。
+`deepseek-harness/` 的源码和锁文件保持原样，仅将生成的 `lib/` 和 Web `dist/` 投影回去，
+供平台插件及仓库预览读取。更新图片后再次构建即可，无需清空基础缓存。
+
+Docker 同样调用上游原生 artifacts 构建入口。基础层只接收上游源码、锁文件和既有覆盖层；
+Lumo 插件、配置、启动图片在后续层构建与覆盖。本机 `lib/`、桌面暂存目录和 Python 虚拟环境
+被 `.dockerignore` 排除，避免一次桌面构建让 Docker 基础层失效。缓存回归测试已纳入
+`node --test tools/__tests__/*.test.mjs`。
+
+打包时会使用内置 Node 打开 SQLite 内存数据库，校验原生扩展 ABI。若开发机依赖来自旧
+Node，使用该依赖自带的官方 `prebuild-install` 在 Lumo 暂存副本中下载目标扩展，并再次
+执行查询验证。旧间接依赖没有预编译包时，沿用它的 `node-gyp rebuild` 回退路径。通过验证的
+二进制按包版本、Node 版本、系统和架构缓存，不修改上游安装目录。
 
 同一 checkout 的 runtime 构建共用 `platform/.build/desktop-runtime.lock`，从准备快照到
 产物落盘期间只允许一个构建进程运行。重复启动会显示持锁进程的 PID 并退出，避免同时
@@ -185,14 +202,14 @@ Windows 可通过 `LUMO_WINDOWS_CUA=1` 显式加载隔离 Provider，仍需在�
 同一轮 Agent 独占桌面，停止时等待原生调用结束后才释放，不自动重放动作。详细配置、
 验证范围与远程 Bot 边界见 [本机电脑操作记录](../../docs/computer-use-2026-11-08.md)。
 
-### 鲸鱼悬浮窗
+### Lumo 桌面伙伴
 
 桌面伙伴是与主窗口同时运行的独立透明悬浮窗，显示在操作系统桌面上。主窗口最小化后，
-仍可点击鲸鱼打开助手、拖动改变位置；菜单栏／系统托盘的「显示桌面伙伴」可找回隐藏的桌宠。
+仍可点击 Lumo 图标打开助手、拖动改变位置；菜单栏／系统托盘的「显示桌面伙伴」可找回隐藏的桌宠。
 默认置顶并在应用启动时显示，可在桌宠设置中调整；这里的「启动时显示」指随应用启动，
 不修改操作系统的登录启动项。关闭整个应用会同时退出桌宠和本地 runtime。
 
-收起时只显示对话首页同款的官方鲸鱼跃海动效，保留原始帧、比例和时序，使用清晰的蓝色点阵。
+收起时显示 Lumo 图标，轻盈浮动并响应点击。
 遵循系统的减少动态效果偏好。助手提供新建对话、
 查看任务、打开工作台和消息草稿入口。草稿交接会创建独立会话，不覆盖已有会话的输入；
 工作台确认接收后才清空桌宠输入框，失败则保留。发送仍在工作台中完成。
@@ -463,26 +480,26 @@ runtime 在后台线程里拉起；本地 Web 端口一应答，窗口就切到�
 `lumo-runtime.sh` 启用了 Node 的磁盘编译缓存（`NODE_COMPILE_CACHE`，落在应用数据目录的
 `runtime/compile-cache`），第二次以后的启动直接复用字节码。
 
-应用在菜单栏有一个模板图标（亮/暗菜单栏自动着色），菜单项为「显示 DeepSeek Harness」
-「查看运行时日志」「退出 DeepSeek Harness」。关闭主窗口、菜单栏的「退出 DeepSeek Harness」
+应用在菜单栏有一个神经网络图片，菜单项为「显示 Lumo」
+「查看运行时日志」「退出 Lumo」。关闭主窗口、菜单栏的「退出 Lumo」
 或 ⌘Q 都会退出应用，并一并结束本地 runtime；若只想重新打开窗口，可重新启动应用。
 
 ## 图标
 
-图标源是 DeepSeek 原生鱼形标志（上游 `packages/client/ui-primitives` 的 FishLogo 路径），
-`icons/deepseek-logo.svg` 是唯一品牌源：既画应用图标也画菜单栏剪影与启动页徽章。
+图标源是一张原创无文字的神经网络光球 PNG，不含品牌标志，
+`icons/lumo-neural.png` 是唯一图片源：既画应用图标也画菜单栏图片与启动页徽章。
 
 macOS 的 `make-icons.sh`（`beforeBuildCommand` 里会先跑它）用宿主自带的 `swiftc` 与 `iconutil` 生成。
 Windows 直接使用仓库中的 PNG 图标，不依赖 bash、Swift 或 macOS 工具。
-生成器解析 SVG 里的 `d` 路径（ImageIO 不解码 SVG，CoreGraphics 只认 CGPath），同一路径既画应用图标
-也画菜单栏剪影：
+生成器用 ImageIO 读取同一张 PNG，按应用、菜单栏和网页所需尺寸裁切。
+原图可通过 `create-artwork.py` 重现：
 
 - `icons/icon.png`：1024×1024，内容占 824×824 的圆角矩形（圆角约 22.5%），四周透明，
   与 macOS 系统图标同一规范——直接拿方图当图标就是 Dock 里那个“太正方体”的效果；
 - `icons/Lumo.icns`：完整尺寸集，bundler 原样使用；
 - `icons/icon.ico`：Windows NSIS 使用的 ICO，构建前由 `before-build.mjs` 从同一 PNG 源生成；
-- `icons/tray.png`：44×44 单色模板图标，供菜单栏使用；
-- `desktop-assets/lumo-logo.png`：512×512 品牌蓝圆盘徽章，供启动页 `boot.html` 使用，
+- `icons/tray.png`：44×44 神经网络图片，供菜单栏使用；
+- `desktop-assets/lumo-logo.png`：512×512 神经网络圆形图片，供启动页 `boot.html` 使用，
   同时被 `dsh-overrides/brand-web.mjs` 拷成 `/branding/logo.png`（favicon 与工作台品牌标）。
 
 ## 构建期护栏
@@ -505,3 +522,17 @@ PPT 和开放设计页面共用创作工具栏及主题控件样式，示例分�
   传递依赖和循环引用。例如 `proper-lockfile@4` 必须使用 `signal-exit@3`，不能被其他包
   需要的 `signal-exit@4` 覆盖，否则安装后会报 `onExit is not a function`。旧安装包需
   重新构建并替换应用，修改源码不会更新已安装的副本。
+
+
+### 本机与服务器模式切换
+
+本机侧边栏「环境与连接」→「切换到服务器模式」，添加服务器名称与地址，保存后点击
+「登录并连接」。桌面端会在独立窗口打开该服务器的 Lumo 登录页；登录后使用服务器上的
+会话、协作空间与管理功能。本机运行时和本地数据保持运行，服务器地址簿保存在本机。
+
+远程地址要求 HTTPS；本机 Docker 或 SSH 隧道可以使用 `http://127.0.0.1:端口`。
+远程窗口没有本机文件、桌宠或原生 IPC 权限，其登录 Cookie 与本机窗口隔离。
+通过远程侧边栏「返回本地模式」、菜单「工作模式 → 返回本地模式」
+（macOS `⌘⇧L` / Windows `Ctrl+Shift+L`），或关闭服务器窗口即可返回本机。
+暂时切回本机时保留远程窗口和登录态；关闭远程窗口或退出应用后需重新登录。
+浏览器版的「登录并连接」则在新标签页打开服务器登录页。

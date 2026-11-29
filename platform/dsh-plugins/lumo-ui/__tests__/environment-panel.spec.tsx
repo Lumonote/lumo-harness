@@ -13,7 +13,7 @@ const deployment: DeploymentState = { mode: 'local', label: '本地', storage: '
 const props = { deployment, navigate: vi.fn(), refresh: vi.fn(), loading: false }
 let container: HTMLDivElement, root: Root
 beforeEach(() => { sessionStorage.clear(); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); container = document.createElement('div'); document.body.append(container); root = createRoot(container); vi.stubGlobal('fetch', vi.fn(async () => Response.json({ connections: [] }))) })
-afterEach(async () => { await act(async () => root.unmount()); container.remove(); localStorage.clear(); takeOperationsTarget(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
+afterEach(async () => { await act(async () => root.unmount()); container.remove(); localStorage.clear(); takeOperationsTarget(); delete (window as any).__LUMO_DESKTOP__; delete (window as any).__LUMO_SERVER_DESKTOP__; vi.unstubAllGlobals(); vi.restoreAllMocks() })
 const render = async (node: ReactNode) => act(async () => root.render(node))
 const button = (name: string) => [...container.querySelectorAll('button')].find(el => (el.getAttribute('aria-label') ?? el.textContent) === name)!
 const field = (name: string) => container.querySelector<HTMLInputElement>(`input[aria-label="${name}"]`)!
@@ -55,7 +55,7 @@ describe('server addresses and isolated login', () => {
     await change('服务器地址', 'https://team.example')
     await click('保存')
     const anchor = link('连接 团队')!
-    expect(anchor.getAttribute('href')).toBe('https://team.example')
+    expect(anchor.getAttribute('href')).toBe('https://team.example/auth/login')
     expect(anchor.getAttribute('rel')).toBe('noopener noreferrer')
     expect(anchor.getAttribute('target')).toBe('_blank')
     expect(container.textContent).not.toContain('已连接')
@@ -81,6 +81,38 @@ describe('server addresses and isolated login', () => {
 })
 
 describe('native environment controls', () => {
+  it('offers server mode from local mode and opens a saved server through the desktop shell', async () => {
+    ;(window as any).__LUMO_DESKTOP__ = true
+    let servers: Array<{ name: string; origin: string }> = []
+    vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+      if (String(path).endsWith('/environment/servers')) {
+        if (init?.method === 'POST') servers = [JSON.parse(String(init.body)).save]
+        return Response.json({ servers })
+      }
+      return Response.json({ connections: [] })
+    }))
+    await render(<EnvironmentPanel {...props} />)
+    await click('切换到服务器模式')
+    expect(field('服务器名称')).toBeTruthy()
+    await change('服务器名称', '团队')
+    await change('服务器地址', 'http://127.0.0.1:4173')
+    await click('保存')
+    expect(link('连接 团队')?.getAttribute('href')).toBe('lumo-workspace://server/?origin=http%3A%2F%2F127.0.0.1%3A4173')
+    expect(link('连接 团队')?.getAttribute('target')).toBeNull()
+  })
+  it('opens the browser login if the desktop address service is unavailable', async () => {
+    ;(window as any).__LUMO_DESKTOP__ = true
+    updateServerBook({ save: { name: '团队', origin: 'https://team.example' } })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 501 })))
+    await render(<EnvironmentPanel {...props} />)
+    expect(link('连接 团队')?.getAttribute('href')).toBe('https://team.example/auth/login')
+    expect(link('连接 团队')?.getAttribute('target')).toBe('_blank')
+  })
+  it('always offers a return to local mode from the remote desktop sidebar', async () => {
+    ;(window as any).__LUMO_SERVER_DESKTOP__ = true
+    await render(<EnvironmentEntry />)
+    expect(link('返回本地模式')?.getAttribute('href')).toBe('lumo-workspace://local/')
+  })
   it('tracks the host lifecycle, reconnects through the public service, and withdraws on disposal', async () => {
     let state: 'connected' | 'connecting' | 'disconnected' = 'connected'
     const listeners = new Set<() => void>(), reconnect = vi.fn()

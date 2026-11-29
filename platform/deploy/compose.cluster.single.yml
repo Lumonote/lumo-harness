@@ -1,0 +1,78 @@
+# 本机功能体验：保留 cluster 能力，每类服务单实例，一个执行节点。
+# 叠加 shared + control-plane.bundle + cluster；不要启用 cluster-full/compact profile。
+# Compose >= 2.24.4（!override）。保留原有数据卷，移除组件时不删除数据。
+name: lumo-platform
+
+services:
+  api-bundle:
+    command: ["/usr/local/bin/lumo-control-plane-bundle", "platform-cluster"]
+    environment:
+      LUMO_CLUSTER_ENFORCE: "true"
+      LUMO_BUNDLE_SCHEDULER_0_LUMO_ADVERTISE_URL: http://scheduler-0:8083
+      # 本地凭据沿用 environment provider；OAuth 需要 Vault，不在本档启用。
+      LUMO_BUNDLE_CONNECTOR_GATEWAY_LUMO_VAULT_ADDR: ""
+      LUMO_BUNDLE_CONNECTOR_GATEWAY_LUMO_VAULT_TOKEN: ""
+      LUMO_BUNDLE_CONNECTOR_GATEWAY_LUMO_CONNECTOR_OAUTH_ENABLED: "false"
+    ports:
+      - "18081:8081"
+      - "18083:8083"
+    depends_on: !override
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      minio: { condition: service_healthy }
+      nacos: { condition: service_healthy }
+      rocketmq: { condition: service_healthy }
+      opa: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/lumo-control-plane-bundle", "healthcheck", "platform-cluster"]
+    networks:
+      default:
+        aliases: [scheduler-0, collaborator-0]
+
+  dsh-web:
+    environment:
+      # PG/pgvector 是权威知识存储；省略外部向量投影和二次重排。
+      LUMO_MILVUS_URL: ""
+      LUMO_RERANK_BASE_URL: ""
+
+  cluster-a-dsh-1:
+    profiles: !reset []
+    environment:
+      LUMO_MILVUS_URL: ""
+      LUMO_RERANK_BASE_URL: ""
+      LUMO_SUBAGENT_CALLBACK_ALLOWED_ORIGINS: http://dsh-web:8092
+    healthcheck:
+      test: ["CMD", "node", "--input-type=module", "-e", "const r = await fetch('http://127.0.0.1:8091/readyz', {signal: AbortSignal.timeout(5000)}); if (r.status !== 200) process.exit(1)"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 180s
+
+  rocketmq:
+    environment:
+      JAVA_OPT_EXT: "-Xms128m -Xmx256m -Xmn64m -XX:MaxDirectMemorySize=256m"
+  nacos:
+    environment:
+      JVM_XMS: 256m
+      JVM_XMX: 256m
+      JVM_XMN: 128m
+  tei:
+    # bge-m3 的默认 16384-token CPU 预热批次会耗尽 8 GiB Docker VM。
+    # 保留同一 1024 维模型和已有向量，仅缩小本机体验的推理批次。
+    command: ["--model-id", "${LUMO_EMBEDDING_MODEL:-BAAI/bge-m3}", "--auto-truncate"]
+    environment:
+      MAX_BATCH_TOKENS: "${LUMO_TEI_MAX_BATCH_TOKENS:-1024}"
+      MAX_BATCH_REQUESTS: "${LUMO_TEI_MAX_BATCH_REQUESTS:-4}"
+      MAX_CONCURRENT_REQUESTS: "${LUMO_TEI_MAX_CONCURRENT_REQUESTS:-16}"
+
+  # 可选组件不参与单节点默认启动。现有卷保留，方便以后切回完整拓扑。
+  prometheus:
+    profiles: [cluster-extras]
+  vault:
+    profiles: [cluster-extras]
+  milvus:
+    profiles: [cluster-extras]
+  etcd:
+    profiles: [cluster-extras]
+  tei-rerank:
+    profiles: [cluster-extras]

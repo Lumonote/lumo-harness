@@ -26,11 +26,40 @@ Istio SDS 管理，不应创建或挂载通用私钥 Secret。上线前还应启
 | `compose.standalone.yml` | 服务器单例 | Docker Compose 形态覆盖 | 将 10 个 API、单实例调度与协作进程合并到 `api-bundle`，另运行 DSH Web |
 | `compose.cluster.yml` | 服务器集群 | Docker Compose 形态覆盖 | 声明集群专属中间件、DSH Web、策略与模型服务；共享组件只覆盖差异项 |
 | `compose.cluster.compact.yml` | Cluster 默认开发 | Compose 叠加文件 | `api-bundle` 内运行 `scheduler-0` 和 `collaborator-0`，每个执行集群的 DSH bundle 另运行一个 Scheduler |
+| `compose.cluster.single.yml` | Cluster 单执行节点体验 | Compose 叠加文件 | 10 个容器；一个调度器、一个协作进程、一个 Web、一个执行节点，知识向量存入 PostgreSQL |
 | `compose.models.standalone.yml` / `compose.models.cluster.yml` / `compose.models.cluster.compact.yml` | 原生模型配置 | Compose 可选叠加文件 | 按形态挂载官方 home patch，并注入原生供应商凭据环境文件 |
 | `compose.cluster.devices.yml` | Cluster 设备接入 | Compose 叠加文件 | 独立设备 TLS 监听、服务端证书和设备签发 CA 挂载 |
 | `helm/` | Cluster | 生产 | 控制面服务 Helm chart、健康探针和依赖配置 |
 | `compose.local.yml` | Legacy Local-lite | 本地 | 仅开发/CI：PG + Redis + Embedding，不作为产品发行包 |
 | `migrations/` + `migrate.sh` | — | — | 版本化平台迁移记录与执行入口 |
+
+## 单节点 Docker 功能体验
+
+```sh
+LUMO_CLUSTER_TOPOLOGY=single ./platform/deploy/up.sh cluster -d --build
+LUMO_CLUSTER_TOPOLOGY=single ./platform/deploy/smoke-cluster.sh
+LUMO_CLUSTER_TOPOLOGY=single ./platform/deploy/probes-cluster.sh
+```
+
+需要 Docker Compose 2.24.4 或更新版本。可通过 `LUMO_ENV_FILE=/绝对路径/runtime.env`
+给上述命令指定同一份环境文件，避免把令牌写入命令行或提交到仓库。
+入口为 `http://127.0.0.1:4173/auth/login`；开发默认账号 `admin`，密码
+`lumo-admin-123`。模型供应商仍需在原生 Settings 配置。
+服务器 Web 统一使用 Lumo 平台登录和用户中心；启动配置关闭 Harness 账号界面、
+账号通知和自动凭据引导，模型设置仍可用。内部 Host 认证由平台代理在服务端完成会话交接。
+
+此拓扑保持 `cluster` 产品形态，所有服务单实例，API 容器内包含 10 个 API、1 个
+Scheduler 和 1 个 Collaborator；Web 负责入口与路由，`cluster-a-dsh-1` 负责执行。
+保留 PG/pgvector、Redis、MinIO、RocketMQ、Nacos、OPA、TEI embedding；关闭
+Milvus、etcd、TEI rerank、Vault、Prometheus，向量检索使用 PG，OAuth 连接器关闭。
+仍可体验集群功能，但没有多节点故障切换和独立重排。首次启动 TEI 需要下载模型，
+健康检查通过前知识检索尚不可用。本机 TEI 默认每批最多 1024 tokens，超长输入自动
+截断，避免 bge-m3 的默认大批次预热耗尽 8 GiB Docker VM；长文档应先切块。
+切换已有 full/compact 拓扑前先停止旧容器；
+本档不激活旧副本，命名数据卷继续保留。完整跨集群故障演练使用 full 拓扑。
+
+`python3 platform/deploy/tests/test_single_cluster_deployment.py -v` 验证实际渲染的
+服务集合、依赖闭包、执行节点与权限配置。
 
 ## 桌面设备 TLS 接入
 
@@ -114,6 +143,11 @@ LUMO_COMPOSE_EXTRA_FILES=platform/deploy/compose.models.cluster.compact.yml \
 
 # 集群 full：Web 和四个独立 DSH 容器
 LUMO_CLUSTER_TOPOLOGY=full \
+  LUMO_COMPOSE_EXTRA_FILES=platform/deploy/compose.models.cluster.yml \
+  ./platform/deploy/up.sh cluster -d
+
+# 集群 single：同一模型 overlay，仅 Web 和唯一执行节点会启动
+LUMO_CLUSTER_TOPOLOGY=single \
   LUMO_COMPOSE_EXTRA_FILES=platform/deploy/compose.models.cluster.yml \
   ./platform/deploy/up.sh cluster -d
 ```

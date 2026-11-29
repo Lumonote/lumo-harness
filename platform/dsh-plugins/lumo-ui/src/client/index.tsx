@@ -3081,11 +3081,14 @@ export function apply(ctx: ClientContext): void {
   })
   installLumoThemes(ctx)
   installNativeWorkbench(ctx, SidebarNavigation)
-  // 原生侧边栏品牌位：mark 用外壳自带的鱼形回退，名字槽由 Lumo 占下产品名，
-  // 避免无官方品牌构建时外壳回退到「DSH 本地构建」文案（品牌名 slot 为上游公开契约）。
+  // 通过公开品牌槽统一展开和收起状态的名称与图标。
+  ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register(
+    { name: 'sidebar.brand.mark' },
+    ({ size }: { size: number }) => <img src="/branding/logo.png" width={size} height={size} alt="" />,
+  ))
   ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register(
     { name: 'sidebar.brand.name' },
-    () => <span className="lumo-sidebar-brand-name">DeepSeek Harness</span>,
+    () => <span className="lumo-sidebar-brand-name">Lumo</span>,
   ))
   // 侧边栏底部的登录态。用外壳公开的 `sidebar.footer.action` 槽（list、两种栏宽都渲染、
   // 排在「设置」之上），而不是挤进 `sidebar.navigation` —— 那个槽是工作区入口的座位。

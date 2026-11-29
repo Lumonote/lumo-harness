@@ -18,6 +18,15 @@
 # Generated desktop/runtime staging trees are not inputs to image builds.
 platform/.build
 platform/desktop/lumo-runtime
+# Native generated outputs are rebuilt by the official graph in the image.
+# Host preview/release builds must not invalidate that source layer.
+deepseek-harness/**/lib
+deepseek-harness/**/*.tsbuildinfo
+deepseek-harness/native/system/packages/*/bin
+deepseek-harness/.build
+deepseek-harness/.release
+platform/desktop/lumo-upstream-plugins
+platform/upstream/skills/**/.venv*
 # Runtime credentials belong to the mounted DSH home or deployment Secrets.
 # Keep only explicitly named environment templates in the image build context.
 **/.env
