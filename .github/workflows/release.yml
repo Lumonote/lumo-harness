@@ -176,7 +176,9 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v5
         with:
-          node-version: '24'
+          # Match the packaged runtime and pinned upstream engine requirement.
+          # A major-only range can select an older cached Node on Intel runners.
+          node-version: '24.22.3'
           cache: 'pnpm'
           cache-dependency-path: platform/pnpm-lock.yaml
 
