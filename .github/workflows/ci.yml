@@ -55,6 +55,7 @@ jobs:
       OBJECT_STORE_TEST_ENDPOINT: 127.0.0.1:19000
       OBJECT_STORE_TEST_CREDS: lumo_ci:lumo-ci-minio-test
       LUMO_AUTH_PROXY_TEST: '1'
+      LUMO_RUN_SCALE_REVIEW: '1'
     services:
       postgres:
         # Knowledge integration tests need vector/HNSW, as in Compose deployments.

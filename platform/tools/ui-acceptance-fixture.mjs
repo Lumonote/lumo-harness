@@ -44,7 +44,7 @@ export async function startUIAcceptanceFixture() {
         resolveId(source, importer) {
           if (source === '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/client') return resolve(here, '../dsh-plugins/lumo-ui/__tests__/fixtures/document-preview.ts')
           if (/^react(?:-dom)?(?:\/|$)/u.test(source)) return reactRequire.resolve(source)
-          if (source.endsWith('.css') && importer) return cssPrefix + resolve(dirname(importer), source) + '.mjs'
+          if (source.endsWith('.css') && importer) return cssPrefix + createRequire(importer).resolve(source) + '.mjs'
           return null
         },
         async load(id) {
