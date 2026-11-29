@@ -401,5 +401,6 @@ Lumo Harness 已经建立了清晰的三面分层（Go 控制面 / DSH 数据面
 
 ### 下一轮待续项（仍按原优先级推进）
 
-- **P1 续项**：Server Mode OIDC/OAuth 浏览器回调与持久化 profile 目录、下属本地审批收件箱与桌宠通知联动、Windows 桌面运行器（Named Pipe / loopback）、Scheduler `DeadLetter`/`MigrateTask` PG 围栏与 `CapacityWaiterAhead` 能力隔离、Terminal Gateway `seq=0` 回放与租户鉴权、`SeamProxyClient` `AsyncLocalStorage` Turn 隔离、`llm-gateway` `budget_scope_caps` 与 `usage_ledger` `realm` 迁移、OAuth 事务外移与 `collab_space_grants` RAG 同步、Go 12 服务统一优雅停机与 `pgxpool` 池化配置、容器非 root 与 Helm `securityContext`/`startupProbe`。
-- **P2 续项**：`lumo-ui` `React.lazy` 懒加载与后台轮询治理、4 个前后端巨石文件进一步拆解、`dsh-overrides` P0 两个零改动包退役、`v1.3.1` 全仓库版本对齐与 GA 实机压测验收。
+本轮交付后的可执行待办统一维护在[未完成任务](../unfinished-tasks.md)，基线为 `8badafe`。该清单按 P0 验证与闭环复核 → P1 桌面/分布式续开发 → P2 性能/发布验收排列，区分待开发、待复核和待验证，并逐项保留完成条件。
+
+先完成受影响 Go 模块的 `go test ./...` / `go vet ./...`、全量 Vitest 失败复核和多用户桌面端到端验证；随后推进服务器 OIDC/持久登录、Windows 运行器、审批通知、调度/终端/Seam Proxy、权限计费和部署加固。性能、覆盖包退役、版本对齐及 GA 实机门禁均保留为未完成。上文“已完成落地项”仅说明已提交的实现范围，不表示整个 Wave 或发布验收已经结束。
