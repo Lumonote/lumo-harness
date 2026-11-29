@@ -329,9 +329,21 @@ mod tests {
 
     #[test]
     fn argument_validation() {
-        assert!(validate_path("/tmp/a.txt").is_ok());
+        let absolute = std::env::temp_dir().join("a.txt");
+        let absolute = absolute.to_str().unwrap();
+        assert_eq!(validate_path(absolute).unwrap(), PathBuf::from(absolute));
         assert!(validate_path("tmp/a").is_err());
-        assert!(validate_path("/tmp/../etc").is_err());
+        assert!(validate_path(&format!("{absolute}/../secret")).is_err());
+        assert!(validate_path(&format!("{absolute}\\..\\secret")).is_err());
+        assert!(validate_path(&format!("{absolute}\n")).is_err());
+        #[cfg(target_os = "windows")]
+        {
+            assert!(validate_path(r"C:\Temp\a.txt").is_ok());
+            assert!(validate_path("C:/Temp/a.txt").is_ok());
+            for relative in ["/tmp/a.txt", r"\Temp\a.txt", r"C:Temp\a.txt"] {
+                assert!(validate_path(relative).is_err());
+            }
+        }
         assert!(validate_url("https://x.dev").is_ok());
         assert!(validate_url("file:///etc/passwd").is_err());
         assert!(validate_url("javascript:alert(1)").is_err());
