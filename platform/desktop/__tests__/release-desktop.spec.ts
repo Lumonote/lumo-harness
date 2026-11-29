@@ -186,10 +186,15 @@ describe('desktop installers without distribution certificates', () => {
     writeFileSync(join(bin, 'node'), `#!${process.execPath}\nconst { spawnSync } = require('node:child_process');\nconst result = spawnSync(process.execPath, ['--import', ${JSON.stringify(join(root, 'darwin-fixture.mjs'))}, ...process.argv.slice(2)], { stdio: 'inherit' });\nprocess.exit(result.status ?? 1);\n`, { mode: 0o755 })
     writeFileSync(join(bin, 'cp'), `#!${process.execPath}\nrequire('node:fs').cpSync(process.argv.at(-2), process.argv.at(-1), { recursive: true });\n`, { mode: 0o755 })
     writeFileSync(join(bin, 'uname'), '#!/bin/sh\nprintf "arm64\\n"\n', { mode: 0o755 })
+    const signingCalls = join(root, 'codesign.jsonl')
+    writeFileSync(join(bin, 'codesign'), `#!${process.execPath}\nrequire('node:fs').appendFileSync(${JSON.stringify(signingCalls)}, JSON.stringify(process.argv.slice(2)) + '\\n');\n`, { mode: 0o755 })
     writeFileSync(join(bin, 'hdiutil'), '#!/bin/sh\nfor artifact do :; done\nprintf "disk image fixture" > "$artifact"\n', { mode: 0o755 })
     const result = spawnSync('bash', [join(root, 'make-dmg.sh')], { cwd: tmpdir(), encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`,
       LUMO_RELEASE_SIGNING_REQUIRED: '0', LUMO_RELEASE_SIGNING_MODE: 'unsigned' } })
     expect(result.status, result.stderr).toBe(0)
+    expect(readFileSync(signingCalls, 'utf8').trim().split('\n').map(line => JSON.parse(line))).toEqual([
+      ['--force', '--sign', '-', app], ['--verify', '--strict', app],
+    ])
     const artifact = join(root, 'target/release/bundle/dmg/Lumo_1.2.1_aarch64-unsigned.dmg')
     const evidence = JSON.parse(readFileSync(`${artifact}.release.json`, 'utf8'))
     expect(evidence.artifact).toBe('Lumo_1.2.1_aarch64-unsigned.dmg')

@@ -2455,22 +2455,11 @@ func (s *Store) TransitionBusinessTask(ctx context.Context, realm, taskID, event
 		if !completed {
 			return domain.DelegatedTask{}, fmt.Errorf("%w: the current run has no completed execution result", ErrConflict)
 		}
-		// Acceptance consumes either:
-		//  1) For governed desktop/human tasks (worker_id = 'user:*'), explicit independent
-		//     human acceptance by an actor other than the executing assignee (with completed
-		//     run receipt recorded and zero unresolved child tasks); or
-		//  2) For autonomous agent tasks, the exact immutable producer and reviewer receipts.
-		if strings.HasPrefix(task.AssigneeWorkerID, "user:") && actor != "" && actor != task.AssigneeUserID {
-			enforcedReview = map[string]any{
-				"mode":        "human_desktop_acceptance",
-				"accepted_by": actor,
-				"worker_id":   task.AssigneeWorkerID,
-			}
-		} else {
-			enforcedReview, err = requireRunReviewTx(ctx, tx, realm, taskID)
-			if err != nil {
-				return domain.DelegatedTask{}, err
-			}
+		// A completed receipt and another sign-off actor do not prove execution
+		// impact. All workers must present the same immutable review evidence.
+		enforcedReview, err = requireRunReviewTx(ctx, tx, realm, taskID)
+		if err != nil {
+			return domain.DelegatedTask{}, err
 		}
 	}
 	if event == "reroute" {

@@ -36,10 +36,18 @@ export function releaseContract(release, ci, cluster) {
   }
   assert.match(job(release, 'basic-validation'), /uses: \.\/\.github\/workflows\/ci\.yml/u)
   assert.match(job(release, 'cluster-validation'), /uses: \.\/\.github\/workflows\/cluster-acceptance\.yml/u)
-  assert.match(job(release, 'desktop'), /ref: \$\{\{ needs\.source-identity\.outputs\.upstream-sha \}\}/u)
-  assert.match(job(release, 'release'), /needs: \[basic-validation, desktop, cluster-validation\]/u)
+  for (const name of ['desktop', 'server']) {
+    assert.match(job(release, name), /needs: source-identity/u)
+    assert.match(job(release, name), /ref: \$\{\{ needs\.source-identity\.outputs\.upstream-sha \}\}/u)
+  }
+  assert.match(job(release, 'release'), /needs: \[basic-validation, desktop, server, cluster-validation\]/u)
   assert.equal(job(release, 'server-bundle'), undefined)
-  assert.doesNotMatch(release, /server-bundle|pack-server\.mjs|lumo-server-|SHA256SUMS|LUMO_SERVER_SIGNING_KEY/u)
+  assert.match(job(release, 'server'), /docker build --target dsh-node/u)
+  assert.match(job(release, 'server'), /pack-server\.mjs --tree/u)
+  assert.match(job(release, 'desktop'), /pack-server\.mjs --runtime platform\/desktop\/lumo-runtime/u)
+  for (const value of ['linux-x64 linux-arm64 darwin-x64 darwin-arm64', 'sha256sum --check', 'pack-server.mjs --sums server-bundles']) {
+    assert.ok(job(release, 'release').includes(value), value)
+  }
   for (const extension of ['dmg', 'exe', 'release.json']) {
     assert.ok(job(release, 'release').includes(`-name '*.${extension}'`))
   }
@@ -54,7 +62,17 @@ export function releaseContract(release, ci, cluster) {
 test('release requires basic CI and cluster evidence from the same upstream commit', () => releaseContract(read('.github/workflows/release.yml'), read('.github/workflows/ci.yml'), read('.github/workflows/cluster-acceptance.yml')))
 test('release contract rejects missing CI dependency, independent master and failure bypass', () => {
   const release = read('.github/workflows/release.yml'), ci = read('.github/workflows/ci.yml'), cluster = read('.github/workflows/cluster-acceptance.yml')
-  for (const mutation of [release.replace('needs: [basic-validation, desktop, cluster-validation]', 'needs: [desktop, cluster-validation]'), release.replace('ref: ${{ needs.source-identity.outputs.upstream-sha }}', 'ref: master'), release.replace("  release:\n    if:", "  release:\n    continue-on-error: true\n    if:")]) assert.throws(() => releaseContract(mutation, ci, cluster))
+  const dependencies = 'needs: [basic-validation, desktop, server, cluster-validation]'
+  for (const mutation of [
+    release.replace(dependencies, 'needs: [desktop, server, cluster-validation]'),
+    release.replace(dependencies, 'needs: [basic-validation, desktop, cluster-validation]'),
+    release.replace('ref: ${{ needs.source-identity.outputs.upstream-sha }}', 'ref: master'),
+    release.replace('sha256sum --check', 'true'),
+    release.replace("  release:\n    if:", "  release:\n    continue-on-error: true\n    if:"),
+  ]) {
+    assert.notEqual(mutation, release, 'negative fixture must change the workflow')
+    assert.throws(() => releaseContract(mutation, ci, cluster))
+  }
 })
 test('Go CI supplies live gates, structured package coverage and concurrency checks', () => {
   const body = job(read('.github/workflows/ci.yml'), 'control-plane-go')

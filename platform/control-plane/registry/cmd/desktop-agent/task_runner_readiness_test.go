@@ -10,7 +10,8 @@ import (
 
 func TestTaskRunnerReadinessRequiresPrivateReachableSocket(t *testing.T) {
 	ctx := context.Background()
-	dir, err := os.MkdirTemp("/private/tmp", "lumo-runner-")
+	// Keep Unix socket paths short on both macOS and Linux.
+	dir, err := os.MkdirTemp("/tmp", "lumo-runner-")
 	if err != nil {
 		t.Fatal(err)
 	}
