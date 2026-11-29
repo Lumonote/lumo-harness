@@ -18,6 +18,7 @@
 
 ### 最新续开发记录
 
+- [未完成任务（2026-11-29）](./unfinished-tasks.md)：本批交付后的 P0 验证、P1 续开发和 P2 优化/发布验收清单，逐项列明状态与完成条件；详细依据见[全量优化路线图](./plans/2026-11-29-comprehensive-optimization-roadmap.md)。
 - [2026-11-29 单机与服务器协作修复实施记录](./distributed-collaboration-implementation-2026-11-28.md)：D1–D7 修复、项目绑定、本机执行审批、产物/记忆链路、数据库迁移和正式验收边界。
 - [2026-11-28 单机接入正式分布式服务器审计](./distributed-collaboration-audit-2026-11-28.md)：组织/个人、项目、角色与 Agent 协作链路；记忆隔离和并发、远端取消/失联、安装回滚的复现，以及分阶段开发和验收条件。
 - [2026-11-28 项目到工具到多 Bot 全链路实测](./project-tool-bot-chain-acceptance-2026-11-28.md)：真实并行开发、独立评审、显式合并、重启恢复，三处兼容修复及跨工具账号限制。
