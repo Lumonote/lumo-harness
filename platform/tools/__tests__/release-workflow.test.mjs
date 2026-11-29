@@ -48,6 +48,9 @@ export function releaseContract(release, ci, cluster) {
   assert.ok(snapshots >= 0 && snapshots < server.indexOf('docker build --target dsh-node'), 'server Docker context must contain pinned skill snapshots before the build')
   assert.match(job(release, 'server'), /pack-server\.mjs --tree/u)
   assert.match(job(release, 'desktop'), /pack-server\.mjs --runtime platform\/desktop\/lumo-runtime/u)
+  const runtimeNode = read('platform/desktop/build-runtime.mjs').match(/RUNTIME_NODE_VERSION = .*\?\? '([\d.]+)'/u)?.[1]
+  assert.ok(runtimeNode, 'desktop runtime must declare its Node baseline')
+  assert.equal(job(release, 'desktop').match(/node-version: '([^']+)'/u)?.[1], runtimeNode, 'native desktop builds must use the packaged Node baseline, not a runner-cached major version')
   for (const value of ['linux-x64 linux-arm64 darwin-x64 darwin-arm64', 'sha256sum --check', 'pack-server.mjs --sums server-bundles']) {
     assert.ok(job(release, 'release').includes(value), value)
   }
