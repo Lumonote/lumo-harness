@@ -258,7 +258,7 @@ export function apply(ctx: Context, config: ControlConfig): void {
   // 判据全部在 `release.ts` 的 `toolRelease` 里（§24.5 的「唯一判据来源」），挂点只做
   // 「读状态 → 调它 → 记日志 / 抛错」三件事。
   ctx.on('tools/pre-execute', async function (exec, next) {
-    const sessionRef = refOf(exec)
+    const sessionRef = refOf((exec as { agent?: unknown } | undefined)?.agent ?? exec)
     if (sessionRef === undefined) return next()
 
     const state = await currentState(sessionRef)

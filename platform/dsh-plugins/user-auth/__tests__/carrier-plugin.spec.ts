@@ -1,12 +1,24 @@
 import { createServer, request } from 'node:http'
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import * as Connection from '../../../../deepseek-harness/packages/client/connection/src/index.ts'
-import * as Token from '../../../../deepseek-harness/packages/host/authentication-token/src/index.ts'
-import { WebServer } from '../../../../deepseek-harness/packages/host/webserver/src/index.ts'
-import { provideBrowserCredentials } from '../../../../deepseek-harness/packages/client/connection/tests/browser-credentials.ts'
+import * as Connection from '@deepseek-ai/dsh-client-connection'
+import * as Token from '@deepseek-ai/dsh-host-authentication-token'
+import { WebServer } from '@deepseek-ai/dsh-host-webserver'
 import * as UserAuth from '../src/index.ts'
 import { closeAuthProxy, listenAuthProxy } from '../src/proxy.ts'
+
+function provideBrowserCredentials(ctx: Context): void {
+  let record: unknown
+  ctx.provide('credentials' as never, {
+    readRecord: () => Promise.resolve(record),
+    async modifyRecord(_key: unknown, mutate: (current: unknown) => Promise<unknown>) {
+      const next = await mutate(record)
+      if (next !== undefined) record = next
+      return record
+    },
+    deleteRecord: () => { record = undefined; return Promise.resolve() },
+  } as never)
+}
 
 const describeProxy = process.env['LUMO_AUTH_PROXY_TEST'] === '1' ? describe : describe.skip
 const browserHeaders = { cookie: 'lumo_auth_session=governance-session' }

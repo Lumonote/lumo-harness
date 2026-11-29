@@ -120,8 +120,10 @@ export class PgGraphProvider implements GraphSeam {
     const depth = Math.min(Math.max(query.depth, 1), MAX_DEPTH)
     const maxNodes = Math.max(query.maxNodes, 1)
     const edgeKinds = query.edgeKinds ?? []
+    const spaceFilter = query.spaces !== undefined
+    const allowedSpaces = query.spaces ? [...query.spaces] : []
 
-    // 递归 CTE：realm 在每一层强制过滤（realm 由 Provider 注入，非 Consumer 传参）
+    // 递归 CTE：realm 与空间收窄在每一层强制过滤（防止借共享文档/边穿越到未授权空间）
     // 多取 1 条用于判断是否截断 —— 截断必须显式标记，不静默丢弃
     const rows = await this.pool.query<{
       id: string; realm: string; kind: string; label: string
@@ -133,16 +135,27 @@ export class PgGraphProvider implements GraphSeam {
          SELECT e.to_id, r.hop + 1
          FROM reachable r
          JOIN graph_edges e ON e.from_id = r.id AND e.realm = $2
+         JOIN graph_nodes target ON target.id = e.to_id AND target.realm = $2
          WHERE r.hop < $3
            AND ($4::text[] = '{}' OR e.kind = ANY($4::text[]))
+           AND (
+             NOT $6::boolean
+             OR target.kind <> 'document'
+             OR (target.properties ? 'space' AND target.properties->>'space' = ANY($7::text[]))
+           )
        )
        SELECT n.id, n.realm, n.kind, n.label, n.properties, MIN(r.hop) AS hop
        FROM reachable r
        JOIN graph_nodes n ON n.id = r.id AND n.realm = $2
+       WHERE (
+         NOT $6::boolean
+         OR n.kind <> 'document'
+         OR (n.properties ? 'space' AND n.properties->>'space' = ANY($7::text[]))
+       )
        GROUP BY n.id, n.realm, n.kind, n.label, n.properties
        ORDER BY hop, n.id
        LIMIT $5`,
-      [query.origins, query.realm, depth, edgeKinds, maxNodes + 1],
+      [query.origins, query.realm, depth, edgeKinds, maxNodes + 1, spaceFilter, allowedSpaces],
     )
 
     const truncated = rows.rows.length > maxNodes

@@ -48,7 +48,10 @@ func (s *Server) authorizeTool(ctx context.Context, in permission.Input) (bool, 
 	// Project reads always require membership. Host engine inventory is restricted
 	// to a direct administrator; inherited names and HTTP role headers do not count.
 	admin := slices.Contains(p.Roles, "admin") || slices.Contains(p.Roles, "realm_admin") || slices.Contains(p.Roles, "platform_admin")
-	realmAllowed := in.Action == permission.ProjectRead || (in.Action == permission.EngineList && admin)
+	realmAllowed := admin || in.Action == permission.ProjectRead || in.Action == permission.KnowledgeQuery || in.Action == permission.KnowledgeWrite || in.Action == permission.ConnectorList || in.Action == permission.ConnectorInvoke
+	if in.Action == permission.EngineList {
+		realmAllowed = admin
+	}
 	facts := domain.PermissionContext{RealmAllowed: realmAllowed}
 	if realmAllowed && resource.ProjectID != "" {
 		allowed, err := s.store.PermissionProjectAccess(ctx, p.Realm, resource.ProjectID, p.UserID, false)

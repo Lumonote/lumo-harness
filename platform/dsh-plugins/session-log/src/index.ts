@@ -252,6 +252,13 @@ export async function apply(ctx: Context, config: SessionLogConfig): Promise<voi
       const failure = renewalError ?? fenced.values().next().value
       if (failure) throw new Error(failure)
     },
+    clearQuarantine: (sessionRef: string) => {
+      replication.clearQuarantine(sessionRef)
+      fenced.delete(sessionRef)
+      tokens.delete(sessionRef)
+      sightSeen.delete(sessionRef)
+      observedHeads.delete(sessionRef)
+    },
   })
 
   const stage = (sessionRef: string, events: readonly SessionEvent[]): void => {
@@ -297,7 +304,18 @@ export async function apply(ctx: Context, config: SessionLogConfig): Promise<voi
   })
   ctx.on('session/disposed', session => {
     const sessionRef = String(session.id)
-    if (fenced.has(sessionRef)) return
+    if (fenced.has(sessionRef)) {
+      // Session was already fenced (e.g. taken over by another node). Once disposed
+      // locally, quarantine is cleared so this worker node returns to healthy admission
+      // instead of staying permanently bricked in Nacos.
+      ctx.logger.warn('session-log: clearing disposed fenced session %s so node can resume admission', sessionRef)
+      replication.clearQuarantine(sessionRef)
+      fenced.delete(sessionRef)
+      tokens.delete(sessionRef)
+      sightSeen.delete(sessionRef)
+      observedHeads.delete(sessionRef)
+      return
+    }
     void replication.flushSession(sessionRef).then(() => log.release(sessionRef, holder)).then(() => {
       tokens.delete(sessionRef)
       fenced.delete(sessionRef)

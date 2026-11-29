@@ -300,14 +300,17 @@ func (s *Store) UpsertRollout(ctx context.Context, rollout Rollout) (Rollout, er
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var currentVersion, currentPrevious string
+	var currentPercent int
 	err = tx.QueryRow(ctx,
-		`SELECT version, previous_version FROM registry_rollouts WHERE channel = $1 AND name = $2 FOR UPDATE`,
+		`SELECT version, previous_version, percent FROM registry_rollouts WHERE channel = $1 AND name = $2 FOR UPDATE`,
 		rollout.Channel, rollout.Name,
-	).Scan(&currentVersion, &currentPrevious)
+	).Scan(&currentVersion, &currentPrevious, &currentPercent)
 	switch {
 	case err == nil:
 		rollout.PreviousVersion = currentPrevious
-		if currentVersion != rollout.Version {
+		// 仅当原版本曾达到 100% 稳定基线时，才将其记为回退/留守基线。
+		// 若从故障灰度 v2(10%) 直接切往热修 v3(10%)，保留原 100% 基线 v1 作为 holdback，避免把故障 v2 推给 90% 节点。
+		if currentVersion != rollout.Version && (currentPercent == 100 || currentPrevious == "") {
 			rollout.PreviousVersion = currentVersion
 		}
 	case errors.Is(err, pgx.ErrNoRows):
@@ -569,22 +572,32 @@ func (s *Store) ListLatest(ctx context.Context, limit int) ([]Record, error) {
 	if err != nil {
 		return nil, fmt.Errorf("registry: 列举目录失败: %w", err)
 	}
-	defer rows.Close()
-
-	out := make([]Record, 0)
+	type nameVersion struct {
+		name    string
+		version string
+	}
+	var refs []nameVersion
 	for rows.Next() {
-		var name, version string
-		if err := rows.Scan(&name, &version); err != nil {
+		var nv nameVersion
+		if err := rows.Scan(&nv.name, &nv.version); err != nil {
+			rows.Close()
 			return nil, err
 		}
-		r, err := s.Get(ctx, name, version)
+		refs = append(refs, nv)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	out := make([]Record, 0, len(refs))
+	for _, nv := range refs {
+		r, err := s.Get(ctx, nv.name, nv.version)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, *r)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	return out, nil
 }

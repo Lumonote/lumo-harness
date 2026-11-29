@@ -40,6 +40,7 @@ import {
   type ThemeRegistryState,
 } from './themes.ts'
 import './lumo.css'
+import './management-extensions.css'
 // 协作空间的布局与状态派生是纯函数（见 collaboration-layout.ts 的文件头）：
 // 同一个任务必须永远落在同一个位置，否则「右上角那个」就不再是一句有效的指代。
 import { employeeFlowEdges, layoutCollaboration, NODE_LIFT_Y, type AgentInput, type EmployeeInput, type EmployeeState, type FlowTaskInput } from './collaboration-layout.ts'
@@ -2428,7 +2429,7 @@ function OperationsSurface({ area, setArea }: { area: OperationsArea; setArea: (
     </Section> : null}
     </> : null}
     {['users', 'departments', 'roles'].includes(area) && organizationAllowed && data.deployment.clusterReady ? <OrganizationManagement view={area as 'users' | 'departments' | 'roles'} /> : null}
-    {dashboard ? <DashboardSheet key={dashboard.project?.id} data={dashboard} clusterReady={data.deployment.clusterReady} close={closeDashboard} refresh={refreshDashboard} lifecycle={projectLifecycle} /> : null}
+    {dashboard ? <DashboardSheet key={dashboard.project?.id} data={dashboard} clusterReady={data.deployment.clusterReady || data.deployment.mode === 'standalone'} close={closeDashboard} refresh={refreshDashboard} lifecycle={projectLifecycle} /> : null}
   </div>
 }
 

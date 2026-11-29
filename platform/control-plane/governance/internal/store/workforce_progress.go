@@ -34,10 +34,10 @@ func (s *Store) WorkforceProgressSnapshot(ctx context.Context, realm, userID str
 	if err := tx.QueryRow(ctx, `SELECT CURRENT_TIMESTAMP`).Scan(&now); err != nil {
 		return nil, err
 	}
-	// The department candidate query is mine OR department. Intersecting that
-	// with task ACLs for a non-admin is exactly the mine visibility query.
+	// Non-admin callers cannot request realm-wide "all", while dept_manager
+	// keeps department visibility across their managed department subtree.
 	if !admin {
-		all, department = false, false
+		all = false
 	}
 	query, args := delegationVisibilityQuery(realm, userID, all, department)
 	rows, err := tx.Query(ctx, query+` ORDER BY t.created_at DESC,t.id DESC`, args...)

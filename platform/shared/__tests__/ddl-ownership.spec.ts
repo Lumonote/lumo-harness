@@ -285,6 +285,12 @@ function tablesIn(ddl: string): string[] {
  * 比较的表 = 两份 DDL 都建的表的交集（不手抄清单：手抄的那份会与 DDL 脱节）。
  */
 const SHAPE_CHECKS: Array<{ label: string; a: DdlSource; b: DdlSource; prerequisites?: DdlSource | DdlSource[] }> = [
+  {
+    label: '协作记录与项目记忆（Go governance ↔ 迁移 051）',
+    a: { files: [`${MIGRATION_DIR}/051_collaboration_records.sql`] },
+    b: { files: ['control-plane/governance/internal/store/collaboration_records.go'], constName: 'collaborationRecordsDDL' },
+    prerequisites: { files: ['control-plane/governance/internal/store/store.go'], constName: 'DDL' },
+  },
   { label: '跨设备记忆（projects ↔ 迁移 050）', a: {files:[`${MIGRATION_DIR}/050_memory_sync.sql`]}, b: {files:['control-plane/projects/internal/memsync/store.go'],constName:'DDL'} },
   {
     label: '受控仓库快照与发布回执（Go governance ↔ 迁移 040/043）',
@@ -605,6 +611,7 @@ const SCHEDULER_ROOT = 'control-plane/scheduler/'
 const EXTERNAL_SCHEDULER_WRITES: Record<string, { writes: Record<string, number>; reason: string }> = {
   'control-plane/governance/internal/store/devices.go': {
     writes: {
+      'UPDATE scheduler_control_commands': 1,
       'UPDATE scheduler_dispatch_outbox': 3,
       'UPDATE scheduler_task_attempts': 2,
       'UPDATE scheduler_tasks': 2,

@@ -45,9 +45,29 @@ type Decision struct {
 }
 
 const (
-	ProjectRead = "project:read"
-	EngineList  = "agent:engine:list"
+	ProjectRead     = "project:read"
+	ProjectWrite    = "project:write"
+	EngineList      = "agent:engine:list"
+	KnowledgeQuery  = "knowledge:query"
+	KnowledgeWrite  = "knowledge:write"
+	ConnectorList   = "connector:list"
+	ConnectorInvoke = "connector:invoke"
 )
+
+var registeredDualTools = map[string]string{
+	"project/project_context":                      ProjectRead,
+	"acp-engines/acp_engines_list":                 EngineList,
+	"knowledge-shared/knowledge_query":             KnowledgeQuery,
+	"connectors-shared/connector_list":             ConnectorList,
+	"connectors-shared/connector_invoke":           ConnectorInvoke,
+	"project-memory/project_collaboration_context": KnowledgeQuery,
+	"project-memory/project_memory_query":          KnowledgeQuery,
+	"project-memory/project_memory_propose":        KnowledgeWrite,
+}
+
+func requiresProjectScope(action string) bool {
+	return action == ProjectRead || action == ProjectWrite || action == KnowledgeWrite
+}
 
 // Authorize must consult current trusted facts, never request-supplied grants.
 type Authorize func(context.Context, Input) (allowed bool, matched []string, err error)
@@ -71,10 +91,11 @@ func Decide(ctx context.Context, realm, user string, in Input, authorize Authori
 			return deny("delegation_too_deep", "invalid delegation depth"), nil
 		}
 	}
-	if in.Resource.Kind != "dual-tool" || !((in.Resource.ID == "project/project_context" && in.Action == ProjectRead) || (in.Resource.ID == "acp-engines/acp_engines_list" && in.Action == EngineList)) {
+	expectedAction, registered := registeredDualTools[in.Resource.ID]
+	if in.Resource.Kind != "dual-tool" || !registered || expectedAction != in.Action {
 		return deny("unknown_tool_action", "tool and action are not registered together"), nil
 	}
-	if strings.TrimSpace(in.Resource.ProjectID) != in.Resource.ProjectID || (in.Action == ProjectRead && in.Resource.ProjectID == "") {
+	if strings.TrimSpace(in.Resource.ProjectID) != in.Resource.ProjectID || (requiresProjectScope(in.Action) && in.Resource.ProjectID == "") {
 		return deny("project_scope", "a valid project scope is required"), nil
 	}
 	if (in.Risk != "low" && in.Risk != "medium" && in.Risk != "high") || (in.Approval != "never" && in.Approval != "auto" && in.Approval != "always") || (in.Risk == "high" && in.Approval == "never") {

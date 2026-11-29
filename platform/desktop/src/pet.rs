@@ -219,7 +219,7 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         .skip_taskbar(true)
         .visible(false)
         .accept_first_mouse(true)
-        .on_navigation(|url| is_pet_url(url))
+        .on_navigation(is_pet_url)
         .build()?;
     resize(&window, false)?;
     if visible {
@@ -991,7 +991,7 @@ async fn dev_action(
                 let memory = read(root, id)?;
                 let previous = memory.entries.iter().rev().find(|e| e.kind == "goal");
                 if !goal.trim().is_empty() {
-                    if !previous.is_some_and(|e| e.text == goal) {
+                    if previous.is_none_or(|e| e.text != goal) {
                         append(root, id, "goal", &tool, &goal)?;
                     }
                 } else if previous.is_none() {

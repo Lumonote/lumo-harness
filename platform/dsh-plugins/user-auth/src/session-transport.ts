@@ -182,8 +182,44 @@ export function createSessionTransport(ctx: Context, config: SessionTransportCon
   }) : undefined
   const releasePolicy = access.registerPolicy('lumo-user', { bindings: p => grants.get(p.requestId) ?? [] })
   const remember = (ref: string, owner: SessionOwner): void => {
-    if (!known.has(ref) && known.size >= 512) throw new Error('Authenticated Session identity capacity reached')
+    if (known.has(ref)) {
+      known.delete(ref)
+      known.set(ref, owner)
+      return
+    }
+    while (known.size >= 512) {
+      let evicted = false
+      for (const candidate of known.keys()) {
+        if (!ctx.agents.get(SessionId(candidate)) && !resuming.has(candidate) && !authorities.has(candidate)) {
+          known.delete(candidate)
+          pendingInputs.delete(candidate)
+          evicted = true
+          break
+        }
+      }
+      if (!evicted) throw new Error('Authenticated Session identity capacity reached')
+    }
     known.set(ref, owner)
+  }
+  const trackHandle = (handle: AgentHandle): void => {
+    handles.add(handle)
+    const agent = handle.agent
+    if (agent?.ctx?.effect) {
+      agent.ctx.effect(() => () => { handles.delete(handle) }, 'lumo-user: release session handle')
+    }
+  }
+  const evictIdleHandle = async (): Promise<boolean> => {
+    for (const candidate of handles) {
+      const agent = candidate.agent
+      if (!agent) { handles.delete(candidate); return true }
+      if (ctx.agents.get(SessionId(agent.id)) !== agent) { handles.delete(candidate); return true }
+      if (agent.status === 'idle' && !agent.inbox.nextTurn.length && !agent.inbox.nextStep.length) {
+        handles.delete(candidate)
+        await candidate.dispose().catch(() => {})
+        return true
+      }
+    }
+    return false
   }
   const prepare = (agent: Agent, owner: SessionOwner): void => {
     if (prepared.has(agent)) return
@@ -272,7 +308,7 @@ export function createSessionTransport(ctx: Context, config: SessionTransportCon
     return { peer, close: async () => { grants.delete(requestId); signal.removeEventListener('abort', abort); await peer.dispose() } }
   }
   async function create(principal: Principal, signal: AbortSignal, authority?: SessionAuthority, parent = '', seed?: SessionEvent[], inheritedEventCount?: SessionLogOffset): Promise<unknown> {
-    if (handles.size >= 64) throw new Error('Authenticated Session active capacity reached')
+    if (handles.size >= 64 && !await evictIdleHandle()) throw new Error('Authenticated Session active capacity reached')
     if (!authority) throw new Error('Authenticated creation requires a current login authority')
     await authority()
     const reserved = await owners.reserve({ realm: principal.realm, owner_user_id: principal.user_id, project_id: config.projectId, node_id: config.nodeId, parent_session_ref: parent })
@@ -285,7 +321,7 @@ export function createSessionTransport(ctx: Context, config: SessionTransportCon
     const handle = await ctx.agents.create({ sessionId: id, meta: { cwd, ...(seed === undefined ? {} : { isSeeded: true }) },
       ...(seed === undefined ? {} : { seed }), ...(inheritedEventCount === undefined ? {} : { inheritedEventCount }),
       signal, agentOptions: { provider: config.provider, model: config.model }, setup: (_scope, agent) => { prepare(agent, owner) } })
-    handles.add(handle)
+    trackHandle(handle)
     try {
       await persistence!.flush()
       signal.throwIfAborted()
@@ -309,7 +345,7 @@ export function createSessionTransport(ctx: Context, config: SessionTransportCon
         const owner = known.get(ref)!
         pending = ctx.agents.resume({ resumeSessionId: SessionId(ref), signal: runtime ? AbortSignal.any([signal, runtime.signal]) : signal,
           agentOptions: { provider: config.provider, model: config.model }, setup: (_scope, current) => prepare(current, owner) })
-          .then(handle => { handles.add(handle) }).finally(() => { resuming.delete(ref) })
+          .then(handle => { trackHandle(handle) }).finally(() => { resuming.delete(ref) })
         resuming.set(ref, pending)
       }
       await pending; agent = ctx.agents.get(SessionId(ref))

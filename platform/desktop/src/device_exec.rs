@@ -135,7 +135,10 @@ fn str_arg<'a>(args: &'a Value, key: &str, max: usize) -> Result<&'a str, String
 
 pub fn validate_path(raw: &str) -> Result<PathBuf, String> {
     let path = Path::new(raw);
-    if !path.is_absolute() || raw.chars().any(char::is_control) || raw.split('/').any(|p| p == "..") {
+    if !path.is_absolute()
+        || raw.chars().any(char::is_control)
+        || raw.split(['/', '\\']).any(|p| p == "..")
+    {
         return Err("path 必须是不含 .. 和控制字符的绝对路径".into());
     }
     Ok(path.to_path_buf())

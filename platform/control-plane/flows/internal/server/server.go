@@ -166,6 +166,16 @@ func (s *Server) event(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"invalid event name"}`, http.StatusBadRequest)
 		return
 	}
+	// 防止任意同租户普通用户触发他人项目自动化（提权执行作者身份）：
+	// 若指定 project_id，则必须为该项目 editor/owner；否则仅允许 admin/realm_admin/platform_admin 触发域级事件。
+	if pid := strings.TrimSpace(r.URL.Query().Get("project_id")); pid != "" {
+		if _, ok := s.requireProjectMember(w, r, pid, c); !ok {
+			return
+		}
+	} else if !c.hasRole("admin") && !c.hasRole("realm_admin") && !c.hasRole("platform_admin") {
+		http.Error(w, `{"error":"forbidden: realm-wide event triggers require admin role or authorized project_id"}`, http.StatusForbidden)
+		return
+	}
 	payload, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil || len(payload) == 0 || !json.Valid(payload) {
 		http.Error(w, `{"error":"JSON payload required"}`, http.StatusBadRequest)
@@ -332,6 +342,22 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request) {
 	if !canSee(f, c) {
 		http.Error(w, `{"error":"flow not found"}`, http.StatusNotFound) // 不可见 ≠ 不存在（草稿保密）
 		return
+	}
+	if f.Visibility != domain.VisibilityGlobal {
+		isMember := false
+		if _, err := s.store.ProjectRole(r.Context(), f.ProjectID, c.realm, c.user); err == nil {
+			isMember = true
+		} else if !errors.Is(err, store.ErrNotFound) {
+			s.log.Error("检查流程可见性项目权限失败", "err", err)
+			http.Error(w, `{"error":"internal"}`, http.StatusInternalServerError)
+			return
+		}
+		targetedAllowed := f.Visibility == domain.VisibilityTargeted &&
+			domain.AudienceMatches(f.Audience, domain.Caller{User: c.user, Roles: c.roles, Depts: c.depts})
+		if !isMember && !targetedAllowed {
+			http.Error(w, `{"error":"flow not found"}`, http.StatusNotFound)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, f)
 }

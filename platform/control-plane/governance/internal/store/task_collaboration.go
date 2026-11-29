@@ -49,7 +49,7 @@ SELECT COALESCE(MAX(CASE
         JOIN governance_departments ud ON ud.realm=u.realm AND ud.id=u.primary_dept_id AND ud.status='active'
         JOIN governance_departments gd ON gd.realm=g.realm AND gd.id=g.subject_id AND gd.status='active'
         WHERE u.realm=$1 AND u.id=$3 AND u.status='active'
-          AND (ud.id=gd.id OR (g.include_children AND ud.path LIKE gd.path || '%'))
+          AND (ud.id=gd.id OR (g.include_children AND left(ud.path, length(gd.path)) = gd.path))
       ))
     )
   ) THEN 2
@@ -62,9 +62,23 @@ SELECT COALESCE(MAX(CASE
         JOIN governance_departments ud ON ud.realm=u.realm AND ud.id=u.primary_dept_id AND ud.status='active'
         JOIN governance_departments gd ON gd.realm=g.realm AND gd.id=g.subject_id AND gd.status='active'
         WHERE u.realm=$1 AND u.id=$3 AND u.status='active'
-          AND (ud.id=gd.id OR (g.include_children AND ud.path LIKE gd.path || '%'))
+          AND (ud.id=gd.id OR (g.include_children AND left(ud.path, length(gd.path)) = gd.path))
       ))
     )
+  ) THEN 1
+  WHEN EXISTS (
+    SELECT 1
+    FROM governance_departments managed
+    JOIN governance_user_roles ur ON ur.realm=$1 AND ur.user_id=$3 AND ur.role_id='dept_manager' AND (ur.expires_at IS NULL OR ur.expires_at>now())
+    LEFT JOIN governance_users requester ON requester.realm=$1 AND requester.id=a.requester_user_id
+    LEFT JOIN governance_departments requester_dept ON requester_dept.realm=$1 AND requester_dept.id=requester.primary_dept_id AND requester_dept.status='active'
+    LEFT JOIN governance_users assignee ON assignee.realm=$1 AND assignee.id=a.assignee_user_id
+    LEFT JOIN governance_departments assignee_dept ON assignee_dept.realm=$1 AND assignee_dept.id=assignee.primary_dept_id AND assignee_dept.status='active'
+    WHERE managed.realm=$1 AND managed.status='active' AND managed.manager_user_id=$3
+      AND (
+        (requester_dept.id IS NOT NULL AND (requester_dept.id=managed.id OR left(requester_dept.path, length(managed.path)) = managed.path))
+        OR (assignee_dept.id IS NOT NULL AND (assignee_dept.id=managed.id OR left(assignee_dept.path, length(managed.path)) = managed.path))
+      )
   ) THEN 1 ELSE 0 END),0), COUNT(*)>0
 FROM ancestors a`, realm, taskID, userID).Scan(&score, &exists)
 	if err != nil {

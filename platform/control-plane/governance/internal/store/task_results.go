@@ -223,10 +223,10 @@ func (s *Store) RecordDeviceTaskResult(ctx context.Context, realm, nodeID, conne
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// The fence set is the one CompleteDeviceCommand already uses: same
-	// connection, same certificate, same applied revision, same live node and
-	// active owner. A second, subtly different fence would be a second trust
-	// boundary, and reusing this one is the whole point.
+	// Fence on the authenticated active device connection, valid certificate,
+	// active non-revoked node/owner, and matching command identity (rather than
+	// requiring the original pre-reconnect q.connection_id, which changes across
+	// transient WebSocket blips and routine 24h certificate renewals).
 	var action, state, runID, sessionRef, taskID string
 	var attempt int
 	var revision int64
@@ -236,9 +236,9 @@ func (s *Store) RecordDeviceTaskResult(ctx context.Context, realm, nodeID, conne
 	  JOIN governance_desktop_nodes n ON n.realm=q.realm AND n.id=q.node_id
 	  JOIN governance_users u ON u.realm=n.realm AND u.id=n.owner_user_id
 	  LEFT JOIN governance_task_runs r ON r.realm=q.realm AND r.id=q.run_id
-	  WHERE q.realm=$1 AND q.node_id=$2 AND q.connection_id=$3 AND q.id=$4
+	  WHERE q.realm=$1 AND q.node_id=$2 AND q.id=$4
 	    AND d.connection_id=$3 AND d.connection_expires>now() AND d.certificate_expires>now()
-	    AND q.revision=d.revision AND n.status<>'REVOKED' AND u.status='active'
+	    AND n.status<>'REVOKED' AND u.status='active'
 	  FOR UPDATE OF q,d,n`, realm, nodeID, connection, commandID).
 		Scan(&action, &state, &runID, &attempt, &sessionRef, &revision, &taskID)
 	if errors.Is(err, pgx.ErrNoRows) {
