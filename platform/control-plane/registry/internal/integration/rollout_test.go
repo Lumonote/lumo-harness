@@ -13,7 +13,7 @@ import (
 
 // TestRolloutHTTP keeps the command/query path attached to the live PG index:
 // only published versions become desired targets, and the command itself still
-// needs the gateway-projected realm-admin role.
+// needs the gateway-projected platform-admin role: channels are global.
 func TestRolloutHTTP(t *testing.T) {
 	ctx := context.Background()
 	priv, ts := testKey(t, "acme", []string{"kb:query"})
@@ -29,6 +29,16 @@ func TestRolloutHTTP(t *testing.T) {
 	req.Header.Set("X-Lumo-Realm", "dev")
 	req.Header.Set("X-Lumo-Roles", "realm_admin")
 	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("租户管理员不可修改全局发布通道，得到 %d: %s", w.Code, w.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPut, "/v1/rollouts/stable/sales-kb", bytes.NewBufferString(`{"version":"1.2.0","percent":100}`))
+	req.Header.Set("X-Lumo-User", "operator")
+	req.Header.Set("X-Lumo-Realm", "dev")
+	req.Header.Set("X-Lumo-Roles", "platform_admin")
+	w = httptest.NewRecorder()
 	h.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("写期望状态应 200，得到 %d: %s", w.Code, w.Body.String())

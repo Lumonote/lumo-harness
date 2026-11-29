@@ -39,9 +39,9 @@ type Options struct {
 
 // Server 持有当前路由表与代理工厂，支持原子热重载。
 type Server struct {
-	mu       sync.RWMutex
-	compiled *routing.Compiled
-	byRoute  map[*routing.CompiledRoute]http.Handler
+	mu        sync.RWMutex
+	compiled  *routing.Compiled
+	byRoute   map[*routing.CompiledRoute]http.Handler
 	factory   *proxyFactory
 	connLimit *gate.ConnLimit
 	opts      Options

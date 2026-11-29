@@ -179,6 +179,29 @@ func TestDeviceResultCannotWriteAnotherDevicesRun(t *testing.T) {
 	}
 }
 
+func TestDeviceResultCanReconnectWithoutChangingCommandRevision(t *testing.T) {
+	s := taskTestStore(t)
+	ctx := context.Background()
+	seedResultTask(t, s, "task", "")
+	commandID := seedDeviceCommand(t, s, "task", "task-run-1", "device-a", "conn-a", "completed")
+	if _, err := s.pool.Exec(ctx, `UPDATE governance_device_connections
+	  SET connection_id='conn-b',certificate_serial='renewed',certificate_expires=now()+interval '1 day'
+	  WHERE node_id='device-a'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordDeviceTaskResult(ctx, "realm", "device-a", "conn-a", commandID, resultFor("task")); !errors.Is(err, ErrConflict) {
+		t.Fatalf("old connection accepted after reconnect: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := s.RecordDeviceTaskResult(ctx, "realm", "device-a", "conn-b", commandID, resultFor("task")); err != nil {
+			t.Fatalf("reconnected receipt %d: %v", i, err)
+		}
+	}
+	if n := countRows(t, s, `SELECT count(*) FROM governance_task_results WHERE task_id='task'`); n != 1 {
+		t.Fatalf("reconnection duplicated receipt: %d", n)
+	}
+}
+
 func TestDeviceResultHonoursTheConnectionFence(t *testing.T) {
 	s := taskTestStore(t)
 	ctx := context.Background()

@@ -374,11 +374,11 @@ Lumo Harness 已经建立了清晰的三面分层（Go 控制面 / DSH 数据面
 
 2. **Wave 2（P0 多用户桌面与上下级协同闭环）**：
    - **P0-01 聊天派发桌面节点**：`chat-remote-api.ts` 对 `user:*` 自动生成 `requires: [{ key: 'desktop-task' }]`，`governance/internal/server/server.go` 同步兜底纠正对 `user:*` 误传 `subagent` 的调度请求。
-   - **P0-02 桌面任务结案（`DONE`）与 BFF 暴露**：`governance/internal/store/store.go` 允许 `user:*` 任务在完成回执与独立非执行者验收下进入 `DONE`；`run_review.go` 排除 `revoked_at IS NOT NULL` 已撤回产物；`lumo-ui/src/index.ts` 暴露 `POST /lumo/api/tasks/:id/transition`（同时抽离 `skillhub-routes.ts` 缩小 `index.ts`）。
+   - **P0-02 桌面任务结案（`DONE`）与 BFF 暴露（部分实现）**：`run_review.go` 排除 `revoked_at IS NOT NULL` 已撤回产物；`lumo-ui/src/index.ts` 暴露 `POST /lumo/api/tasks/:id/transition`（同时抽离 `skillhub-routes.ts` 缩小 `index.ts`）。首批 `user:*` 独立签收分支在 CI 中被证实绕过不可变执行/审核证明，已移除并恢复统一 `requireRunReviewTx` 校验；显式人工/桌面证明模型仍属未完成范围，不能只凭完成回执和不同签收人进入 `DONE`。
    - **P0-03 `dept_manager` 上下级视野与子任务**：修复 `workforce_progress.go` 保留 `dept_manager` 的部门视野；在 `task_collaboration.go` 的 `TaskAccess` 补齐活跃 `dept_manager` 的部门子树监督权限；统一将路径前缀匹配改为 `left(path, length(prefix)) = prefix`；修复 `task_intent.go` 允许 `contributor` 创建子任务。
 
 3. **Wave 3 & Wave 4（P1 桌面可靠投递、网关安全、计费防逃单与 Standalone 修复）**：
-   - **桌面断连补发与围栏解耦**：`desktop-agent/main.go` 区分 `.receipt.json` 与 `.delivered`，重连自动补发未送达回执；`governance/internal/store/task_results.go` 解耦易失 `q.connection_id` 强绑定。
+   - **桌面断连补发与围栏解耦**：`desktop-agent/main.go` 区分 `.receipt.json` 与 `.delivered`，重连自动补发未送达回执；`governance/internal/store/task_results.go` 解耦易失 `q.connection_id` 强绑定，同时保留 `d.revision=q.revision` 授权修订围栏。已补同修订换连接/换证书、旧连接拒绝和重复回执幂等回归。
    - **桌面模式切换与安全**：`server_workspace.rs` 与 `main.rs` 改为 `show_active_workspace`（不再强行把服务器模式踢回本地）；`device_exec.rs` 补齐 Windows `\` 路径穿越检查；`lumo-runtime.cmd` 补齐 `corepack install --global pnpm@11.7.0` 并扩展 `check-corepack-pin.py` 覆盖 `.cmd`；清理 7 条 `cargo clippy` 告警。
    - **Proxy / BFF / Standalone**：`memory-sync-proxy.ts` 补齐 `/lumo/api/memory-sync/identity`；`cluster-panels.tsx` 修复 `TaskArtifactsPanel` 上传改走 `request()`；`user-auth/src/proxy.ts` 在 `proxyUpgrade` 遇 401 时调用 `carrierRejected()`；`lumo-ui/src/index.ts` 为资料预览和任务产物下载补齐 `Content-Security-Policy: default-src 'none'; sandbox` 及 `/lumo/api` 顶层异步异常兜底；`skillhub-routes.ts` 修复 Standalone `canInstall` 与 501 `capability_unavailable`；`lumo-ui/src/client/index.tsx` 解锁 Standalone 项目编辑能力。
    - **分布式网关与计费**：`llm-gateway/internal/gateway/gateway.go` 使用 `context.WithoutCancel(ctx)` 封堵流式断连逃单；`edge-gateway/internal/proxy/proxy.go` 修正 `X-Forwarded-Host` 发送客户端原始 Host；`edge-gateway/internal/server/server.go` 将 `ConnLimit` 提升为网关级全局共享；`dsh-node/src/index.ts` 优雅下线改用实际 `hostBind`。

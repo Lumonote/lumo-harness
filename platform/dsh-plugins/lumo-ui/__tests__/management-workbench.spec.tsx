@@ -22,6 +22,7 @@ const fixture = (local = false) => {
     if (path === '/lumo/api/overview') return Response.json(local ? { ...runtime, deployment: { mode: 'local', clusterReady: false } } : runtime)
     if (path === '/auth/account') return Response.json({ roles: ['realm_admin'] })
     if (path === '/lumo/api/capabilities') return Response.json({ organization: true })
+    if (path === '/lumo/api/connected-servers') return Response.json({ connections: [] })
     return Response.json({ items: [] })
   })
   vi.stubGlobal('fetch', request)
@@ -74,10 +75,14 @@ describe('settings-owned management workbench', () => {
   it('offers local engine and host management without requesting organization or registry data', async () => {
     const request = fixture(true)
     await render(<MarketSurface {...props} />)
+    expect(container.querySelector('[aria-label="服务器协作上下文"]')).not.toBeNull()
+    expect(container.querySelector('[role="alert"]')).toBeNull()
     await click('引擎会话')
     expect(container.textContent).toContain('正在管理 engines')
     expect(button('账户与权限')).toBeUndefined()
-    expect(request.mock.calls.every(([path]) => path === '/lumo/api/overview')).toBe(true)
+    expect(new Set(request.mock.calls.map(([path]) => String(path)))).toEqual(new Set([
+      '/lumo/api/overview', '/lumo/api/connected-servers',
+    ]))
   })
   it('hides organization, recovery and platform usage from ordinary members', () => {
     const entries = managementEntries({ local: false, clusterReady: true, organization: false, platformAdmin: false }).map(entry => entry.id)

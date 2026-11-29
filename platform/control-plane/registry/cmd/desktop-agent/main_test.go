@@ -298,9 +298,9 @@ func TestRestartReportsRunsThatNeverFinished(t *testing.T) {
 	}
 }
 
-// Recovery must leave finished work alone: the receipt is the record that it
-// finished, and re-sending it would be a duplicate result for the same run.
-func TestRestartLeavesFinishedRunsAlone(t *testing.T) {
+// Recovery must retry an undelivered receipt without executing finished work again.
+// A successful delivery is persisted so subsequent recovery leaves it alone.
+func TestRestartRetriesUndeliveredReceiptWithoutRerunningTask(t *testing.T) {
 	dir := t.TempDir()
 	task := taskEnvelope{TaskID: "task", RunID: "run", SessionRef: "session"}
 	if _, _, err := persistTaskInbox(dir, "cmd-1", task); err != nil {
@@ -311,8 +311,23 @@ func TestRestartLeavesFinishedRunsAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	var delivered []message
+	recoverTaskInbox(dir, "device-a", func(m message) error { return errors.New("offline") })
+	if _, err := os.Stat(filepath.Join(dir, task.RunID+taskDeliveredSuffix)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed delivery marked as delivered: %v", err)
+	}
 	recoverTaskInbox(dir, "device-a", func(m message) error { delivered = append(delivered, m); return nil })
-	if len(delivered) != 0 {
-		t.Fatalf("recovery re-reported a finished run: %+v", delivered)
+	if len(delivered) != 1 || delivered[0].Type != "task_result" || delivered[0].CommandID != "cmd-1" {
+		t.Fatalf("finished receipt was not retried: %+v", delivered)
+	}
+	var result struct {
+		State   string `json:"state"`
+		Summary string `json:"summary"`
+	}
+	if err := json.Unmarshal(delivered[0].Result, &result); err != nil || result.State != "COMPLETED" || result.Summary != "done" {
+		t.Fatalf("recovery changed the finished result: %+v %v", result, err)
+	}
+	recoverTaskInbox(dir, "device-a", func(m message) error { delivered = append(delivered, m); return nil })
+	if len(delivered) != 1 {
+		t.Fatalf("recovery resent an already delivered receipt: %+v", delivered)
 	}
 }

@@ -238,6 +238,7 @@ func (s *Store) RecordDeviceTaskResult(ctx context.Context, realm, nodeID, conne
 	  LEFT JOIN governance_task_runs r ON r.realm=q.realm AND r.id=q.run_id
 	  WHERE q.realm=$1 AND q.node_id=$2 AND q.id=$4
 	    AND d.connection_id=$3 AND d.connection_expires>now() AND d.certificate_expires>now()
+	    AND d.revision=q.revision
 	    AND n.status<>'REVOKED' AND u.status='active'
 	  FOR UPDATE OF q,d,n`, realm, nodeID, connection, commandID).
 		Scan(&action, &state, &runID, &attempt, &sessionRef, &revision, &taskID)
