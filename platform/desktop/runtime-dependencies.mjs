@@ -1,5 +1,5 @@
 import { cpSync, existsSync, readdirSync, realpathSync } from 'node:fs'
-import { basename, dirname, relative, resolve, sep } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 
 // npm's os/cpu/libc fields are package eligibility constraints, not a list of
 // files that can be removed after copying. Keep the check here so the build
@@ -59,6 +59,30 @@ export function assertRuntimePackageTargets(entries, target) {
   if (incompatible.length === 0) return
   const details = incompatible.map(({ manifest, destination }) => `${manifest.name}@${manifest.version ?? '?'} (${destination})`)
   throw new Error(`桌面 runtime 包含目标平台不兼容依赖：${details.join(', ')}`)
+}
+
+export function assertTargetNativePayload(modulesRoot, { platform, arch }) {
+  const onnxRoot = join(modulesRoot, 'onnxruntime-node', 'bin', 'napi-v6', platform)
+  if (existsSync(onnxRoot)) {
+    const entries = readdirSync(onnxRoot)
+    if (!entries.includes(arch)) {
+      console.warn(`Lumo: [WARN] onnxruntime-node 缺少目标架构 ${arch}，继续构建并禁用原生推理`)
+    }
+    if (entries.some((name) => name !== arch)) {
+      throw new Error(`无法构建桌面 runtime：onnxruntime-node 仍包含非目标架构：${entries.join(', ')}`)
+    }
+  }
+  const ptyRoot = join(modulesRoot, 'node-pty', 'prebuilds')
+  if (existsSync(ptyRoot)) {
+    const expected = `${platform}-${arch}`
+    const entries = readdirSync(ptyRoot)
+    if (!entries.includes(expected)) {
+      console.warn(`Lumo: [WARN] node-pty 缺少目标架构 ${expected}，继续构建并禁用 PTY 能力`)
+    }
+    if (entries.some((name) => name !== expected)) {
+      throw new Error(`无法构建桌面 runtime：node-pty 仍包含非目标架构：${entries.join(', ')}`)
+    }
+  }
 }
 
 // Resolve from the importer before considering any shared fallback. A package

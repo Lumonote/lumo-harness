@@ -4,7 +4,7 @@
     "control-plane/governance/internal/server/server.go": 90095,
     "control-plane/governance/internal/store/store.go": 119902,
     "control-plane/scheduler/internal/store/store.go": 71402,
-    "desktop/build-runtime.mjs": 69211,
+    "desktop/build-runtime.mjs": 68354,
     "dsh-plugins/lumo-ui/__tests__/client.spec.tsx": 90205,
     "dsh-plugins/lumo-ui/src/client/cluster-panels.tsx": 118993,
     "dsh-plugins/lumo-ui/src/client/index.tsx": 276406,
