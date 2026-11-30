@@ -8,7 +8,12 @@ const html = readFileSync(new URL('../../desktop-assets/pet.html', import.meta.u
 const ready = { runtime: 'ready', always_on_top: true, launch_on_start: true, compact: true }
 const cleanups: Array<() => void> = []
 function drawing() {
-  return { clearRect: vi.fn(), drawImage: vi.fn(), setTransform: vi.fn() }
+  return {
+    clearRect: vi.fn(), drawImage: vi.fn(), setTransform: vi.fn(), save: vi.fn(), restore: vi.fn(),
+    beginPath: vi.fn(), arc: vi.fn(), clip: vi.fn(), fill: vi.fn(), stroke: vi.fn(),
+    moveTo: vi.fn(), lineTo: vi.fn(),
+    createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+  }
 }
 type NativeCall = (command: string, args?: Record<string, unknown>) => unknown
 
@@ -889,20 +894,39 @@ describe('desktop companion', () => {
     expect(pet.output.drawImage).toHaveBeenCalled()
   })
 
-  it('keeps the logo within the canvas and returns to its resting position', () => {
+  it('keeps the orb small and fixed while its internal light paths move', () => {
     const context = drawing()
     const image = {} as HTMLImageElement
-    paintLumoFrame(context, image, 0, 320, 250)
-    const rest = context.drawImage.mock.calls.at(-1)
-    paintLumoFrame(context, image, .5, 320, 250)
-    const lifted = context.drawImage.mock.calls.at(-1)!
-    expect(lifted[2]).toBeLessThan(rest![2])
-    expect(lifted[1]).toBeGreaterThan(0)
-    expect(lifted[2]).toBeGreaterThan(0)
-    expect(lifted[1] + lifted[3]).toBeLessThan(320)
-    expect(lifted[2] + lifted[4]).toBeLessThan(250)
-    paintLumoFrame(context, image, 1, 320, 250)
+    paintLumoFrame(context, image, 0, 144, 144)
+    const rest = context.drawImage.mock.calls.at(-1)!
+    const paths = context.lineTo.mock.calls.slice()
+    context.lineTo.mockClear()
+    paintLumoFrame(context, image, 2, 144, 144)
     expect(context.drawImage.mock.calls.at(-1)).toEqual(rest)
+    expect(rest.at(-2)).toBeLessThanOrEqual(88)
+    expect(rest.at(-1)).toBeLessThanOrEqual(88)
+    expect(context.lineTo.mock.calls.length).toBeGreaterThan(0)
+    expect(context.lineTo.mock.calls).not.toEqual(paths)
+    paintLumoFrame(context, image, 40, 144, 144, 1)
+    expect(context.drawImage.mock.calls.at(-1)).toEqual(rest)
+  })
+
+  it('continues internal motion after an interaction ends and pauses during dragging', async () => {
+    const drag = deferred<void>()
+    const pet = fixture(command => command === 'pet_snapshot' ? ready : command === 'pet_start_drag' ? drag.promise : undefined)
+    await settle()
+    pet.load()
+    expect(pet.rafs.size).toBe(1)
+    pet.element('jump').click()
+    pet.frame(GLOW_DURATION + 100)
+    await vi.advanceTimersByTimeAsync(GLOW_DURATION + 100)
+    expect(pet.rafs.size).toBe(1)
+    pet.pointer('pointerdown', 10)
+    pet.pointer('pointermove', 22)
+    expect(pet.rafs.size).toBe(0)
+    drag.resolve()
+    await settle()
+    expect(pet.rafs.size).toBe(1)
   })
 
   it('autonomously animates Lumo, stops while hidden, and releases canvas memory', async () => {

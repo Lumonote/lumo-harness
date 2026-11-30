@@ -151,7 +151,9 @@ export function buildUpstreamArtifacts(source, stage) {
   // A product build is custom, never the official profile that overwrites its title.
   const key = upstreamBuildKey(source, environment)
   const paths = manifests.flatMap(manifest => [`${dirname(manifest)}/lib`, `${dirname(manifest)}/bin`]).concat('apps/web/dist', 'apps/desktop/dist')
-  const required = ['apps/cli/lib/bin.js', 'apps/web/dist/index.html', 'apps/web/dist/manifest.webmanifest', 'packages/api/workspace-files/lib/typert.remote-client.d.ts']
+  const required = ['apps/cli/lib/bin.js', 'apps/web/dist/index.html', 'apps/web/dist/manifest.webmanifest',
+    'packages/bundle/web-app/lib/index.js', 'packages/bundle/web-app/lib/startup.js',
+    'packages/api/workspace-files/lib/typert.remote-client.d.ts']
   try {
     const result = reuseOrBuild({ stage, key, paths, required,
       build() {

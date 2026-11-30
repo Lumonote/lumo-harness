@@ -36,6 +36,7 @@ import { verifyWorkbenchClient } from './verify-workbench-client.mjs'
 import { stageDeviceAgent } from './build-device-agent.mjs'
 import { curl } from './runtime-download.mjs'
 import { ensureSqliteRuntime } from './sqlite-runtime.mjs'
+import { assertWebRuntimeEntryPoints } from './runtime-entrypoints.mjs'
 
 const desktopRoot = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(desktopRoot, '..', '..')
@@ -536,6 +537,7 @@ for (const { manifest, destination } of runtimePackages) {
   })
 }
 const prunedBytes = pruneStagedRuntime()
+assertWebRuntimeEntryPoints(stagingRoot)
 assertTargetNativePayload()
 // Bundle bytes are content-addressed and signed. Generic pruning must not alter them.
 if (computerUse.available) {

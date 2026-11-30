@@ -2,7 +2,8 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { createRequire } from 'node:module'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { applyLumoDshOverrides, diagnoseOverlayAnchors, overriddenPackageDirectories } from '../apply.mjs'
@@ -92,7 +93,7 @@ describe('applyLumoDshOverrides', () => {
     expect(diagnoseOverlayAnchors(stagePristineUpstream('diagnose'))).toEqual([])
   })
 
-  it.each(['index,invariant,startup', 'index,startup'])('tsdown 兼容上游 %s 入口,保留 client 面且重复执行幂等', (entries) => {
+  it.each(['index,invariant,startup', 'index,startup'])('保留上游 %s 的全部原生构建入口且重复执行幂等', (entries) => {
     const root = stagePristineUpstream('tsdown-entry')
     const target = resolve(root, 'tsdown.config.ts')
     // 固定两代上游入口，避免 HEAD 前进后旧布局的兼容性失去覆盖。
@@ -107,22 +108,41 @@ describe('applyLumoDshOverrides', () => {
 
     expect(diagnoseOverlayAnchors(root)).toEqual([])
     const patched = read(root, 'tsdown.config.ts')
-    expect(patched).toContain("entry: client ? '' : ['lib/types/index.js'],")
-    expect(patched).not.toContain('lib/types/{')
+    expect(patched).toContain(`entry: client ? '' : ['lib/types/{${entries}}.js'],`)
     expect(patched).toContain("plugins: client ? [] : [typertPlugin({ mode: 'workspace', faces: ['host'] })]")
 
     applyLumoDshOverrides(root)
     expect(read(root, 'tsdown.config.ts')).toBe(patched)
   })
 
-  it('tsdown 出现未知入口布局时仍拒绝并报告失配', () => {
-    const root = stagePristineUpstream('tsdown-unknown')
-    writeFileSync(resolve(root, 'tsdown.config.ts'), "export default { entry: ['lib/types/renamed.js'] }\n")
+  it('leaves future upstream build entry layouts to the native builder', () => {
+    const root = stagePristineUpstream('tsdown-future')
+    const source = "export default { entry: ['lib/types/renamed.js'] }\n"
+    writeFileSync(resolve(root, 'tsdown.config.ts'), source)
+    applyLumoDshOverrides(root)
+    expect(read(root, 'tsdown.config.ts')).toBe(source)
+  })
 
-    expect(() => { applyLumoDshOverrides(root) }).toThrow(/tsdown\.config\.ts does not contain the expected upstream anchor/u)
-    expect(diagnoseOverlayAnchors(root)).toEqual([
-      expect.objectContaining({ file: 'tsdown.config.ts', kind: 'missing' }),
-    ])
+  it('natively bundles and imports the separate web-startup entry after applying overlays', () => {
+    const root = stagePristineUpstream('web-startup-bundle')
+    applyLumoDshOverrides(root)
+    const entry = read(root, 'tsdown.config.ts').match(/entry: client \? '' : \['([^']+)'\]/)![1]
+    const pkg = resolve(root, 'web-app')
+    mkdirSync(resolve(pkg, 'lib/types'), { recursive: true })
+    writeFileSync(resolve(pkg, 'package.json'), '{"type":"module"}')
+    writeFileSync(resolve(pkg, 'lib/types/index.js'), 'export const name = "web-runtime"')
+    writeFileSync(resolve(pkg, 'lib/types/startup.js'), 'export const name = "web-startup"')
+    const require = createRequire(resolve(dshRoot, 'package.json'))
+    const bundler = pathToFileURL(require.resolve('tsdown')).href
+    execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import { build } from ${JSON.stringify(bundler)};
+      await build({config:false,entry:[${JSON.stringify(entry)}],outDir:'lib',format:['esm'],
+        platform:'node',target:'es2024',fixedExtension:false,dts:false,clean:false});
+      const startup = await import('./lib/startup.js');
+      if (startup.name !== 'web-startup') throw Error('wrong startup entry');
+    `], { cwd: pkg, stdio: 'pipe' })
+    expect(existsSync(resolve(pkg, 'lib/index.js'))).toBe(true)
+    expect(existsSync(resolve(pkg, 'lib/startup.js'))).toBe(true)
   })
 
   /**

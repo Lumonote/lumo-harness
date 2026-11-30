@@ -10,7 +10,7 @@
 |---|---|---|
 | `assert-pristine.mjs` | 上游洁净度闸门。已跟踪文件有改动，或 `apps/`、`packages/` 下出现未跟踪且未被 gitignore 排除的文件，立即失败 | `prepare-runtime.mjs`（构建前）、`build-runtime.mjs` 与 `local-runtime.sh`（构建后） |
 | `prepare-runtime.mjs` | 把 `git ls-files` 列出的文件复制成隔离副本（`platform/.build/deepseek-harness`），软链 workspace 的 `node_modules`，再对**副本**打 `apply.mjs` 的补丁 | `desktop/build-runtime.mjs`、`desktop/local-runtime.sh` |
-| `apply.mjs` | 处理 6 个包的覆盖/兼容分支和根 `tsdown.config.ts`；包括资料预览、模型目录、传输恢复与旧版启动隔离。**仅作用于隔离副本** | `prepare-runtime.mjs` |
+| `apply.mjs` | 处理 6 个包的覆盖/兼容分支；包括资料预览、模型目录、传输恢复与旧版启动隔离。**仅作用于隔离副本** | `prepare-runtime.mjs` |
 | `brand-web.mjs` | 在 `apps/web/dist/` 构建产物上覆盖 Lumo 品牌（图标、标题、PWA manifest） | 同上 |
 | `check-compatibility.mjs` | 在一次性副本检查全部锚点，并比对实际文件变化与 `inventory.json`，不修改源工作区 | CI、pin 升级与本地诊断 |
 
@@ -23,9 +23,11 @@
 | 顺序 | 范围 | 退出条件 |
 |---|---|---|
 | 0 | `client/modules`、`client/web` 的旧启动分支 | 最低支持版本和发布 pin 均具备原生必需插件审计、可选失败隔离后，删除旧分支及不必要的重建例外，保留黑盒回归 |
-| 0 | 根 `tsdown.config.ts` | 上游构建或平台独立构建配置可完整生成 host/client/typert 产物后移除根入口替换 |
+| 已退出（2026-11-30） | 根 `tsdown.config.ts` | 删除只构建 index 的旧替换，保留上游全部入口，原生 bundler 回归验证 startup 可生成并导入 |
 | 1 | `api/gateway`、`api/session-controller`、`client/ui-model-selection` | 上游原生版本通过慢消费者、断线恢复、历史保留和模型目录先后到达测试后，删除对应修复 |
 | 2 | `client/ui-sidebar-documentpreview` | 迁移到公开插槽、分组菜单和文件预览导出，完成原生界面回归后删除组件复制与源码注入 |
+
+2026-11-30 删除根构建入口覆盖：它使 `dsh-web-app/lib/startup.js` 未生成，导致安装包的必需 Web 插件启动失败。当前清单仅保留 6 个包范围，根配置保持上游原样；构建缓存与最终 runtime 均检查 Web 启动入口，缺失时拒绝打包。
 
 本轮已移除 `client/ui-sidebar` 的 `sidebar.navigation` 注入、`client/ui-workspace` 的分组标题补丁，以及 `client/ui-conversation` 的 hero 输入槽补丁（合计 8 个文件）。统一对话目录使用原生 `sidebar.workspaces`，工作台入口使用 `sidebar.panellist` 与 `main`，原生输入桥接使用已有 `conversation.input.dock`；上游侧栏、工作区和对话源码字节不再改变。
 
