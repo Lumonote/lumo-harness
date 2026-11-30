@@ -16,6 +16,15 @@ describe('project task routing', () => {
     expect(result.tasks.every(t => t.state === 'pending')).toBe(true)
     expect(result.tasks[0]?.routingReason).toContain('显式能力：前端')
   })
+  it('routes custom capabilities exactly and keeps their names in allocation evidence', () => {
+    const roles = [role('api', ['backend']), role('analyst', ['数据分析', 'CI/CD']), reviewer]
+    const result = routeProjectTasks([task('data', ['数据分析']), task('ci', ['CI/CD'])], roles, probes(roles))
+    expect(result.tasks.map(task => task.roleId)).toEqual(['analyst', 'analyst'])
+    expect(result.tasks[0]!.routingReason).toContain('任务需要：数据分析；能力匹配')
+    expect(result.tasks[0]!.routingReason).not.toContain('undefined')
+    const missing = routeProjectTasks([task('deploy', ['部署'])], roles, probes(roles))
+    expect(missing.tasks[0]!.routingReason).toContain('缺少已声明的部署能力')
+  })
   it('prefers explicit capabilities to matching inferred responsibilities and balances equivalent Bots', () => {
     const roles = [role('inferred', undefined, 'frontend UI developer'), role('explicit-a', ['frontend']), role('explicit-b', ['frontend']), reviewer]
     const result = routeProjectTasks([task('one'), task('two'), task('three')], roles, probes(roles))
@@ -87,6 +96,12 @@ describe('real coordinator plan contract', () => {
     const reply = JSON.stringify({ tasks })
     expect(parsePlannerReply(reply)).toEqual(tasks)
     expect(parsePlannerReply(`\`\`\`json\n${reply}\n\`\`\``)).toEqual(tasks)
+  })
+  it('exposes declared custom capabilities to planning and rejects invented names in model replies', () => {
+    const roles = [role('analyst', ['数据分析']), reviewer], tasks = [task('data', ['数据分析'])]
+    expect(plannerPrompt('分析数据', roles, tasks)).toContain('"数据分析"')
+    expect(parsePlannerReply(JSON.stringify({ tasks }), ['数据分析'])).toEqual(tasks)
+    expect(() => parsePlannerReply(JSON.stringify({ tasks: [task('data', ['臆造能力'])] }), ['数据分析'])).toThrow('未定义')
   })
   it.each([
     { tasks: [task()], command: 'danger' },

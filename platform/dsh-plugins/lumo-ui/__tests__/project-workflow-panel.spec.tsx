@@ -182,10 +182,10 @@ describe('workflow conversation integration', () => {
     render(<RoleRoomConversation room={room} asks={[]} busy={false} send={vi.fn()} action={vi.fn()} answer={vi.fn()} workflowAction={workflowAction} />)
     fireEvent.click(screen.getByRole('button', { name: '群组成员' }))
     fireEvent.click(screen.getByLabelText('开发成员 能力：后端'))
-    fireEvent.click(screen.getByRole('button', { name: '保存协作能力', hidden: true }))
-    await waitFor(() => expect(workflowAction).toHaveBeenCalledWith({ action: 'capabilities', roles: room.roles.map(role => ({ id: role.id, capabilities: role.id === 'developer' ? ['frontend', 'testing', 'backend'] : role.capabilities })) }))
+    fireEvent.click(screen.getByRole('button', { name: '保存角色职责与能力', hidden: true }))
+    await waitFor(() => expect(workflowAction).toHaveBeenCalledWith({ action: 'roles', roles: room.roles.map(role => ({ id: role.id, instruction: role.instruction, capabilities: role.id === 'developer' ? ['frontend', 'testing', 'backend'] : role.capabilities })) }))
     fireEvent.click(screen.getByRole('button', { name: '关闭侧栏' }))
-    fireEvent.change(screen.getByLabelText('协作消息输入'), { target: { value: '/workflow' } })
+    await act(async () => fireEvent.change(screen.getByLabelText('协作消息输入'), { target: { value: '/workflow' } }))
     expect(screen.getByRole('option', { name: /项目流程/ })).toBeTruthy()
   })
 

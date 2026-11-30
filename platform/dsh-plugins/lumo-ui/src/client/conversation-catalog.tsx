@@ -7,7 +7,7 @@ import { openAgentRoom, openAgentSession } from './agent-navigation.ts'
 import { useConversationSearch } from './use-conversation-search.ts'
 import { ChatButton } from './chat-button.tsx'
 import { FolderIcon, RefreshIcon } from './chat-icons.tsx'
-import { openSurface, CLOSE_EVENT } from './surface-navigation.ts'
+import { CLOSE_EVENT } from './surface-navigation.ts'
 import './conversation-catalog.css'
 
 import { CATALOG_CHANGED, refreshConversationCatalog, useCatalogSelection } from './conversation-events.ts'
@@ -17,10 +17,10 @@ export function ConversationCatalog({ wide, expandSidebar, useSectionScroller }:
 }) {
   const scroller = useSectionScroller?.()
   const [query, setQuery] = useState(''), [error, setError] = useState('')
-  const [snapshot, setExternal] = useState<{ source?: ConversationHost | undefined; available?: boolean; identity: string; sessions: SessionView[]; rooms: RoomSummary[] }>({ identity: '', sessions: [], rooms: [] })
+  const [snapshot, setExternal] = useState<{ source?: ConversationHost | undefined; identity: string; sessions: SessionView[]; rooms: RoomSummary[] }>({ identity: '', sessions: [], rooms: [] })
   const generation = useRef(0), native = useNativeHistory(query), selection = useCatalogSelection()
   const source = native.host
-  const external = snapshot.source === source ? snapshot : { identity: '', sessions: [], rooms: [], available: false }
+  const external = snapshot.source === source ? snapshot : { identity: '', sessions: [], rooms: [] }
   const search = useConversationSearch(query, external.identity)
   const refresh = useCallback(async () => {
     const at = ++generation.current
@@ -32,16 +32,16 @@ export function ConversationCatalog({ wide, expandSidebar, useSectionScroller }:
       if (at !== generation.current || source !== conversationHost()) return
       const identity = scopeKey(sessions.identity)
       if (identity !== scopeKey(rooms.identity)) throw new Error('身份已变化，请刷新对话记录')
-      setExternal({ source, available: true, identity, sessions: sessions.sessions.filter(row => scopeKey(row) === identity), rooms: rooms.rooms }); setError('')
+      setExternal({ source, identity, sessions: sessions.sessions.filter(row => scopeKey(row) === identity), rooms: rooms.rooms }); setError('')
     } catch (reason) {
       if (at !== generation.current || source !== conversationHost()) return
       const status = (reason as { status?: number }).status
-      if ([401, 403, 501].includes(status ?? 0)) setExternal({ source, available: false, identity: '', sessions: [], rooms: [] })
+      if ([401, 403, 501].includes(status ?? 0)) setExternal({ source, identity: '', sessions: [], rooms: [] })
       setError(status === 501 ? '' : reason instanceof Error ? reason.message : String(reason))
     }
   }, [source])
   useEffect(() => {
-    setExternal({ source, available: false, identity: '', sessions: [], rooms: [] }); setError('')
+    setExternal({ source, identity: '', sessions: [], rooms: [] }); setError('')
     void refresh()
     const onRefresh = () => { if (!document.hidden) void refresh() }, timer = setInterval(onRefresh, 15_000)
     window.addEventListener('focus', onRefresh); window.addEventListener(CATALOG_CHANGED, onRefresh)
@@ -74,7 +74,6 @@ export function ConversationCatalog({ wide, expandSidebar, useSectionScroller }:
       <ChatButton variant="ghost" type="button" className="lumo-chat-icon-button" aria-label="添加项目" title="添加项目" onClick={() => void addProject()}><FolderIcon size={16} /></ChatButton>
       <ChatButton variant="ghost" type="button" className="lumo-chat-icon-button" aria-label="刷新全部对话" title="刷新" onClick={() => { void refresh(); void source?.sessions.refresh().catch(reason => setError(String(reason))) }}><RefreshIcon size={16} /></ChatButton>
     </div>
-    {external.available ? <div className="lumo-catalog-new"><ChatButton variant="ghost" type="button" onClick={() => openSurface('agents')}>多工具对话与群组</ChatButton></div> : null}
     {native.loading || search.loading ? <small role="status">正在搜索…</small> : null}
     {error || native.error || search.error ? <small role="alert">{error || native.error || search.error}</small> : null}
     {native.more ? <small role="status">搜索结果较多，请缩小关键词范围。</small> : null}

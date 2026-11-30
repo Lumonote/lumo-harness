@@ -1,10 +1,10 @@
 import { validateFlowDefinition } from '../../../shared/seam-contracts/flows.ts'
 import type { ProjectRulesSnapshot } from './project-practice-rules.ts'
 import type { ProjectRepository, ProjectWorktree, ProjectChanges } from './project-worktrees.ts'
+import { capabilityList, type ProjectCapability } from './role-capabilities.ts'
+export { PROJECT_CAPABILITIES, capabilityList, type ProjectCapability } from './role-capabilities.ts'
 
-export const PROJECT_CAPABILITIES = ['planning', 'frontend', 'backend', 'testing', 'review', 'documentation', 'general'] as const
 export const PROJECT_WORKFLOW_LIMITS = { jsonBytes: 2_000_000, reserveBytes: 64 * 1024, checkConfigBytes: 32 * 1024, sessionHistory: 128, previousEvidence: 8 } as const
-export type ProjectCapability = typeof PROJECT_CAPABILITIES[number]
 export interface ProjectTaskInput {
   id: string; title: string; instruction: string; dependsOn: string[]; capabilities: ProjectCapability[]
   acceptanceCriteria: string[]; roleId?: string
@@ -34,10 +34,6 @@ export const workflowActive = (state: ProjectWorkflowState): boolean => (WORKFLO
 const text = (v: unknown, limit: number): v is string => typeof v === 'string' && !!v.trim() && v.length <= limit
 export const workflowIdentifier = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,64}$/u.test(v)
 const object = (v: unknown): Record<string, unknown> => { if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('项目流程需要对象'); return v as Record<string, unknown> }
-export function capabilityList(value: unknown): ProjectCapability[] {
-  if (!Array.isArray(value) || value.length > PROJECT_CAPABILITIES.length || value.some(v => !PROJECT_CAPABILITIES.includes(v)) || new Set(value).size !== value.length) throw new Error('项目能力标签无效')
-  return [...value] as ProjectCapability[]
-}
 export function parseProjectTasks(value: unknown): ProjectTaskInput[] {
   if (!Array.isArray(value) || !value.length || value.length > 8) throw new Error('项目流程需要 1–8 个任务')
   const tasks = value.map(v => {

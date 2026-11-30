@@ -6,7 +6,7 @@ import { AttachmentStore } from './attachment-store.ts'
 import { realpathSync, statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { sameScope, type SessionScope } from './session-scope.ts'
-import { ROOM_LIMITS, RoomError, roomConfig, roomAppearance, turnInput, planRoomTurn, roomPrompt, type RoleRoom, type RoomView, type RoomTurn, type RoomSummary } from './role-room-model.ts'
+import { ROOM_LIMITS, RoomError, roomConfig, roomRole, roomAppearance, turnInput, planRoomTurn, roomPrompt, type RoleRoom, type RoomView, type RoomTurn, type RoomSummary } from './role-room-model.ts'
 import { RoleRoomStore } from './role-room-store.ts'
 import { runRoleTurn, type RoomEngine } from './role-room-turn.ts'
 import { ProjectWorkflowRunner } from './project-workflow-runner.ts'
@@ -184,16 +184,20 @@ export class RoleRooms {
   }
   async workflow(id: string, value: unknown, scope: SessionScope): Promise<RoomView> {
     const input = value as { action?: string; id?: string; runId?: string; roles?: unknown } | undefined
-    if (!input || !['prepare', 'update', 'suggest', 'run', 'merge', 'validate', 'reconcile', 'terminate', 'capabilities'].includes(input.action ?? '')) throw new RoomError('项目流程操作无效', 400)
+    if (!input || !['prepare', 'update', 'suggest', 'run', 'merge', 'validate', 'reconcile', 'terminate', 'capabilities', 'roles'].includes(input.action ?? '')) throw new RoomError('项目流程操作无效', 400)
     const room = this.owned(id, scope), runner = new ProjectWorkflowRunner(this.host, undefined, this.skills)
-    if (input.action === 'capabilities') {
+    if (input.action === 'capabilities' || input.action === 'roles') {
       this.assertIdle(room)
-      if (!Array.isArray(input.roles) || input.roles.length !== room.roles.length || new Set(input.roles.map(r => r?.id)).size !== room.roles.length) throw new RoomError('角色能力配置无效', 400)
-      const roles = input.roles as Array<{ id: string; capabilities: unknown }>
-      for (const role of roles) { if (!room.roles.some(r => r.id === role.id)) throw new RoomError('成员不存在', 400); capabilityList(role.capabilities) }
-      room.roles = room.roles.map(role => ({ ...role, capabilities: capabilityList(roles.find(r => r.id === role.id)!.capabilities) }))
-      for (const draft of room.workflows ?? []) if (draft.state === 'draft') runner.update(room, draft, {})
-      this.save(room, true); return this.view(id, scope)
+      if (!Array.isArray(input.roles) || input.roles.length !== room.roles.length || input.roles.some(role => !role || typeof role !== 'object' || Array.isArray(role) || typeof role.id !== 'string')
+        || new Set(input.roles.map(role => role.id)).size !== room.roles.length) throw new RoomError('角色能力配置无效', 400)
+      const patches = input.roles as Array<{ id: string; capabilities: unknown; instruction?: unknown }>, next = structuredClone(room)
+      for (const patch of patches) if (!room.roles.some(role => role.id === patch.id)) throw new RoomError('成员不存在', 400)
+      next.roles = room.roles.map(role => {
+        const patch = patches.find(p => p.id === role.id)!
+        return { ...role, ...roomRole({ ...role, capabilities: capabilityList(patch.capabilities), instruction: input.action === 'roles' ? patch.instruction : role.instruction }) }
+      })
+      for (const draft of next.workflows ?? []) if (draft.state === 'draft') runner.update(next, draft, {})
+      this.save(next, true); return this.view(id, scope)
     }
     const digest = createHash('sha256').update(JSON.stringify(value)).digest('hex')
     const previous = input.action === 'prepare' ? room.workflows?.find(run => run.id === input.id) : undefined

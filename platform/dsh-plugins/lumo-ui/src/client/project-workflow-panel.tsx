@@ -1,21 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import type { RoomView } from '../../../acp-engines/src/role-room-model.ts'
 import type { PromptContext } from '../../../acp-engines/src/prompt-context.ts'
-import { PROJECT_CAPABILITIES, parseProjectChecks, parseProjectTasks, workflowActive, type ProjectCapability, type ProjectCheck, type ProjectTaskInput, type ProjectWorkflow } from '../../../acp-engines/src/project-workflow-model.ts'
+import { parseProjectChecks, parseProjectTasks, workflowActive, type ProjectCheck, type ProjectTaskInput, type ProjectWorkflow } from '../../../acp-engines/src/project-workflow-model.ts'
+import { ProjectCapabilities } from './project-capabilities.tsx'
 import { ChatButton } from './chat-button.tsx'
 import { AgentMarkdown } from './agent-chat-message.tsx'
 import { CloseIcon } from './chat-icons.tsx'
 import { readDraft, useConversationDraft, writeDraft } from './conversation-drafts.ts'
 import './project-workflow-panel.css'
 
-export const capabilityLabels: Record<ProjectCapability, string> = { planning: '规划', frontend: '前端', backend: '后端', testing: '测试', review: '评审', documentation: '文档', general: '通用开发' }
 export const projectWorkflowStateLabels: Record<string, string> = { draft: '待确认计划', planning: '正在拆解', running: '开发中', validating: '验收中', reviewing: '独立评审中', ready: '可合并', merging: '合并中', merged: '已合并', failed: '失败', cancelled: '已停止', interrupted: '需核对结果', pending: '待执行', completed: '已完成', blocked: '依赖未完成', passed: '通过' }
 const stateLabels = projectWorkflowStateLabels
 export type WorkflowAction = (body: Record<string, unknown>) => Promise<boolean>
-
-export function ProjectCapabilities({ value = [], onChange, label, disabled = false }: { value?: ProjectCapability[] | undefined; onChange(value: ProjectCapability[]): void; label: string; disabled?: boolean }) {
-  return <fieldset className="lumo-project-capabilities" disabled={disabled}><legend>{label}</legend>{PROJECT_CAPABILITIES.map(capability => <label key={capability}><input type="checkbox" aria-label={`${label}：${capabilityLabels[capability]}`} checked={value.includes(capability)} onChange={event => onChange(event.target.checked ? [...value, capability] : value.filter(c => c !== capability))} />{capabilityLabels[capability]}</label>)}</fieldset>
-}
 
 /** Each line is an argv array. No shell parsing or interpolation is performed here or by the runner. */
 export function workflowChecks(text: string, previous: ProjectCheck[] = []): ProjectCheck[] {
@@ -101,7 +97,7 @@ function WorkflowEditor({ run, seed, room, readOnly, busy, context, initialGoal,
         <label className="lumo-workflow-field">任务要求<textarea aria-label={`任务 ${index + 1} 要求`} rows={3} value={task.instruction} disabled={!editable} maxLength={4000} onChange={event => editTask(task.id, { instruction: event.target.value })} /></label>
         <label className="lumo-workflow-field">执行成员<select aria-label={`任务 ${index + 1} 成员`} value={task.roleId ?? ''} disabled={!editable} onChange={event => assignRole(task.id, event.target.value)}><option value="">按能力分配</option>{room.roles.map(role => <option key={role.id} value={role.id}>{role.name} · {role.engineId}</option>)}</select></label>
         {evidence?.routingReason ? <p className="lumo-workflow-hint">{evidence.routingReason}</p> : null}
-        <ProjectCapabilities label={`任务 ${index + 1} 能力`} value={task.capabilities} disabled={!editable} onChange={capabilities => editTask(task.id, { capabilities })} />
+        <ProjectCapabilities label={`任务 ${index + 1} 能力`} value={task.capabilities} options={[...room.roles.flatMap(role => role.capabilities ?? []), ...tasks.flatMap(item => item.capabilities)]} disabled={!editable} onChange={capabilities => editTask(task.id, { capabilities })} />
         {tasks.length > 1 ? <fieldset className="lumo-workflow-dependencies" disabled={!editable}><legend>前置任务</legend>{tasks.filter(other => other.id !== task.id).map(other => <label key={other.id}><input type="checkbox" aria-label={`任务 ${index + 1} 依赖 ${other.title}`} checked={task.dependsOn.includes(other.id)} onChange={event => editTask(task.id, { dependsOn: event.target.checked ? [...task.dependsOn, other.id] : task.dependsOn.filter(id => id !== other.id) })} />{other.title || '未命名任务'}</label>)}</fieldset> : null}
         <label className="lumo-workflow-field">验收条件<textarea aria-label={`任务 ${index + 1} 验收条件`} rows={2} value={task.acceptanceCriteria.join('\n')} disabled={!editable} onChange={event => editTask(task.id, { acceptanceCriteria: event.target.value.split('\n') })} /></label>
         {evidence?.workspace ? <small className="lumo-workflow-path">{evidence.workspace.path}</small> : null}
