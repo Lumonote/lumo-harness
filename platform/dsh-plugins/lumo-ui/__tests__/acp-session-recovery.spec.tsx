@@ -36,6 +36,21 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); Source.instances = []; vi.unstubAllGlobals() })
 
 describe('ACP session recovery controls', () => {
+  it('switches models directly from the conversation composer', async () => {
+    const models = { source: 'legacy', currentModelId: 'fast', availableModels: [{ id: 'fast', name: 'Fast' }, { id: 'large', name: 'Thorough' }] }
+    let current = { ...session, modelId: 'fast', models }
+    const request = setup({ sessions: [session], override: (path, init) => {
+      if (path.endsWith('/model')) { current = { ...current, modelId: 'large', models: { ...models, currentModelId: 'large' } }; return Promise.resolve(response({ session: current })) }
+      if (path.endsWith('/attach')) return Promise.resolve(response({ session: current }))
+      return undefined
+    } })
+    await act(async () => root.render(<AcpSessionPanel />)); await act(async () => button('连接会话').click())
+    const select = container.querySelector<HTMLSelectElement>('.lumo-chat-composer [aria-label="对话模型"]')
+    expect(select).not.toBeNull(); expect(select!.disabled).toBe(false)
+    await act(async () => { select!.value = 'large'; select!.dispatchEvent(new Event('change', { bubbles: true })) })
+    expect(request.mock.calls.find(([path]) => path.endsWith('/model'))?.[1]?.body).toBe(JSON.stringify({ modelId: 'large' }))
+    expect(select!.value).toBe('large')
+  })
   it('keeps one SSE connection across model snapshots and updates, and reattaches the same session', async () => {
     setup({ sessions: [session] })
     await act(async () => root.render(<AcpSessionPanel />)); await act(async () => button('连接会话').click())

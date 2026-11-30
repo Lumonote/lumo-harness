@@ -4,6 +4,7 @@ export interface CliRecipe {
   method: 'npm' | 'trae'
   packageName?: string
   binary: string
+  binaryAliases?: string[]
   companions?: string[]
   minimumSpace: number
 }
@@ -20,6 +21,14 @@ export const CLI_RECIPES: readonly CliRecipe[] = [
   npm('github-copilot', '@github/copilot', 'copilot'),
   npm('opencode', 'opencode-ai', 'opencode'),
   npm('qwen-code', '@qwen-code/qwen-code', 'qwen'),
+  npm('deepseek-harness', '@deepseek-ai/dsh', 'dsh'),
+  { ...npm('qoder', '@qoder-ai/qodercli', 'qoder'), binaryAliases: ['qodercli'] },
+  npm('zcode', 'zcode-acp-server', 'zcode-acp-server'),
+  npm('minimax-code', '@minimax-ai/code', 'mcode'),
+  npm('kimi-code', '@moonshot-ai/kimi-code', 'kimi'),
+  npm('cline', 'cline', 'cline'),
+  npm('auggie', '@augmentcode/auggie', 'auggie'),
+  npm('kilo', '@kilocode/cli', 'kilo'),
   { engineId: 'trae', method: 'trae', binary: 'traecli', minimumSpace: 2 * 1024 ** 3 },
 ]
 export const CLI_VERSION = /^(?:latest|\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/u

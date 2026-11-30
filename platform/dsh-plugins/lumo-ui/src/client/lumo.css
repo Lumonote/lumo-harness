@@ -321,10 +321,12 @@
 .lumo-search-form label > span, .lumo-stacked-form label > span, .lumo-compact-field > span, .lumo-inline-form label > span, .lumo-flow-form label > span, .lumo-governance-form label > span, .lumo-filter > span { color: var(--lumo-muted); font-size: var(--lumo-fs-xxs-12); }
 .lumo-search-controls { display: flex; align-items: end; gap: 8px; }
 .lumo-compact-field { display: grid; gap: 7px; }
-.lumo-workbench input, .lumo-workbench select, .lumo-workbench textarea { min-width: 0; padding: 10px 12px; border: 1px solid var(--lumo-line-strong); border-radius: 8px; outline: 0; color: var(--lumo-ink); background: var(--lumo-bg); font-size: var(--lumo-fs-xs-13); transition: border-color .16s ease, box-shadow .16s ease;  border-color: var(--lumo-line-strong);  line-height: 1.5; }
+/* Native Input owns its border on a wrapper span. Styling its inner input
+   creates a second box and makes it taller than the wrapper. */
+.lumo-workbench :is(input, select, textarea):not(:where(.lumo-native-content input)) { min-width: 0; padding: 10px 12px; border: 1px solid var(--lumo-line-strong); border-radius: 8px; outline: 0; color: var(--lumo-ink); background: var(--lumo-bg); font-size: var(--lumo-fs-xs-13); transition: border-color .16s ease, box-shadow .16s ease; line-height: 1.5; }
 .lumo-workbench textarea { resize: vertical; line-height: var(--lumo-lh-body); }
-.lumo-workbench input::placeholder, .lumo-workbench textarea::placeholder { color: var(--lumo-faint); }
-.lumo-workbench input:focus, .lumo-workbench select:focus, .lumo-workbench textarea:focus { border-color: var(--lumo-accent-58); box-shadow: 0 0 0 3px var(--lumo-accent-8); }
+.lumo-workbench :is(input, textarea):not(:where(.lumo-native-content input))::placeholder { color: var(--lumo-faint); }
+.lumo-workbench :is(input, select, textarea):focus:not(:where(.lumo-native-content input)) { border-color: var(--lumo-accent-58); box-shadow: 0 0 0 3px var(--lumo-accent-8); }
 .lumo-example-queries { display: grid; align-content: start; gap: 6px; }
 .lumo-example-queries > span { margin-bottom: 4px; color: var(--lumo-faint); font: var(--lumo-fs-xxs-12) /var(--lumo-lh-tight) var(--lumo-mono); }
 .lumo-example-queries button { padding: 8px 9px; border: 1px solid var(--lumo-line); border-radius: 7px; color: var(--lumo-muted); background: var(--lumo-cyan-soft); cursor: pointer; text-align: left; font-size: var(--lumo-fs-xxs-12); transition: color .18s, border-color .18s, transform .18s; }
@@ -2848,7 +2850,7 @@ body *::-webkit-scrollbar-thumb:hover { background: var(--dsw-alias-brand-primar
   font: var(--lumo-fw-semibold) var(--lumo-fs-l-20)/var(--lumo-lh-tight) var(--lumo-heading);
   letter-spacing: -.035em;
 }
-.lumo-workspace-page :is(.lumo-filter input, .lumo-skillhub-search, .lumo-governance-form input, .lumo-governance-form select, .lumo-governance-form textarea, .lumo-invoke-form input, .lumo-invoke-form select, .lumo-invoke-form textarea) {
+.lumo-workspace-page :is(.lumo-filter input, .lumo-skillhub-search, .lumo-governance-form input, .lumo-governance-form select, .lumo-governance-form textarea, .lumo-invoke-form input, .lumo-invoke-form select, .lumo-invoke-form textarea):not(:where(.lumo-native-content input)) {
   border-color: var(--lumo-page-edge);
   border-radius: 9px;
   background: var(--lumo-panel);
@@ -2864,7 +2866,7 @@ body *::-webkit-scrollbar-thumb:hover { background: var(--dsw-alias-brand-primar
   font-size: var(--lumo-fs-xxs-12);
   line-height: var(--lumo-lh-body);
 }
-.lumo-workspace-page :is(.lumo-governance-form, .lumo-invoke-form, .lumo-expert-create-grid) :is(input, select) { min-height: 38px; }
+.lumo-workspace-page :is(.lumo-governance-form, .lumo-invoke-form, .lumo-expert-create-grid) :is(input, select):not(:where(.lumo-native-content input)) { min-height: 38px; }
 .lumo-workspace-page :is(.lumo-governance-form, .lumo-invoke-form, .lumo-expert-create-grid) textarea { padding: 11px 12px; line-height: var(--lumo-lh-body); }
 .lumo-workspace-page .lumo-filter input { width: min(250px, 32vw); min-height: 38px; padding-inline: 12px; font-size: var(--lumo-fs-xxs-12); }
 .lumo-workspace-page .lumo-skillhub-search { min-height: 42px; }
@@ -2966,7 +2968,7 @@ body *::-webkit-scrollbar-thumb:hover { background: var(--dsw-alias-brand-primar
   .lumo-workbench .lumo-section.lumo-cluster-panel { padding: 16px; }
   .lumo-workspace-page .lumo-table-list > div { display: flex; align-items: flex-start; flex-wrap: wrap; }
   .lumo-workspace-page .lumo-table-list > div > span:first-child { flex: 1 1 100%; }
-  .lumo-workbench input:not([type='checkbox']):not([type='radio']), .lumo-workbench select, .lumo-workbench textarea { font-size: 16px; }
+  .lumo-workbench :is(input:not([type='checkbox']):not([type='radio']), select, textarea):not(:where(.lumo-native-content input)) { font-size: 16px; }
   .lumo-workspace-page .lumo-filter input { width: 100%; }
 }
 

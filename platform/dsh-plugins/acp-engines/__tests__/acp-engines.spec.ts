@@ -72,6 +72,35 @@ describe('jsonrpc', () => {
 })
 
 describe('registry', () => {
+  it.each([
+    ['qoder', 'qoder', ['--acp']], ['zcode', 'zcode-acp-server', []],
+    ['cline', 'cline', ['--acp']], ['auggie', 'auggie', ['--acp']],
+    ['kimi-code', 'kimi', ['acp']], ['goose', 'goose', ['acp']],
+    ['mistral-vibe', 'vibe-acp', []], ['kilo', 'kilo', ['acp']],
+    ['junie', 'junie', ['--acp', 'true']], ['droid', 'droid', ['exec', '--output-format', 'acp']],
+    ['cursor', 'cursor-agent', ['acp']],
+    ['deepseek-harness', 'dsh', ['--profile', 'acp']],
+    ['grok-build', 'grok', ['agent', 'stdio']], ['minimax-code', 'mcode', ['acp']],
+  ] as const)('connects the installed %s tool through its ACP entry', (id, bin, args) => {
+    const registry = new EngineRegistry(BUILTIN_ENGINES, new Set(), { pathEnv: '', home: '/nonexistent', isExecutable: path => path === `/opt/homebrew/bin/${bin}` })
+    expect(registry.resolve(id)).toMatchObject({ bin: `/opt/homebrew/bin/${bin}`, args: [...args], definition: { protocol: 'acp' } })
+    expect(registry.probeStatic().find(engine => engine.id === id)).toMatchObject({ available: true, launchKind: 'installed', homepage: expect.stringMatching(/^https:\/\//u) })
+  })
+  it('keeps uninstalled ZCode and Qoder visible and identifies the community adapter', () => {
+    const registry = new EngineRegistry(BUILTIN_ENGINES, new Set(), { isExecutable: () => false })
+    expect(registry.probeStatic().find(engine => engine.id === 'zcode')).toMatchObject({ available: false, integration: 'community-adapter', authHint: expect.stringContaining('ZCode') })
+    expect(registry.probeStatic().find(engine => engine.id === 'qoder')).toMatchObject({ available: false, integration: 'native', authHint: expect.stringContaining('qoder login') })
+  })
+  it('supports current and earlier Cursor and Qoder CLI names', () => {
+    for (const [id, bin, args] of [['cursor', 'agent', ['acp']], ['qoder', 'qodercli', ['--acp']], ['zcode', 'zcode-acp', []]] as const) {
+      const registry = new EngineRegistry(BUILTIN_ENGINES, new Set(), { isExecutable: path => path === `/opt/homebrew/bin/${bin}` })
+      expect(registry.resolve(id)).toMatchObject({ bin: `/opt/homebrew/bin/${bin}`, args: [...args] })
+    }
+  })
+  it('detects the MiniMax official installer directory without shell PATH setup', () => {
+    const registry = new EngineRegistry(BUILTIN_ENGINES, new Set(), { home: '/fixture', pathEnv: '', isExecutable: path => path === '/fixture/.minimax-code/bin/mcode' })
+    expect(registry.resolve('minimax-code')).toMatchObject({ bin: '/fixture/.minimax-code/bin/mcode', args: ['acp'] })
+  })
   it('distinguishes the WorkBuddy app bundle from standalone CodeBuddy and TRAE', () => {
     const cli = '/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli'
     const executables = new Set(['/opt/homebrew/bin/codebuddy', '/opt/homebrew/bin/traecli', `${cli}/bin/codebuddy`])

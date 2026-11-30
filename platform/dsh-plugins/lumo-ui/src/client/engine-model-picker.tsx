@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { SessionModels } from '../../../acp-engines/src/session-models.ts'
 import { acpCall, scopeKey, type SessionIdentity } from './acp-session-state.ts'
 import { AgentModelSelect } from './agent-model-select.tsx'
+import { AgentProjectPicker } from './agent-project-picker.tsx'
 
 /** Model catalogs belong to a tool, workspace and trusted identity; they are never global presets. */
 export const EngineModelPicker = ({ engineId, identity, available, cwd, setCwd, modelId, setModelId, disabled = false }: {
@@ -10,10 +11,13 @@ export const EngineModelPicker = ({ engineId, identity, available, cwd, setCwd, 
 }) => {
   const [models, setModels] = useState<SessionModels | null>(), [busy, setBusy] = useState(false), [error, setError] = useState('')
   const request = useRef<AbortController>()
+  const element = useRef<HTMLDivElement>(null)
   const reset = () => { request.current?.abort(); request.current = undefined; setModels(undefined); setBusy(false); setError('') }
   useEffect(() => { reset(); return () => { request.current?.abort(); request.current = undefined } }, [engineId, identity, cwd])
+  useEffect(() => { if (models?.availableModels.length) element.current?.querySelector<HTMLSelectElement>('.lumo-agent-model select')?.focus() }, [models])
   const inspect = async () => {
-    if (request.current || !available || !cwd.trim()) return
+    if (disabled || request.current || !available) return
+    if (!cwd.trim()) { setError('请先选择项目文件夹，再读取模型。'); element.current?.querySelector<HTMLElement>('.lumo-agent-project-picker :is(input, select)')?.focus(); return }
     const controller = new AbortController(); request.current = controller; setBusy(true); setError('')
     try {
       const result = await acpCall<{ models: SessionModels | null; identity: SessionIdentity }>(`/lumo/api/acp/engines/${encodeURIComponent(engineId)}/models`, {
@@ -25,13 +29,13 @@ export const EngineModelPicker = ({ engineId, identity, available, cwd, setCwd, 
     } catch (e) { if (!controller.signal.aborted && request.current === controller) { setModels(undefined); setError(e instanceof Error ? e.message : String(e)) } }
     finally { if (request.current === controller) { request.current = undefined; setBusy(false) } }
   }
-  return <div className="lumo-engine-model-picker">
-    <label>工作区目录<input aria-label="工具工作区目录" value={cwd} disabled={disabled} placeholder="本机已有目录的绝对路径" onChange={e => { reset(); setCwd(e.target.value) }} /></label>
-    <button type="button" disabled={disabled || busy || !available || !cwd.trim()} onClick={() => void inspect()}>{busy ? '正在连接…' : '连接并读取模型'}</button>
+  return <div ref={element} className="lumo-engine-model-picker">
+    <AgentProjectPicker label="工具工作区目录" value={cwd} disabled={disabled || busy} onChange={value => { reset(); setCwd(value) }} />
+    <AgentModelSelect models={models} value={modelId ?? ''} disabled={disabled || busy || !available} loading={busy} load={() => void inspect()} allowDefault onChange={setModelId} />
+    {models !== undefined ? <button type="button" disabled={disabled || busy || !available} onClick={() => void inspect()}>{busy ? '正在读取模型…' : '重新读取模型'}</button> : null}
     <small className="lumo-muted">连接临时会话读取模型后关闭，不发送任务。按需启动的适配器首次可能下载。模型目录由工具提供，实际访问权限在执行时确认。</small>
     {models !== undefined ? <p role="status">{models?.availableModels.length ? `连接成功 · ${models.availableModels.length} 个可选模型` : '连接成功；此工具未提供模型列表，请使用工具自身配置。'}</p> : null}
     {error ? <p role="alert">{error}</p> : null}
-    <AgentModelSelect models={models} value={modelId ?? ''} disabled={disabled || busy} allowDefault onChange={setModelId} />
     {modelId && models !== undefined && !models?.availableModels.some(m => m.id === modelId) ? <p role="status">已保存的模型未出现在当前列表中，请重新选择或使用默认模型。</p> : null}
   </div>
 }

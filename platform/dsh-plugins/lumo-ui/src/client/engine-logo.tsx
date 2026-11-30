@@ -4,7 +4,7 @@ import './engine-logo.css'
 
 /** Decorative: the adjacent engine or Agent name supplies the accessible label. */
 export const EngineLogo = ({ engineId, small = false }: { engineId: string; small?: boolean }) => {
-  const brand = engineId === 'codex-acp' ? 'codex' : engineId
+  const brand = engineId === 'codex-acp' ? 'codex' : engineId === 'deepseek-harness' ? 'deepseek' : engineId
   const logo = Object.hasOwn(ENGINE_LOGOS, brand) ? ENGINE_LOGOS[brand] : undefined
   return <span className={`lumo-engine-logo${small ? ' lumo-engine-logo-small' : ''}`} data-engine-logo={logo || brand === 'deepseek' ? brand : 'generic'} aria-hidden="true">
     {brand === 'deepseek' ? <FishLogo /> : logo ? logo.monochrome

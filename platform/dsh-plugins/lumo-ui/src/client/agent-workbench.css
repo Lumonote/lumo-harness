@@ -11,6 +11,8 @@
 .lumo-dev-detail h3 { margin: 0; }
 .lumo-dev-detail > button { justify-self: start; }
 .lumo-agent-model small { font-size: 12px; line-height: 1.5; color: var(--lumo-muted); }
+.lumo-agent-model-compact { min-width: 0; }
+.lumo-agent-model-compact > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .lumo-agent-editor { max-width: 760px; }
 .lumo-engine-model-picker { display: grid; gap: 12px; }
 .lumo-engine-model-picker > button { justify-self: start; }
