@@ -12,6 +12,7 @@ import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 
 import type { Caller, DualPluginGateway } from './gateway.ts'
+import { readMcpContent } from './mcp-content.ts'
 
 export const MCP_PROTOCOL_VERSION = '2025-06-18'
 export const MCP_SERVER_NAME = 'lumo-plugins'
@@ -35,7 +36,7 @@ export async function handleMcpMessage(gateway: DualPluginGateway, caller: Omit<
       const p = (msg.params ?? {}) as { name?: unknown; arguments?: unknown }
       if (typeof p.name !== 'string') return fail(-32602, 'tools/call 需要 name')
       const r = await gateway.invoke(p.name, p.arguments ?? {}, { ...caller, channel: 'acp' }, signal)
-      if (r.ok) return ok({ content: [{ type: 'text', text: JSON.stringify(r.value) }], structuredContent: typeof r.value === 'object' && r.value !== null && !Array.isArray(r.value) ? r.value : { value: r.value }, isError: false })
+      if (r.ok) return ok(readMcpContent(r.value) ?? { content: [{ type: 'text', text: JSON.stringify(r.value) }], structuredContent: typeof r.value === 'object' && r.value !== null && !Array.isArray(r.value) ? r.value : { value: r.value }, isError: false })
       if (r.code === 'unknown_tool' || r.code === 'invalid_args') return fail(-32602, r.error)
       return ok({ content: [{ type: 'text', text: `${r.code}: ${r.error}` }], isError: true })
     }
@@ -86,9 +87,15 @@ export class McpBridge {
 
   revokeSession(sessionRef: string): void {
     for (const [t, c] of this.sessions) if (c.sessionRef === sessionRef) this.sessions.delete(t)
-    for (const call of this.calls.get(sessionRef) ?? []) call.abort(new Error('会话已关闭'))
-    this.calls.delete(sessionRef)
+    this.cancelCalls(sessionRef)
     this.gateway.revokeSession(sessionRef)
+  }
+
+  /** Stop current work and approvals while retaining MCP credentials for the next turn. */
+  cancelCalls(sessionRef: string): void {
+    for (const call of this.calls.get(sessionRef) ?? []) call.abort(new Error('当前回合已结束'))
+    this.calls.delete(sessionRef)
+    this.gateway.asks.cancelSession(sessionRef)
   }
 
   close(): void {
@@ -118,6 +125,6 @@ export class McpBridge {
       if (res.destroyed) return
       if (out === undefined) { res.writeHead(202); res.end(); return }
       send(200, out)
-    } finally { res.off('close', disconnect); active.delete(controller); if (!active.size) this.calls.delete(key) }
+    } finally { res.off('close', disconnect); active.delete(controller); if (!active.size && this.calls.get(key) === active) this.calls.delete(key) }
   }
 }

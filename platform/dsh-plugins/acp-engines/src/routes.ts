@@ -134,6 +134,7 @@ export async function handleAcpRoute(req: IncomingMessage, res: ServerResponse, 
       ...(room.workflows?.at(-1)?.tasks ?? []).filter(t => t.sessionId).map(task => ({ id: task.id, name: task.title, engineId: room.roles.find(r => r.id === task.roleId)!.engineId, sessionRef: task.sessionId }))]
       : [{ id, name: session!.title ?? session!.engineId, engineId: session!.engineId, sessionRef: id }]
     json(res, 200, { members: members.map(({ sessionRef, ...member }) => ({ ...member,
+      ...(sessionRef && host.get(sessionRef, identity) ? { sessionId: sessionRef } : {}),
       ...(sessionRef && host.get(sessionRef, identity) && deps.sharedTools ? deps.sharedTools(identity, sessionRef)
         : { supplied: false, reason: sessionRef ? '当前连接未启用共享工具' : '启动此成员会话后加载共享工具', tools: [] }),
     })) })
@@ -153,7 +154,7 @@ export async function handleAcpRoute(req: IncomingMessage, res: ServerResponse, 
     } catch (error) { json(res, 422, { error: error instanceof Error ? error.message : '上下文目录不可用' }) }
     return true
   }
-  if (await handleRoleRoomRoute(sub, method, input, identity, deps.rooms, res, req.url)) return true
+  if (await handleRoleRoomRoute(sub, method, input, identity, deps.rooms, res, req.url, req.headers?.['last-event-id'])) return true
   if (method === 'GET' && sub === '/engines') { json(res, 200, { engines: host.probeStatic() }); return true }
   let m = /^\/engines\/([^/]+)\/probe$/u.exec(sub)
   if (method === 'POST' && m) {
@@ -308,7 +309,8 @@ function streamEvents(req: IncomingMessage, res: ServerResponse, host: EngineHos
     json(res, 400, { error: 'invalid event cursor' }); return
   }
   const after = Number(raw)
-  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' })
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' })
+  res.flushHeaders?.()
   let unsubscribe: (() => void) | undefined
   let ping: ReturnType<typeof setInterval> | undefined
   let ended = false

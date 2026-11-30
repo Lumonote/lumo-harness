@@ -7,5 +7,5 @@ export interface SharedToolInventory {
 }
 export type SharedToolsFor = (identity: SessionScope, sessionRef: string) => SharedToolInventory
 export interface ConversationTools {
-  members: Array<SharedToolInventory & { id: string; name: string; engineId: string }>
+  members: Array<SharedToolInventory & { id: string; name: string; engineId: string; sessionId?: string }>
 }

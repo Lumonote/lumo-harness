@@ -10,6 +10,12 @@ export interface SpawnSpec { bin: string; args: string[]; cwd: string; env: Reco
 export type Spawner = (bin: string, args: string[], options: SpawnOptions) => ChildProcess
 
 const STDERR_TAIL = 16 * 1024
+const diagnostic = (text: string, env: Record<string, string>): string => {
+  for (const [key, value] of Object.entries(env)) if (/token|api.?key|authorization|password|secret/iu.test(key) && value.length >= 4) text = text.replaceAll(value, '[redacted]')
+  return text.replace(/\x1b\[[0-9;]*[a-zA-Z]/gu, '').replace(/(https?:\/\/)[^\s/@:]+:[^\s/@]+@/giu, '$1[redacted]@')
+    .replace(/((?:token|api[_-]?key|authorization|password|secret)["']?\s*[:=]\s*)(?:Bearer\s+)?[^\s,}]+/giu, '$1[redacted]')
+    .replace(/[\x00-\x08\x0b-\x1f\x7f]/gu, '').trim().slice(-1200)
+}
 
 export interface StdioTransport extends MessageTransport { readonly pid: number | undefined; stderrTail(): string }
 
@@ -18,10 +24,10 @@ export function spawnStdioTransport(spec: SpawnSpec, spawner: Spawner = spawn): 
   const listeners = new Set<(m: JsonRpcMessage) => void>()
   const closeListeners = new Set<(reason: string) => void>()
   let stderr = ''
-  let closed = false
+  let closed: string | undefined
   const finish = (reason: string) => {
-    if (closed) return
-    closed = true
+    if (closed !== undefined) return
+    closed = reason
     for (const l of closeListeners) l(reason)
   }
   const decoder = new LineDecoder(line => {
@@ -35,8 +41,12 @@ export function spawnStdioTransport(spec: SpawnSpec, spawner: Spawner = spawn): 
   child.stderr?.setEncoding('utf8')
   child.stderr?.on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-STDERR_TAIL) })
   child.on('error', error => finish(`spawn 失败：${error.message}`))
-  child.on('exit', (code, signal) => finish(`进程退出 code=${code ?? 'null'} signal=${signal ?? 'null'}`))
-  child.stdin?.on('error', () => { /* EPIPE：由 exit 事件收尾 */ })
+  // close follows exit and drains stderr first, including /usr/bin/env's missing-node error.
+  child.on('close', (code, signal) => {
+    const detail = code !== 0 ? diagnostic(stderr, spec.env) : ''
+    finish(`进程退出 code=${code ?? 'null'} signal=${signal ?? 'null'}${detail ? `；${detail}` : ''}`)
+  })
+  child.stdin?.on('error', () => { /* EPIPE：由 close 事件收尾 */ })
 
   return {
     get pid() { return child.pid },
@@ -46,7 +56,7 @@ export function spawnStdioTransport(spec: SpawnSpec, spawner: Spawner = spawn): 
       child.stdin.write(`${JSON.stringify(message)}\n`)
     },
     onMessage(listener) { listeners.add(listener) },
-    onClose(listener) { if (closed) listener('closed'); else closeListeners.add(listener) },
+    onClose(listener) { if (closed !== undefined) listener(closed); else closeListeners.add(listener) },
     close() {
       if (closed) return
       try { child.stdin?.end() } catch { /* 忽略 */ }

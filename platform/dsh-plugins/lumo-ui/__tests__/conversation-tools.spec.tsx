@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ConversationTools } from '../src/client/conversation-tools.tsx'
 import { acpCall } from '../src/client/acp-session-state.ts'
+vi.mock('../src/client/computer-use-panel.tsx', () => ({ ComputerUsePanel: ({ member }: { member: { id: string; title: string } }) => <div aria-label="电脑操作目标">{member.id} · {member.title}</div> }))
 vi.mock('../src/client/acp-session-state.ts', () => ({ acpCall: vi.fn() }))
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 const value = { members: [{ id: 'a', name: '研究员', engineId: 'claude-code', supplied: true, tools: [{ name: 'knowledge_query', title: '知识检索', description: '已发布文档', action: 'knowledge:query', risk: 'low', approval: 'never' }] }] }
@@ -24,4 +25,13 @@ it('drops a late result when switching conversation identity', async () => {
   view.rerender(<ConversationTools scopePath="/sessions/new" />)
   await act(async () => { settle(value) })
   expect(screen.queryByText('knowledge_query')).toBeNull()
+})
+
+it('opens desktop authorization for the exact connected member and clears it on conversation changes', async () => {
+  vi.mocked(acpCall).mockResolvedValue({ members: [{ ...value.members[0], sessionId: 'member-session', tools: [...value.members[0]!.tools, { name: 'computer_use_call', title: '本机电脑操作', description: '电脑操作', action: 'computer:interact', risk: 'high', approval: 'auto' }] }] })
+  const view = render(<ConversationTools scopePath="/rooms/a" />)
+  fireEvent.click(await screen.findByRole('button', { name: '授权研究员操作电脑' }))
+  expect(screen.getByLabelText('电脑操作目标').textContent).toBe('member-session · 研究员')
+  view.rerender(<ConversationTools scopePath="/rooms/b" />)
+  expect(screen.queryByLabelText('电脑操作目标')).toBeNull()
 })

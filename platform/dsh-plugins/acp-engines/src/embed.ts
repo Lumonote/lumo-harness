@@ -23,14 +23,14 @@ export function acpEnginesEnabled(env: NodeJS.ProcessEnv = process.env): boolean
 }
 
 /** 关闭时返回 undefined；路由据此回 501。 */
-export function createAcpEngines(options: { skills?: AgentSkills; recoveryIndexPath?: string; runTree?: RunTreeSink; env?: NodeJS.ProcessEnv; mcpServers?: EngineHostOptions['mcpServers']; onSessionClosed?: EngineHostOptions['onSessionClosed'] } = {}): AcpEngines | undefined {
+export function createAcpEngines(options: { skills?: AgentSkills; recoveryIndexPath?: string; runTree?: RunTreeSink; env?: NodeJS.ProcessEnv; mcpServers?: EngineHostOptions['mcpServers']; onSessionClosed?: EngineHostOptions['onSessionClosed']; onSessionActivity?: EngineHostOptions['onSessionActivity'] } = {}): AcpEngines | undefined {
   const env = options.env ?? process.env
   if (!acpEnginesEnabled(env)) return undefined
   const disabled = new Set((env.LUMO_ACP_DISABLED_ENGINES ?? '').split(',').map(s => s.trim()).filter(Boolean))
   const max = Number(env.LUMO_ACP_MAX_SESSIONS ?? 8)
   const asks = new SessionAskBroker()
   const cli = new ManagedCliTools(env.LUMO_CLI_HOME ?? join(options.recoveryIndexPath ? dirname(options.recoveryIndexPath) : '.lumo', 'cli-tools'))
-  const host = new EngineHost({ ...(options.recoveryIndexPath ? { recoveryIndexPath: options.recoveryIndexPath } : {}), registry: new EngineRegistry(BUILTIN_ENGINES, disabled, { managed: id => cli.resolve(id) }), asks, ...(options.runTree ? { runTree: options.runTree } : {}), ...(options.mcpServers ? { mcpServers: options.mcpServers } : {}), ...(options.onSessionClosed ? { onSessionClosed: options.onSessionClosed } : {}), maxSessions: Number.isSafeInteger(max) && max > 0 ? max : 8 })
+  const host = new EngineHost({ ...(options.recoveryIndexPath ? { recoveryIndexPath: options.recoveryIndexPath } : {}), registry: new EngineRegistry(BUILTIN_ENGINES, disabled, { managed: id => cli.resolve(id) }), asks, ...(options.runTree ? { runTree: options.runTree } : {}), ...(options.mcpServers ? { mcpServers: options.mcpServers } : {}), ...(options.onSessionClosed ? { onSessionClosed: options.onSessionClosed } : {}), ...(options.onSessionActivity ? { onSessionActivity: options.onSessionActivity } : {}), maxSessions: Number.isSafeInteger(max) && max > 0 ? max : 8 })
   const attachments = new AttachmentStore(options.recoveryIndexPath ? join(dirname(options.recoveryIndexPath), 'acp-attachments') : undefined)
   const rooms = new RoleRooms(host, new RoleRoomStore(options.recoveryIndexPath ? join(dirname(options.recoveryIndexPath), 'acp-role-rooms.json') : undefined), attachments, options.skills)
   return { host, asks, rooms, attachments, cli, skills: options.skills }

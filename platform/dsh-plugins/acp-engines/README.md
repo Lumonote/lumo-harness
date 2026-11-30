@@ -38,7 +38,7 @@ ACP 本机进程仅在本地部署启用，`LUMO_ACP_ENGINES=off` 可关闭，`L
 
 ## 工具与模型
 
-Agent 工作台的「开发工具与模型」展示全部 25 个注册入口，优先选择已检测到的工具；未安装的工具也可搜索，并显示安装方式、登录提示与接入文档。检测到入口与完成登录是不同状态。选择项目目录后，点击「选择模型」建立临时会话读取真实能力后关闭，不派发任务；读取失败可直接重试。ACP 使用 `configOptions`，兼容旧版 `models`；Codex 桥接使用 `model/list` 并把选择传给 `turn/start`。没有静态模型名单。
+Agent 工作台的「开发工具与模型」展示 20 个注册入口，优先选择已检测到的工具；未安装的工具也可搜索，并显示安装方式、登录提示与接入文档。检测到入口与完成登录是不同状态。选择项目目录后，点击「选择模型」建立临时会话读取真实能力后关闭，不派发任务；读取失败可直接重试。ACP 使用 `configOptions`（兼容省略分类的 `model` 选项），兼容旧版 `models` 和模型更新通知；Codex 桥接使用 `model/list` 并把选择传给 `turn/start`。模型名称旁显示真实 ID，默认模型说明使用引擎返回值，没有静态模型名单。
 
 独立对话的输入栏可直接切换工具返回的模型；运行或切换期间禁用控件。工具、目录或身份改变会取消旧模型读取，晚返回的目录不会覆盖当前选择。未返回模型目录的工具保留原因说明及自身配置入口。
 
@@ -53,13 +53,16 @@ Agent 工作台的「开发工具与模型」展示全部 25 个注册入口，�
 | Cursor | `cursor-agent acp` 或 `agent acp` | 原生 ACP |
 | MiniMax Code | `mcode acp` | 原生 ACP |
 | Kimi Code | `kimi acp` | 原生 ACP；受管安装使用 Moonshot 官方 Node 包 |
-| Cline | `cline --acp` | 原生 ACP |
-| Auggie | `auggie --acp` | 原生 ACP |
-| Goose | `goose acp` | 原生 ACP |
-| Mistral Vibe | `vibe-acp` | 原生 ACP |
 | Kilo Code | `kilo acp` | 原生 ACP |
-| Junie CLI | `junie --acp true` | 原生 ACP |
-| Factory Droid | `droid exec --output-format acp` | 原生 ACP |
+| Muse | `muse acp` | 原生 ACP；需本机安装并执行 `muse login` |
+
+桌面启动会把当前宿主 Node 所在目录补入引擎 PATH，确保 WorkBuddy 等 Node CLI 可在未加载 shell 配置时启动。Claude ACP 适配器优先使用本机已安装并配置的 Claude CLI；显式 `CLAUDE_CODE_EXECUTABLE` 设置继续生效。启动失败显示脱敏后的 stderr，并在群组中标明失败成员；因其他成员失败而未开始的步骤显示「未执行」。
+
+群组回复通过 SSE 持续更新；慢连接等待缓冲排空后补发最新快照，重连优先采用浏览器的事件游标。发送响应和轮询返回的旧版本不会覆盖较新的流式内容。
+
+群组成员使用真实引擎会话，文件、终端等原生能力仍由各 CLI 执行，其审批和工具详情可从「查看成员会话」检查。平台工具通过每成员独立凭证的 MCP 下发。安装本机 Computer Use 插件后，可在群组右栏「共享工具」选择「授权某成员操作电脑」，再发送任务；授权只属于该成员。成员先调用 `computer_use_reference` 读取本机驱动实际注册的工具、参数和说明，再用 `computer_use_call` 执行，支持原生 CUA、程序模式和隔离 Windows 驱动，截图按驱动实际坐标尺寸返回。未就绪的驱动会明确报错。
+
+电脑操作保留本机独占租约、每次调用确认和原生应用访问确认；应用确认原样回到对应成员的审批卡片。停止、回合结束和进程关闭会取消共享工具等待及待审批请求，等待电脑驱动退出后释放租约，不自动重试。OS 辅助功能与录屏权限仍需用户在系统中授予。此接入仅适用于支持并实际加载 MCP 的引擎；某个 CLI 可启动，不等于它的全部原生能力已完成实机验收。
 
 Cursor 的 `cursor_login` 认证方法在工具宣告后执行。Cursor 与 Grok 的原生提问、计划确认回调接入现有 Ask：用户明确回答后返回供应商格式，停止、过期或会话结束会取消等待。多选按选项逐项确认；计划展示完整正文，空计划或超过 64 KiB 的计划明确拒绝，不提供截断后的批准入口。初始化和恢复期间不重放这些交互。
 
@@ -71,7 +74,7 @@ Cursor 的 `cursor_login` 认证方法在工具宣告后执行。Cursor 与 Grok
 
 在「工具与模型」选择工具并展开「CLI 安装」，可在线安装、指定版本、重新安装、取消及重试，查看安装阶段、日志和位置。版本留空时，「在线安装／安装新版本」解析最新版；「重新安装」沿用已受管版本，没有受管版本时解析最新版。重试保留失败任务的版本参数。
 
-支持 Codex、Claude Code（ACP 适配器与 Claude CLI）、Codex ACP、Gemini、CodeBuddy、GitHub Copilot、OpenCode、Qwen Code、DeepSeek Harness、Qoder、ZCode 适配器、MiniMax Code、Kimi Code、Cline、Auggie、Kilo Code 和 TRAE CLI 共 17 个注册入口。除 TRAE 外使用固定 npm 包名与官方 registry，需本机 Node.js/npm；TRAE 使用官方安装器，当前支持 macOS/Linux。其余工具保留本机检测与接入说明。ZCode 的社区适配器安装成功仍需准备其桌面应用。真实安装验收目前覆盖 macOS 上的 Codex 和 TRAE；新增工具已通过模拟协议与安装生命周期回归，尚未逐一完成供应商账户和真实安装验收。
+支持 Codex、Claude Code（ACP 适配器与 Claude CLI）、Codex ACP、Gemini、CodeBuddy、GitHub Copilot、OpenCode、Qwen Code、DeepSeek Harness、Qoder、ZCode 适配器、MiniMax Code、Kimi Code、Kilo Code 和 TRAE CLI 共 15 个注册入口。除 TRAE 外使用固定 npm 包名与官方 registry，需本机 Node.js/npm；TRAE 使用官方安装器，当前支持 macOS/Linux。其余工具保留本机检测与接入说明。ZCode 的社区适配器安装成功仍需准备其桌面应用。真实安装验收目前覆盖 macOS 上的 Codex 和 TRAE；新增工具已通过模拟协议与安装生命周期回归，尚未逐一完成供应商账户和真实安装验收。
 
 安装目录默认为会话状态目录旁的 `cli-tools/`，无自定义状态路径时为 `.lumo/cli-tools/`，可通过 `LUMO_CLI_HOME` 指定。同一目录一次只运行一个安装任务；磁盘不足在下载前报错。每次安装写入独立版本目录，成功校验入口后才切换启用版本；失败或取消保留原版本，已有引擎进程继续使用原路径。普通对话、Agent 群组及项目流程通过同一个引擎注册表优先使用受管入口，禁用引擎配置仍生效。
 

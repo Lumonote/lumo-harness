@@ -7,7 +7,7 @@ import { ROOM_LIMITS, RoomError, roomConfig, turnInput, planRoomTurn, type RoleR
 import { decodeProjectWorkflow, workflowActive, workflowSessions } from './project-workflow-model.ts'
 
 const MAX_BYTES = 32 * 1024 * 1024
-const states: StepState[] = ['pending', 'running', 'completed', 'failed', 'cancelled', 'interrupted']
+const states: StepState[] = ['pending', 'running', 'completed', 'failed', 'cancelled', 'interrupted', 'skipped']
 const validText = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max
 const roomMetadata = (raw: RoleRoom) => {
   if ((raw.archived !== undefined && typeof raw.archived !== 'boolean') || (raw.pinned !== undefined && typeof raw.pinned !== 'boolean')

@@ -34,6 +34,23 @@ beforeEach(() => { localStorage.clear(); Source.instances = []; vi.stubGlobal('I
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals() })
 
 describe('live conversation identity and project state', () => {
+  it('renders incremental group replies before completion and keeps newer stream content when POST returns late', async () => {
+    let state!: ReturnType<typeof useRoleRooms>, accept!: (response: Response) => void
+    function Harness() { state = useRoleRooms(); return state.room ? <RoleRoomConversation room={state.room} asks={[]} busy={false} connectRole={vi.fn()} send={vi.fn()} action={vi.fn()} answer={vi.fn()} /> : null }
+    vi.stubGlobal('fetch', vi.fn((path: string, init?: RequestInit) => init?.method === 'POST' ? new Promise<Response>(resolve => { accept = resolve }) : Promise.resolve(Response.json(path.includes('/rooms?') ? { identity, rooms: [initial] } : path.includes('/rooms/team') ? { identity, room: initial } : path.includes('/asks') ? { asks: [] } : { engines: [] }))))
+    await act(async () => root.render(<Harness />))
+    let request!: Promise<boolean>
+    await act(async () => { request = state.mutate('/rooms/team/turns', { id: 'live', mode: 'relay', text: 'work' }) })
+    const turn = { id: 'live', text: 'work', mode: 'relay', state: 'running', createdAt: '', steps: [{ roleId: 'writer', purpose: 'reply', state: 'running', text: 'First streamed chunk' }] }
+    await act(async () => Source.instances[0]!.emit('room.changed', { identity, id: 'team', revision: 3, busy: true, turn }))
+    expect(container.textContent).toContain('First streamed chunk')
+    await act(async () => Source.instances[0]!.emit('room.changed', { identity, id: 'team', revision: 4, busy: true, turn: { ...turn, steps: [{ ...turn.steps[0], text: 'First streamed chunk, next chunk' }] } }))
+    expect(container.textContent).toContain('First streamed chunk, next chunk')
+    expect(state.room?.busy).toBe(true)
+    await act(async () => { accept(Response.json({ identity, room: { ...initial, revision: 2, busy: true, turns: [{ ...turn, steps: [{ ...turn.steps[0], text: '' }] }] } })); await request })
+    expect(container.textContent).toContain('First streamed chunk, next chunk')
+    expect(state.room?.revision).toBe(4)
+  })
   it('updates mixed-group member links from real server deltas and removes released session references', async () => {
     vi.stubGlobal('fetch', vi.fn(async (path: string) => Response.json(path.includes('/rooms?') ? { identity, rooms: [initial] } : path.includes('/rooms/team') ? { identity, room: initial } : path.includes('/asks') ? { asks: [] } : { engines: [] })))
     await act(async () => root.render(<GroupHarness />)); await act(async () => buttons('群组成员')[0]!.click())

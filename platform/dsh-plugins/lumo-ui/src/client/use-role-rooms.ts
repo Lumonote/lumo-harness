@@ -120,7 +120,10 @@ export const useRoleRooms = () => {
       if (result.identity && !applyScope(result.identity)) return false
       ++epoch.current
       if (result.room?.id) {
-        const next = result.room; selected.current = next.id; writeDraft(scope.current, 'selectedRoom', next.id); setRoom(next); live.current = next.busy
+        const incoming = result.room, previous = roomRef.current
+        const next = previous?.id === incoming.id && (previous.revision ?? 0) > (incoming.revision ?? 0) ? previous : incoming
+        selected.current = next.id; writeDraft(scope.current, 'selectedRoom', next.id)
+        setRoom(previous => previous?.id === next.id && (previous.revision ?? 0) > (next.revision ?? 0) ? previous : next); live.current = next.busy
         setRooms(previous => [...previous.filter(r => r.id !== next.id), { id: next.id, name: next.name, cwd: next.cwd, busy: next.busy, ...(next.appearance ? { appearance: next.appearance } : {}), engineIds: next.roles.map(role => role.engineId), preview: next.turns.at(-1)?.text.slice(0, 120) ?? '', updatedAt: next.updatedAt ?? next.turns.at(-1)?.createdAt ?? next.createdAt, ...(next.archived !== undefined ? {archived: next.archived} : {}), ...(next.pinned !== undefined ? {pinned: next.pinned} : {}), ...(next.revision !== undefined ? {revision: next.revision} : {}) }])
       } else if (path.endsWith('/delete')) { const id = selected.current; selected.current = ''; setRoom(undefined); setRooms(previous => previous.filter(r => r.id !== id)) }
       setAsks([]); refreshConversationCatalog(); void refresh(); return true

@@ -17,6 +17,7 @@ import type { RunTreeEvent } from '../../../shared/seam-contracts/run-tree.ts'
 import { approvalOf, assertManifest, channelsOf, validateArgs, type AgentToolSpec, type DualPluginManifest, type ToolChannel } from './manifest.ts'
 import { FailClosedDecider, LocalDecider, RemoteDecider, type PermissionDecider, type ToolDecision } from './decide.ts'
 import { ToolAskBroker, type ToolAskOutcome } from './asks.ts'
+import { readMcpContent } from './mcp-content.ts'
 
 export interface Caller {
   realm?: string
@@ -199,7 +200,8 @@ export class DualPluginGateway {
     try {
       const value = await abortable(Promise.resolve(entry.handler(args, { caller, signal: combined, decision, callId })), combined)
       combined.throwIfAborted()
-      tree.end('completed')
+      const nativeResult = readMcpContent(value)
+      tree.end(nativeResult?.isError ? 'error' : 'completed')
       return { ok: true, value, decisionId: decision.decision_id, callId }
     } catch (error) {
       // 终止等待并不能证明 handler 的外部副作用已取消，迟到结果也不能覆盖终态。

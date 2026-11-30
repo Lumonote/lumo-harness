@@ -3,7 +3,7 @@ import type { SessionScope } from './session-scope.ts'
 import { RoomError } from './role-room-model.ts'
 import type { RoleRooms } from './role-rooms.ts'
 
-export const handleRoleRoomRoute = async (sub: string, method: string, input: unknown, scope: SessionScope, rooms: RoleRooms | undefined, res: ServerResponse, rawUrl?: string): Promise<boolean> => {
+export const handleRoleRoomRoute = async (sub: string, method: string, input: unknown, scope: SessionScope, rooms: RoleRooms | undefined, res: ServerResponse, rawUrl?: string, lastEventId?: string | string[]): Promise<boolean> => {
   if (sub !== '/agents' && !sub.startsWith('/agents/') && sub !== '/rooms' && !sub.startsWith('/rooms/')) return false
   const json = (status: number, value: unknown) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(value)) }
   if (!rooms) { json(501, { error: '角色协作未启用' }); return true }
@@ -27,20 +27,38 @@ export const handleRoleRoomRoute = async (sub: string, method: string, input: un
       json(200, { ...rooms.history(id!, scope, params.get('before') ?? undefined, params.has('limit') ? Number(params.get('limit')) : undefined), identity: scope }); return true
     }
     if (method === 'GET' && action === 'events') {
-      const after = params.has('after') ? Number(params.get('after')) : undefined
-      if (after !== undefined && (!Number.isSafeInteger(after) || after < 0)) throw new RoomError('事件游标无效', 400)
+      const cursor = lastEventId ?? params.get('after') ?? undefined
+      if (cursor !== undefined && (typeof cursor !== 'string' || !/^\d+$/u.test(cursor))) throw new RoomError('事件游标无效', 400)
+      const after = cursor === undefined ? undefined : Number(cursor)
+      if (after !== undefined && !Number.isSafeInteger(after)) throw new RoomError('事件游标无效', 400)
       rooms.view(id!, scope)
-      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' })
-      let timer: ReturnType<typeof setInterval> | undefined, unsubscribe: (() => void) | undefined, closed = false
-      const close = () => { if (closed) return; closed = true; clearInterval(timer); unsubscribe?.(); res.end() }
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' })
+      res.flushHeaders?.()
+      let timer: ReturnType<typeof setInterval> | undefined, unsubscribe: (() => void) | undefined, closed = false, blocked = false, pending = false
+      const close = () => { if (closed) return; closed = true; clearInterval(timer); unsubscribe?.(); res.off('drain', drain); res.off('close', close); res.off('error', close); res.end() }
+      const write = (data: string) => { if (!closed) blocked = !res.write(data) }
+      // A false write has accepted the chunk. Pause further output and coalesce updates until drain.
+      // A snapshot on drain covers every intervening turn without retaining an unbounded queue.
+      const drain = () => {
+        blocked = false
+        if (!pending || closed) return
+        pending = false
+        try {
+          const room = rooms.view(id!, scope)
+          write(`id: ${room.revision ?? 0}\nevent: room.snapshot\ndata: ${JSON.stringify({ room, identity: scope })}\n\n`)
+        } catch { close() }
+      }
       res.on('close', close)
-      const write = (data: string) => { if (!closed && !res.write(data)) close() }
+      res.on('error', close)
+      res.on('drain', drain)
       unsubscribe = rooms.subscribe(id!, scope, after, event => {
+        if (closed) return
+        if (blocked) { pending = true; return }
         const payload = event.type === 'room.snapshot' ? { room: event.room, identity: scope } : { ...event.change, identity: scope }
         write(`id: ${event.revision}\nevent: ${event.type}\ndata: ${JSON.stringify(payload)}\n\n`)
       })
       if (closed) unsubscribe()
-      else { timer = setInterval(() => write(': heartbeat\n\n'), 15000); timer.unref?.() }
+      else { timer = setInterval(() => { if (!blocked) write(': heartbeat\n\n') }, 15000); timer.unref?.() }
       return true
     }
     if (method !== 'POST' || !action) { json(405, { error: 'method not allowed' }); return true }

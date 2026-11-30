@@ -10,6 +10,14 @@ afterEach(() => { cleanups.splice(0).reverse().forEach(fn => fn()) })
 const fixture = () => { const f = modelEngine(); cleanups.push(f.cleanup); return f }
 
 describe('models reported by the actual engine', () => {
+  it('recognizes the conventional model selector without confusing mode or reasoning options', () => {
+    const result = readSessionModels({ configOptions: [
+      { id: 'mode', type: 'select', currentValue: 'plan', options: [{ value: 'plan', name: 'Plan' }] },
+      { id: 'model', type: 'select', currentValue: 'actual-model', options: [{ value: 'actual-model', name: 'Provider model' }] },
+    ] })
+    expect(result).toMatchObject({ source: 'config', configId: 'model', currentModelId: 'actual-model', availableModels: [{ id: 'actual-model', name: 'Provider model' }] })
+    expect(readSessionModels({ configOptions: [{ id: 'model', category: 'thought_level', type: 'select', currentValue: 'high', options: [{ value: 'high' }] }] })).toBeUndefined()
+  })
   it('prefers ACP configuration over legacy models and parses grouped options', () => {
     const config = modelOptions()
     config.configOptions[0]!.options = [{ group: 'Models', options: [{ value: 'large', name: 'Thorough' }, { value: 'large', name: 'Updated' }, { value: '\n', name: 'invalid' }] }] as never
@@ -63,6 +71,14 @@ describe('models reported by the actual engine', () => {
     expect(JSON.parse(readFileSync(f.indexPath, 'utf8')).sessions[0].modelId).toBe('large')
     expect(receive).toHaveBeenLastCalledWith(expect.any(Number), expect.objectContaining({ type: 'session.models', models: expect.objectContaining({ currentModelId: 'large' }) }))
     unsubscribe(); expect(f.prompts).toEqual([])
+  })
+  it('tracks legacy current-model updates rather than continuing to display the previous selection', async () => {
+    const f = fixture(), s = await f.host.createSession({ ...scope, engineId: 'test', cwd: f.dir })
+    f.peers[0]!.notify('session/update', { sessionId: s.engineSessionId, update: { sessionUpdate: 'current_model_update', currentModelId: 'large' } })
+    await vi.waitFor(() => expect(f.host.get(s.id, scope)?.modelId).toBe('large'))
+    expect(f.host.get(s.id, scope)?.models?.currentModelId).toBe('large')
+    expect(JSON.parse(readFileSync(f.indexPath, 'utf8')).sessions[0].modelId).toBe('large')
+    expect(f.prompts).toEqual([])
   })
 })
 

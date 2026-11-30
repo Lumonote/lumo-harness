@@ -74,10 +74,8 @@ describe('jsonrpc', () => {
 describe('registry', () => {
   it.each([
     ['qoder', 'qoder', ['--acp']], ['zcode', 'zcode-acp-server', []],
-    ['cline', 'cline', ['--acp']], ['auggie', 'auggie', ['--acp']],
-    ['kimi-code', 'kimi', ['acp']], ['goose', 'goose', ['acp']],
-    ['mistral-vibe', 'vibe-acp', []], ['kilo', 'kilo', ['acp']],
-    ['junie', 'junie', ['--acp', 'true']], ['droid', 'droid', ['exec', '--output-format', 'acp']],
+    ['kimi-code', 'kimi', ['acp']], ['kilo', 'kilo', ['acp']],
+    ['muse', 'muse', ['acp']],
     ['cursor', 'cursor-agent', ['acp']],
     ['deepseek-harness', 'dsh', ['--profile', 'acp']],
     ['grok-build', 'grok', ['agent', 'stdio']], ['minimax-code', 'mcode', ['acp']],
@@ -90,6 +88,11 @@ describe('registry', () => {
     const registry = new EngineRegistry(BUILTIN_ENGINES, new Set(), { isExecutable: () => false })
     expect(registry.probeStatic().find(engine => engine.id === 'zcode')).toMatchObject({ available: false, integration: 'community-adapter', authHint: expect.stringContaining('ZCode') })
     expect(registry.probeStatic().find(engine => engine.id === 'qoder')).toMatchObject({ available: false, integration: 'native', authHint: expect.stringContaining('qoder login') })
+  })
+  it('only offers the selected development tools and excludes unwanted catalog extensions', () => {
+    const registry = new EngineRegistry()
+    for (const id of ['droid', 'auggie', 'cline', 'goose', 'mistral-vibe', 'junie']) expect(registry.get(id)).toBeUndefined()
+    for (const id of ['claude-code', 'codex', 'workbuddy', 'kiro', 'zcode', 'qoder', 'cursor', 'kimi-code', 'minimax-code', 'grok-build', 'deepseek-harness', 'kilo', 'muse']) expect(registry.get(id)).toBeDefined()
   })
   it('supports current and earlier Cursor and Qoder CLI names', () => {
     for (const [id, bin, args] of [['cursor', 'agent', ['acp']], ['qoder', 'qodercli', ['--acp']], ['zcode', 'zcode-acp', []]] as const) {

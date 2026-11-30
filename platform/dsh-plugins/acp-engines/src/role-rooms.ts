@@ -6,7 +6,7 @@ import { AttachmentStore } from './attachment-store.ts'
 import { realpathSync, statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { sameScope, type SessionScope } from './session-scope.ts'
-import { ROOM_LIMITS, RoomError, roomConfig, roomRole, roomAppearance, turnInput, planRoomTurn, roomPrompt, type RoleRoom, type RoomView, type RoomTurn, type RoomSummary } from './role-room-model.ts'
+import { ROOM_LIMITS, RoomError, roomConfig, roomRole, roomAppearance, turnInput, planRoomTurn, roomPrompt, type RoleRoom, type RoomView, type RoomTurn, type RoomStep, type RoomSummary } from './role-room-model.ts'
 import { RoleRoomStore } from './role-room-store.ts'
 import { runRoleTurn, type RoomEngine } from './role-room-turn.ts'
 import { ProjectWorkflowRunner } from './project-workflow-runner.ts'
@@ -322,6 +322,7 @@ export class RoleRooms {
   }
   private async execute(live: ActiveRoom, turn: RoomTurn): Promise<void> {
     const { room, controller } = live
+    let activeStep: RoomStep | undefined
     try {
       const skillText = turn.skills?.length ? await this.skills!.load(turn.skills, room.cwd, controller.signal) : ''
       const rulesText = projectRulesPrompt(await loadProjectRules(room.cwd))
@@ -329,6 +330,7 @@ export class RoleRooms {
       // Connect every planned member before the first prompt so capacity/setup errors cannot dispatch a partial relay.
       for (const step of turn.steps) {
         if (controller.signal.aborted) throw new RoomError('协作已停止')
+        activeStep = step
         const role = room.roles.find(r => r.id === step.roleId)!
         if (!role.sessionId) {
           const session = await this.host.createSession({ realm: room.realm, userId: room.userId, ...(room.projectId ? { projectId: room.projectId } : {}), cwd: room.cwd, engineId: role.engineId, ...(role.modelId ? { modelId: role.modelId } : {}), title: `${room.name} · ${role.name}` }, controller.signal)
@@ -339,7 +341,9 @@ export class RoleRooms {
         if (controller.signal.aborted) throw new RoomError('协作已停止')
         if (role.modelId) await this.host.setModel(role.sessionId, room, role.modelId)
       }
+      activeStep = undefined
       for (const step of turn.steps) {
+        activeStep = step
         const role = room.roles.find(r => r.id === step.roleId)!
         if (controller.signal.aborted) throw new RoomError('协作已停止')
         step.state = 'running'; this.save(room)
@@ -355,10 +359,12 @@ export class RoleRooms {
       }
       turn.state = 'completed'
     } catch (error) {
-      turn.state = controller.signal.aborted ? 'cancelled' : 'failed'; turn.error = message(error)
+      turn.state = controller.signal.aborted ? 'cancelled' : 'failed'
+      const role = room.roles.find(role => role.id === activeStep?.roleId)
+      turn.error = message(!controller.signal.aborted && role ? `「${role.name}」${activeStep?.state === 'running' ? '执行' : '连接'}失败：${message(error)}` : error)
       for (const step of turn.steps) {
-        if (step.state === 'running') { step.state = turn.state; step.error = turn.error }
-        else if (step.state === 'pending') step.state = 'cancelled'
+        if (step.state === 'running' || step === activeStep) { step.state = turn.state; step.error = turn.error }
+        else if (step.state === 'pending') step.state = controller.signal.aborted ? 'cancelled' : 'skipped'
       }
     } finally {
       clearTimeout(live.progressTimer); live.busy = false; live.releaseWorkspace?.()

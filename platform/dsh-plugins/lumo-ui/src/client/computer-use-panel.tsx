@@ -47,19 +47,19 @@ function validStatus(value: unknown): value is ComputerUseStatus {
 }
 
 /** Human consent only: this page never invokes computer tools or requests OS permissions. */
-export function ComputerUsePanel({ onClose }: { onClose(): void }) {
+export function ComputerUsePanel({ onClose, member }: { onClose(): void; member?: { id: string; title: string } }) {
   const services = useSyncExternalStore(subscribeServices, getServices, () => undefined)
   const sessions = useSyncExternalStore(
     listener => services?.sessions.list.subscribe(listener) ?? (() => {}),
     () => services?.sessions.list.getSnapshot() ?? EMPTY_SESSIONS,
   )
-  const selectedId = sessions.phase === 'ready' ? Object.keys(sessions.byId).find(id => (sessions.byId[id]?.retainedBy?.['mainView'] ?? 0) > 0) : undefined
-  const selectedTitle = selectedId === undefined ? undefined : sessions.byId[selectedId]?.displayTitle ?? selectedId
-  return <ScopedComputerUsePanel key={selectedId ?? ''} services={services} selectedId={selectedId} selectedTitle={selectedTitle} onClose={onClose} />
+  const selectedId = member?.id ?? (sessions.phase === 'ready' ? Object.keys(sessions.byId).find(id => (sessions.byId[id]?.retainedBy?.['mainView'] ?? 0) > 0) : undefined)
+  const selectedTitle = member?.title ?? (selectedId === undefined ? undefined : sessions.byId[selectedId]?.displayTitle ?? selectedId)
+  return <ScopedComputerUsePanel key={selectedId ?? ''} services={services} selectedId={selectedId} selectedTitle={selectedTitle} onClose={onClose} member={!!member} />
 }
 
-function ScopedComputerUsePanel({ services, selectedId, selectedTitle, onClose }: {
-  services: ComputerUseClientServices | undefined; selectedId: string | undefined; selectedTitle: string | undefined; onClose(): void
+function ScopedComputerUsePanel({ services, selectedId, selectedTitle, onClose, member }: {
+  services: ComputerUseClientServices | undefined; selectedId: string | undefined; selectedTitle: string | undefined; onClose(): void; member: boolean
 }) {
   const [loaded, setLoaded] = useState<{ services: ComputerUseClientServices | undefined; value: ComputerUseStatus }>()
   const snapshot = loaded?.services === services ? loaded?.value : undefined
@@ -136,7 +136,7 @@ function ScopedComputerUsePanel({ services, selectedId, selectedTitle, onClose }
       <p className="lumo-computer-note">授权仅适用于上方对话；停止后需重新授权。停止会阻止后续调用，并等待已发出的操作退出。</p>
     </section>
     <section className="lumo-computer-setup" aria-labelledby="lumo-computer-setup"><div><h2 id="lumo-computer-setup">启用操作能力</h2><p>{snapshot?.platform === 'win32' ? 'Windows 需要在已登录的交互桌面启用本机驱动，再授权当前对话。目标应用应以普通用户权限运行；UAC 安全桌面和管理员窗口不在授权范围内。驱动清理异常后需重启桌面端。' : snapshot?.nativeSupport === false ? '此系统尚无已验证的电脑操作驱动。macOS 需要 14 及以上版本。' : '需要 macOS 14 及以上。在插件 → 更多 → Computer Use 中启用插件，调用模式选择 PTC。首次使用时按系统提示授予辅助功能和屏幕录制权限。'}</p><p>返回已授权对话描述任务即可。应用的访问范围由 Computer Use 授权界面管理。</p></div><button type="button" className="lumo-secondary" disabled={services === undefined} onClick={openPlugins}>前往插件</button></section>
-    <RemoteComputerPanel />
+    {!member ? <RemoteComputerPanel /> : null}
     <section className="lumo-computer-events" aria-labelledby="lumo-computer-events"><header><h2 id="lumo-computer-events">最近操作</h2><span>最多显示 50 条</span></header>{events.length === 0 ? <p className="lumo-computer-empty">暂无电脑操作记录。</p> : <ol>{events.map(event => <li key={event.id} data-state={event.state}><time dateTime={new Date(event.at).toISOString()}>{time(event.at)}</time><div><strong>{event.method ?? event.tool}</strong><span>{event.sessionId}</span>{event.code ? <code>{event.code}</code> : null}</div><span>{STATES[event.state]}</span></li>)}</ol>}</section>
   </section>
 }

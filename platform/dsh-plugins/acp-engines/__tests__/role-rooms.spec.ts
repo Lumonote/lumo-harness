@@ -56,6 +56,18 @@ function fixture(options: { skills?: AgentSkills; permission?: boolean; hold?: b
 }
 
 describe('roles coordinate existing engine sessions', () => {
+  it('publishes reply chunks while the engine turn is still running', async () => {
+    const { rooms, prompts } = fixture({ hold: true }), events: import('../src/role-room-events.ts').RoomEvent[] = []
+    const unsubscribe = rooms.subscribe('room', scope, undefined, event => events.push(event))
+    rooms.send('room', { id: 'stream', text: 'work', mode: 'direct', targetRoleId: 'engineer' }, scope)
+    await until(() => events.some(event => event.type === 'room.changed' && event.change.turn?.steps[0]?.text.includes('answer-codex')))
+    const current = rooms.view('room', scope)
+    expect(current.busy).toBe(true)
+    expect(current.turns[0]?.steps[0]).toMatchObject({ state: 'running', text: 'answer-codex-1' })
+    expect(prompts).toHaveLength(1)
+    rooms.stop('room', scope); await until(() => !rooms.view('room', scope).busy)
+    unsubscribe()
+  })
   it('loads selected skills once in the room project and forwards their bodies and file references to every role', async () => {
     const load = vi.fn(async () => '<skill_content>real instructions</skill_content>')
     const { rooms, prompts, cwd, file } = fixture({ skills: { load, list: vi.fn() } })
@@ -74,6 +86,22 @@ describe('roles coordinate existing engine sessions', () => {
     await until(() => !rooms.view('room', scope).busy)
     expect(host.list(scope)).toHaveLength(0)
     expect(rooms.view('room', scope).turns[0]).toMatchObject({ state: 'failed', error: 'Skill missing' })
+  })
+  it('attributes a connection failure to the correct member before dispatch and leaves others unstarted', async () => {
+    const { rooms, host, prompts, file } = fixture()
+    const create = host.createSession.bind(host)
+    vi.spyOn(host, 'createSession').mockImplementation((input, signal) => input.engineId === 'claude-code' ? Promise.reject(new Error('进程退出 code=127 signal=null')) : create(input, signal))
+    const input = { id: 'startup-failure', text: '讨论', mode: 'discuss' }
+    rooms.send('room', input, scope)
+    await until(() => !rooms.view('room', scope).busy)
+    const turn = rooms.view('room', scope).turns[0]!
+    expect(turn).toMatchObject({ state: 'failed', error: expect.stringContaining('评审') })
+    expect(turn.steps.map(step => step.state)).toEqual(['skipped', 'failed', 'skipped'])
+    expect(turn.steps[1]!.error).toContain('code=127')
+    expect(prompts).toEqual([])
+    expect(new RoleRoomStore(file).get('room')!.turns[0]!.steps).toEqual(turn.steps)
+    rooms.send('room', input, scope)
+    expect(host.createSession).toHaveBeenCalledTimes(2)
   })
 
   it('delivers actual attachment contents to each role, persists references and deduplicates retries', async () => {
@@ -178,7 +206,7 @@ describe('roles coordinate existing engine sessions', () => {
     rooms.send('room', { id: 'failure', text: '执行', mode: 'relay' }, scope)
     await until(() => !rooms.view('room', scope).busy)
     expect(prompts).toHaveLength(1)
-    expect(rooms.view('room', scope).turns[0]).toMatchObject({ state: 'failed', error: 'engine failed', steps: [{ state: 'failed' }, { state: 'cancelled' }, { state: 'cancelled' }] })
+    expect(rooms.view('room', scope).turns[0]).toMatchObject({ state: 'failed', error: '「助理」执行失败：engine failed', steps: [{ state: 'failed' }, { state: 'skipped' }, { state: 'skipped' }] })
   })
   it.each([{ ...scope, userId: 'other' }, { ...scope, realm: 'other' }, { ...scope, projectId: undefined }])('isolates rooms by complete trusted scope', other => {
     const { rooms } = fixture()
