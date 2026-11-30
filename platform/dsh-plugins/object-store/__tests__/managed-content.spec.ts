@@ -156,18 +156,20 @@ describe('managed content lifecycle with real PostgreSQL and MinIO',()=>{
   })
   live('serializes a pending pin with GC and rechecks zero references after the transaction commits',async()=>{
     const f=await fixture(),receipt=await f.put(),gc=f.other({deleteEnabled:true})
+    // Finish schema setup before the pin transaction takes locks on the same tables.
+    await gc.init()
     await f.lifecycle.abandon(receipt)
     const tx=await f.db.connect()
     try {
       await tx.query('BEGIN')
       await pinManagedContent(tx,{realm:f.realm,kind:'knowledge-file',referenceId:'additional-reference',objectKey:receipt.objectKey,sha256:receipt.sha256,byteSize:receipt.byteSize})
-      expect(await gc.collect(f.realm)).toMatchObject({candidates:1,deleted:0})
+      expect(await gc.collect(f.realm)).toMatchObject({candidates:1,deleted:0,failed:0})
       await tx.query('COMMIT')
-      expect(await gc.collect(f.realm)).toMatchObject({candidates:0})
+      expect(await gc.collect(f.realm)).toMatchObject({candidates:0,deleted:0,failed:0})
       await tx.query('BEGIN')
       await releaseManagedContent(tx,{realm:f.realm,kind:'knowledge-file',referenceId:'additional-reference',objectKey:receipt.objectKey})
       await tx.query('COMMIT')
-      expect(await gc.collect(f.realm)).toMatchObject({deleted:1})
+      expect(await gc.collect(f.realm)).toMatchObject({candidates:1,deleted:1,failed:0})
     } finally {await tx.query('ROLLBACK');tx.release()}
   })
   live('durably fences pinning before MinIO deletion and retries ambiguous successful deletes without reviving the object',async()=>{
