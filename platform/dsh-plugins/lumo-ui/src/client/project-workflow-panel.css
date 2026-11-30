@@ -23,10 +23,10 @@
 .lumo-workflow-task > summary::after { content: '+'; color: var(--lumo-muted); }
 .lumo-workflow-task[open] > summary::after { content: '−'; }
 .lumo-workflow-task[open] > summary { margin-bottom: 10px; }
-.lumo-project-capabilities, .lumo-workflow-dependencies, .lumo-role-cards .lumo-project-capabilities, .lumo-agent-editor .lumo-project-capabilities { border: 0; padding: 0; margin: 8px 0; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px 12px; }
-.lumo-project-capabilities legend, .lumo-workflow-dependencies legend { font-size: 11px; color: var(--lumo-muted); padding: 0; margin-bottom: 5px; }
-.lumo-project-capabilities > label, .lumo-workflow-dependencies > label { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; min-width: 0; }
-.lumo-project-capabilities input[type="checkbox"], .lumo-workflow-dependencies input[type="checkbox"] { width: 13px; height: 13px; flex: none; margin: 0; accent-color: var(--lumo-ink); }
+.lumo-workflow-dependencies { border: 0; padding: 0; margin: 8px 0; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.lumo-workflow-dependencies legend { font-size: 11px; color: var(--lumo-muted); padding: 0; margin-bottom: 5px; }
+.lumo-workflow-dependencies > label { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; min-width: 0; }
+.lumo-workflow-dependencies input[type="checkbox"] { width: 13px; height: 13px; flex: none; margin: 0; accent-color: var(--lumo-ink); }
 .lumo-project-workflow [role="alert"], .lumo-project-workflow li { overflow-wrap: anywhere; }
 .lumo-project-workflow ul { padding-left: 18px; margin: 6px 0; }
 .lumo-project-workflow .lumo-workflow-actions { gap: 6px; }

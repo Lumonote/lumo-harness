@@ -39,8 +39,7 @@ import {
   type LumoThemeId,
   type ThemeRegistryState,
 } from './themes.ts'
-import './lumo.css'
-import './management-extensions.css'
+import './workbench-styles.ts'
 // 协作空间的布局与状态派生是纯函数（见 collaboration-layout.ts 的文件头）：
 // 同一个任务必须永远落在同一个位置，否则「右上角那个」就不再是一句有效的指代。
 import { employeeFlowEdges, layoutCollaboration, NODE_LIFT_Y, type AgentInput, type EmployeeInput, type EmployeeState, type FlowTaskInput } from './collaboration-layout.ts'

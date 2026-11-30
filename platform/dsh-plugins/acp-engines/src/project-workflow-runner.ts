@@ -5,6 +5,7 @@ import { ProjectWorktrees } from './project-worktrees.ts'
 import { runProjectCheck } from './project-workflow-checks.ts'
 import { reviewJson } from './project-workflow-review.ts'
 import { defaultProjectTasks, parsePlannerReply, plannerPrompt, routeProjectTasks } from './project-workflow-planner.ts'
+import { capabilityOptions } from './role-capabilities.ts'
 import { assertProjectWorkflowBudget, decodeProjectWorkflow, PROJECT_WORKFLOW_LIMITS, parseProjectChecks, parseProjectTasks, workflowIdentifier, workflowSessions, type ProjectWorkflow, type ProjectTask } from './project-workflow-model.ts'
 import { promptContext, type AgentSkills } from './prompt-context.ts'
 import { projectFileBlocks } from './project-files.ts'
@@ -163,7 +164,7 @@ export class ProjectWorkflowRunner {
     const changes = await this.worktrees.collect(run.repository, run.plannerWorkspace)
     if (changes.status.trim() || changes.head !== run.repository.baseCommit) throw new Error('规划成员修改了工作区，已保留现场；请检查后重新规划')
     if (truncated) throw new Error('规划输出被截断，请减少任务范围后重试')
-    const proposed = parsePlannerReply(reply)
+    const proposed = parsePlannerReply(reply, capabilityOptions(...room.roles.map(role => role.capabilities ?? []), ...run.tasks.map(task => task.capabilities)))
     const routed = routeProjectTasks(proposed, room.roles, this.host.probeStatic(), run.reviewerId)
     this.validateSnapshot({ ...run, ...routed }); Object.assign(run, routed)
     run.state = 'draft'; delete run.error; save()

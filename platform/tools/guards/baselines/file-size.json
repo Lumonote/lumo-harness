@@ -7,8 +7,8 @@
     "desktop/build-runtime.mjs": 68354,
     "dsh-plugins/lumo-ui/__tests__/client.spec.tsx": 90205,
     "dsh-plugins/lumo-ui/src/client/cluster-panels.tsx": 118993,
-    "dsh-plugins/lumo-ui/src/client/index.tsx": 276406,
-    "dsh-plugins/lumo-ui/src/client/lumo.css": 282392,
+    "dsh-plugins/lumo-ui/src/client/index.tsx": 276380,
+    "dsh-plugins/lumo-ui/src/client/lumo.css": 281146,
     "dsh-plugins/lumo-ui/src/index.ts": 166310
   }
 }

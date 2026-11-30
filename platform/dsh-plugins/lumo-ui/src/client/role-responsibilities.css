@@ -1,0 +1,19 @@
+.lumo-role-responsibilities { display: grid; gap: 10px; min-width: 0; }
+.lumo-role-responsibilities > label { display: grid; gap: 5px; min-width: 0; }
+.lumo-role-responsibilities :is(select, textarea), .lumo-capability-add input { box-sizing: border-box; width: 100%; min-width: 0; border: 1px solid var(--lumo-line); border-radius: var(--lumo-radius-sm); padding: 7px 8px; background: var(--lumo-panel); color: var(--lumo-ink); font: inherit; }
+.lumo-role-responsibilities textarea { resize: vertical; min-height: 90px; line-height: 1.65; }
+.lumo-role-template-preview { display: grid; gap: 6px; padding-inline-start: 10px; border-inline-start: 2px solid var(--lumo-line); }
+.lumo-role-template-preview p { margin: 0; font-size: 12px; line-height: 1.65; overflow-wrap: anywhere; }
+.lumo-role-template-preview > button { justify-self: start; }
+.lumo-role-template-preview small, .lumo-role-responsibility-hint { color: var(--lumo-muted); font-size: 11px; line-height: 1.6; }
+.lumo-project-capabilities, .lumo-role-cards .lumo-project-capabilities, .lumo-agent-editor .lumo-project-capabilities { border: 0; padding: 0; margin: 8px 0; min-width: 0; background: transparent; display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.lumo-project-capabilities legend { font-size: 11px; color: var(--lumo-muted); padding: 0; margin-bottom: 5px; }
+.lumo-project-capabilities > label, .lumo-role-page .lumo-project-capabilities > label { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; min-width: 0; }
+.lumo-project-capabilities input[type="checkbox"], .lumo-role-page .lumo-project-capabilities input[type="checkbox"] { width: 13px; height: 13px; flex: none; margin: 0; padding: 0; accent-color: var(--lumo-ink); }
+.lumo-project-capabilities > small, .lumo-capability-add { flex-basis: 100%; }
+.lumo-capability-add { display: flex; align-items: center; gap: 6px; min-width: 0; margin-top: 3px; }
+.lumo-capability-add input { flex: 1; }
+.lumo-capability-add button { flex: none; }
+.lumo-room-role-editor > section { padding: 12px 0; border-bottom: 1px solid var(--lumo-line); margin-bottom: 10px; }
+.lumo-room-role-editor h4 { margin: 0 0 8px; font-size: 12px; }
+.lumo-room-role-editor > small[role="status"] { display: block; margin-top: 6px; color: var(--lumo-muted); }

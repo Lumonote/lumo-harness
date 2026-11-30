@@ -213,6 +213,20 @@ describe('project practice in real isolated repositories (model transport fixtur
     expect(run.error).toBeUndefined(); expect(run.state).toBe('draft'); expect(run.tasks).toHaveLength(2); expect(run.plannerSessionId).toBeTruthy()
     expect(git(f.cwd, 'rev-parse', 'HEAD')).toBe(f.base)
   }, 30_000)
+  it('plans with declared custom capabilities and sends updated concise duties to the actual session prompt', async () => {
+    const proposed = [{ ...tasks[0]!, capabilities: ['数据分析'] }], f = fixture({ suggest: proposed })
+    const instruction = '先核对原始数据，再交付可复现结论与证据。'
+    f.input.checks = [{ id: 'alpha', command: process.execPath, args: ['-e', "if(require('node:fs').readFileSync('alpha.txt','utf8')!=='alpha\\n')process.exit(2)"] }]
+    await f.rooms.workflow('room', { action: 'roles', roles: f.rooms.view('room', scope).roles.map(role => ({ id: role.id, instruction: role.id === 'front' ? instruction : role.instruction, capabilities: role.id === 'front' ? ['数据分析'] : role.capabilities })) }, scope)
+    await f.prepare(); await f.action('suggest')
+    const planned = await f.finish()
+    expect(planned.error).toBeUndefined()
+    expect(planned.tasks).toEqual([expect.objectContaining({ roleId: 'front', capabilities: ['数据分析'] })])
+    expect(f.prompts[0]!.text).toContain('数据分析')
+    await f.action('run'); expect((await f.finish()).state).toBe('ready')
+    const implementation = f.prompts.find(prompt => prompt.text.includes('本任务：Alpha'))
+    expect(implementation?.text).toContain(instruction)
+  }, 30_000)
   it('persists interrupted work without replay and attributes native approval to the workflow session', async () => {
     const f = fixture({ permission: true }); await f.prepare(); await f.action('run')
     await wait(() => f.asks.list(scope, { status: 'pending' }).length > 0)
