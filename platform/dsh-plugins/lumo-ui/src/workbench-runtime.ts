@@ -7,6 +7,7 @@ import { registerServerHealth } from './server-health.ts'
 import { acpSkills } from './acp-skills.ts'
 import { installDualPlugins, acpMcpOptions } from './dual-plugins-api.ts'
 import { installSharedTools } from './shared-tools.ts'
+import { computerSessionActivity, installSharedComputerTools } from './shared-computer-tools.ts'
 import { ConnectedServers } from './connected-servers.ts'
 import { ConnectedProjects } from './connected-projects.ts'
 import { ConnectedRunners } from './connected-runners.ts'
@@ -26,7 +27,12 @@ export function installWorkbenchRuntime(ctx: Context, config: Config) {
   acpEngines = config.deploymentMode === 'local' ? createAcpEngines({
     skills: acpSkills(() => ctx.get('skills') as import('@deepseek-ai/dsh-skill').SkillRegistry | undefined),
     recoveryIndexPath: join(stateDir, 'acp-sessions.json'), runTree, ...acpMcpOptions(dualHost),
+    onSessionActivity: (session, activity) => {
+      if (activity !== 'turn.started') dualHost?.mcp?.cancelCalls(session.id)
+      computerSessionActivity(ctx, session, activity)
+    },
   }) : undefined
+  installSharedComputerTools(ctx, dualHost, config, () => acpEngines)
   if (acpEngines) {
     const engines = acpEngines
     ctx.effect(() => () => { engines.cli.dispose(); engines.rooms.dispose(); engines.host.closeAll() }, 'lumo-ui: reap ACP engine processes')

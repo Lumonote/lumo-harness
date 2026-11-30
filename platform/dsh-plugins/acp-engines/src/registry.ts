@@ -177,14 +177,23 @@ export class EngineRegistry {
       if ('error' in managed) return managed
       // Desktop launches may have no Node on PATH. Reuse the host runtime and managed companions.
       const env = { ...definition.env, PATH: [managed.pathDir ?? dirname(managed.bin), dirname(process.execPath), definition.env?.PATH ?? process.env.PATH].filter(Boolean).join(delimiter) }
-      return { definition: { ...definition, env }, bin: managed.bin, args: [...managed.args, ...definition.commands[0]!.args] }
+      return this.resolved({ ...definition, env }, managed.bin, [...managed.args, ...definition.commands[0]!.args])
     }
     for (const c of definition.commands) {
       if (c.requiredFile && !(this.lookup.isFile ?? isRegularFile)(c.requiredFile)) continue
       const bin = findExecutable(c.bin, this.lookup)
-      if (bin) return { definition, bin, args: [...c.args] }
+      if (bin) return this.resolved(definition, bin, [...c.args])
     }
     return { error: `未找到 ${definition.label} 的启动入口（${definition.commands.map(c => c.requiredFile ? definition.label : c.bin).join(' / ')}）` }
+  }
+
+  private resolved(definition: EngineDefinition, bin: string, args: string[]): ResolvedEngine {
+    if (definition.id === 'claude-code' && !definition.env?.CLAUDE_CODE_EXECUTABLE && !process.env.CLAUDE_CODE_EXECUTABLE) {
+      // Match the CLI the user configured and logged into, rather than a different SDK-bundled CLI.
+      const claude = findExecutable('claude', this.lookup)
+      if (claude) definition = { ...definition, env: { ...definition.env, CLAUDE_CODE_EXECUTABLE: claude } }
+    }
+    return { definition, bin, args }
   }
 
   /** 静态探测：只看可执行文件是否存在；握手探测由 EngineHost.probe 做 */
@@ -203,7 +212,9 @@ export function engineEnv(definition: EngineDefinition, base: NodeJS.ProcessEnv 
   for (const k of DEFAULT_ENV_REMOVE) delete env[k]
   for (const k of definition.envRemove ?? []) delete env[k]
   Object.assign(env, definition.env ?? {})
-  if (binDir) env.PATH = env.PATH ? `${binDir}${delimiter}${env.PATH}` : binDir
+  // GUI hosts need not inherit a shell PATH. Every Node shebang must find the running host's Node.
+  const systemDirs = process.platform === 'win32' ? [] : ['/usr/bin', '/bin', '/usr/sbin', '/sbin']
+  env.PATH = [...new Set([binDir, dirname(process.execPath), ...((env.PATH ?? '').split(delimiter)), ...systemDirs].filter(Boolean))].join(delimiter)
   return env
 }
 

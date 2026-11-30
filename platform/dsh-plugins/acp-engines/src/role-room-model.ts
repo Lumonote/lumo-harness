@@ -6,7 +6,7 @@ import { capabilityList, type ProjectCapability, type ProjectWorkflow } from './
 
 export const ROOM_LIMITS = { roles: 6, rooms: 16, turns: 24, message: 6000, output: 8000, summary: 12000 } as const
 export type RoomMode = 'direct' | 'relay' | 'discuss'
-export type StepState = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
+export type StepState = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'skipped'
 export interface RoomRole { id: string; name: string; engineId: string; instruction: string; sessionId?: string; modelId?: string; agentId?: string; capabilities?: ProjectCapability[] }
 export interface RoomStep { roleId: string; purpose: 'reply' | 'summary'; state: StepState; text: string; truncated?: boolean; error?: string }
 export interface RoomTurn extends PromptContext { attachments?: ChatAttachment[]; id: string; text: string; mode: RoomMode; targetRoleId?: string; state: StepState; createdAt: string; steps: RoomStep[]; error?: string }

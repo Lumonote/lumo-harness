@@ -23,7 +23,9 @@ const options = (raw: unknown): SessionModel[] => {
 export const readSessionModels = (response: unknown): SessionModels | undefined => {
   const r = object(response)
   if (Array.isArray(r.configOptions)) {
-    const config = r.configOptions.map(object).find(o => o.type === 'select' && o.category === 'model')
+    const configs = r.configOptions.map(object)
+    const config = configs.find(o => o.type === 'select' && o.category === 'model')
+      ?? configs.find(o => o.type === 'select' && o.category == null && o.id === 'model')
     if (config && validModelId(config.id)) return { source: 'config', configId: config.id,
       ...(validModelId(config.currentValue) ? { currentModelId: config.currentValue } : {}), availableModels: options(config.options) }
   }

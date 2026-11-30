@@ -21,7 +21,7 @@ const request = (action: 'install' | 'reinstall' = 'install') => ({ requestId: r
 const options = { freeSpace: () => 10 * 1024 ** 3, install: fake }
 
 describe('project-managed CLI lifecycle', () => {
-  it.each(['qoder', 'zcode', 'cline', 'auggie', 'kilo', 'deepseek-harness', 'minimax-code', 'kimi-code'])('activates the managed %s entry for new conversations', async engineId => {
+  it.each(['qoder', 'zcode', 'kilo', 'deepseek-harness', 'minimax-code', 'kimi-code'])('activates the managed %s entry for new conversations', async engineId => {
     const cli = new ManagedCliTools(root(), options)
     expect(cli.view(engineId).supported).toBe(true)
     cli.start(engineId, request()); await cli.idle()

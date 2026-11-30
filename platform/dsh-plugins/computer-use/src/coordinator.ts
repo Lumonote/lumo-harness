@@ -99,6 +99,15 @@ class ComputerUseDenied extends Error {
 
 /** Whole observe/act/verify turns retain one desktop lease, including between tool calls. */
 export class ComputerUseCoordinator {
+  private readonly externalSessions = new WeakMap<ComputerUseAgent, string>()
+  /** Host-owned binding; models cannot choose the session used by the final guard. */
+  bindExternalAgent(agent: ComputerUseAgent, id: string): () => void {
+    this.externalSessions.set(agent, id)
+    return () => { this.externalSessions.delete(agent) }
+  }
+  private sessionId(execution: ComputerUseExecution): string | undefined {
+    return execution.agent ? this.externalSessions.get(execution.agent) ?? sessionId(execution) : undefined
+  }
   private enabled = false
   private authorizedSessionId: string | null = null
   private disposed = false
@@ -168,8 +177,8 @@ export class ComputerUseCoordinator {
 
   private denial(execution: ComputerUseExecution): string | undefined {
     if (!this.enabled || this.disposed) return 'COMPUTER_USE_DISABLED'
-    if (execution.agent === undefined || sessionId(execution) === undefined) return 'COMPUTER_USE_AGENT_REQUIRED'
-    if (sessionId(execution) !== this.authorizedSessionId) return 'COMPUTER_USE_SESSION_NOT_AUTHORIZED'
+    if (execution.agent === undefined || this.sessionId(execution) === undefined) return 'COMPUTER_USE_AGENT_REQUIRED'
+    if (this.sessionId(execution) !== this.authorizedSessionId) return 'COMPUTER_USE_SESSION_NOT_AUTHORIZED'
     // These transports can settle cancellation before their native/remote work is quiet.
     // Recognize them so a configuration change cannot bypass the desktop guard.
     if (execution.name !== 'cua' && !this.supportsIsolatedWindowsTool(execution.name)) return 'COMPUTER_USE_PROVIDER_NOT_SUPPORTED'
@@ -205,7 +214,7 @@ export class ComputerUseCoordinator {
   }
 
   private record(execution: ComputerUseExecution, state: ComputerUseState, code?: string): void {
-    this.events.push({ id: ++this.sequence, at: this.now(), sessionId: sessionId(execution) ?? '',
+    this.events.push({ id: ++this.sequence, at: this.now(), sessionId: this.sessionId(execution) ?? '',
       callId: String(execution.callId), tool: execution.name, method: method(execution), state, ...(code ? { code } : {}) })
     if (this.events.length > 100) this.events.splice(0, this.events.length - 100)
   }
@@ -247,7 +256,7 @@ export class ComputerUseCoordinator {
   private claim(execution: ComputerUseExecution): Lease {
     if (this.owner) return this.owner
     const startedAt = this.now()
-    const lease: Lease = { agent: execution.agent!, sessionId: sessionId(execution)!, turn: this.turns.get(execution.agent!.session), controller: new AbortController(),
+    const lease: Lease = { agent: execution.agent!, sessionId: this.sessionId(execution)!, turn: this.turns.get(execution.agent!.session), controller: new AbortController(),
       ready: deferred<void>(), release: deferred<void>(), settled: Promise.resolve(), inFlight: 0,
       startedAt, lastActivityAt: startedAt, closing: false, turnEnded: false, tool: execution.name, draining: false, callers: new Map() }
     // Synchronous assignment precedes all awaits, including filesystem lock acquisition.

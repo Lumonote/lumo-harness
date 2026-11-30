@@ -24,6 +24,7 @@ it('lists only tools bound to the owned session or group members, including unst
   expect((await route('/lumo/api/acp/sessions/owned/tools')).body.members[0]).toMatchObject({ supplied: true, tools: [{ name: 'knowledge_query' }] })
   const group = await route('/lumo/api/acp/rooms/team/tools')
   expect(group.body.members.map((member: { supplied: boolean }) => member.supplied)).toEqual([true, false, false])
+  expect(group.body.members.map((member: { sessionId?: string }) => member.sessionId)).toEqual(['owned', undefined, undefined])
   expect(sharedTools.mock.calls).toEqual([[identity, 'owned'], [identity, 'owned']])
   expect((await route('/lumo/api/acp/sessions/foreign/tools')).status).toBe(404)
   expect((await route('/lumo/api/acp/rooms/team/tools', { ...identity, projectId: 'other' })).status).toBe(404)

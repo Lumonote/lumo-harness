@@ -83,7 +83,7 @@ describe('persistent topics, incremental updates and execution capacity', () => 
     f.rooms.send('team', { id: 'setup', text: 'work', mode: 'relay' }, scope)
     await until(() => !f.rooms.view('team', scope).busy)
     expect(f.prompts).toEqual([])
-    expect(f.rooms.view('team', scope).turns[0]).toMatchObject({ state: 'failed', error: 'second engine unavailable' })
+    expect(f.rooms.view('team', scope).turns[0]).toMatchObject({ state: 'failed', error: '「Reviewer」连接失败：second engine unavailable', steps: [{ state: 'skipped' }, { state: 'failed' }] })
     expect(f.host.workspaceBusy(f.dir)).toBe(false)
   })
   it('holds the shared workspace lease while awaiting Skill loading and releases it after completion', async () => {

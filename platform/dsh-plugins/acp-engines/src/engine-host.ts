@@ -15,7 +15,7 @@ import type { ChatAttachment } from './chat-attachments.ts'
  * 每个会话独占一个引擎进程：ACP 允许一进程多会话，但独占更易隔离 cwd / 凭据 / 崩溃半径，
  * 与 gugu「一任务一引擎进程 + 进程回收」的做法一致。
  */
-import { readSessionModels, changeSessionModel, type SessionModels } from './session-models.ts'
+import { readSessionModels, changeSessionModel, validModelId, type SessionModels } from './session-models.ts'
 import { SessionIndex, type RecoveryEntry } from './session-index.ts'
 import { sameScope, type SessionScope } from './session-scope.ts'
 import { createHash, randomUUID } from 'node:crypto'
@@ -80,6 +80,8 @@ export interface EngineHostOptions {
   mcpServers?: (ctx: { realm: string; userId: string; projectId?: string; sessionRef: string }) => Promise<unknown[]>
   /** 会话结束回调（用于作废 MCP token / 会话临时授权） */
   onSessionClosed?: (sessionRef: string) => void
+  /** Platform tool lifetimes follow committed turns; cancellation closes admission immediately. */
+  onSessionActivity?: (session: SessionSummary, activity: 'turn.started' | 'turn.stopping' | 'turn.ended' | 'session.closed') => void
   /** 事件环形缓冲，供断线重连补发 */
   eventBuffer?: number
   conversationStore?: ConversationStore
@@ -259,7 +261,7 @@ export class EngineHost {
     rpc.onNotification(ACP_METHODS.sessionUpdate, params => {
       const notification = params as SessionNotification
       if (live.summary.state !== 'starting') this.onUpdate(live, notification)
-      else if (['available_commands_update', 'current_mode_update', 'config_option_update'].includes(notification?.update?.sessionUpdate) && pendingCapabilities.length < 256) pendingCapabilities.push(notification)
+      else if (['available_commands_update', 'current_mode_update', 'current_model_update', 'config_option_update'].includes(notification?.update?.sessionUpdate) && pendingCapabilities.length < 256) pendingCapabilities.push(notification)
     })
     const requestPermission = async (request: RequestPermissionRequest, detail?: string): Promise<RequestPermissionResponse> => {
       // 初始化/恢复可能触发历史通知；只有当前用户明确发起的回合可产生新的审批。
@@ -418,6 +420,7 @@ export class EngineHost {
     const preparation = this.preparations.get(id)
     if (preparation) { preparation.abort(new Error('请求已取消')); return { ok: true } }
     if (live.summary.state !== 'running') return { ok: false, error: '当前没有进行中的回合' }
+    this.activity(live, 'turn.stopping')
     // ACP：先取消待决权限（规范要求客户端对挂起的 request_permission 回 cancelled），再发 session/cancel
     this.options.asks.cancelSession(id)
     live.rpc.notify(ACP_METHODS.sessionCancel, { sessionId: live.summary.engineSessionId })
@@ -532,8 +535,11 @@ export class EngineHost {
           this.push(live, { type: 'session.modes', sessionId: id, modes: live.summary.modes, at: now() })
         }
         return
+      case 'current_model_update':
       case 'config_option_update': {
-        const models = readSessionModels(u)
+        const models = u.sessionUpdate === 'current_model_update' && validModelId(u.currentModelId)
+          ? { ...(live.summary.models ?? { source: 'legacy' as const, availableModels: [] }), currentModelId: u.currentModelId }
+          : readSessionModels(u)
         if (models) {
           live.summary.models = models; live.summary.modelId = models.currentModelId
           this.push(live, { type: 'session.models', sessionId: id, models, at: now() })
@@ -654,7 +660,12 @@ export class EngineHost {
     live.events.push(stored)
     const cap = this.options.eventBuffer ?? 2000
     if (live.events.length > cap) live.events.splice(0, live.events.length - cap)
+    if (stored.event.type === 'turn.started' || stored.event.type === 'turn.ended' || stored.event.type === 'session.closed') this.activity(live, stored.event.type)
     for (const listener of live.listeners) { try { listener(stored.seq, stored.event) } catch { /* independent subscribers */ } }
+  }
+
+  private activity(live: Live, activity: Parameters<NonNullable<EngineHostOptions['onSessionActivity']>>[1]): void {
+    try { this.options.onSessionActivity?.({ ...live.summary }, activity) } catch { /* Tool consumers fail closed independently of durable history. */ }
   }
 
 }

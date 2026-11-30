@@ -9,17 +9,19 @@ import type { RoleRooms } from '../src/role-rooms.ts'
 
 const identity = { realm: 'r', userId: 'u', projectId: 'p' }
 class Response extends EventEmitter {
-  status = 0; data = ''
-  writeHead(status: number) { this.status = status; return this }
-  write(data: string) { this.data += data; return true }
-  end(data = '') { this.data += data; return this }
+  status = 0; data = ''; ends = 0; flushed = false; headers: Record<string, string> = {}
+  constructor(readonly accepts: (data: string) => boolean = () => true) { super() }
+  writeHead(status: number, headers: Record<string, string>) { this.status = status; this.headers = headers; return this }
+  flushHeaders() { this.flushed = true }
+  write(data: string) { this.data += data; return this.accepts(data) }
+  end(data = '') { this.data += data; this.ends++; return this }
 }
 function fixture() {
   const rooms = { list: vi.fn(() => []), view: vi.fn(() => ({})), create: vi.fn(() => ({})), send: vi.fn(() => ({})), stop: vi.fn(() => ({})), resume: vi.fn(async () => ({})), release: vi.fn(() => ({})),
     setAppearance: vi.fn(() => ({})), listAgents: vi.fn(() => []), saveAgent: vi.fn(() => ({})), removeAgent: vi.fn(), connectRole: vi.fn(async () => ({})), setModel: vi.fn(async () => ({})),
     metadata: vi.fn(() => ({})), continueTopic: vi.fn(() => ({})), history: vi.fn(() => ({ turns: [], revision: 1 })), subscribe: vi.fn((_id, _scope, _after, listener) => { listener({ type: 'room.snapshot', revision: 1, room: { id: 'team' } }); return vi.fn() }) }
-  const call = async (path: string, method = 'POST', payload: unknown = {}) => {
-    const res = new Response(), req = { method, url: `/lumo/api/acp${path}`, headers: {} }
+  const call = async (path: string, method = 'POST', payload: unknown = {}, res = new Response(), headers: Record<string, string> = {}) => {
+    const req = { method, url: `/lumo/api/acp${path}`, headers }
     await handleAcpRoute(req as IncomingMessage, res as unknown as ServerResponse, new URL(req.url, 'http://localhost').pathname, {
       host: {} as EngineHost, asks: {} as SessionAskBroker, rooms: rooms as unknown as RoleRooms, identity,
       readBody: async () => Buffer.from(JSON.stringify(payload)),
@@ -29,6 +31,34 @@ function fixture() {
   return { rooms, call }
 }
 describe('role room BFF binding', () => {
+  it('opens an idle stream immediately and resumes from the browser reconnect cursor', async () => {
+    const { rooms, call } = fixture()
+    rooms.subscribe.mockImplementation(() => vi.fn())
+    const res = await call('/rooms/team/events?after=1', 'GET', {}, new Response(), { 'last-event-id': '7' })
+    expect(rooms.subscribe).toHaveBeenCalledWith('team', identity, 7, expect.any(Function))
+    expect(res.flushed).toBe(true)
+    expect(res.headers['x-accel-buffering']).toBe('no')
+    res.emit('close')
+  })
+  it('keeps a backpressured group stream open and sends the latest snapshot after drain', async () => {
+    const { rooms, call } = fixture(), unsubscribe = vi.fn()
+    let publish!: (event: unknown) => void
+    rooms.subscribe.mockImplementation((_id, _scope, _after, listener) => { publish = listener; return unsubscribe })
+    const res = await call('/rooms/team/events?after=1', 'GET', {}, new Response(data => !data.includes('event: room.changed')))
+    publish({ type: 'room.changed', revision: 2, change: { id: 'team', revision: 2, busy: true, turn: { text: 'first chunk' } } })
+    const before = res.data
+    publish({ type: 'room.changed', revision: 3, change: { id: 'team', revision: 3, busy: true, turn: { text: 'first chunk, next chunk' } } })
+    expect(res.ends).toBe(0)
+    expect(res.data).toBe(before)
+    rooms.view.mockReturnValue({ id: 'team', revision: 3, busy: true, turns: [{ text: 'first chunk, next chunk' }] })
+    res.emit('drain')
+    expect(res.data).toContain('event: room.snapshot')
+    expect(res.data).toContain('first chunk, next chunk')
+    expect(unsubscribe).not.toHaveBeenCalled()
+    res.emit('close')
+    expect(unsubscribe).toHaveBeenCalledOnce()
+    expect(res.listenerCount('drain')).toBe(0)
+  })
   it('binds the agent directory and model operations to the trusted scope', async () => {
     const { rooms, call } = fixture(), profile = { id: 'agent', userId: 'spoofed', engineId: 'test' }
     await call('/agents', 'GET'); expect(rooms.listAgents).toHaveBeenCalledWith(identity)

@@ -26,8 +26,6 @@ export const CLI_RECIPES: readonly CliRecipe[] = [
   npm('zcode', 'zcode-acp-server', 'zcode-acp-server'),
   npm('minimax-code', '@minimax-ai/code', 'mcode'),
   npm('kimi-code', '@moonshot-ai/kimi-code', 'kimi'),
-  npm('cline', 'cline', 'cline'),
-  npm('auggie', '@augmentcode/auggie', 'auggie'),
   npm('kilo', '@kilocode/cli', 'kilo'),
   { engineId: 'trae', method: 'trae', binary: 'traecli', minimumSpace: 2 * 1024 ** 3 },
 ]
