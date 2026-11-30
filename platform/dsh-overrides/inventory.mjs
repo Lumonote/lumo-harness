@@ -9,7 +9,7 @@ export function validateOverlayInventory(packages, inventory = overlayInventory)
   if (new Set(declared).size !== declared.length || JSON.stringify([...declared].sort()) !== JSON.stringify([...packages].sort())) {
     throw Error('Overlay package inventory differs from apply.mjs overriddenPackageDirectories')
   }
-  if (JSON.stringify(inventory.rootFiles.map(item => item.path)) !== JSON.stringify(['tsdown.config.ts'])) throw Error('Overlay root inventory must match tsdown.config.ts')
+  if (inventory.rootFiles.length !== 0) throw Error('Root build configuration must remain native')
   for (const item of [...inventory.packages, ...inventory.rootFiles]) {
     if (!item.purpose || !item.replacement || !item.exitGate || !Number.isInteger(item.exitPriority)) throw Error(`Overlay exit plan missing: ${item.path}`)
   }

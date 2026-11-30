@@ -76,16 +76,7 @@
       "exitGate": "最低支持版本具备原生审计且失败插件回归通过后删除兼容分支，保留产品级测试"
     }
   ],
-  "rootFiles": [
-    {
-      "path": "tsdown.config.ts",
-      "purpose": "根构建入口从花括号表达式收敛为index入口",
-      "mode": "rewrite",
-      "exitPriority": 0,
-      "replacement": "独立平台构建配置或上游修复根entry展开，验证host及typert生成完整",
-      "exitGate": "干净上游原生构建可生成运行所需host/client/typert产物后删除该替换"
-    }
-  ],
+  "rootFiles": [],
   "excludedBuildTransforms": [
     {
       "owner": "prepare-runtime.mjs",

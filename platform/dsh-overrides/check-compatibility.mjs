@@ -29,7 +29,7 @@ export function checkOverlayCompatibility(sourceRoot) {
     }
     const report = auditOverlayEffects(before, snapshotOverlayFiles(root))
     const revision = git(sourceRoot, ['rev-parse', 'HEAD']).trim()
-    console.log(`DSH overlay compatibility: ${report.packageCount} registered packages + root tsdown; ${report.changedFiles.length} changed files; all anchors match ${revision}`)
+    console.log(`DSH overlay compatibility: ${report.packageCount} registered packages + ${report.rootFiles.length} root files; ${report.changedFiles.length} changed files; all anchors match ${revision}`)
     return { ...report, revision }
   } finally {
     rmSync(root, { recursive: true, force: true })
