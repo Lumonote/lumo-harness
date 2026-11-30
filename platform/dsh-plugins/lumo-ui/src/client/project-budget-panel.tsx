@@ -72,7 +72,7 @@ function ProjectBudgetEditor({ request, projectID, editable }: Props) {
     } finally { if (current === sequence.current) { pending.current = false; setBusy(false) } }
   }
   return <section className="lumo-section lumo-cluster-panel" aria-label="项目预算">
-    <div className="lumo-section-title"><div><h4>项目预算</h4><p className="lumo-section-note">额度单位为 tokens；期中调整保留已用额度，重置用于开始新的预算周期。</p></div><button type="button" className="lumo-secondary" disabled={busy} onClick={() => { setNotice(''); void load() }}>重新读取预算</button></div>
+    <div className="lumo-section-title"><div><h4>项目预算</h4><p className="lumo-section-note">额度单位为 tokens；期中调整保留已用额度，重置用于开始新的预算周期。</p></div><button type="button" className="lumo-button lumo-secondary" disabled={busy} onClick={() => { setNotice(''); void load() }}>重新读取预算</button></div>
     {error ? <p role="alert" className="lumo-cluster-feedback error">{error}</p> : null}
     {notice ? <p role="status" className="lumo-cluster-feedback">{notice}</p> : null}
     {busy && !budget ? <p className="lumo-section-note" role="status">正在读取预算…</p> : null}
@@ -83,7 +83,7 @@ function ProjectBudgetEditor({ request, projectID, editable }: Props) {
       <label>软限额（tokens）<input aria-label="预算软限额" type="number" min="0" step="1" value={soft} required disabled={busy || conflict} onChange={event => setSoft(event.target.value)} /></label>
       <label>透支额度（tokens）<input aria-label="预算透支额度" type="number" min="0" step="1" value={overdraft} required disabled={busy || conflict} onChange={event => setOverdraft(event.target.value)} /></label>
       {mode === 'reset' ? <label className="lumo-cluster-checkbox"><input type="checkbox" checked={confirm} disabled={busy || conflict} onChange={event => setConfirm(event.target.checked)} />确认重置本期剩余额度</label> : null}
-      <div className="lumo-form-actions"><button type="submit" className="lumo-primary" disabled={busy || conflict || mode === 'reset' && !confirm}>{busy ? '处理中…' : '保存预算'}</button></div>
+      <div className="lumo-form-actions"><button type="submit" className="lumo-button lumo-primary" disabled={busy || conflict || mode === 'reset' && !confirm}>{busy ? '处理中…' : '保存预算'}</button></div>
     </form> : null}
   </section>
 }

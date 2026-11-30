@@ -48,6 +48,16 @@ describe('desktop engine launch environment', () => {
     expect(env.PATH!.split(delimiter)).toEqual(expect.arrayContaining(['/managed/bin', dirname(process.execPath), '/usr/bin']))
     expect(env.LUMO_PG_DSN).toBeUndefined()
   })
+  it('finds the real Claude CLI installed alongside a Lumo-managed ACP adapter', () => {
+    vi.stubEnv('CLAUDE_CODE_EXECUTABLE', '')
+    // A managed npm install (see CLI_RECIPES' `claude-code` companion package) puts the real
+    // `claude` CLI next to the adapter binary, not on the system PATH.
+    const registry = new EngineRegistry(BUILTIN_ENGINES, new Set(), {
+      isExecutable: file => file === '/managed/bin/claude',
+      managed: id => id === 'claude-code' ? { bin: '/managed/bin/claude-agent-acp', args: [], pathDir: '/managed/bin' } : undefined,
+    })
+    expect(registry.resolve('claude-code')).toMatchObject({ definition: { env: { CLAUDE_CODE_EXECUTABLE: '/managed/bin/claude' } } })
+  })
 })
 
 describe('startup diagnostics', () => {

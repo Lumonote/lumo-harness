@@ -650,7 +650,7 @@ function GalleryImage({ src, title, lazy = false, retry = false }: { src: string
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
   return <span className="lumo-gallery-image">{failed
-    ? <span className="lumo-gallery-image-error" role="status"><span>预览图片暂时无法加载</span>{retry ? <button type="button" className="lumo-secondary lumo-small" onClick={() => { setFailed(false); setAttempt(value => value + 1) }}>重新加载图片</button> : null}</span>
+    ? <span className="lumo-gallery-image-error" role="status"><span>预览图片暂时无法加载</span>{retry ? <BusyButton className="lumo-secondary lumo-small" onClick={() => { setFailed(false); setAttempt(value => value + 1) }}>重新加载图片</BusyButton> : null}</span>
     : <img key={attempt} src={src} alt={title} loading={lazy ? 'lazy' : 'eager'} onError={() => setFailed(true)} />}</span>
 }
 
@@ -675,7 +675,7 @@ function GalleryViewer({ focus, useLabel, onIndex, onClose, onUse }: { focus: Ga
       <header><div><span className="lumo-eyebrow">{collection.category}</span><b>{collection.title}</b>{collection.description ? <small>{collection.description}</small> : null}</div><div><span className="lumo-gallery-counter" aria-live="polite">{index + 1} / {pages.length}</span><button type="button" className="lumo-quiet" aria-label="关闭样例查看器" onClick={onClose}>×</button></div></header>
       <div className="lumo-gallery-stage"><button type="button" className="lumo-gallery-nav prev" aria-label="上一页" disabled={pages.length < 2} onClick={() => step(-1)}>‹</button><figure><GalleryImage key={page.url} src={page.url} title={page.title} retry /><figcaption><b>{page.title}</b>{page.description ? <span>{page.description}</span> : null}</figcaption></figure><button type="button" className="lumo-gallery-nav next" aria-label="下一页" disabled={pages.length < 2} onClick={() => step(1)}>›</button></div>
       {pages.length > 1 ? <div className="lumo-gallery-strip" role="tablist" aria-label="样例页面">{pages.map((item, position) => <button type="button" role="tab" key={`${collection.id}:${String(position)}`} aria-selected={position === index} aria-label={`第 ${String(position + 1)} 页：${item.title}`} className={position === index ? 'active' : ''} onClick={() => onIndex(position)}><GalleryImage key={item.url} src={item.url} title="" lazy /></button>)}</div> : null}
-      <footer><div>{collection.downloads.map(item => <a key={item.url} href={item.url} target="_blank" rel="noreferrer noopener">{item.label}</a>)}</div><button type="button" className="lumo-primary" onClick={() => onUse(collection, page)}>{useLabel}</button></footer>
+      <footer><div>{collection.downloads.map(item => <a key={item.url} href={item.url} target="_blank" rel="noreferrer noopener">{item.label}</a>)}</div><BusyButton className="lumo-primary" onClick={() => onUse(collection, page)}>{useLabel}</BusyButton></footer>
     </section>
   </div>
 }
@@ -2027,7 +2027,7 @@ function CollaborationSurface({ onClose }: { onClose: () => void }) {
     }}>
       <div className="lumo-collaboration-goal-copy"><span>新目标</span><b>{clusterOnly ? '治理委派需要就绪的集群' : '把下一件事交给团队'}</b></div>
       <label><Glyph surface="collaboration" /><input value={goal} onChange={event => setGoal(event.target.value)} disabled={clusterOnly} placeholder={clusterOnly ? '当前部署无法使用治理委派' : '描述目标、期望结果和时间要求…'} aria-label="描述目标" /></label>
-      <button type="submit" className="lumo-primary" disabled={clusterOnly || goal.trim() === ''}>下达目标 <span aria-hidden="true">↗</span></button>
+      <BusyButton type="submit" className="lumo-primary" disabled={clusterOnly || goal.trim() === ''}>下达目标 <span aria-hidden="true">↗</span></BusyButton>
     </form>
   </section>
 }

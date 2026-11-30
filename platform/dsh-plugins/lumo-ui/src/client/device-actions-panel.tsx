@@ -102,12 +102,12 @@ export function DeviceActionsPanel({ initial, initialCalls }: { initial?: Device
       <span data-on={sw.enabled}>总开关 {sw.enabled ? '开' : '关'}</span>
       <span data-on={sw.input}>键鼠输入 {sw.input ? '开' : '关'}</span>
       <span data-on={sw.always_ask}>全部需确认 {sw.always_ask ? '开' : '关'}</span>
-      <BusyButton busy={loading} onClick={() => void load()}>刷新</BusyButton>
+      <BusyButton className="lumo-small" busy={loading} onClick={() => void load()}>刷新</BusyButton>
     </div>
     <ul className="lumo-device-list">{catalog.actions.map(item => {
       const perm = missingPermission(item)
       return <li key={item.spec.id} data-risk={item.spec.risk} data-effect={item.decision.effect} aria-selected={selected === item.spec.id}>
-        <div><b>{item.spec.title}</b><code>{item.spec.id}</code></div>
+        <div className="lumo-device-action-heading"><b>{item.spec.title}</b><code>{item.spec.id}</code></div>
         <div className="lumo-device-tags">
           <span className="lumo-device-risk">{item.spec.risk === 'high' ? '高风险' : '低风险'}</span>
           <span className="lumo-device-effect">{EFFECT_LABEL[item.decision.effect] ?? item.decision.effect}</span>
@@ -115,20 +115,20 @@ export function DeviceActionsPanel({ initial, initialCalls }: { initial?: Device
           {item.spec.optional ? <span>可选能力</span> : null}
         </div>
         {item.decision.effect === 'deny' && item.decision.reason ? <small>{item.decision.reason}</small> : null}
-        {perm ? <span className="lumo-surface-actions"><BusyButton busy={busy === `perm:${perm}`} onClick={() => void request(perm)}>请求授权</BusyButton>{item.decision.settings_url ? <a href={item.decision.settings_url}>打开系统设置</a> : null}</span> : null}
-        {canTrigger(item) ? <span className="lumo-surface-actions"><button type="button" onClick={() => pick(item.spec.id)}>手动触发…</button></span> : item.spec.risk === 'high' ? <small>高风险：由 Agent 调用时在本机弹框确认，这里不能代为允许。</small> : null}
+        {perm ? <span className="lumo-surface-actions"><BusyButton className="lumo-small" busy={busy === `perm:${perm}`} onClick={() => void request(perm)}>请求授权</BusyButton>{item.decision.settings_url ? <a href={item.decision.settings_url}>打开系统设置</a> : null}</span> : null}
+        {canTrigger(item) ? <span className="lumo-surface-actions"><button type="button" className="lumo-button lumo-small" onClick={() => pick(item.spec.id)}>手动触发…</button></span> : item.spec.risk === 'high' ? <small>高风险：由 Agent 调用时在本机弹框确认，这里不能代为允许。</small> : null}
       </li>
     })}</ul>
     {current && canTrigger(current) ? <div className="lumo-device-trigger">
       <label><span>{current.spec.id} 参数 JSON{current.spec.args ? `（${current.spec.args}）` : ''}</span><textarea rows={3} value={args} onChange={event => setArgs(event.target.value)} /></label>
-      <span className="lumo-surface-actions"><BusyButton className="lumo-primary" busy={busy === `run:${current.spec.id}`} onClick={() => void run()}>执行</BusyButton><button type="button" onClick={() => setSelected('')}>取消</button></span>
+      <span className="lumo-surface-actions"><BusyButton className="lumo-primary lumo-small" busy={busy === `run:${current.spec.id}`} onClick={() => void run()}>执行</BusyButton><button type="button" className="lumo-button lumo-secondary lumo-small" onClick={() => setSelected('')}>取消</button></span>
     </div> : null}
     <h4 className="lumo-inspector-label">最近调用</h4>
     {calls.length ? <ul className="lumo-device-calls">{calls.slice(0, 30).map(call => <li key={call.id} data-state={call.state}>
       <span className="lumo-device-state">{CALL_STATE_LABEL[call.state] ?? call.state}</span>
       <b>{call.action}</b>
       <small>{callTime(call.created_at)}{call.caller?.agent ? ` · ${call.caller.agent}` : ''}{call.caller?.session_ref ? ` · 会话 ${call.caller.session_ref}` : ''}{call.summary ? ` · ${call.summary}` : ''}{call.error ? ` · ${call.error}` : ''}</small>
-      {call.state === 'confirming' ? <span className="lumo-surface-actions"><small>请在本机弹出的确认框中处理</small><BusyButton busy={busy === `cancel:${call.id}`} onClick={() => void cancel(call.id)}>撤回</BusyButton></span> : null}
+      {call.state === 'confirming' ? <span className="lumo-surface-actions"><small>请在本机弹出的确认框中处理</small><BusyButton className="lumo-small" busy={busy === `cancel:${call.id}`} onClick={() => void cancel(call.id)}>撤回</BusyButton></span> : null}
     </li>)}</ul> : <Empty>还没有设备动作调用记录。调用也会出现在运行树里（device:&lt;call_id&gt; 节点）。</Empty>}
   </div>
 }

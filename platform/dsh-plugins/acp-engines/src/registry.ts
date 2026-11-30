@@ -190,7 +190,13 @@ export class EngineRegistry {
   private resolved(definition: EngineDefinition, bin: string, args: string[]): ResolvedEngine {
     if (definition.id === 'claude-code' && !definition.env?.CLAUDE_CODE_EXECUTABLE && !process.env.CLAUDE_CODE_EXECUTABLE) {
       // Match the CLI the user configured and logged into, rather than a different SDK-bundled CLI.
-      const claude = findExecutable('claude', this.lookup)
+      // Also search the resolved adapter's own directory: for a Lumo-managed npm install (see
+      // ManagedCliTools / CLI_RECIPES), the real `claude` CLI is installed as a companion
+      // package there, not on the system PATH. Without this, the override below can silently
+      // find nothing (or the wrong `claude`), and the model shown here falls back to whatever
+      // the adapter bundles by default instead of the CLI the user actually configured/switched
+      // (e.g. via cc-switch).
+      const claude = findExecutable('claude', { ...this.lookup, extraDirs: [...(this.lookup.extraDirs ?? []), dirname(bin)] })
       if (claude) definition = { ...definition, env: { ...definition.env, CLAUDE_CODE_EXECUTABLE: claude } }
     }
     return { definition, bin, args }
