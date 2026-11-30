@@ -24,7 +24,7 @@ import { resolveWorkspaceNodeTool } from './node-tools.mjs'
 import { prepareSkillHubArchive, stageSkillHub } from './skillhub-tooling.mjs'
 import { acquireBuildLock } from './build-lock.mjs'
 import { prepareSourcePlugins } from '../tools/prepare-source-plugins.mjs'
-import { assertRuntimePackageTargets, assertWindowsRuntimePaths, copyRuntimePackage, isOptionalRuntimeDependency, planRuntimePackages, resolveInstalledPackage, shouldStageRuntimeDependency } from './runtime-dependencies.mjs'
+import { assertRuntimePackageTargets, assertTargetNativePayload, assertWindowsRuntimePaths, copyRuntimePackage, isOptionalRuntimeDependency, planRuntimePackages, resolveInstalledPackage, shouldStageRuntimeDependency } from './runtime-dependencies.mjs'
 import { compilePackagedTypeScriptPlugin, packagedTypeScriptPluginDirectories } from './packaged-typescript.mjs'
 import { stageDshNode } from './stage-dsh-node.mjs'
 import { cuaProviderPackages, verifyCuaHelper } from './cua-helper.mjs'
@@ -538,7 +538,7 @@ for (const { manifest, destination } of runtimePackages) {
 }
 const prunedBytes = pruneStagedRuntime()
 assertWebRuntimeEntryPoints(stagingRoot)
-assertTargetNativePayload()
+assertTargetNativePayload(modulesRoot, { platform: targetPlatform, arch: targetArch })
 // Bundle bytes are content-addressed and signed. Generic pruning must not alter them.
 if (computerUse.available) {
   if (targetPlatform === 'win32') verifyWindowsCua({ packageRoot: windowsCuaPackageRoot, targetArch, modulesRoot })
@@ -788,30 +788,6 @@ function pruneDeadWeight(directory, removeTree, removeFile, { scope = 'package-r
       else pruneDeadWeight(path, removeTree, removeFile, { scope, isPackageRoot: existsSync(join(path, 'package.json')) })
     } else if (entry.isFile() && (entry.name.endsWith('.map') || entry.name.endsWith('.d.ts') || entry.name.endsWith('.d.cts') || entry.name.endsWith('.d.mts') || entry.name.endsWith('.tsbuildinfo'))) {
       removeFile(path)
-    }
-  }
-}
-
-function assertTargetNativePayload() {
-  const onnxRoot = join(modulesRoot, 'onnxruntime-node', 'bin', 'napi-v6', targetPlatform)
-  if (existsSync(onnxRoot)) {
-    const entries = readdirSync(onnxRoot)
-    if (!entries.includes(targetArch)) {
-      console.warn(`Lumo: [WARN] onnxruntime-node 缺少目标架构 ${targetArch}，继续构建并禁用原生推理`)
-    }
-    if (entries.some((name) => name !== targetArch)) {
-      throw new Error(`无法构建桌面 runtime：onnxruntime-node 仍包含非目标架构：${entries.join(', ')}`)
-    }
-  }
-  const ptyRoot = join(modulesRoot, 'node-pty', 'prebuilds')
-  if (existsSync(ptyRoot)) {
-    const expected = targetNativePty
-    const entries = readdirSync(ptyRoot)
-    if (!entries.includes(expected)) {
-      console.warn(`Lumo: [WARN] node-pty 缺少目标架构 ${expected}，继续构建并禁用 PTY 能力`)
-    }
-    if (entries.some((name) => name !== expected)) {
-      throw new Error(`无法构建桌面 runtime：node-pty 仍包含非目标架构：${entries.join(', ')}`)
     }
   }
 }

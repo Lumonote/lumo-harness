@@ -2,8 +2,8 @@ import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-import { assertRuntimePackageTargets, assertWindowsRuntimePaths, copyRuntimePackage, isOptionalRuntimeDependency, isPackageTargetCompatible, planRuntimePackages, resolveInstalledPackage, shouldStageRuntimeDependency } from '../runtime-dependencies.mjs'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { assertRuntimePackageTargets, assertTargetNativePayload, assertWindowsRuntimePaths, copyRuntimePackage, isOptionalRuntimeDependency, isPackageTargetCompatible, planRuntimePackages, resolveInstalledPackage, shouldStageRuntimeDependency } from '../runtime-dependencies.mjs'
 
 type Package = {
   root: string
@@ -13,6 +13,7 @@ type Package = {
 
 const roots: string[] = []
 afterEach(() => {
+  vi.restoreAllMocks()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
@@ -42,6 +43,38 @@ function fixture() {
 }
 
 describe('desktop runtime dependency layout', () => {
+  it.each([
+    { platform: 'darwin', arch: 'arm64' },
+    { platform: 'darwin', arch: 'x64' },
+    { platform: 'win32', arch: 'x64' },
+  ])('rejects leftover native binaries for other architectures on $platform-$arch', target => {
+    const { modulesRoot } = fixture()
+    const onnxRoot = join(modulesRoot, 'onnxruntime-node/bin/napi-v6', target.platform)
+    const ptyRoot = join(modulesRoot, 'node-pty/prebuilds')
+    mkdirSync(join(onnxRoot, target.arch), { recursive: true })
+    mkdirSync(join(ptyRoot, `${target.platform}-${target.arch}`), { recursive: true })
+    expect(() => assertTargetNativePayload(modulesRoot, target)).not.toThrow()
+    const foreignArch = target.arch === 'x64' ? 'arm64' : 'x64'
+    mkdirSync(join(onnxRoot, foreignArch))
+    expect(() => assertTargetNativePayload(modulesRoot, target)).toThrow('onnxruntime-node 仍包含非目标架构')
+    rmSync(join(onnxRoot, foreignArch), { recursive: true })
+    mkdirSync(join(ptyRoot, `${target.platform}-${foreignArch}`))
+    expect(() => assertTargetNativePayload(modulesRoot, target)).toThrow('node-pty 仍包含非目标架构')
+  })
+
+  it('retains optional native fallbacks when target binaries are missing', () => {
+    const { modulesRoot } = fixture()
+    const target = { platform: 'darwin', arch: 'arm64' }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(() => assertTargetNativePayload(modulesRoot, target)).not.toThrow()
+    expect(warn).not.toHaveBeenCalled()
+    mkdirSync(join(modulesRoot, 'onnxruntime-node/bin/napi-v6/darwin'), { recursive: true })
+    mkdirSync(join(modulesRoot, 'node-pty/prebuilds'), { recursive: true })
+    expect(() => assertTargetNativePayload(modulesRoot, target)).not.toThrow()
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('onnxruntime-node 缺少目标架构 arm64'))
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('node-pty 缺少目标架构 darwin-arm64'))
+  })
+
   it('matches npm platform constraints including negative-only lists and any', () => {
     const mac = { platform: 'darwin', arch: 'arm64' }
     expect(isPackageTargetCompatible({}, mac)).toBe(true)
