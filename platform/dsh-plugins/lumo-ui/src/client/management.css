@@ -58,6 +58,7 @@
 .lumo-management-menu button[aria-current="page"] { background: var(--lumo-panel-raised); color: var(--lumo-ink); font-weight: 600; }
 .lumo-management-menu .lumo-management-group { border: 0; background: none; padding: 5px 8px; color: var(--lumo-muted); font: inherit; font-size: 11px; cursor: pointer; }
 .lumo-management-body { min-width: 0; }
+.lumo-management-body .lumo-local-mode > .lumo-section { margin-bottom: 0; }
 .lumo-management-body .lumo-directory-domain h2 { font-size: 15px; }
 .lumo-management-heading p { font-size: 12px; }
 @media(max-width:760px) {

@@ -5,7 +5,7 @@
 .lumo-mode-return:hover { background: var(--lumo-panel-raised); }
 .lumo-environment { display: grid; gap: 24px; max-width: 900px; font-size: 13px; }
 .lumo-environment section { border: 1px solid var(--lumo-line); border-radius: 10px; padding: 18px; min-width: 0; }
-.lumo-environment header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.lumo-environment header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
 .lumo-environment h2 { margin: 0; font-size: 15px; line-height: 1.5; font-weight: 600; }
 .lumo-environment small, .lumo-environment p { color: var(--lumo-muted); }
 .lumo-environment p { line-height: 1.65; margin: 8px 0 12px; }
@@ -31,7 +31,7 @@
 .lumo-device-details dt { color: var(--lumo-muted); }
 .lumo-device-details dd { margin: 0; overflow-wrap: anywhere; }
 .lumo-device-form { display: grid; gap: 12px; max-width: 620px; }
-.lumo-device-form label, .lumo-device-form details { display: grid; gap: 6px; }
+.lumo-device-form label, .lumo-device-form details[open] { display: grid; gap: 6px; min-width: 0; align-content: start; }
 .lumo-device-form details label { margin-top: 10px; }
 .lumo-device-form summary { cursor: pointer; color: var(--lumo-muted); }
 .lumo-device-form input { width: 100%; min-width: 0; }

@@ -32,7 +32,7 @@ export function StorageQuotaPanel({ request }: { request: Request }) {
     <div className="lumo-section-title"><div><h3>存储配额</h3><p className="lumo-section-note">按当前保留的逻辑引用计量；同一文件被多个会话引用时分别计费。</p></div></div>
     <form className="lumo-governance-form lumo-cluster-form" aria-label="选择配额范围" onSubmit={event => { event.preventDefault(); if (projectInput.trim()) setProjectID(projectInput.trim()) }}>
       <label>配额范围<select aria-label="配额范围" value={scope} onChange={event => { setScope(event.target.value as 'realm' | 'project'); setProjectID(null) }}><option value="realm">当前租户</option><option value="project">指定项目</option></select></label>
-      {scope === 'project' ? <><label>项目 ID<input aria-label="项目 ID" required maxLength={256} value={projectInput} onChange={event => { setProjectInput(event.target.value); setProjectID(null) }} /></label><div className="lumo-form-actions"><button type="submit" className="lumo-secondary" disabled={!projectInput.trim()}>读取项目配额</button></div></> : null}
+      {scope === 'project' ? <><label>项目 ID<input aria-label="项目 ID" required maxLength={256} value={projectInput} onChange={event => { setProjectInput(event.target.value); setProjectID(null) }} /></label><div className="lumo-form-actions"><button type="submit" className="lumo-button lumo-secondary" disabled={!projectInput.trim()}>读取项目配额</button></div></> : null}
     </form>
     <p className="lumo-form-hint">计量覆盖会话附件、受控交付文件、任务附件与资料库文件。会话日志、Spill、备份及未登记的历史对象不在此统计内；这里显示的数值不是物理磁盘总占用，也不授权自动删除文件。</p>
     {scope === 'realm' ? <QuotaEditor key="realm" request={request} projectID="" /> : projectID ? <QuotaEditor key={`project:${projectID}`} request={request} projectID={projectID} /> : <p className="lumo-inline-empty">输入项目 ID 后读取该项目的逻辑引用配额。</p>}
@@ -87,7 +87,7 @@ function QuotaEditor({ request, projectID }: { request: Request; projectID: stri
     } finally { if (version === sequence.current) { pending.current = false; setBusy(false) } }
   }
   return <div>
-    <div className="lumo-section-title"><h4>{projectID ? `项目 ${projectID}` : '当前租户'}的配额</h4><button type="button" className="lumo-secondary" disabled={busy} onClick={() => void load(quota !== null)}>读取最新配额（保留草稿）</button></div>
+    <div className="lumo-section-title"><h4>{projectID ? `项目 ${projectID}` : '当前租户'}的配额</h4><button type="button" className="lumo-button lumo-secondary" disabled={busy} onClick={() => void load(quota !== null)}>读取最新配额（保留草稿）</button></div>
     {error ? <p role="alert" className="lumo-cluster-feedback error">{error}</p> : null}
     {notice ? <p role="status" className="lumo-cluster-feedback">{notice}</p> : null}
     {busy && !quota ? <p role="status" className="lumo-section-note">正在读取配额…</p> : null}
@@ -99,7 +99,7 @@ function QuotaEditor({ request, projectID }: { request: Request; projectID: stri
         {!unlimited ? <label>存储上限（MiB）<input aria-label="存储上限（MiB）" type="number" min="0" step="1" required value={mib} disabled={busy} onChange={event => { setMiB(event.target.value); setNotice('') }} /></label> : null}
         <p className="lumo-form-hint">1 MiB = 1,048,576 字节。0 拒绝新增计费引用；降低上限不会删除已有文件。项目写入同时受租户上限约束。</p>
         {quota.limit_bytes !== null && quota.limit_bytes % MIB !== 0 ? <p className="lumo-section-note">当前上限不是整数 MiB。保存新上限前，请输入整数 MiB，或选择不限额。</p> : null}
-        <div className="lumo-form-actions"><button type="submit" className="lumo-primary" disabled={busy || conflict}>{busy ? '处理中…' : '保存存储配额'}</button><button type="button" className="lumo-secondary" disabled={busy || conflict} onClick={() => { draft(quota); setNotice('已采用当前保存的配额。'); setError('') }}>采用已保存的配额</button></div>
+        <div className="lumo-form-actions"><button type="submit" className="lumo-button lumo-primary" disabled={busy || conflict}>{busy ? '处理中…' : '保存存储配额'}</button><button type="button" className="lumo-button lumo-secondary" disabled={busy || conflict} onClick={() => { draft(quota); setNotice('已采用当前保存的配额。'); setError('') }}>采用已保存的配额</button></div>
       </form>
     </> : null}
   </div>

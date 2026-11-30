@@ -1,17 +1,19 @@
 /* 本机设备动作面板（P1）。只使用 lumo.css 已定义的 --lumo-* 变量，随亮/暗主题自动切换。 */
-.lumo-device-actions { display: grid; gap: 12px; }
+.lumo-device-actions { display: grid; align-content: start; min-width: 0; gap: 12px; }
 .lumo-device-switches { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .lumo-device-switches > span { padding: 2px 10px; border: 1px solid var(--lumo-line); border-radius: var(--lumo-radius-sm); color: var(--lumo-muted); font-size: var(--lumo-fs-xxs-12); }
 .lumo-device-switches > span[data-on="true"] { color: var(--lumo-mint); border-color: var(--lumo-mint); background: var(--lumo-mint-soft); }
 .lumo-device-list, .lumo-device-calls { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-.lumo-device-list { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
-.lumo-device-list > li, .lumo-device-calls > li { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--lumo-line); border-radius: var(--lumo-radius); background: var(--lumo-panel); color: var(--lumo-body); }
+.lumo-device-list { grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); align-items: start; }
+/* Cards have different amounts of guidance. Keep spare row height out of their labels. */
+.lumo-device-list > li, .lumo-device-calls > li { display: grid; align-content: start; min-width: 0; gap: 8px; padding: 12px; border: 1px solid var(--lumo-line); border-radius: var(--lumo-radius); background: var(--lumo-panel); color: var(--lumo-ink); overflow-wrap: anywhere; }
 .lumo-device-list > li[aria-selected="true"] { border-color: var(--lumo-line-strong); background: var(--lumo-panel-raised); }
-.lumo-device-list > li > div:first-child { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; }
-.lumo-device-list code { font-family: var(--lumo-mono); font-size: var(--lumo-fs-xxxs-11); color: var(--lumo-faint); }
+.lumo-device-action-heading { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; justify-content: space-between; }
+.lumo-device-action-heading b { flex: 1 1 160px; min-width: 0; font-size: var(--lumo-fs-xs-13); line-height: var(--lumo-lh-body); }
+.lumo-device-list code { max-width: 100%; font-family: var(--lumo-mono); font-size: var(--lumo-fs-xxxs-11); color: var(--lumo-faint); }
 .lumo-device-list small, .lumo-device-calls small { color: var(--lumo-muted); font-size: var(--lumo-fs-xxs-12); line-height: var(--lumo-lh-snug); }
-.lumo-device-tags { display: flex; flex-wrap: wrap; gap: 6px; }
-.lumo-device-tags > span { padding: 0 8px; border-radius: var(--lumo-radius-sm); font-size: var(--lumo-fs-xxxs-11); border: 1px solid var(--lumo-line); color: var(--lumo-muted); }
+.lumo-device-tags { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; }
+.lumo-device-tags > span { padding: 2px 8px; border-radius: var(--lumo-radius-sm); font-size: var(--lumo-fs-xxxs-11); line-height: var(--lumo-lh-snug); border: 1px solid var(--lumo-line); color: var(--lumo-muted); }
 .lumo-device-list > li[data-risk="low"] .lumo-device-risk { color: var(--lumo-cyan); border-color: var(--lumo-cyan-line); background: var(--lumo-cyan-soft); }
 .lumo-device-list > li[data-risk="high"] .lumo-device-risk { color: var(--lumo-warn); border-color: var(--lumo-warn); }
 .lumo-device-list > li[data-effect="deny"] { opacity: .78; }
@@ -19,6 +21,8 @@
 .lumo-device-perm[data-missing="true"] { color: var(--lumo-danger) !important; border-color: var(--lumo-danger) !important; }
 .lumo-device-actions .lumo-surface-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .lumo-device-actions a { color: var(--lumo-mint); font-size: var(--lumo-fs-xxs-12); }
+.lumo-device-actions > .lumo-inspector-label { margin: 8px 0 0; }
+.lumo-device-actions > .lumo-empty { margin: 0; }
 .lumo-device-trigger { display: grid; gap: 8px; padding: 12px; border: 1px dashed var(--lumo-line-strong); border-radius: var(--lumo-radius); background: var(--lumo-panel-soft); }
 .lumo-device-trigger label { display: grid; gap: 4px; color: var(--lumo-muted); font-size: var(--lumo-fs-xxs-12); }
 .lumo-device-trigger textarea { font-family: var(--lumo-mono); background: var(--lumo-bg); color: var(--lumo-ink); border: 1px solid var(--lumo-line); border-radius: var(--lumo-radius-sm); padding: 6px 8px; }

@@ -1888,7 +1888,7 @@ body *::-webkit-scrollbar-thumb:hover { background: var(--dsw-alias-brand-primar
   font: inherit; cursor: pointer; box-shadow: 0 12px 30px rgb(0 0 0 / 42%);
   transition: border-color .2s ease, box-shadow .2s ease, opacity .2s ease;
 }
-.lumo-collaboration-node b { color: var(--lumo-heading); font-size: var(--lumo-fs-xs-13); overflow-wrap: anywhere; }
+.lumo-collaboration-node b { color: var(--lumo-ink); font-size: var(--lumo-fs-xs-13); overflow-wrap: anywhere; }
 .lumo-collaboration-node small { color: var(--lumo-muted); font-size: var(--lumo-fs-xxs-12); line-height: var(--lumo-lh-snug); }
 .lumo-collaboration-owner { color: var(--lumo-ink); font-size: var(--lumo-fs-xxs-12); font-weight: var(--lumo-fw-semibold); overflow-wrap: anywhere; }
 .lumo-collaboration-node em { color: var(--lumo-faint); font-size: var(--lumo-fs-xxs-12); font-style: normal; }
@@ -1970,7 +1970,7 @@ body *::-webkit-scrollbar-thumb:hover { background: var(--dsw-alias-brand-primar
 }
 .lumo-collaboration-views button:hover { color: var(--lumo-ink); }
 .lumo-collaboration-views button:focus-visible { outline: 2px solid var(--lumo-mint); outline-offset: 1px; }
-.lumo-collaboration-views button.active { background: var(--lumo-accent-24); color: var(--lumo-heading); font-weight: var(--lumo-fw-semibold); }
+.lumo-collaboration-views button.active { background: var(--lumo-accent-24); color: var(--lumo-ink); font-weight: var(--lumo-fw-semibold); }
 .lumo-collaboration-team-filter { display: inline-flex; align-items: center; gap: 6px; color: var(--lumo-muted); font-size: var(--lumo-fs-xxs-12); }
 .lumo-collaboration-team-filter select { padding: 3px 8px; border: 1px solid var(--lumo-line); border-radius: var(--lumo-radius-sm); background: var(--lumo-panel); color: var(--lumo-ink); font: inherit; }
 
@@ -2037,7 +2037,7 @@ body *::-webkit-scrollbar-thumb:hover { background: var(--dsw-alias-brand-primar
 .lumo-thread-cell.stopped { border-top-color: var(--lumo-warn); }
 .lumo-thread-cell.done { border-top-color: var(--lumo-faint); }
 .lumo-thread-cell > header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.lumo-thread-cell > header b { color: var(--lumo-heading); font-size: var(--lumo-fs-xs-13); }
+.lumo-thread-cell > header b { color: var(--lumo-ink); font-size: var(--lumo-fs-xs-13); }
 .lumo-thread-cell > header span { color: var(--lumo-faint); font: var(--lumo-fs-xxs-12) var(--lumo-mono); }
 .lumo-thread-cell small { color: var(--lumo-muted); font-size: var(--lumo-fs-xxs-12); line-height: var(--lumo-lh-body); }
 .lumo-thread-rule { color: var(--lumo-faint); }

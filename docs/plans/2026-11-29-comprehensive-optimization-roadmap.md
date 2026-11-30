@@ -397,10 +397,18 @@ Lumo Harness 已经建立了清晰的三面分层（Go 控制面 / DSH 数据面
 - **脚本与工作流检查**：`actionlint .github/workflows/*.yml`、`python3 platform/tools/check-corepack-pin.py`、`shellcheck -S warning platform/deploy/migrate.sh` 全部 0 错误。
 - **Rust 桌面测试**：`cargo test --locked` 106/106 全部通过；`cargo clippy` 告警由 9 条降至 2 条（均为存量 `dead_code`）。
 - **受影响 TS 单测**：`control` / `session-log` / `user-auth` / `knowledge` / `lumo-ui` 定向套件（含 `LUMO_AUTH_PROXY_TEST=1 carrier-plugin.spec.ts`）全部通过。
-- **待在带 Go 环境 / CI 验证项**：本机未安装 Go 工具链，Go 控制面改动（`governance`、`registry`、`flows`、`llm-gateway`、`edge-gateway`、`observability`）需在 CI 或安装 Go 1.25+ 环境执行 `go test ./... && go vet ./...`；另 `management-workbench.spec.tsx` 与 `release-desktop.spec.ts` 存在 2 处既有环境/用例失败（与本次修改文件无关），可在下一轮单独核查。
+- **Go 回归补证**：`b8d7e37` 的 CI 运行 `46268704638` 已通过全部 16 个 Go 模块的测试、零跳过/包覆盖门禁及 `go vet`。本机另用 Docker Go 1.25.14 和隔离 PG/Redis/MinIO 验证 `governance` 514 项、`registry` 135 项（含子测试），`-race` 下失败/跳过均为 0。曾失败的治理测试揭示了 `user:*` 签收绕过证明和设备授权修订缺失，已在 `97fcaf1` 恢复校验；Registry 测试按实际回执投递和管理员角色契约修正。
+- **完整 TS 回归补证**：`management-workbench.spec.tsx`、`release-desktop.spec.ts` 的连接目录和签名工具桩前提已修正，定向 23/23 通过。`b8d7e37` 对应代码在 macOS arm64 / Node 24.22.3 / 隔离 Python 与真实 PG/Redis/MinIO 下开启全部活依赖门控和性能验收，全量 Vitest 423 个文件、3792 通过、0 失败/跳过/TODO；报告校验器通过。日志保存在忽略提交的 `platform/.build/ci-46256264502/platform-vitest-full.{json,log}`。
+- **跨平台与浏览器补证**：修复 Windows 测试缺 ICO 及 Unix 路径断言，CI `46268704638` 的 Windows/macOS 桌面单元任务通过。源码 fixture 修复 CSS 包路径解析后，10 项宽窄屏、键盘焦点和失败恢复检查通过，无页面错误。未启动 Lumo 桌面应用，真实安装与协作验收仍保留。
+- **发布打包修复**：`46269140212` 的两个 Linux 架构缺少被 Git 忽略的 PPT Master 快照，Docker `COPY requirements.txt` 失败。`4d47cdd` 在构建前复用 `install-components.sh --snapshots-only`；发布契约测试 11/11 与 actionlint 通过，全新临时目录实际下载三个固定技能成功。该运行的 macOS Intel Runner 还命中了缓存 Node 24.19.0，低于上游 `^24.22.3 || >=26.13.1` 要求；`10d0565` 将三个桌面平台的构建 Node 固定为打包运行时基线 24.22.3，并增加版本一致性回归。完整安装包构建结果另按最终运行证据记录。
+
+- **全新 CI 样式产物补证**：Linux `46268704638` 的 35 个 UI 套件均因缺少 `UserMessageBubble.module.css` 无法收集；本机原有 bundle 掩盖了差异。已复现该状态，`820c45e` 复用上游 `ui-primitives/tsdown.config.ts` 补齐样式编译，失败套件和构建回归共 36 文件、305 项通过。Linux CI `46270589289`（`820c45e`）最终 21/21 项成功，423 个文件、3792 项测试全部通过，失败/跳过/TODO 均为 0；10 项浏览器验收通过，无页面错误。
+
+- **最新代码完整 CI**：`46271227892` 对应 `10d0565`，21/21 项成功；Linux 全量 Vitest 423 个文件、3792 项通过、0 失败/跳过/TODO，10 项浏览器验收通过、无页面错误和被拦请求。最新平台日志已保存到 `platform/.build/ci-46256264502/release-141374295442.log`。
+- **可选功能缺口**：运行 `46269140212` 的 macOS arm64 日志显示上游 Computer Use helper 在 Xcode 16.4 下遇到 Swift actor 隔离编译错误，打包器按既有策略跳过该可选插件。此项已列入未完成任务 D05；不能因 DMG 成功生成而认定 Computer Use 可用。
 
 ### 下一轮待续项（仍按原优先级推进）
 
-本轮交付后的可执行待办统一维护在[未完成任务](../unfinished-tasks.md)，基线为 `8badafe`。该清单按 P0 验证与闭环复核 → P1 桌面/分布式续开发 → P2 性能/发布验收排列，区分待开发、待复核和待验证，并逐项保留完成条件。
+本轮交付后的可执行待办统一维护在[未完成任务](../unfinished-tasks.md)，代码基线为 `10d0565`。该清单按 P0 验证与闭环复核 → P1 桌面/分布式续开发 → P2 性能/发布验收排列，区分待开发、待复核和待验证，并逐项保留完成条件。
 
-先完成受影响 Go 模块的 `go test ./...` / `go vet ./...`、全量 Vitest 失败复核和多用户桌面端到端验证；随后推进服务器 OIDC/持久登录、Windows 运行器、审批通知、调度/终端/Seam Proxy、权限计费和部署加固。性能、覆盖包退役、版本对齐及 GA 实机门禁均保留为未完成。上文“已完成落地项”仅说明已提交的实现范围，不表示整个 Wave 或发布验收已经结束。
+Go 回归和全量 Vitest 复核已有实际证据；继续完成多用户桌面端到端验证及 P0 剩余范围复核，随后推进服务器 OIDC/持久登录、Windows 运行器、审批通知、调度/终端/Seam Proxy、权限计费和部署加固。性能、覆盖包退役、版本对齐及 GA 实机门禁均保留为未完成。上文“已完成落地项”仅说明已提交的实现范围，不表示整个 Wave 或发布验收已经结束。
