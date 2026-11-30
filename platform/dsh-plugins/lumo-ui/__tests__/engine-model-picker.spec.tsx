@@ -1,0 +1,68 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import { EngineModelPicker } from '../src/client/engine-model-picker.tsx'
+import { scopeKey } from '../src/client/acp-session-state.ts'
+
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+const identity = { realm: 'r', userId: 'u' }
+const models = { source: 'legacy', currentModelId: 'fast', availableModels: [{ id: 'fast', name: 'Fast' }, { id: 'large', name: 'Thorough' }] }
+const props = { engineId: 'codex', identity: scopeKey(identity), available: true, cwd: '/workspace', setCwd: vi.fn(), setModelId: vi.fn() }
+
+it('offers an actionable model control before discovery and enables the returned choices', async () => {
+  const request = vi.fn(async () => Response.json({ identity, models })), choose = vi.fn()
+  vi.stubGlobal('fetch', request)
+  render(<EngineModelPicker {...props} setModelId={choose} />)
+  const trigger = screen.getByRole('button', { name: '选择模型' }) as HTMLButtonElement
+  expect(trigger.disabled).toBe(false)
+  expect(request).not.toHaveBeenCalled()
+  fireEvent.click(trigger)
+  const select = await screen.findByRole('combobox', { name: '模型' }) as HTMLSelectElement
+  expect(select.disabled).toBe(false)
+  expect(select.options.length).toBe(3)
+  fireEvent.change(select, { target: { value: 'large' } })
+  expect(choose).toHaveBeenCalledWith('large')
+  expect(request.mock.calls[0]).toMatchObject(['/lumo/api/acp/engines/codex/models', { method: 'POST', body: JSON.stringify({ cwd: '/workspace' }) }])
+})
+
+it('explains the workspace prerequisite when the model control is clicked', () => {
+  const request = vi.fn(); vi.stubGlobal('fetch', request)
+  render(<EngineModelPicker {...props} cwd="" />)
+  fireEvent.click(screen.getByRole('button', { name: '选择模型' }))
+  expect(screen.getByRole('alert').textContent).toContain('请先选择项目文件夹')
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('keeps discovery failures actionable so the user can retry', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ error: '请先登录 Codex' }, { status: 422 })).mockResolvedValueOnce(Response.json({ identity, models })))
+  render(<EngineModelPicker {...props} />)
+  fireEvent.click(screen.getByRole('button', { name: '选择模型' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('请先登录 Codex')
+  fireEvent.click(screen.getByRole('button', { name: '选择模型' }))
+  await waitFor(() => expect((screen.getByRole('combobox', { name: '模型' }) as HTMLSelectElement).disabled).toBe(false))
+})
+
+it('disables an existing catalog while it is being refreshed', async () => {
+  let finish!: (response: Response) => void
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ identity, models })).mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve })))
+  render(<EngineModelPicker {...props} />)
+  fireEvent.click(screen.getByRole('button', { name: '选择模型' }))
+  const select = await screen.findByRole('combobox', { name: '模型' }) as HTMLSelectElement
+  fireEvent.click(screen.getByRole('button', { name: '重新读取模型' }))
+  expect(select.disabled).toBe(true)
+  await act(async () => { finish(Response.json({ identity, models })) })
+  expect(select.disabled).toBe(false)
+})
+
+it.each([
+  { engineId: 'qoder' }, { cwd: '/other-workspace' }, { identity: 'another-user' },
+])('ignores late discovery after the tool, project or identity changes: %j', async change => {
+  let finish!: (response: Response) => void
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { finish = resolve })))
+  const view = render(<EngineModelPicker {...props} />)
+  fireEvent.click(screen.getByRole('button', { name: '选择模型' }))
+  view.rerender(<EngineModelPicker {...props} {...change} />)
+  await act(async () => { finish(Response.json({ identity, models })) })
+  expect(screen.queryByRole('combobox', { name: '模型' })).toBeNull()
+  expect((screen.getByRole('button', { name: '选择模型' }) as HTMLButtonElement).disabled).toBe(false)
+})

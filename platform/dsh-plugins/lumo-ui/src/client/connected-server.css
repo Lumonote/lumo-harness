@@ -19,7 +19,7 @@
 
 .lumo-connected-panel [role="alert"] { color:var(--lumo-danger); }
 .lumo-connected-panel small { color:var(--lumo-muted); line-height:1.5; }
-.lumo-connected-panel :is(button, input, select, textarea):focus-visible { outline:2px solid var(--lumo-mint); outline-offset:2px; }
+.lumo-connected-panel :is(button, input, select, textarea):focus-visible:not(:where(.lumo-native-content input)) { outline:2px solid var(--lumo-mint); outline-offset:2px; }
 .lumo-connected-panel .lumo-connected-bindings[open] { display:grid; gap:10px; }
 .lumo-connected-runner { display:flex; gap:10px; align-items:center; padding:8px 0; }
 .lumo-connected-runner > div { display:grid; gap:3px; flex:1; }

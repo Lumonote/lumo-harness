@@ -21,6 +21,24 @@ const request = (action: 'install' | 'reinstall' = 'install') => ({ requestId: r
 const options = { freeSpace: () => 10 * 1024 ** 3, install: fake }
 
 describe('project-managed CLI lifecycle', () => {
+  it.each(['qoder', 'zcode', 'cline', 'auggie', 'kilo', 'deepseek-harness', 'minimax-code', 'kimi-code'])('activates the managed %s entry for new conversations', async engineId => {
+    const cli = new ManagedCliTools(root(), options)
+    expect(cli.view(engineId).supported).toBe(true)
+    cli.start(engineId, request()); await cli.idle()
+    const tool = cli.view(engineId)
+    expect(tool.job?.status).toBe('succeeded')
+    expect(new EngineRegistry(BUILTIN_ENGINES, new Set(), { managed: id => cli.resolve(id) }).resolve(engineId)).toMatchObject({ bin: tool.executable, definition: { id: engineId, protocol: 'acp' } })
+  })
+  it('accepts the earlier qodercli binary in npm releases', async () => {
+    const cli = new ManagedCliTools(root(), { ...options, install: async context => {
+      mkdirSync(join(context.directory, 'bin'), { recursive: true })
+      writeFileSync(join(context.directory, 'bin/qodercli'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+      return '1.1.67'
+    } })
+    cli.start('qoder', request()); await cli.idle()
+    expect(cli.view('qoder').job?.status).toBe('succeeded')
+    expect(new EngineRegistry(BUILTIN_ENGINES, new Set(), { managed: id => cli.resolve(id) }).resolve('qoder')).toMatchObject({ bin: expect.stringMatching(/\/bin\/qodercli$/u), args: ['--acp'] })
+  })
   it('activates only a complete release, routes all new sessions through it, and persists across restart', async () => {
     const directory = root(), cli = new ManagedCliTools(directory, options)
     const registry = new EngineRegistry(BUILTIN_ENGINES, new Set(), { managed: id => cli.resolve(id) })

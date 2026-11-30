@@ -9,6 +9,7 @@
  */
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
+import { ADDITIONAL_ENGINES } from './additional-engines.ts'
 
 export type EngineProtocol = 'acp' | 'codex-app-server'
 
@@ -26,6 +27,10 @@ export interface EngineDefinition {
   provider: string
   /** 引擎需要的登录方式说明，探测失败时提示 */
   authHint?: string
+  homepage?: string
+  integration?: 'native' | 'community-adapter'
+  /** Some native clients require this handshake even when the CLI is already logged in. */
+  authMethod?: string
 }
 
 const workBuddyCLI = '/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli'
@@ -72,6 +77,7 @@ export const BUILTIN_ENGINES: readonly EngineDefinition[] = [
   cliEngine('github-copilot', 'GitHub Copilot CLI', 'copilot', ['--acp', '--stdio']),
   cliEngine('opencode', 'OpenCode', 'opencode', ['acp']),
   cliEngine('qwen-code', 'Qwen Code', 'qwen', ['--acp']),
+  ...ADDITIONAL_ENGINES,
 ]
 
 export const ENGINE_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/u
@@ -90,6 +96,8 @@ export interface EngineProbe {
   capabilities?: { loadSession: boolean; image: boolean; embeddedContext: boolean; mcpHttp: boolean }
   agentVersion?: string
   authHint?: string
+  homepage?: string
+  integration?: 'native' | 'community-adapter'
 }
 
 export interface LookupOptions {
@@ -111,6 +119,7 @@ export function searchDirs(bin: string, options: LookupOptions = {}): string[] {
   const home = options.home ?? process.env.HOME
   if (home && isAbsolute(home)) {
     dirs.push(join(home, '.local/bin'))
+    if (bin === 'mcode') dirs.push(join(home, '.minimax-code/bin'))
   }
   dirs.push('/opt/homebrew/bin', '/usr/local/bin')
   if (home && isAbsolute(home)) {
@@ -182,7 +191,7 @@ export class EngineRegistry {
   probeStatic(): EngineProbe[] {
     return this.list().map(d => {
       const r = this.resolve(d.id)
-      return { id: d.id, label: d.label, protocol: d.protocol, available: !('error' in r), ...(!('error' in r) ? { launchKind: r.args.includes('-y') ? 'on-demand' as const : 'installed' as const } : {}), ...('error' in r ? { reason: r.error } : {}), ...(d.authHint ? { authHint: d.authHint } : {}) }
+      return { id: d.id, label: d.label, protocol: d.protocol, available: !('error' in r), ...(!('error' in r) ? { launchKind: r.args.includes('-y') ? 'on-demand' as const : 'installed' as const } : {}), ...('error' in r ? { reason: r.error } : {}), ...(d.authHint ? { authHint: d.authHint } : {}), ...(d.homepage ? { homepage: d.homepage } : {}), ...(d.integration ? { integration: d.integration } : {}) }
     })
   }
 }

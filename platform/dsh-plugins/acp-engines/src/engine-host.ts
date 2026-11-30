@@ -23,7 +23,8 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { statSync } from 'node:fs'
 
 import { JsonRpcConnection, type MessageTransport } from './jsonrpc.ts'
-import { ACP_METHODS, ACP_PROTOCOL_VERSION, textOf, type ContentBlock, type InitializeResponse, type NewSessionResponse, type PromptResponse, type RequestPermissionRequest, type SessionNotification, type StopReason } from './acp-protocol.ts'
+import { ACP_METHODS, ACP_PROTOCOL_VERSION, textOf, type ContentBlock, type InitializeResponse, type NewSessionResponse, type PromptResponse, type RequestPermissionRequest, type RequestPermissionResponse, type SessionNotification, type StopReason } from './acp-protocol.ts'
+import { registerNativeInteractions } from './native-interactions.ts'
 import { bridgeCodexToAcp } from './codex-bridge.ts'
 import { EngineRegistry, engineEnv, type EngineProbe, type ResolvedEngine } from './registry.ts'
 import { SessionAskBroker, permissionWithToolContext, type PermissionContext } from './permission-asks.ts'
@@ -260,11 +261,10 @@ export class EngineHost {
       if (live.summary.state !== 'starting') this.onUpdate(live, notification)
       else if (['available_commands_update', 'current_mode_update', 'config_option_update'].includes(notification?.update?.sessionUpdate) && pendingCapabilities.length < 256) pendingCapabilities.push(notification)
     })
-    rpc.onRequest(ACP_METHODS.requestPermission, async params => {
-      const request = params as RequestPermissionRequest
+    const requestPermission = async (request: RequestPermissionRequest, detail?: string): Promise<RequestPermissionResponse> => {
       // 初始化/恢复可能触发历史通知；只有当前用户明确发起的回合可产生新的审批。
       if (live.summary.state !== 'running' || request.sessionId !== live.summary.engineSessionId) return { outcome: { outcome: 'cancelled' } }
-      const { ask, response } = this.options.asks.request(permissionContext, summary.engineSessionId, permissionWithToolContext(request, id, live.events))
+      const { ask, response } = this.options.asks.request(permissionContext, summary.engineSessionId, permissionWithToolContext(request, id, live.events), detail)
       const turnId = live.clientMessageId
       recorder.askPending(ask.id)
       this.push(live, { type: 'permission.ask', sessionId: id, askId: ask.id, at: now() })
@@ -273,6 +273,12 @@ export class EngineHost {
       recorder.askResolved(ask.id)
       this.push(live, { type: 'permission.resolved', sessionId: id, askId: ask.id, outcome: result.outcome.outcome === 'selected' ? result.outcome.optionId : 'cancelled', at: now() })
       return result
+    }
+    rpc.onRequest(ACP_METHODS.requestPermission, params => requestPermission(params as RequestPermissionRequest))
+    registerNativeInteractions(rpc, input.engineId, {
+      sessionId: () => live.summary.engineSessionId,
+      currentTurn: () => this.sessions.get(id) === live && live.summary.state === 'running' ? live.clientMessageId : undefined,
+      ask: requestPermission,
     })
     rpc.onClose(reason => this.closed(live, reason))
     const abort = () => this.dispose(live, 'cancelled')
@@ -282,6 +288,11 @@ export class EngineHost {
     try {
       const init = await this.initialize(rpc)
       active()
+      const authMethod = this.options.registry.get(input.engineId)?.authMethod
+      if (authMethod && init.authMethods?.some(method => method.id === authMethod)) {
+        await rpc.request(ACP_METHODS.authenticate, { methodId: authMethod }, this.options.initTimeoutMs ?? 60_000)
+        active()
+      }
       summary.capabilities = init.agentCapabilities
       if (saved && init.agentCapabilities?.loadSession !== true) throw new Error('当前引擎不支持恢复会话')
       preparingMcp = true

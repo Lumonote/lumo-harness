@@ -55,10 +55,15 @@ export class SessionAskBroker {
   get(id: string, scope: SessionScope): Ask | undefined { return this.list(scope).find(a => a.id === id) }
 
   /** 返回的 Promise 在有人回答 / 过期 / 取消时 resolve，直接作为 ACP 响应体。 */
-  request(context: PermissionContext, engineSessionId: string, request: RequestPermissionRequest): { ask: Ask; response: Promise<RequestPermissionResponse> } {
+  request(context: PermissionContext, engineSessionId: string, request: RequestPermissionRequest, detail?: string): { ask: Ask; response: Promise<RequestPermissionResponse> } {
     // A native session can resume in another host process. A counter alone would
     // reuse IDs and let a stale client answer a new request after that restart.
     const ask = askFromPermission(context, `acp-${engineSessionId}-${randomUUID()}`, request, this.now(), this.ttlMs)
+    // Native plan/question adapters provide bounded complete text: never approve a truncated plan.
+    if (detail !== undefined) {
+      if (Buffer.byteLength(detail, 'utf8') > 65_536) throw new RangeError('提问详情超过 64 KiB')
+      ask.detail = detail
+    }
     this.history.set(ask.id, ask)
     let resolve!: (r: RequestPermissionResponse) => void
     const response = new Promise<RequestPermissionResponse>(r => { resolve = r })

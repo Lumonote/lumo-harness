@@ -42,7 +42,7 @@ export function acpPanelEnabled(): boolean {
   return true
 }
 
-export interface EngineProbeView { id: string; label: string; protocol: string; available: boolean; reason?: string; authHint?: string; launchKind?: 'installed' | 'on-demand' }
+export interface EngineProbeView { id: string; label: string; protocol: string; available: boolean; reason?: string; authHint?: string; launchKind?: 'installed' | 'on-demand'; homepage?: string; integration?: 'native' | 'community-adapter' }
 export function AcpEngineSelect({ engines, value, onChange, disabled }: { engines: EngineProbeView[]; value: string; onChange: (id: string) => void; disabled?: boolean }) {
   return <label className="lumo-acp-engine-select">
     <span className="lumo-engine-heading"><EngineLogo engineId={value} small /><span>引擎</span></span>
@@ -187,7 +187,9 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
       {asks.map(ask => <AgentPermissionRequest key={ask.id} ask={ask} disabled={busy} answer={id => void answer(ask, id)} />)}
     </div> : null}
     {session && !locked && !session.historyOnly ? <ChatComposer attachments={attachments} busy={busy} running={running} cwd={session.cwd}
-      project={() => { setCwd(session.cwd); setPanel('settings') }} stop={() => void cancel()} controls={<small>{session.modelId ?? '工具默认模型'}</small>}
+      project={() => { setCwd(session.cwd); setPanel('settings') }} stop={() => void cancel()} controls={session.models?.availableModels.length
+        ? <AgentModelSelect models={session.models} compact disabled={busy || running} label="对话模型" onChange={id => void setModel(id)} />
+        : <ChatButton type="button" variant="ghost" aria-label="选择对话模型" onClick={() => setPanel('settings')}>{session.modelId ?? '工具默认模型'} ▾</ChatButton>}
       label="发送给引擎" value={text} onChange={setText} scopePath={`/lumo/api/acp/sessions/${session.id}`}
       context={context.value} setContext={context.set} engineCommands={session.commands} send={() => void send()} commands={chatCommands(setPanel)} /> : null}
     </div>

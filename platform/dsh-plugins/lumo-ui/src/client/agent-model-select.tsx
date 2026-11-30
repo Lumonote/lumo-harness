@@ -1,15 +1,17 @@
 import type { SessionModels } from '../../../acp-engines/src/session-models.ts'
 
-export const AgentModelSelect = ({ models, value, disabled, allowDefault = false, label = '模型', onChange }: {
-  models?: SessionModels | null | undefined; value?: string | undefined; disabled?: boolean | undefined; allowDefault?: boolean; label?: string; onChange(id: string): void
+export const AgentModelSelect = ({ models, value, disabled, allowDefault = false, label = '模型', compact = false, load, loading = false, onChange }: {
+  models?: SessionModels | null | undefined; value?: string | undefined; disabled?: boolean | undefined; allowDefault?: boolean; label?: string; compact?: boolean
+  load?(): void; loading?: boolean; onChange(id: string): void
 }) => {
   const selected = value ?? models?.currentModelId ?? ''
-  return <label className="lumo-agent-model"><span>{label}</span>
-    <select aria-label={label} value={selected} disabled={disabled || (!models?.availableModels.length && !(allowDefault && selected))} onChange={e => onChange(e.target.value)}>
+  return <label className={`lumo-agent-model${compact ? ' lumo-agent-model-compact' : ''}`}><span>{label}</span>
+    {models === undefined && load ? <button type="button" aria-label={`选择${label}`} aria-busy={loading} disabled={disabled || loading} onClick={load}>{loading ? '正在读取模型…' : selected || '选择模型'}<span aria-hidden="true"> ▾</span></button>
+      : <select aria-label={label} value={selected} disabled={disabled || (!models?.availableModels.length && !(allowDefault && selected))} onChange={e => onChange(e.target.value)}>
       {allowDefault || !selected ? <option value="">使用工具默认模型</option> : null}
       {selected && !models?.availableModels.some(m => m.id === selected) ? <option value={selected}>{selected}（当前配置）</option> : null}
       {models?.availableModels.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}
-    </select>
-    {!models?.availableModels.length ? <small>连接后读取工具支持的模型；未提供列表时使用工具自身配置。</small> : null}
+    </select>}
+    {!compact && !models?.availableModels.length ? <small>{models === undefined && load ? '点击选择模型，连接当前工具并读取可选模型。' : '此工具未返回可切换的模型列表，使用工具自身配置。'}</small> : null}
   </label>
 }

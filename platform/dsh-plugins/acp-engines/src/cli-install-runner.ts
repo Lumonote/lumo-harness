@@ -59,14 +59,15 @@ function packageRoot(directory: string, packageName: string): string {
   return join(directory, process.platform === 'win32' ? 'node_modules' : 'lib/node_modules', packageName)
 }
 export function installedCommand(recipe: CliRecipe, directory: string): CliCommand {
+  const binaries = [recipe.binary, ...(recipe.binaryAliases ?? [])]
   if (recipe.method === 'trae' || process.platform !== 'win32') {
-    const bin = join(directory, 'bin', recipe.binary)
-    if (!findExecutable(bin)) throw new Error('安装未产生可执行的 CLI 入口')
+    const bin = binaries.map(name => join(directory, 'bin', name)).find(file => findExecutable(file))
+    if (!bin) throw new Error('安装未产生可执行的 CLI 入口')
     return { bin, args: [], pathDir: join(directory, 'bin') }
   }
   const root = packageRoot(directory, recipe.packageName!)
   const info = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-  const entry = typeof info.bin === 'string' ? info.bin : info.bin?.[recipe.binary]
+  const entry = typeof info.bin === 'string' ? info.bin : binaries.map(name => info.bin?.[name]).find(value => typeof value === 'string')
   if (typeof entry !== 'string') throw new Error('CLI 包未声明执行入口')
   const bin = resolve(root, entry), rel = relative(root, bin)
   if (rel.startsWith('..') || !statSync(bin).isFile()) throw new Error('CLI 入口不在安装包内')
