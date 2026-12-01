@@ -1,4 +1,4 @@
-import { agentProfile, scopedAgents, type AgentProfile } from './agent-directory.ts'
+import { agentProfile, ownsAgent, scopedAgents, type AgentProfile } from './agent-directory.ts'
 import { sameScope, type SessionScope } from './session-scope.ts'
 import { randomUUID } from 'node:crypto'
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -118,13 +118,13 @@ export class RoleRoomStore {
   listAgents(scope: SessionScope): AgentProfile[] { return structuredClone(scopedAgents(this.agents, scope)) }
   saveAgent(value: unknown, scope: SessionScope): AgentProfile {
     const agent = agentProfile(value, scope), previous = this.agents.find(p => p.id === agent.id)
-    if (previous && !sameScope(previous, scope)) throw new RoomError('Agent 标识冲突')
+    if (previous && !ownsAgent(previous, scope)) throw new RoomError('Agent 标识冲突')
     const next = [...this.agents.filter(p => p.id !== agent.id), agent]
     if (next.length > 64) throw new RoomError('Agent 通讯录已达 64 项上限')
     this.commit(new Map(this.entries), new Map(), next); return structuredClone(agent)
   }
   removeAgent(id: string, scope: SessionScope): void {
-    if (!this.agents.some(a => a.id === id && sameScope(a, scope))) throw new RoomError('Agent 不存在', 404)
+    if (!this.agents.some(a => a.id === id && ownsAgent(a, scope))) throw new RoomError('Agent 不存在', 404)
     this.commit(new Map(this.entries), new Map(), this.agents.filter(a => a.id !== id))
   }
   summaries(scope: SessionScope, options: { includeArchived?: boolean; q?: string } = {}): RoomSummary[] {

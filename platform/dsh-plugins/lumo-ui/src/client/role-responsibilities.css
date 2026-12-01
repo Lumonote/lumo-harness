@@ -17,3 +17,19 @@
 .lumo-room-role-editor > section { padding: 12px 0; border-bottom: 1px solid var(--lumo-line); margin-bottom: 10px; }
 .lumo-room-role-editor h4 { margin: 0 0 8px; font-size: 12px; }
 .lumo-room-role-editor > small[role="status"] { display: block; margin-top: 6px; color: var(--lumo-muted); }
+.lumo-role-library, .lumo-room-engine-settings { min-width: 0; border-top: 1px solid var(--lumo-line); padding-top: 10px; }
+.lumo-role-library > summary, .lumo-room-engine-settings > summary { cursor: pointer; font-size: 12px; line-height: 1.6; }
+.lumo-role-library[open] > :not(summary), .lumo-room-engine-settings[open] > :not(summary) { margin-top: 10px; }
+.lumo-role-library label, .lumo-room-engine-settings label { display: grid; gap: 5px; min-width: 0; }
+.lumo-role-library input, .lumo-role-skills input, .lumo-room-engine-settings select { box-sizing: border-box; width: 100%; min-width: 0; padding: 7px 8px; border: 1px solid var(--lumo-line); border-radius: var(--lumo-radius-sm); background: var(--lumo-panel); color: var(--lumo-ink); font: inherit; }
+.lumo-role-library-actions, .lumo-role-skill-tags { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.lumo-role-template-preview { max-height: 300px; overflow: auto; }
+.lumo-role-template-preview p { white-space: pre-wrap; }
+.lumo-role-responsibilities .lumo-role-skills { min-width: 0; border: 0; padding: 0; margin: 0; display: grid; gap: 7px; background: transparent; }
+.lumo-role-skills legend, .lumo-role-skills small, .lumo-room-engine-settings small { color: var(--lumo-muted); font-size: 11px; line-height: 1.6; }
+.lumo-role-skill-tags button { max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
+.lumo-role-definition-preview { min-width: 0; color: var(--lumo-muted); font-size: 12px; line-height: 1.65; }
+.lumo-role-definition-preview summary { cursor: pointer; }
+.lumo-role-definition-preview p { margin: 8px 0 0; max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.lumo-role-library-actions > button { min-width: 0; max-width: 100%; white-space: normal; }
+.lumo-room-engine-settings .lumo-engine-model-picker { min-width: 0; }

@@ -5,9 +5,10 @@ import { AgentModelSelect } from './agent-model-select.tsx'
 import { AgentProjectPicker } from './agent-project-picker.tsx'
 
 /** Model catalogs belong to a tool, workspace and trusted identity; they are never global presets. */
-export const EngineModelPicker = ({ engineId, identity, available, cwd, setCwd, modelId, setModelId, disabled = false }: {
+export const EngineModelPicker = ({ engineId, identity, available, cwd, setCwd, modelId, setModelId, disabled = false, hideWorkspace = false, label }: {
   engineId: string; identity: string; available: boolean; cwd: string; setCwd(value: string): void
   modelId?: string | undefined; setModelId(value: string): void; disabled?: boolean
+  hideWorkspace?: boolean; label?: string | undefined
 }) => {
   const [models, setModels] = useState<SessionModels | null>(), [busy, setBusy] = useState(false), [error, setError] = useState('')
   const request = useRef<AbortController>()
@@ -30,8 +31,8 @@ export const EngineModelPicker = ({ engineId, identity, available, cwd, setCwd, 
     finally { if (request.current === controller) { request.current = undefined; setBusy(false) } }
   }
   return <div ref={element} className="lumo-engine-model-picker">
-    <AgentProjectPicker label="工具工作区目录" value={cwd} disabled={disabled || busy} onChange={value => { reset(); setCwd(value) }} />
-    <AgentModelSelect models={models} value={modelId ?? ''} disabled={disabled || busy || !available} loading={busy} load={() => void inspect()} allowDefault onChange={setModelId} />
+    {!hideWorkspace ? <AgentProjectPicker label="工具工作区目录" value={cwd} disabled={disabled || busy} onChange={value => { reset(); setCwd(value) }} /> : null}
+    <AgentModelSelect models={models} value={modelId ?? ''} disabled={disabled || busy || !available} loading={busy} load={() => void inspect()} allowDefault {...(label ? { label } : {})} onChange={setModelId} />
     {models !== undefined ? <button type="button" disabled={disabled || busy || !available} onClick={() => void inspect()}>{busy ? '正在读取模型…' : '重新读取模型'}</button> : null}
     <small className="lumo-muted">连接临时会话读取模型后关闭，不发送任务。按需启动的适配器首次可能下载。模型目录由工具提供，实际访问权限在执行时确认。</small>
     {models !== undefined ? <p role="status">{models?.availableModels.length ? `连接成功 · ${models.availableModels.length} 个可选模型` : '连接成功；此工具未提供模型列表，请使用工具自身配置。'}</p> : null}

@@ -10,11 +10,12 @@ import { ChatButton } from './chat-button.tsx'
 import { RefreshIcon } from './chat-icons.tsx'
 import { RoleResponsibilitiesEditor } from './role-responsibilities.tsx'
 import { ROLE_TEMPLATES } from '../../../acp-engines/src/role-templates.ts'
+import { EngineModelPicker } from './engine-model-picker.tsx'
 
 const seeds = ['assistant', 'engineer', 'reviewer'].map(id => ROLE_TEMPLATES.find(template => template.id === id)!)
-export const RoleRoomCreate = ({ engines, busy, create, initialAgents, recentProjects = [], refreshEngines, manageTools }: { recentProjects?: string[]; engines: EngineProbeView[]; initialAgents?: AgentProfile[] | undefined; busy: boolean; create(config: RoomConfig): Promise<boolean>; refreshEngines?(): void; manageTools?(): void }) => {
+export const RoleRoomCreate = ({ engines, busy, create, initialAgents, recentProjects = [], refreshEngines, manageTools, identity }: { identity?: string; recentProjects?: string[]; engines: EngineProbeView[]; initialAgents?: AgentProfile[] | undefined; busy: boolean; create(config: RoomConfig): Promise<boolean>; refreshEngines?(): void; manageTools?(): void }) => {
   const available = engines.filter(engine => engine.available)
-  const [name, setName] = useState('我的协作团队'), [cwd, setCwd] = useState(''), [roles, setRoles] = useState<RoomRole[]>(() => initialAgents?.length ? initialAgents.map(a => ({ id: a.id, agentId: a.id, name: a.name, engineId: a.engineId, instruction: a.instruction, ...(a.modelId ? { modelId: a.modelId } : {}), ...(a.capabilities ? { capabilities: [...a.capabilities] } : {}) })) : seeds.map((role, index) => ({ ...role, engineId: available[index % available.length]?.id ?? '' }))), [coordinatorId, setCoordinator] = useState(initialAgents?.[0]?.id ?? 'assistant')
+  const [name, setName] = useState('我的协作团队'), [cwd, setCwd] = useState(''), [roles, setRoles] = useState<RoomRole[]>(() => initialAgents?.length ? initialAgents.map(a => ({ id: a.id, agentId: a.id, name: a.name, engineId: a.engineId, instruction: a.instruction, ...(a.skills ? { skills: [...a.skills] } : {}), ...(a.modelId ? { modelId: a.modelId } : {}), ...(a.capabilities ? { capabilities: [...a.capabilities] } : {}) })) : seeds.map((role, index) => ({ ...role, engineId: available[index % available.length]?.id ?? '' }))), [coordinatorId, setCoordinator] = useState(initialAgents?.[0]?.id ?? 'assistant')
   // Detection may arrive after the form mounts. Fill only unselected roles;
   // a refresh must never replace a user's chosen engine or a saved Agent.
   useEffect(() => {
@@ -55,7 +56,8 @@ export const RoleRoomCreate = ({ engines, busy, create, initialAgents, recentPro
       </select></label>
       {role.engineId && !available.some(e => e.id === role.engineId) ? <small role="status">{engines.find(e => e.id === role.engineId)?.reason ?? '所选工具未就绪，请在工具与模型中检查。'}</small> : null}
       <small>模型：{role.modelId ?? '工具默认模型'} · 可在连接后调整</small>
-      <RoleResponsibilitiesEditor label={`角色 ${index + 1}`} value={role} options={roles.flatMap(row => row.capabilities ?? [])} disabled={busy} onChange={patch => setRoles(rows => rows.map(row => row.id === role.id ? { ...row, ...patch } : row))} />
+      {identity ? <EngineModelPicker key={role.engineId} identity={identity} engineId={role.engineId} available={available.some(engine => engine.id === role.engineId)} cwd={cwd} setCwd={setCwd} hideWorkspace label={`角色 ${index + 1} 模型`} modelId={role.modelId} disabled={busy} setModelId={modelId => setRoles(rows => rows.map(row => { if (row.id !== role.id) return row; const next = { ...row }; if (modelId) next.modelId = modelId; else delete next.modelId; return next }))} /> : null}
+      <RoleResponsibilitiesEditor label={`角色 ${index + 1}`} value={role} library={identity ? { identity, engineId: role.engineId, name: role.name, modelId: role.modelId } : undefined} options={roles.flatMap(row => row.capabilities ?? [])} disabled={busy} onChange={patch => setRoles(rows => rows.map(row => row.id === role.id ? { ...row, ...patch } : row))} />
       <ChatButton type="button" variant="ghost" disabled={roles.length <= 2} onClick={() => { const rest = roles.filter(r => r.id !== role.id); setRoles(rest); if (coordinatorId === role.id) setCoordinator(rest[0]!.id) }}>移除角色 {index + 1}</ChatButton>
     </fieldset>)}</div>
     <div className="lumo-role-toolbar"><ChatButton type="button" disabled={busy || roles.length >= 6} onClick={() => setRoles([...roles, { id: crypto.randomUUID(), name: '', instruction: '', engineId: available[roles.length % available.length]?.id ?? '' }])}>添加角色</ChatButton>
