@@ -7,7 +7,7 @@ import { capabilityList, type ProjectCapability, type ProjectWorkflow } from './
 export const ROOM_LIMITS = { roles: 6, rooms: 16, turns: 24, message: 6000, output: 8000, summary: 12000 } as const
 export type RoomMode = 'direct' | 'relay' | 'discuss'
 export type StepState = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'skipped'
-export interface RoomRole { id: string; name: string; engineId: string; instruction: string; sessionId?: string; modelId?: string; agentId?: string; capabilities?: ProjectCapability[] }
+export interface RoomRole { id: string; name: string; engineId: string; instruction: string; sessionId?: string; modelId?: string; agentId?: string; capabilities?: ProjectCapability[]; skills?: string[] }
 export interface RoomStep { roleId: string; purpose: 'reply' | 'summary'; state: StepState; text: string; truncated?: boolean; error?: string }
 export interface RoomTurn extends PromptContext { attachments?: ChatAttachment[]; id: string; text: string; mode: RoomMode; targetRoleId?: string; state: StepState; createdAt: string; steps: RoomStep[]; error?: string }
 export interface RoomAppearance { logo: string; color: string }
@@ -38,7 +38,9 @@ export const roomRole = (value: unknown): RoomRole => {
     || !text(r.engineId, 64) || !/^[a-z0-9][a-z0-9._-]*$/u.test(r.engineId)) throw new RoomError('角色名称、职责或引擎无效', 400)
   if (r.modelId !== undefined && !validModelId(r.modelId)) throw new RoomError('角色模型无效', 400)
   if (r.agentId !== undefined && (!text(r.agentId, 80) || !identifier.test(r.agentId))) throw new RoomError('Agent 标识无效', 400)
-  return { ...(r.modelId ? { modelId: r.modelId as string } : {}), ...(r.agentId ? { agentId: r.agentId as string } : {}), ...(r.capabilities !== undefined ? { capabilities: capabilityList(r.capabilities) } : {}),
+  let skills: string[] | undefined
+  try { skills = promptContext({ skills: r.skills as string[] }).skills } catch (error) { throw new RoomError((error as Error).message, 400) }
+  return { ...(skills ? { skills: [...skills] } : {}), ...(r.modelId ? { modelId: r.modelId as string } : {}), ...(r.agentId ? { agentId: r.agentId as string } : {}), ...(r.capabilities !== undefined ? { capabilities: capabilityList(r.capabilities) } : {}),
     id: r.id, name: r.name.trim(), instruction: r.instruction.trim(), engineId: r.engineId }
 }
 export const roomConfig = (value: unknown): RoomConfig => {

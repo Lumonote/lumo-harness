@@ -72,6 +72,26 @@ export class RoleRooms {
     this.save(next, true)
     return this.view(id, scope)
   }
+  configureRole(id: string, value: unknown, scope: SessionScope): RoomView {
+    const room = this.owned(id, scope); this.assertIdle(room)
+    const input = value as { roleId?: unknown; engineId?: unknown; modelId?: unknown } | null
+    const role = room.roles.find(role => role.id === input?.roleId)
+    if (!role) throw new RoomError('角色不存在', 404)
+    const config = roomRole({ ...role, engineId: input?.engineId, modelId: input?.modelId })
+    if (!this.host.probeStatic().some(engine => engine.id === config.engineId && engine.available)) throw new RoomError('所选工具未就绪', 400)
+    if (role.engineId === config.engineId && role.modelId === config.modelId) return this.view(id, scope)
+    // Release the old idle handle before committing. A failed disk write leaves
+    // its detached session recoverable through the original room configuration.
+    if (role.sessionId) {
+      if (this.host.release) this.host.release(role.sessionId, scope)
+      else this.host.close(role.sessionId, scope)
+    }
+    const next = structuredClone(room), replacement = next.roles.find(item => item.id === role.id)!
+    delete replacement.sessionId; delete replacement.modelId
+    Object.assign(replacement, config)
+    this.save(next, true)
+    return this.view(id, scope)
+  }
   metadata(id: string, value: unknown, scope: SessionScope): RoomView {
     const room = this.owned(id, scope); this.assertIdle(room)
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new RoomError('话题信息无效', 400)
@@ -109,17 +129,17 @@ export class RoleRooms {
       if (JSON.stringify(turnInput(previous)) !== JSON.stringify(input)) throw new RoomError('消息标识已用于不同内容')
       return this.view(id, scope)
     }
+    const steps = planRoomTurn(room, input)
     if (input.attachments?.length) {
       try { input.attachments = this.attachments.resolve(input.attachments, scope) }
       catch (error) { throw new RoomError(message(error), 400) }
     }
-    if (input.skills?.length && !this.skills) throw new RoomError('Skill 服务未启用', 400)
+    if ((input.skills?.length || room.roles.some(role => steps.some(step => step.roleId === role.id) && role.skills?.length)) && !this.skills) throw new RoomError('Skill 服务未启用', 400)
     try { projectFileBlocks(room.cwd, input.files ?? []) } catch (error) { throw new RoomError(message(error), 400) }
     this.assertIdle(room)
     if (room.archived) throw new RoomError('此话题已归档，请取消归档或继续新话题')
     if (this.host.list(scope).some(s => workspace(s.cwd) === room.cwd && (s.state === 'running' || s.state === 'starting'))) throw new RoomError('此工作区仍有引擎在执行，请等待停止确认或结束对应会话')
     if (room.turns.length >= ROOM_LIMITS.turns) throw new RoomError('此房间已达到 24 轮上限，请使用摘要继续新话题')
-    const steps = planRoomTurn(room, input)
     for (const step of steps) {
       const role = room.roles.find(r => r.id === step.roleId)!
       if (!this.host.probeStatic().some(e => e.id === role.engineId && e.available)) throw new RoomError(`「${role.name}」的引擎不可用`)
@@ -190,11 +210,15 @@ export class RoleRooms {
       this.assertIdle(room)
       if (!Array.isArray(input.roles) || input.roles.length !== room.roles.length || input.roles.some(role => !role || typeof role !== 'object' || Array.isArray(role) || typeof role.id !== 'string')
         || new Set(input.roles.map(role => role.id)).size !== room.roles.length) throw new RoomError('角色能力配置无效', 400)
-      const patches = input.roles as Array<{ id: string; capabilities: unknown; instruction?: unknown }>, next = structuredClone(room)
+      const patches = input.roles as Array<{ id: string; capabilities: unknown; instruction?: unknown; skills?: unknown }>, next = structuredClone(room)
       for (const patch of patches) if (!room.roles.some(role => role.id === patch.id)) throw new RoomError('成员不存在', 400)
       next.roles = room.roles.map(role => {
         const patch = patches.find(p => p.id === role.id)!
-        return { ...role, ...roomRole({ ...role, capabilities: capabilityList(patch.capabilities), instruction: input.action === 'roles' ? patch.instruction : role.instruction }) }
+        const updated = { ...role, capabilities: capabilityList(patch.capabilities), instruction: input.action === 'roles' ? patch.instruction : role.instruction,
+          skills: input.action === 'roles' && Object.hasOwn(patch, 'skills') ? patch.skills : role.skills }
+        const result = { ...role, ...roomRole(updated) }
+        if (!updated.skills || (Array.isArray(updated.skills) && !updated.skills.length)) delete result.skills
+        return result
       })
       for (const draft of next.workflows ?? []) if (draft.state === 'draft') runner.update(next, draft, {})
       this.save(next, true); return this.view(id, scope)
@@ -325,6 +349,12 @@ export class RoleRooms {
     let activeStep: RoomStep | undefined
     try {
       const skillText = turn.skills?.length ? await this.skills!.load(turn.skills, room.cwd, controller.signal) : ''
+      const roleSkillTexts = new Map<string, string>()
+      for (const step of turn.steps) {
+        const role = room.roles.find(role => role.id === step.roleId)!
+        const names = role.skills?.filter(name => !turn.skills?.includes(name)) ?? []
+        if (names.length) roleSkillTexts.set(role.id, await this.skills!.load(names, room.cwd, controller.signal))
+      }
       const rulesText = projectRulesPrompt(await loadProjectRules(room.cwd))
       const fileBlocks = projectFileBlocks(room.cwd, turn.files ?? [])
       // Connect every planned member before the first prompt so capacity/setup errors cannot dispatch a partial relay.
@@ -348,7 +378,8 @@ export class RoleRooms {
         if (controller.signal.aborted) throw new RoomError('协作已停止')
         step.state = 'running'; this.save(room)
         let prompt = this.attachments.prompt(roomPrompt(room, turn, step), turn.attachments ?? [], room, this.host.get(role.sessionId!, room)?.capabilities)
-        if (rulesText || skillText || fileBlocks.length) prompt = [...(typeof prompt === 'string' ? [{ type: 'text' as const, text: prompt }] : prompt), ...(rulesText ? [{ type: 'text' as const, text: rulesText }] : []), ...(skillText ? [{ type: 'text' as const, text: skillText }] : []), ...fileBlocks]
+        const roleSkillText = roleSkillTexts.get(role.id) ?? ''
+        if (rulesText || skillText || roleSkillText || fileBlocks.length) prompt = [...(typeof prompt === 'string' ? [{ type: 'text' as const, text: prompt }] : prompt), ...(rulesText ? [{ type: 'text' as const, text: rulesText }] : []), ...(skillText ? [{ type: 'text' as const, text: skillText }] : []), ...(roleSkillText ? [{ type: 'text' as const, text: roleSkillText }] : []), ...fileBlocks]
         this.attachments.retain(`session:${role.sessionId!}`, turn.attachments ?? [], room)
         await runRoleTurn(this.host, role.sessionId!, room, prompt, controller.signal, (text, truncated) => {
           step.text = text; step.truncated = truncated

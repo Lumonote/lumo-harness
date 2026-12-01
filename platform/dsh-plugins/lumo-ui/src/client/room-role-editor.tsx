@@ -5,9 +5,10 @@ import { ChatButton } from './chat-button.tsx'
 import { useConversationDraft, writeDraft } from './conversation-drafts.ts'
 import { RoleResponsibilitiesEditor } from './role-responsibilities.tsx'
 import type { WorkflowAction } from './project-workflow-panel.tsx'
+import { scopeKey } from './acp-session-state.ts'
 
 export function RoomRoleEditor({ room, busy, action }: { room: RoomView; busy: boolean; action: WorkflowAction }) {
-  const initial = room.roles.map(role => ({ id: role.id, instruction: role.instruction, capabilities: role.capabilities ?? [] }))
+  const initial = room.roles.map(role => ({ id: role.id, instruction: role.instruction, capabilities: role.capabilities ?? [], ...(role.skills ? { skills: role.skills } : {}) }))
   const key = JSON.stringify([room.realm, room.userId, room.projectId, room.id, 'role-settings', initial])
   const [roles, setRoles, draftError] = useConversationDraft(key, 'roles', initial)
   const [error, setError] = useState(''), [pending, setPending] = useState(false), [saved, setSaved] = useState(false), writing = useRef(false)
@@ -29,7 +30,9 @@ export function RoomRoleEditor({ room, busy, action }: { room: RoomView; busy: b
     <p className="lumo-workflow-hint">职责用于后续对话，能力用于任务分配。保存后重新匹配待确认计划；通讯录中的 Agent 独立保存。</p>
     {roles.map(role => <section key={role.id} aria-label={`${room.roles.find(item => item.id === role.id)?.name ?? role.id} 角色配置`}>
       <h4>{room.roles.find(item => item.id === role.id)?.name ?? role.id}</h4>
-      <RoleResponsibilitiesEditor label={room.roles.find(item => item.id === role.id)?.name ?? role.id} value={role} options={roles.flatMap(item => item.capabilities)} disabled={disabled} onChange={patch => { setRoles(previous => previous.map(item => item.id === role.id ? { ...item, ...patch } : item)); setSaved(false) }} />
+      <RoleResponsibilitiesEditor label={room.roles.find(item => item.id === role.id)?.name ?? role.id} value={role} scopePath={`/lumo/api/acp/rooms/${room.id}`}
+        library={{ identity: scopeKey({ realm: room.realm, userId: room.userId, ...(room.projectId ? { projectId: room.projectId } : {}) }), engineId: room.roles.find(item => item.id === role.id)!.engineId, name: room.roles.find(item => item.id === role.id)!.name, modelId: room.roles.find(item => item.id === role.id)!.modelId }}
+        options={roles.flatMap(item => item.capabilities)} disabled={disabled} onChange={patch => { setRoles(previous => previous.map(item => item.id === role.id ? { ...item, ...patch } : item)); setSaved(false) }} />
     </section>)}
     {error || draftError ? <p role="alert">{error || draftError}</p> : null}
     <ChatButton type="button" disabled={disabled} onClick={() => void save()}>保存角色职责与能力</ChatButton>{saved ? <small role="status">角色职责与能力已保存</small> : null}

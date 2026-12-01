@@ -18,7 +18,7 @@ class Response extends EventEmitter {
 }
 function fixture() {
   const rooms = { list: vi.fn(() => []), view: vi.fn(() => ({})), create: vi.fn(() => ({})), send: vi.fn(() => ({})), stop: vi.fn(() => ({})), resume: vi.fn(async () => ({})), release: vi.fn(() => ({})),
-    setAppearance: vi.fn(() => ({})), listAgents: vi.fn(() => []), saveAgent: vi.fn(() => ({})), removeAgent: vi.fn(), connectRole: vi.fn(async () => ({})), setModel: vi.fn(async () => ({})),
+    setAppearance: vi.fn(() => ({})), configureRole: vi.fn(() => ({})), listAgents: vi.fn(() => []), saveAgent: vi.fn(() => ({})), removeAgent: vi.fn(), connectRole: vi.fn(async () => ({})), setModel: vi.fn(async () => ({})),
     metadata: vi.fn(() => ({})), continueTopic: vi.fn(() => ({})), history: vi.fn(() => ({ turns: [], revision: 1 })), subscribe: vi.fn((_id, _scope, _after, listener) => { listener({ type: 'room.snapshot', revision: 1, room: { id: 'team' } }); return vi.fn() }) }
   const call = async (path: string, method = 'POST', payload: unknown = {}, res = new Response(), headers: Record<string, string> = {}) => {
     const req = { method, url: `/lumo/api/acp${path}`, headers }
@@ -67,6 +67,10 @@ describe('role room BFF binding', () => {
     await call('/rooms/team/appearance', 'POST', profile); expect(rooms.setAppearance).toHaveBeenCalledWith('team', profile, identity)
     await call('/rooms/team/connect', 'POST', { roleId: 'helper', ...profile }); expect(rooms.connectRole).toHaveBeenCalledWith('team', 'helper', identity)
     await call('/rooms/team/model', 'POST', { roleId: 'helper', modelId: 'large', ...profile }); expect(rooms.setModel).toHaveBeenCalledWith('team', 'helper', 'large', identity)
+    const configuration = { roleId: 'helper', engineId: 'test', modelId: 'large', userId: 'spoofed' }
+    expect((await call('/rooms/team/configuration', 'POST', configuration)).status).toBe(200)
+    expect(rooms.configureRole).toHaveBeenCalledWith('team', configuration, identity)
+    expect((await call('/rooms/team/configuration', 'GET')).status).toBe(405)
     expect((await call('/rooms/team/model', 'POST', {})).status).toBe(400)
     expect((await call('/agents/agent/delete', 'GET')).status).toBeGreaterThanOrEqual(400)
     expect(rooms.removeAgent).toHaveBeenCalledTimes(1)

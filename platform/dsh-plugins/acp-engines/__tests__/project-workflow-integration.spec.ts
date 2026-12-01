@@ -22,7 +22,7 @@ const tasks: ProjectTaskInput[] = [
   { id: 'alpha', title: 'Alpha', instruction: 'IMPLEMENT_ALPHA', dependsOn: [], capabilities: ['frontend'], acceptanceCriteria: ['alpha.txt exists'] },
   { id: 'beta', title: 'Beta', instruction: 'IMPLEMENT_BETA', dependsOn: [], capabilities: ['backend'], acceptanceCriteria: ['beta.txt exists'] },
 ]
-function fixture(options: { review?: string; failCheck?: boolean; suggest?: ProjectTaskInput[]; permission?: boolean; hold?: boolean; dependency?: boolean; conflict?: boolean; initialMode?: 'auto' | 'plan' } = {}) {
+function fixture(options: { review?: string; failCheck?: boolean; suggest?: ProjectTaskInput[]; permission?: boolean; hold?: boolean; dependency?: boolean; conflict?: boolean; initialMode?: 'auto' | 'plan'; roleSkills?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'lumo-project-flow-')), cwd = join(root, 'project')
   mkdirSync(cwd)
   git(cwd, 'init', '-b', 'main'); git(cwd, 'config', 'user.name', 'Workflow Test'); git(cwd, 'config', 'user.email', 'workflow@example.invalid')
@@ -63,11 +63,12 @@ function fixture(options: { review?: string; failCheck?: boolean; suggest?: Proj
     })
     return client
   } })
-  const file = join(root, 'rooms.json'), store = new RoleRoomStore(file), rooms = new RoleRooms(host, store)
+  const skills = { list: async () => ({ skills: [], complete: true }), load: async (names: string[]) => `ROLE_SKILL:${names.join(',')}` }
+  const file = join(root, 'rooms.json'), store = new RoleRoomStore(file), rooms = new RoleRooms(host, store, undefined, skills)
   rooms.create({ id: 'room', name: 'Project Team', cwd, coordinatorId: 'reviewer', roles: [
-    { id: 'front', name: 'Frontend', engineId: 'tool-a', instruction: 'Implement frontend', capabilities: ['frontend'] },
-    { id: 'back', name: 'Backend', engineId: 'tool-b', instruction: 'Implement backend', capabilities: ['backend'] },
-    { id: 'reviewer', name: 'Reviewer', engineId: 'tool-c', instruction: 'Plan and review', capabilities: ['planning', 'review'] },
+    { id: 'front', name: 'Frontend', engineId: 'tool-a', instruction: 'Implement frontend', capabilities: ['frontend'], ...(options.roleSkills ? { skills: ['frontend-design'] } : {}) },
+    { id: 'back', name: 'Backend', engineId: 'tool-b', instruction: 'Implement backend', capabilities: ['backend'], ...(options.roleSkills ? { skills: ['backend-testing'] } : {}) },
+    { id: 'reviewer', name: 'Reviewer', engineId: 'tool-c', instruction: 'Plan and review', capabilities: ['planning', 'review'], ...(options.roleSkills ? { skills: ['review'] } : {}) },
   ] }, scope)
   const input: ProjectWorkflowInput & { action: string } = { action: 'prepare', id: randomUUID(), goal: 'Implement two independently verifiable files', tasks: structuredClone(tasks), reviewerId: 'reviewer', maxParallel: 2,
     checks: [{ id: 'files', command: process.execPath, args: ['-e', options.failCheck ? `process.exit(require('node:fs').existsSync(${JSON.stringify(join(root, 'allow-validation'))})?0:7)` : "const fs=require('node:fs');for(const n of ['alpha','beta'])if(fs.readFileSync(n+'.txt','utf8')!==n+'\\n')process.exit(2)"] }] }
@@ -81,6 +82,16 @@ function fixture(options: { review?: string; failCheck?: boolean; suggest?: Proj
 }
 
 describe('project practice in real isolated repositories (model transport fixture)', () => {
+  it('loads each saved expert Skill into planning, implementation and independent review', async () => {
+    const f = fixture({ roleSkills: true }); await f.prepare(); await f.action('suggest')
+    expect((await f.finish()).state).toBe('draft')
+    expect(f.prompts[0]!.text).toContain('ROLE_SKILL:review')
+    await f.action('run'); expect((await f.finish()).state).toBe('ready')
+    const frontend = f.prompts.find(prompt => prompt.engine === 'tool-a')!, backend = f.prompts.find(prompt => prompt.engine === 'tool-b')!
+    expect(frontend.text).toContain('ROLE_SKILL:frontend-design'); expect(frontend.text).not.toContain('ROLE_SKILL:backend-testing')
+    expect(backend.text).toContain('ROLE_SKILL:backend-testing'); expect(backend.text).not.toContain('ROLE_SKILL:frontend-design')
+    expect(f.prompts.at(-1)!.text).toContain('ROLE_SKILL:review')
+  }, 30_000)
   it('accepts one final fenced review after commentary while preserving the full reply', async () => {
     const review = 'Actual files were checked.\n\n```json\n' + JSON.stringify({ verdict: 'approved', summary: 'Verified actual content', findings: [] }) + '\n```'
     const f = fixture({ review }); await f.prepare(); await f.action('run'); const run = await f.finish()

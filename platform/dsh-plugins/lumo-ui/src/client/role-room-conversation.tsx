@@ -21,9 +21,12 @@ import type { AskView } from './acp-session-state.ts'
 import { ProjectWorkflowPanel, projectWorkflowStateLabels, type WorkflowAction } from './project-workflow-panel.tsx'
 import { capabilityLabel } from '../../../acp-engines/src/role-capabilities.ts'
 import { RoomRoleEditor } from './room-role-editor.tsx'
+import { RoomEngineSettings, type RoleEngineConfig } from './room-engine-settings.tsx'
+import { scopeKey } from './acp-session-state.ts'
+import type { EngineProbeView } from './acp-session-panel.tsx'
 
 const stateLabel: Record<string, string> = { pending: '等待发言', running: '执行中', completed: '已完成', failed: '失败', cancelled: '已停止', skipped: '未执行', interrupted: '结果需核对', new: '尚未启动', idle: '可对话', detached: '待恢复', missing: '会话不可用', starting: '连接中' }
-export const RoleRoomConversation = ({ room, asks, busy, send, action, answer, connectRole, setModel, setAppearance, switchProject, metadata, continueTopic, workflowAction, recentProjects = [] }: {
+export const RoleRoomConversation = ({ room, asks, busy, send, action, answer, connectRole, setModel, setAppearance, switchProject, metadata, continueTopic, workflowAction, recentProjects = [], engines = [], configureRole }: {
   switchProject?(cwd: string): Promise<boolean>; recentProjects?: string[];
   room: RoomView; asks: AskView[]; busy: boolean; send(input: TurnInput): Promise<boolean>
   connectRole?(roleId: string): Promise<boolean>; setModel?(roleId: string, modelId: string): Promise<boolean>
@@ -31,6 +34,7 @@ export const RoleRoomConversation = ({ room, asks, busy, send, action, answer, c
   metadata?(value: {name?: string; archived?: boolean; pinned?: boolean}): Promise<boolean>
   continueTopic?(value: {id: string; summary: string; name?: string}): Promise<boolean>
   workflowAction?: WorkflowAction
+  engines?: EngineProbeView[]; configureRole?(config: RoleEngineConfig): Promise<boolean>
   action(name: 'stop' | 'resume' | 'release' | 'delete'): Promise<boolean>; answer(id: string, value: string): Promise<boolean>
 }) => {
   const draftKey = JSON.stringify([room.realm, room.userId, room.projectId, 'room', room.id])
@@ -138,9 +142,11 @@ export const RoleRoomConversation = ({ room, asks, busy, send, action, answer, c
       {!room.busy ? <div className="lumo-settings-actions">{Object.values(room.sessionStates).includes('detached') ? <ChatButton type="button" disabled={busy} onClick={() => void action('resume')}>恢复角色会话</ChatButton> : null}{Object.values(room.sessionStates).some(state => state === 'idle' || state === 'starting') ? <ChatButton type="button" disabled={busy} onClick={() => void action('release')}>释放角色运行资源</ChatButton> : null}{!metadata ? <ChatButton type="button" disabled={busy} onClick={() => setDeleting(!deleting)}>删除房间</ChatButton> : null}{deleting && !metadata ? <ChatButton type="button" disabled={busy} onClick={() => void deleteRoom()}>确认删除房间和对话记录</ChatButton> : null}</div> : null}
       </ConversationSettingsSection>
       <AttachmentStorage />
-      </div>} members={<><div className="lumo-role-roster">{room.roles.map(role => <article key={role.id}><strong className="lumo-engine-heading"><EngineLogo engineId={role.engineId} small /><span>{role.name}{role.id === room.coordinatorId ? ' · 协调助理' : ''}</span></strong><span>{role.engineId} · {stateLabel[room.sessionStates[role.id]!] ?? '未知'}</span><small>{role.instruction}</small>
+      </div>} members={<><div className="lumo-role-roster">{room.roles.map(role => <article key={role.id}><strong className="lumo-engine-heading"><EngineLogo engineId={role.engineId} small /><span>{role.name}{role.id === room.coordinatorId ? ' · 协调助理' : ''}</span></strong><span>{role.engineId} · {stateLabel[room.sessionStates[role.id]!] ?? '未知'}</span><details className="lumo-role-definition-preview"><summary>查看职责与专家定义</summary><p>{role.instruction}</p></details>
         {role.capabilities?.length ? <small>{role.capabilities.map(capabilityLabel).join(' · ')}</small> : null}
+        {role.skills?.length ? <small>Skill：{role.skills.join('、')}</small> : null}
         <AgentModelSelect models={room.sessionModels?.[role.id]} value={room.sessionModels?.[role.id]?.currentModelId ?? role.modelId} disabled={busy || room.busy || !setModel} label={`${role.name} 模型`} onChange={id => void setModel?.(role.id, id)} />
+        {configureRole ? <RoomEngineSettings key={`${role.id}:${role.engineId}:${role.modelId ?? ''}`} role={role} identity={scopeKey({ realm: room.realm, userId: room.userId, ...(room.projectId ? { projectId: room.projectId } : {}) })} cwd={room.cwd} engines={engines} disabled={busy || room.busy} save={configureRole} /> : null}
         <div className="lumo-dock-member-actions"><button type="button" className="lumo-chat-icon-button" aria-label={`提及 ${role.name}`} title={`@ ${role.name}`} disabled={busy || room.busy || attachments.sending} onClick={() => { setPanel(null); mention(role.id) }}>@</button>{role.sessionId && room.sessionStates[role.id] !== 'missing' ? <button type="button" onClick={() => setInspecting(role.sessionId!)}>查看成员会话</button> : connectRole ? <button type="button" disabled={busy || room.busy} onClick={() => void connectRole(role.id)}>连接工具与模型</button> : null}</div>
       </article>)}</div>{workflowAction ? <RoomRoleEditor room={room} busy={busy} action={workflowAction} /> : null}</>}
       remote={<ChatRemoteExecution scope={{kind: 'room', id: room.id, realm: room.realm, userId: room.userId, ...(room.projectId ? {projectId: room.projectId} : {})}} scopePath={`/lumo/api/acp/rooms/${room.id}`} initialTask={text || room.turns.at(-1)?.text || ''} roles={room.roles} selectedRoleId={target} disabled={busy} />}
