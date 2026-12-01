@@ -2,3 +2,4 @@
 import './lumo.css'
 import './workbench-forms.css'
 import './management-extensions.css'
+import './workbench-responsive.css'

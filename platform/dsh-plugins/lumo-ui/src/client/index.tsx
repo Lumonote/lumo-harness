@@ -1,3 +1,4 @@
+import { SidebarNavigation } from './sidebar-navigation.tsx'
 import { installNativeWorkbench } from './native-workbench.tsx'
 import { installAgentProjectServices, type AgentProjectServices } from './agent-project-picker.tsx'
 import { installEnvironmentConnection, type EnvironmentConnection } from './environment-connection.ts'
@@ -18,7 +19,7 @@ import { RunTreePanel, runTreeEnabled } from './run-tree-panel.tsx'
 import { AcpSessionSection } from './acp-session-panel.tsx'
 export { KnowledgeSurface } from './knowledge-surface.tsx'
 import {
-  useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore,
+  useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore,
   type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from 'react'
@@ -58,7 +59,7 @@ import { ProjectSettingsPanel } from './project-settings-panel.tsx'
 import { ProjectBudgetPanel } from './project-budget-panel.tsx'
 import { ProjectSpacesPanel, ProjectAutomationsPanel, ProjectArtifactsPanel, type ProjectResourceSpace, type ProjectResourceArtifact } from './project-resources-panel.tsx'
 import { TeamLauncher, type TeamCapabilities } from './team-launcher.tsx'
-import { OPERATIONS_TARGET_EVENT, PROJECTS_CHANGED_EVENT, queueOperationsTarget, takeOperationsTarget, type OperationsTarget, type OperationsArea } from './operations-navigation.ts'
+import { OPERATIONS_TARGET_EVENT, PROJECTS_CHANGED_EVENT, openOperationsTarget, takeOperationsTarget, type OperationsArea } from './operations-navigation.ts'
 import { RunReviewPanel, type ReviewActor } from './run-review-panel.tsx'
 import { UserDirectoryPagination, userDirectoryURL } from './user-directory.tsx'
 import { DirectoryUserPicker } from './directory-user-picker.tsx'
@@ -94,7 +95,6 @@ interface ConversationInputActions {
 }
 
 type OverlayProps = PropsRuntime<'shell.overlay'>
-type SidebarNavigationProps = { wide: boolean }
 type ComposerDockProps = PropsRuntime<'conversation.input.dock'>
 
 interface Automation { automationId: string; projectId: string; triggerKind: string; triggerSpec: string; flowRef: string; enabled: boolean; revision: number }
@@ -127,7 +127,6 @@ interface ConnectorApproval {
 }
 interface ConnectorApprovals { approvals: ConnectorApproval[] }
 
-interface OverviewProject { id: string; name: string; status?: string }
 interface Dashboard { project?: Row; yourRole?: string; members?: unknown[]; artifacts?: unknown[]; spaces?: unknown[]; automations?: Automation[]; usage?: unknown[]; budget?: { amount?: number; remaining?: number } }
 interface ProbeResult { status?: number; url?: string; durationMs?: number; redacted?: boolean; contentType?: string; body?: unknown; headers?: Record<string, string>; encoding?: string }
 
@@ -262,19 +261,6 @@ function takeDelegationGoal(): string {
   return goal
 }
 
-function openOperationsTarget(target: OperationsTarget): void {
-  queueOperationsTarget(target)
-  openSurface('operations')
-  window.dispatchEvent(new Event(OPERATIONS_TARGET_EVENT))
-}
-
-/** 项目状态的显示名。集中一处：触发器和列表项用同一个函数，两处不会说出不同的状态。 */
-function projectStatusLabel(status: string | undefined): string {
-  if (status === 'active') return '活跃'
-  if (status === 'archived') return '已归档'
-  return status ?? '未声明状态'
-}
-
 /**
  * 侧边栏底部的登录态。四种结局必须分开，不能都渲染成一句「未登录」：
  *
@@ -327,154 +313,6 @@ function SidebarIdentityChip({ wide }: { wide: boolean }) {
       <small>{identity.facts === '' ? '已登录' : identity.facts}</small>
     </span> : null}
   </button>
-}
-
-function SidebarNavigation({ wide }: SidebarNavigationProps) {
-  const projectTriggerRef = useRef<HTMLButtonElement>(null)
-  const projectSwitcherRef = useRef<HTMLDivElement>(null)
-  const projectMenuRef = useRef<HTMLDivElement>(null)
-  const [active, setActive] = useState<Surface | null>(() => querySurface())
-  const [projectMenuOpen, setProjectMenuOpen] = useState(false)
-  const [projects, setProjects] = useState<OverviewProject[]>([])
-  const [currentProjectId, setCurrentProjectId] = useState<string>(() => localStorage.getItem('lumo:currentProjectId') ?? '')
-  // 本地桌面只展示有本地运行时能力的工作区。overview 返回前按服务端菜单渲染。
-  const [localMode, setLocalMode] = useState(false)
-
-  useEffect(() => {
-    let generation = 0
-    let active = true
-    const load = () => {
-      const reading = ++generation
-      void api<{ projects: OverviewProject[]; deployment: DeploymentState }>('/lumo/api/overview')
-      .then(data => {
-        if (!active || reading !== generation) return
-        setProjects(data.projects)
-        setLocalMode(data.deployment.mode === 'local')
-        setCurrentProjectId(current => {
-          const next = data.projects.some(project => project.id === current) ? current : data.projects[0]?.id ?? ''
-          if (next) localStorage.setItem('lumo:currentProjectId', next)
-          else localStorage.removeItem('lumo:currentProjectId')
-          return next
-        })
-      })
-      .catch(() => { if (active && reading === generation) setProjects([]) })
-    }
-    load()
-    window.addEventListener(PROJECTS_CHANGED_EVENT, load)
-    return () => { active = false; generation++; window.removeEventListener(PROJECTS_CHANGED_EVENT, load) }
-  }, [])
-  
-  const currentProject = projects.find(p => p.id === currentProjectId) ?? projects[0]
-  const selectProject = (id: string) => {
-    setCurrentProjectId(id)
-    localStorage.setItem('lumo:currentProjectId', id)
-    setProjectMenuOpen(false)
-    // 选完把焦点还给触发器。不还的话焦点会掉到 body 上，键盘用户下一次 Tab 要从
-    // 文档开头重新走过来——而他才刚用完这个按钮。
-    projectTriggerRef.current?.focus()
-    openOperationsTarget({ kind: 'project', id })
-  }
-  // 打开项目菜单时：接管焦点，并支持上下选择 / Home / End / Esc / 点到别处关闭。
-  // 这几条不是加分项：这个浮层盖住的正是下面那几行导航入口，而它先前**只能**靠再点一次
-  // 触发器关掉——先用鼠标点开、再用键盘，就是一条死路。
-  useEffect(() => {
-    if (!projectMenuOpen) return
-    const items = (): HTMLElement[] => [...(projectMenuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])]
-    // 先落到**当前项目**那一项，而不是第一项：多数时候人打开它只是想确认自己在哪儿。
-    const current = items().find(item => item.getAttribute('aria-current') === 'true')
-    ;(current ?? items()[0])?.focus()
-    const onPointerDown = (event: MouseEvent) => {
-      if (projectSwitcherRef.current?.contains(event.target as Node) === true) return
-      setProjectMenuOpen(false)
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setProjectMenuOpen(false)
-        projectTriggerRef.current?.focus()
-        return
-      }
-      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
-      const list = items()
-      if (list.length === 0) return
-      event.preventDefault()
-      const index = list.indexOf(document.activeElement as HTMLElement)
-      const next = event.key === 'Home' ? 0
-        : event.key === 'End' ? list.length - 1
-          : index < 0 ? (event.key === 'ArrowUp' ? list.length - 1 : 0)
-            : event.key === 'ArrowDown' ? (index + 1) % list.length
-              : (index - 1 + list.length) % list.length
-      list[next]?.focus()
-    }
-    document.addEventListener('mousedown', onPointerDown)
-    document.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown)
-      document.removeEventListener('keydown', onKeyDown)
-    }
-  }, [projectMenuOpen])
-  useEffect(() => {
-    const open = (event: Event) => setActive((event as CustomEvent<Surface>).detail)
-    const close = () => setActive(null)
-    window.addEventListener(OPEN_EVENT, open)
-    window.addEventListener(CLOSE_EVENT, close)
-    return () => { window.removeEventListener(OPEN_EVENT, open); window.removeEventListener(CLOSE_EVENT, close) }
-  }, [])
-  const visibleSurfaces = navigationSurfaces(localMode)
-  return <nav className={`lumo-sidebar-navigation ${wide ? 'wide' : 'rail'}`} aria-label="Lumo 功能菜单">
-    {wide && currentProject ? (
-      <div className="lumo-project-switcher" ref={projectSwitcherRef}>
-        <button
-          type="button"
-          ref={projectTriggerRef}
-          className="lumo-project-current"
-          onClick={() => setProjectMenuOpen(!projectMenuOpen)}
-          aria-label={`当前项目：${currentProject.name ?? currentProject.id}`}
-          aria-haspopup="menu"
-          aria-expanded={projectMenuOpen}
-        >
-          <span className="lumo-project-initial" aria-hidden="true">{(currentProject.name ?? currentProject.id).slice(0, 1)}</span>
-          <div className="lumo-project-info">
-            <b>{currentProject.name ?? currentProject.id}</b>
-            <small>{projectStatusLabel(currentProject.status)}</small>
-          </div>
-          {/* 画出来的 V 而不是文字 `⌄`：那个字形的墨迹落在它的 em 框里偏低，网格居中之后
-              看过去仍然歪 6–7px，而它偏多少取决于字体回退到了哪一个。图形没有这个自由度。 */}
-          <i className="lumo-project-caret" aria-hidden="true">
-            <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M2.75 4.5 6 7.75l3.25-3.25" /></svg>
-          </i>
-        </button>
-        {projectMenuOpen ? (
-          <div className="lumo-project-menu" role="menu" aria-label="切换项目" ref={projectMenuRef}>
-            {/* 活跃与已归档分组。原先是一张平表，靠每行那个小字去分——而小字正是人扫读时
-                最先跳过的东西，于是「已归档」和「活跃」在列表里长得一模一样。 */}
-            {([['活跃', projects.filter(project => project.status !== 'archived')],
-              ['已归档', projects.filter(project => project.status === 'archived')]] as const)
-              .map(([label, list]) => list.length === 0 ? null : <div className={label === '已归档' ? 'lumo-project-group archived' : 'lumo-project-group'} key={label}>
-                <span className="lumo-project-group-label">{label}</span>
-                {list.map(project => (
-                  <button
-                    key={project.id}
-                    type="button"
-                    role="menuitem"
-                    aria-current={project.id === currentProjectId}
-                    className={project.id === currentProjectId ? 'selected' : ''}
-                    onClick={() => selectProject(project.id)}
-                  >
-                    <span className="lumo-project-initial" aria-hidden="true">{(project.name ?? project.id).slice(0, 1)}</span>
-                    <span>
-                      <b>{project.name ?? project.id}</b>
-                      <small>{projectStatusLabel(project.status)}</small>
-                    </span>
-                    {project.id === currentProjectId ? <i aria-hidden="true">✓</i> : null}
-                  </button>
-                ))}
-              </div>)}
-          </div>
-        ) : null}
-      </div>
-    ) : null}
-    {visibleSurfaces.map(surface => <button type="button" key={surface} className={active === surface ? 'active' : ''} title={surfaceMeta[surface].label} aria-label={surfaceMeta[surface].label} onClick={() => openSurface(surface)}><Glyph surface={surface} />{wide ? <span>{surfaceMeta[surface].label}</span> : null}</button>)}
-  </nav>
 }
 
 interface NativeConversationBridge {
@@ -952,6 +790,7 @@ function resolveHostModel(): HostModelSelection | undefined {
 }
 
 function SkillHubSurface({ onClose }: { onClose: () => void }) {
+  const tabsId = useId()
   const capability = useClusterCapabilities(api)
   const [tab, setTab] = useState<SkillHubTab>('专家')
   const [query, setQuery] = useState('')
@@ -966,6 +805,8 @@ function SkillHubSurface({ onClose }: { onClose: () => void }) {
   const [page, setPage] = useState(1)
   const [loading, setLoading] = useState(true)
   const [searching, setSearching] = useState(false)
+  const [searchError, setSearchError] = useState('')
+  const [searchRevision, setSearchRevision] = useState(0)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [installing, setInstalling] = useState('')
@@ -976,6 +817,7 @@ function SkillHubSurface({ onClose }: { onClose: () => void }) {
   const [createExpertOpen, setCreateExpertOpen] = useState(false)
   const [creatingExpert, setCreatingExpert] = useState(false)
   const [editingExpert, setEditingExpert] = useState<AgentPreset | null>(null)
+  const expertEditorRef = useRef<HTMLFormElement>(null)
   const [savingExpert, setSavingExpert] = useState(false)
   const [deletingExpert, setDeletingExpert] = useState('')
   // 宿主当前选中的模型；解析不到时保留手填字段（否则服务端 requiredString 会直接 400）。
@@ -991,33 +833,38 @@ function SkillHubSurface({ onClose }: { onClose: () => void }) {
   const listEndRef = useRef<HTMLDivElement>(null)
   const loadMoreRef = useRef<() => void>(() => {})
   const searchSeq = useRef(0)
+  const loadSeq = useRef(0)
 
   useEffect(() => { const timer = window.setTimeout(() => setCommittedQuery(query.trim()), 320); return () => window.clearTimeout(timer) }, [query])
 
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current
     setLoading(true); setError('')
-    try {
-      const [next, expertDirectory] = await Promise.all([
-        api<SkillHubCatalog>('/lumo/api/skillhub/catalog'),
-        optionalApi<{ agent_presets: AgentPreset[]; local?: boolean }>('/lumo/api/agent-presets', { agent_presets: [], local: false }),
-      ])
-      setCatalog(next)
-      setNotice(next.notice ?? '')
+    const [catalogResult, directoryResult] = await Promise.allSettled([
+      api<SkillHubCatalog>('/lumo/api/skillhub/catalog'),
+      optionalApi<{ agent_presets: AgentPreset[]; local?: boolean }>('/lumo/api/agent-presets', { agent_presets: [], local: false }),
+    ])
+    if (loadSeq.current !== seq) return
+    if (catalogResult.status === 'fulfilled') {
+      setCatalog(catalogResult.value); setNotice(catalogResult.value.notice ?? '')
+    } else setError(catalogResult.reason instanceof Error ? catalogResult.reason.message : String(catalogResult.reason))
+    if (directoryResult.status === 'fulfilled') {
+      const expertDirectory = directoryResult.value
       setExperts(expertDirectory.data.agent_presets ?? [])
       setExpertDirectoryLocal(expertDirectory.data.local === true)
       setExpertDirectoryState(expertDirectory.state)
       setExpertDirectoryError(expertDirectory.error ?? '')
-    }
-    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)) }
-    finally { setLoading(false) }
+    } else { setExpertDirectoryState('unavailable'); setExpertDirectoryError(String(directoryResult.reason)) }
+    setLoading(false)
   }, [])
-  useEffect(() => { void load() }, [load])
+  useEffect(() => { void load(); return () => { loadSeq.current++; searchSeq.current++ } }, [load])
+  const refresh = () => { setSearchRevision(value => value + 1); void load() }
 
   // 列表恒为 SkillHub 实时分页（浏览也是第 1 页）：服务端按 page/pageSize 翻页并
   // 返回真实 total，因此 tab/关键词/分类变化时重载第 1 页即可，滚动由哨兵追加。
   useEffect(() => {
     const seq = ++searchSeq.current
-    setSearching(true)
+    setSearching(true); setSearchError('')
     const params = new URLSearchParams({ kind: SKILLHUB_KIND[tab], q: committedQuery, category: filter === allLabel ? '' : filter, page: '1', limit: String(SKILLHUB_PAGE_SIZE) })
     api<SkillHubSearchResult>('/lumo/api/skillhub/search?' + params.toString())
       .then(next => {
@@ -1027,10 +874,11 @@ function SkillHubSurface({ onClose }: { onClose: () => void }) {
       .catch(reason => {
         if (searchSeq.current !== seq) return
         setResult(null); setSkills([]); setPacks([]); setTotal(0); setPage(1)
-        setNotice(reason instanceof Error ? reason.message : String(reason))
+        setSearchError(reason instanceof Error ? reason.message : String(reason))
       })
       .finally(() => { if (searchSeq.current === seq) setSearching(false) })
-  }, [tab, committedQuery, filter, allLabel])
+    return () => { searchSeq.current++ }
+  }, [tab, committedQuery, filter, allLabel, searchRevision])
 
   const install = async (kind: SkillHubKind, id: string, name: string) => {
     if (installing !== '' || catalog?.canInstall === false) return
@@ -1093,7 +941,8 @@ function SkillHubSurface({ onClose }: { onClose: () => void }) {
   const updateExpert = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (editingExpert === null || savingExpert) return
-    const fields = new FormData(event.currentTarget)
+    const form = event.currentTarget
+    const fields = new FormData(form)
     // 与创建一致：沿用宿主当前选中的模型，解析不到才回落到手填字段。
     const active = resolveHostModel() ?? hostModel
     const outputProfile = String(fields.get('output_profile') ?? TEXT_OUTPUT_PROFILE)
@@ -1113,7 +962,9 @@ function SkillHubSurface({ onClose }: { onClose: () => void }) {
         }),
       })
       setExperts(current => current.map(item => item.id === updated.id ? updated : item))
-      setEditingExpert(null)
+      const submittedEditorStillOpen = expertEditorRef.current === form
+      setEditingExpert(current => current?.id !== updated.id ? current
+        : submittedEditorStillOpen ? null : { ...current, revision: updated.revision })
       setNotice(`专家「${updated.name}」已更新。`)
     } catch (reason) { setNotice(reason instanceof Error ? reason.message : String(reason)) }
     finally { setSavingExpert(false) }
@@ -1124,7 +975,7 @@ function SkillHubSurface({ onClose }: { onClose: () => void }) {
     try {
       await api(`/lumo/api/agent-presets/${encodeURIComponent(expert.id)}`, { method: 'DELETE' })
       setExperts(current => current.filter(item => item.id !== expert.id))
-      if (editingExpert?.id === expert.id) setEditingExpert(null)
+      setEditingExpert(current => current?.id === expert.id ? null : current)
       setNotice(`专家「${expert.name}」已删除。`)
     } catch (reason) { setNotice(reason instanceof Error ? reason.message : String(reason)) }
     finally { setDeletingExpert('') }
@@ -1143,7 +994,7 @@ function SkillHubSurface({ onClose }: { onClose: () => void }) {
   const mention = (kind: SkillHubKind, id: string) => {
     const names = catalog?.installed.commands?.[`${kind}:${id}`] ?? []
     if (mentionInComposer(bridge, names)) {
-      window.dispatchEvent(new CustomEvent(CLOSE_EVENT))
+      onClose()
     } else {
       setNotice('请先选择工作区并创建会话，再把任务交给它。')
     }
@@ -1152,7 +1003,7 @@ function SkillHubSurface({ onClose }: { onClose: () => void }) {
   // 底哨兵：滚近末尾就翻页追加。服务端没有总页数，按 loaded < total 判断；排序分页
   // 可能漂移，追加时按 id 去重。jsdom 没有 IntersectionObserver 时跳过（测试确定性）。
   useEffect(() => {
-    if (!hasMore || typeof IntersectionObserver === 'undefined') return
+    if (!hasMore || searchError || typeof IntersectionObserver === 'undefined') return
     const node = listEndRef.current
     if (node === null) return
     const observer = new IntersectionObserver(entries => {
@@ -1160,13 +1011,13 @@ function SkillHubSurface({ onClose }: { onClose: () => void }) {
     }, { root: null, rootMargin: '320px 0px' })
     observer.observe(node)
     return () => observer.disconnect()
-  }, [hasMore, page, searching, tab, committedQuery, filter])
+  }, [hasMore, page, searching, searchError, tab, committedQuery, filter])
 
   const loadMore = () => {
     if (searching || !hasMore) return
     const seq = ++searchSeq.current
     const nextPage = page + 1
-    setSearching(true)
+    setSearching(true); setSearchError('')
     const params = new URLSearchParams({ kind: SKILLHUB_KIND[tab], q: committedQuery, category: filter === allLabel ? '' : filter, page: String(nextPage), limit: String(SKILLHUB_PAGE_SIZE) })
     api<SkillHubSearchResult>('/lumo/api/skillhub/search?' + params.toString())
       .then(next => {
@@ -1181,7 +1032,7 @@ function SkillHubSurface({ onClose }: { onClose: () => void }) {
         // 深层翻页若返回空（或全被去重），说明 service 已到底：把 total 收敛到已加载数防止空转。
         if (nextSkills.length + nextPacks.length === 0) setTotal(loadedCount)
       })
-      .catch(reason => { if (searchSeq.current === seq) setNotice(reason instanceof Error ? reason.message : String(reason)) })
+      .catch(reason => { if (searchSeq.current === seq) setSearchError(reason instanceof Error ? reason.message : String(reason)) })
       .finally(() => { if (searchSeq.current === seq) setSearching(false) })
   }
   loadMoreRef.current = loadMore
@@ -1194,7 +1045,7 @@ function SkillHubSurface({ onClose }: { onClose: () => void }) {
     ? '当前部署未启用专属专家目录；创建和管理专属专家需集群模式。'
     : expertDirectoryError || '当前部署只提供 SkillHub 专家模板；连接治理服务后可创建和管理专属专家。'
   const syncedAt = catalog ? new Date(catalog.generatedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) : ''
-  const switchTab = (next: SkillHubTab) => { setTab(next); setCreateExpertOpen(false); setEditingExpert(null); setQuery(''); setFilter('全部'); setCommittedQuery(''); setSkills([]); setPacks([]); setTotal(0); setPage(1); setResult(null) }
+  const switchTab = (next: SkillHubTab) => { if (next === tab) return; setTab(next); setCreateExpertOpen(false); setEditingExpert(null); setQuery(''); setFilter('全部'); setCommittedQuery(''); setSkills([]); setPacks([]); setTotal(0); setPage(1); setResult(null) }
   const visibleExperts = experts.filter(expert => filter === allLabel && `${expert.name} ${expert.description ?? ''} ${expert.provider} ${expert.model_ref}`.toLowerCase().includes(query.trim().toLowerCase()))
 
   const actions = (kind: SkillHubKind, id: string, name: string, installed: boolean, label = '安装') => {
@@ -1202,7 +1053,7 @@ function SkillHubSurface({ onClose }: { onClose: () => void }) {
     if (installed) return <><span className="lumo-skillhub-installed">已安装</span>{catalog?.installed.commands?.[`${kind}:${id}`]?.length ? <button type="button" className="lumo-button lumo-secondary" onClick={() => mention(kind, id)} aria-label={'在对话中使用 ' + name}>用于对话</button> : <span className="lumo-skillhub-installed">自动调用</span>}</>
     if (catalog?.canInstall === false) return <span className="lumo-skillhub-installed">仅管理员可安装</span>
     if (busy) return <span className="lumo-skillhub-installing"><BusyButton className="lumo-primary" busy>{label}</BusyButton><em>正在安装…</em><span className="lumo-skillhub-progress" role="progressbar" aria-label={`正在安装 ${name}`} aria-valuetext="安装中"><i /></span></span>
-    return <BusyButton className="lumo-primary" disabled={installing !== ''} onClick={() => void install(kind, id, name)}>{label}</BusyButton>
+    return <BusyButton className="lumo-primary" disabled={installing !== '' || catalog === null || loading} onClick={() => void install(kind, id, name)}>{label}</BusyButton>
   }
 
   return <div className="lumo-surface lumo-skillhub-surface lumo-workspace-page">
@@ -1213,12 +1064,18 @@ function SkillHubSurface({ onClose }: { onClose: () => void }) {
         <small>{syncedAt ? `${syncedAt} 同步 · ` : ''}专属专家目录{expertDirectoryState === 'ok' ? '已连接' : '未连接'}</small>
       </div>
     </WorkspaceHero>
-    {error ? <Notice error>{error}</Notice> : null}
+    {error ? <Notice error>{error}<BusyButton busy={loading} onClick={refresh}>重新读取目录</BusyButton></Notice> : null}
     {notice ? <Notice close={() => setNotice('')}>{notice}</Notice> : null}
 
     <div className="lumo-skillhub-modebar">
-      <div className="lumo-skillhub-tabs" role="tablist" aria-label="技能中心目录">{SKILLHUB_TABS.map(item => <button type="button" role="tab" aria-label={item} aria-selected={item === tab} key={item} className={item === tab ? 'active' : ''} onClick={() => switchTab(item)}><b>{item}<span>{catalog ? metricValue(item === '技能' ? catalog.counts.skills : catalog.counts.packs + experts.length) : '–'}</span></b><small>{item === '专家' ? '组合多个技能，处理完整任务' : '按需安装，交给当前对话调用'}</small></button>)}</div>
-      <div className="lumo-skillhub-mode-actions">{tab === '专家' ? <button type="button" className="lumo-button lumo-primary lumo-new-expert-button" disabled={expertDirectoryState !== 'ok'} title={expertDirectoryState === 'ok' ? undefined : expertDirectoryMessage} onClick={() => { setEditingExpert(null); setCreateExpertOpen(open => !open) }}>{createExpertOpen ? '收起创建' : '＋ 新建专家'}</button> : <button type="button" className="lumo-button lumo-secondary" onClick={() => openSurface('skills')}>管理已安装技能</button>}<BusyButton className="lumo-secondary" busy={loading} onClick={() => void load()}>刷新</BusyButton></div>
+      <div className="lumo-skillhub-tabs" role="tablist" aria-label="技能中心目录" onKeyDown={event => {
+        const index = SKILLHUB_TABS.indexOf(tab)
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? SKILLHUB_TABS.length - 1 : event.key === 'ArrowRight' ? (index + 1) % SKILLHUB_TABS.length : event.key === 'ArrowLeft' ? (index + SKILLHUB_TABS.length - 1) % SKILLHUB_TABS.length : -1
+        if (next < 0) return
+        event.preventDefault(); switchTab(SKILLHUB_TABS[next]!)
+        event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus()
+      }}>{SKILLHUB_TABS.map(item => <button type="button" role="tab" id={`${tabsId}-${item}`} aria-controls={`${tabsId}-results`} tabIndex={item === tab ? 0 : -1} aria-label={item} aria-selected={item === tab} key={item} className={item === tab ? 'active' : ''} onClick={() => switchTab(item)}><b>{item}<span>{catalog ? metricValue(item === '技能' ? catalog.counts.skills : catalog.counts.packs + experts.length) : '–'}</span></b><small>{item === '专家' ? '组合多个技能，处理完整任务' : '按需安装，交给当前对话调用'}</small></button>)}</div>
+      <div className="lumo-skillhub-mode-actions">{tab === '专家' ? <button type="button" className="lumo-button lumo-primary lumo-new-expert-button" disabled={expertDirectoryState !== 'ok' || savingExpert} title={expertDirectoryState === 'ok' ? undefined : expertDirectoryMessage} onClick={() => { setEditingExpert(null); setCreateExpertOpen(open => !open) }}>{createExpertOpen ? '收起创建' : '＋ 新建专家'}</button> : <button type="button" className="lumo-button lumo-secondary" onClick={() => openSurface('skills')}>管理已安装技能</button>}<BusyButton className="lumo-secondary" busy={loading || searching} onClick={refresh}>刷新</BusyButton></div>
     </div>
 
     {tab === '专家' && createExpertOpen ? <form className="lumo-expert-create" onSubmit={createExpert}>
@@ -1239,7 +1096,7 @@ function SkillHubSurface({ onClose }: { onClose: () => void }) {
       <footer><small>{expertDirectoryState === 'ok' ? '专家会保存为可管理的 Agent 资产。' : '当前部署尚未连接专家资产目录，提交时会保留明确错误。'}</small><span><button type="button" className="lumo-button lumo-secondary" onClick={() => setCreateExpertOpen(false)}>取消</button><BusyButton type="submit" busy={creatingExpert} className="lumo-primary">创建专家</BusyButton></span></footer>
     </form> : null}
 
-    {tab === '专家' && editingExpert ? <form className="lumo-expert-create" onSubmit={updateExpert}>
+    {tab === '专家' && editingExpert ? <form key={editingExpert.id} ref={expertEditorRef} className="lumo-expert-create" onSubmit={updateExpert}>
       <header><div><span>EDIT EXPERT</span><h2>编辑专家</h2><p>修改会保存到专家目录，并立即反映在当前列表中。</p></div><button type="button" className="lumo-quiet" onClick={() => setEditingExpert(null)} aria-label="关闭编辑专家">×</button></header>
       <div className="lumo-expert-create-grid">
         <label><span>专家名称</span><input name="name" required maxLength={160} defaultValue={editingExpert.name} /></label>
@@ -1261,16 +1118,17 @@ function SkillHubSurface({ onClose }: { onClose: () => void }) {
     <div className="lumo-skillhub-browser">
       <aside className="lumo-skillhub-facet">
         <header><b>领域筛选</b><small>{tab === '专家' ? '按协作场景' : '按单项能力'}</small></header>
-        <div className="lumo-skillhub-filters" role="group" aria-label={skillhubTabMeta[tab].label + '分类'}>{filters.map(tag => <button type="button" key={tag} data-tone={toneFor(tag)} className={filter === tag ? 'active' : ''} onClick={() => setFilter(tag)}>{tag}</button>)}</div>
+        <div className="lumo-skillhub-filters" role="group" aria-label={skillhubTabMeta[tab].label + '分类'}>{filters.map(tag => <button type="button" key={tag} aria-pressed={filter === tag} data-tone={toneFor(tag)} className={filter === tag ? 'active' : ''} onClick={() => setFilter(tag)}>{tag}</button>)}</div>
         <p>筛选只作用于当前目录，切换专家与技能时会重置。</p>
       </aside>
-      <section className="lumo-skillhub-results" aria-label={tab + '目录结果'}>
+      <section className="lumo-skillhub-results" role="tabpanel" id={`${tabsId}-results`} aria-labelledby={`${tabsId}-${tab}`} tabIndex={0} aria-busy={loading || searching}>
         <div className="lumo-skillhub-toolbar">
           <label className="lumo-skillhub-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m20 20-4.2-4.2" /></svg><input value={query} onChange={event => setQuery(event.target.value)} placeholder={skillhubTabMeta[tab].placeholder} aria-label={'搜索' + skillhubTabMeta[tab].label} />{query ? <button type="button" aria-label="清空搜索" onClick={() => setQuery('')}>×</button> : null}{searching ? <i className="lumo-skillhub-spinner" aria-hidden="true" /> : null}</label>
           <span className="lumo-skillhub-count">{searching && loadedCount === 0 ? '正在查询目录…' : tab === '专家' ? `我的专家 ${visibleExperts.length} · 模板 ${metricValue(total)}` : `共 ${metricValue(total)} 个技能${hasMore ? ` · 已加载 ${loadedCount}` : ''}`}</span>
         </div>
 
-    {loading ? <div className="lumo-skillhub-grid">{[0, 1, 2, 3, 4, 5].map(index => <div className="lumo-skeleton-skill" key={index}><span /><div><b /><i /><i /></div></div>)}</div>
+    {searchError ? <Notice error>{searchError}<BusyButton busy={searching} onClick={() => loadedCount > 0 ? loadMore() : setSearchRevision(value => value + 1)}>重试查询</BusyButton></Notice> : null}
+    {loading || (searching && loadedCount === 0 && visibleExperts.length === 0) ? <div className="lumo-skillhub-grid" role="status" aria-label="正在加载目录">{[0, 1, 2, 3, 4, 5].map(index => <div className="lumo-skeleton-skill" key={index}><span /><div><b /><i /><i /></div></div>)}</div>
       : tab === '技能' ? (skills.length ? <div className="lumo-skillhub-grid">{skills.map((skill, index) => <SkillHubCard key={skill.id} index={index} tone={toneFor(skill.tag)}>
         <header><SkillHubMark icon={skill.icon} name={skill.name} tone={toneFor(skill.tag)} /><div className="lumo-skillhub-title"><b title={skill.name}>{skill.name}</b><small>{skill.publisher ? skill.publisher + ' · ' : ''}{skill.source}{skill.verified ? <em className="lumo-skillhub-verified">✓ 认证</em> : null}</small></div></header>
         <p>{skill.description || '暂无描述。'}</p>
@@ -1291,7 +1149,7 @@ function SkillHubSurface({ onClose }: { onClose: () => void }) {
           <footer><span className="lumo-skillhub-stats" /><span className="lumo-skillhub-actions">{actions('pack', pack.id, pack.name, installedPacks.has(pack.id), '添加专家')}</span></footer>
         </SkillHubCard>)}</div> : <Empty>{skillhubTabMeta[tab].empty}</Empty>}</section>
       </div>}
-        {!loading && hasMore ? <div ref={listEndRef} className="lumo-skillhub-more" role="status">{searching ? <span><i className="lumo-skillhub-spinner" aria-hidden="true" />正在加载更多…</span> : tab === '技能' ? '继续向下滚动，加载更多技能' : '继续向下滚动，加载更多专家模板'}</div> : null}
+        {!loading && hasMore ? <div ref={listEndRef} className="lumo-skillhub-more"><BusyButton busy={searching} className="lumo-secondary" onClick={loadMore}>加载更多{tab === '技能' ? '技能' : '专家模板'}</BusyButton></div> : null}
       </section>
     </div>
   </div>
@@ -2872,6 +2730,12 @@ function useActiveThemeIdentity(): { surface: string; emphasis: string; effects:
   return { surface: identity.surface, emphasis: identity.emphasis, effects: identity.effects }
 }
 
+function NativeExpertSkills({ onClose }: { onClose: () => void }) {
+  const identity = useActiveThemeIdentity()
+  return <section className="lumo-workbench lumo-native-workbench" data-lumo-surface={identity.surface} data-lumo-emphasis={identity.emphasis} data-lumo-effects={identity.effects} data-lumo-view="skillhub" aria-label="专家与技能">
+    <div className="lumo-workbench-main"><main><SkillHubSurface onClose={onClose} /></main></div>
+  </section>
+}
 
 function Workbench({ surface, close, select, commandOpen, toggleCommand }: { surface: Surface; close: () => void; select: (surface: Surface) => void; commandOpen: boolean; toggleCommand: () => void }) {
   const ref = useRef<HTMLElement>(null)
@@ -3080,7 +2944,7 @@ export function apply(ctx: ClientContext): void {
     computerCtx.effect(() => installComputerUseServices(window, { sessions, layout } as unknown as ComputerUseClientServices), 'lumo-ui: current conversation computer controls')
   })
   installLumoThemes(ctx)
-  installNativeWorkbench(ctx, SidebarNavigation)
+  installNativeWorkbench(ctx, SidebarNavigation, NativeExpertSkills)
   // 通过公开品牌槽统一展开和收起状态的名称与图标。
   ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register(
     { name: 'sidebar.brand.mark' },

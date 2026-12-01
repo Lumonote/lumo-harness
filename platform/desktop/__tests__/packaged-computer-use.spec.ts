@@ -17,13 +17,16 @@ it('loads the shipped computer-use JavaScript and mounts its real Cordis service
   roots.push(root)
   const runtimeRoot = join(root, 'runtime')
   const packageRoot = join(platformRoot, 'dsh-plugins/computer-use')
+  const sourceManifest = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8'))
   const destination = join(runtimeRoot, 'node_modules/@lumo/computer-use')
   mkdirSync(destination, { recursive: true })
   writeFileSync(join(destination, 'package.json'), readFileSync(join(packageRoot, 'package.json')))
   compilePackagedTypeScriptPlugin({ typescript, packageName: '@lumo/computer-use', packageRoot, destination, dependencyRoot: platformRoot })
   // Use the same built public dependencies as the desktop closure, with no
   // copied plugin sources or Vitest aliases available to the child process.
-  for (const name of ['@deepseek-ai/cordis', '@deepseek-ai/schemastery', '@deepseek-ai/dsh-atomic-write', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-system-prompt']) {
+  // Follow the declared dependency roots, as build-runtime does. A hand-kept
+  // subset goes stale when the plugin gains another runtime import.
+  for (const name of Object.keys(sourceManifest.dependencies)) {
     const installed = resolveInstalledPackage(name, packageRoot)
     expect(installed, `missing runtime dependency ${name}`).toBeDefined()
     const link = join(runtimeRoot, 'node_modules', name)
