@@ -5,10 +5,11 @@ import { ConversationCatalog } from './conversation-catalog.tsx'
 import { installConversationHost, type ConversationHost } from './conversation-host.ts'
 import { RoleRoomSurface } from './role-room-surface.tsx'
 import { MembersIcon, SettingsIcon } from './chat-icons.tsx'
+import { Glyph } from './surface-shell.tsx'
 import { querySurface, registerNativeSurface, setQuerySurface } from './surface-navigation.ts'
 
 /** Public shell slots own layout; engine-specific views occupy only the main column. */
-export function installNativeWorkbench(ctx: Context, Navigation: ComponentType<{ wide: boolean }>) {
+export function installNativeWorkbench(ctx: Context, Navigation: ComponentType<{ wide: boolean }>, ExpertSkills: ComponentType<{ onClose: () => void }>) {
   ctx.inject(['sessions', 'workspaces', 'uiWorkspace', 'layout'], scope => {
     // The plugin's combined host/client check sees the Host sessions declaration.
     // This file only runs on the Client; validate the public Client face before installing.
@@ -18,14 +19,17 @@ export function installNativeWorkbench(ctx: Context, Navigation: ComponentType<{
     scope.effect(() => installConversationHost(source), 'lumo: native conversation directory')
     scope.slots.inject('sidebar.workspaces', () => scope.slots.register({ name: 'sidebar.workspaces', priority: -10 }, ConversationCatalog))
     const agentPanel = 'lumo-agents' as MainPanelId
+    const expertPanel = 'lumo-skillhub' as MainPanelId
     scope.slots.inject('main', function* () {
       yield scope.slots.register({ name: 'main', key: agentPanel }, () => <div className="lumo-native-agent-panel"><RoleRoomSurface embedded onClose={() => source.layout.selectPanel(null)} /></div>)
       yield scope.slots.register({ name: 'main', key: 'lumo-navigation' as MainPanelId }, () => <Navigation wide />)
+      yield scope.slots.register({ name: 'main', key: expertPanel }, () => <ExpertSkills onClose={() => source.layout.selectPanel(null)} />)
       yield registerNativeSurface('agents', () => { setQuerySurface(null); source.layout.selectPanel(agentPanel) })
       if (querySurface() === 'agents') { setQuerySurface(null); source.layout.selectPanel(agentPanel) }
     })
     scope.slots.inject('sidebar.panellist', function* () {
       yield scope.slots.register({ name: 'sidebar.panellist', id: agentPanel, order: 20, label: '对话与群组' }, () => <MembersIcon size={18} />)
+      yield scope.slots.register({ name: 'sidebar.panellist', id: expertPanel, order: 25, label: '专家与技能' }, () => <Glyph surface="skills" />)
       yield scope.slots.register({ name: 'sidebar.panellist', id: 'lumo-navigation', order: 30, label: '工作台' }, () => <SettingsIcon size={18} />)
     })
   })

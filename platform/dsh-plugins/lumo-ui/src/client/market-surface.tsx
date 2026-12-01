@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { api } from './api.ts'
 import { Button, Input } from '@deepseek-ai/dsh-client-ui-primitives'
 import { BusyButton, Empty, Notice } from './surface-shell.tsx'
@@ -16,6 +16,7 @@ export function MarketSurface({ onClose, initialArea, renderOperations, renderSu
   renderOperations: (area: OperationsArea, select: (area: OperationsArea) => void) => ReactNode
   renderSurface: (surface: Surface) => ReactNode
 }) {
+  const pageRef = useRef<HTMLDivElement>(null)
   const [access, setAccess] = useState<ManagementAccess | null>(null)
   const [deployment, setDeployment] = useState<DeploymentState | null>(null)
   const [selected, setSelected] = useState<string>(initialArea ?? 'connections')
@@ -57,8 +58,8 @@ export function MarketSurface({ onClose, initialArea, renderOperations, renderSu
   const groups = managementGroups.filter(group => entries.some(entry => entry.group === group.id))
   const filtered = entries.filter(entry => `${entry.title} ${entry.description}`.toLowerCase().includes(query.trim().toLowerCase()))
   const select = (entry?: ManagementEntry) => { setSelected(entry?.id ?? ''); setQuery('') }
-  useEffect(() => { document.querySelector('.lumo-workbench-main > main')?.scrollTo?.(0, 0) }, [selected])
-  return <div className="lumo-surface lumo-workspace-page lumo-management-page">
+  useEffect(() => { pageRef.current?.closest<HTMLElement>('.lumo-workbench-main > main')?.scrollTo?.(0, 0) }, [selected])
+  return <div ref={pageRef} className="lumo-surface lumo-workspace-page lumo-management-page">
     <ManagementHeader title="管理工作台" description={current ? `${managementGroups.find(group => group.id === current.group)?.title} · ${current.title}` : '按用途管理项目、运行环境、能力和权限。'} onClose={onClose} />
     {error ? <Notice error>{error}<BusyButton busy={loading} onClick={() => void load()}>重试</BusyButton></Notice> : null}
     {loading ? <Empty>正在读取可用管理功能…</Empty> : null}
@@ -71,7 +72,7 @@ export function MarketSurface({ onClose, initialArea, renderOperations, renderSu
         <Input type="search" aria-label="查找管理功能" placeholder="搜索管理功能" value={query} onChange={event => setQuery(event.target.value)} />
         <Button size="sm" type="button" onClick={() => select()}>全部管理</Button>
         <nav aria-label="管理分类">{groups.filter(group => filtered.some(entry => entry.group === group.id)).map(group => <section key={group.id}>
-          <button type="button" className="lumo-management-group" onClick={() => select(entries.find(entry => entry.group === group.id))}>{group.title}</button>
+          <button type="button" className="lumo-management-group" onClick={() => select(filtered.find(entry => entry.group === group.id))}>{group.title}</button>
           {filtered.filter(entry => entry.group === group.id).map(entry => <Button size="sm" type="button" key={entry.id} aria-current={entry.id === selected ? 'page' : undefined} title={entry.description} onClick={() => select(entry)}>{entry.title}</Button>)}
         </section>)}</nav>
         {!filtered.length ? <small>没有匹配的管理功能</small> : null}

@@ -3,6 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { acceptanceSurfaces, acceptanceViewports } from './ui-acceptance-plan.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -58,6 +59,69 @@ async function checkKeyboard(page) {
   assert(await workbench(page).evaluate(element => element.contains(document.activeElement)), 'Focus did not return to workbench')
 }
 
+async function settle(page) {
+  // Workbench routes can keep a long-lived request open, so networkidle is not
+  // a reliable signal that the read-only UI has finished rendering.
+  await page.waitForLoadState('domcontentloaded')
+  await page.locator('.lumo-workbench[role="dialog"]').waitFor({ state: 'visible' })
+  await page.waitForFunction(() => !document.querySelector('.lumo-workbench [aria-busy="true"]'))
+}
+
+async function recordPage(page, options, report, name) {
+  await settle(page)
+  const geometry = await checkGeometry(page)
+  const notices = await workbench(page).getByRole('alert').allTextContents()
+  await page.screenshot({ path: join(options.output, `${name}.png`) })
+  report.checks.push({ name, status: 'passed', geometry, notices })
+}
+
+async function checkManagement(page, options, report, viewport) {
+  const mobile = page.locator('select.lumo-management-mobile')
+  const optionsList = await mobile.locator('option').evaluateAll(items => items.filter(item => item.value).map(item => ({ id: item.value, label: item.textContent })))
+  assert(optionsList.length, 'Management directory did not load')
+  for (const entry of optionsList) {
+    if (await mobile.isVisible()) await mobile.selectOption(entry.id)
+    else await page.getByRole('navigation', { name: '管理分类', exact: true }).getByRole('button', { name: entry.label, exact: true }).click()
+    await page.locator('.lumo-management-content').waitFor({ state: 'visible' })
+    await recordPage(page, options, report, `${viewport}-management-${entry.id}`)
+  }
+}
+
+async function checkExpertSkills(page, options, report, viewport) {
+  const skills = page.getByRole('tab', { name: '技能', exact: true })
+  await page.getByRole('tab', { name: '专家', exact: true }).focus()
+  await page.keyboard.press('ArrowRight')
+  assert(await skills.evaluate(element => element === document.activeElement && element.getAttribute('aria-selected') === 'true'), 'Skill tab did not receive keyboard selection')
+  await recordPage(page, options, report, `${viewport}-skillhub-skills`)
+  await page.keyboard.press('Home')
+  const create = page.getByRole('button', { name: '＋ 新建专家', exact: true })
+  if (await create.isEnabled()) {
+    await create.click()
+    await page.getByRole('textbox', { name: '专家名称', exact: true }).fill('超长专家定义与技能引用布局验收'.repeat(5))
+    await page.getByRole('textbox', { name: '职责说明', exact: true }).fill('定义目标、职责、方法、边界与交付标准。'.repeat(20))
+    await recordPage(page, options, report, `${viewport}-skillhub-create`)
+    await page.getByRole('button', { name: '关闭新建专家', exact: true }).click()
+  }
+}
+
+async function checkAgentPages(page, options, report, viewport) {
+  const sidebar = page.locator('.lumo-chat-sidebar')
+  const navigation = sidebar.getByRole('navigation', { name: 'Agent 工作台', exact: true })
+  const reveal = async () => {
+    if (!await sidebar.isVisible()) await page.getByRole('button', { name: '会话记录', exact: true }).click()
+  }
+  for (const [id, label] of [['contacts', 'Agent 通讯录'], ['tools', '开发工具与模型'], ['sessions', '独立会话'], ['groups', '会话与群组']]) {
+    await reveal()
+    await navigation.getByRole('button', { name: label, exact: true }).click()
+    await recordPage(page, options, report, `${viewport}-agents-${id}`)
+  }
+  await reveal()
+  await sidebar.getByRole('button', { name: '新建对话', exact: true }).click()
+  await sidebar.getByRole('button', { name: 'Bot / Agent 协作群组', exact: true }).click()
+  await page.getByRole('textbox', { name: '团队名称', exact: true }).waitFor()
+  await recordPage(page, options, report, `${viewport}-agents-create-group`)
+}
+
 export async function runUIAcceptance(options, { chromium } = {}) {
   chromium ??= (await playwrightModule()).chromium
   // A new directory prevents old PASS reports or screenshots from surviving a failed run.
@@ -78,19 +142,23 @@ export async function runUIAcceptance(options, { chromium } = {}) {
     const page = await context.newPage()
     page.setDefaultTimeout(15000)
     page.on('pageerror', error => report.pageErrors.push(error.message))
-    for (const viewport of [{ name: 'desktop', width: 1440, height: 1000 }, { name: 'narrow', width: 390, height: 844 }]) {
+    const runtimeResponse = await context.request.get(new URL('/lumo/api/overview', options.baseURL).href)
+    assert(runtimeResponse.ok(), `Cannot determine deployment mode: HTTP ${runtimeResponse.status()}`)
+    const runtime = await runtimeResponse.json()
+    report.deployment = runtime.deployment.mode
+    for (const viewport of acceptanceViewports) {
       await page.setViewportSize({ width: viewport.width, height: viewport.height })
-      for (const surface of ['market', 'knowledge', 'operations', 'account']) {
-        const response = await page.goto(surfaceURL(options.baseURL, surface), { waitUntil: 'networkidle' })
+      for (const surface of acceptanceSurfaces(report.deployment)) {
+        const response = await page.goto(surfaceURL(options.baseURL, surface), { waitUntil: 'domcontentloaded' })
         if (response?.headers()['x-lumo-acceptance-fixture']) report.environment = 'isolated-source-fixture'
         await workbench(page).waitFor({ state: 'visible' })
         await page.locator(`.lumo-workbench[data-lumo-view="${surface}"]`).waitFor()
-        // Loading must settle, even when the deployment returns an explicit unavailable state.
-        await page.waitForFunction(() => !document.querySelector('.lumo-workbench [aria-busy="true"]'))
-        const geometry = await checkGeometry(page)
+        await settle(page)
+        await recordPage(page, options, report, `${viewport.name}-${surface}`)
         await checkKeyboard(page)
-        await page.screenshot({ path: join(options.output, `${viewport.name}-${surface}.png`) })
-        report.checks.push({ name: `${viewport.name}-${surface}`, status: 'passed', geometry })
+        if (surface === 'market') await checkManagement(page, options, report, viewport.name)
+        if (surface === 'skillhub') await checkExpertSkills(page, options, report, viewport.name)
+        if (surface === 'agents') await checkAgentPages(page, options, report, viewport.name)
       }
     }
     // Fail one known read locally, then let the refresh reach the selected host.
@@ -102,7 +170,7 @@ export async function runUIAcceptance(options, { chromium } = {}) {
       return route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"UI_ACCEPTANCE_TEMPORARY_READ_FAILURE"}' })
     }
     await page.route('**/*', fault)
-    await page.goto(surfaceURL(options.baseURL, 'knowledge'), { waitUntil: 'networkidle' })
+    await page.goto(surfaceURL(options.baseURL, 'knowledge'), { waitUntil: 'domcontentloaded' })
     await page.getByRole('button', { name: '来源内容 按空间浏览和维护文档' }).click()
     await page.getByRole('alert').filter({ hasText: 'UI_ACCEPTANCE_TEMPORARY_READ_FAILURE' }).waitFor()
     assert(injected, 'Read fault was not exercised')

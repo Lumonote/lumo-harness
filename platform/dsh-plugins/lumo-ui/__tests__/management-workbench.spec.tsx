@@ -84,6 +84,34 @@ describe('settings-owned management workbench', () => {
       '/lumo/api/overview', '/lumo/api/connected-servers',
     ]))
   })
+  it('opens the matching entry when a filtered management group is selected', async () => {
+    fixture()
+    await render(<MarketSurface {...props} />)
+    await act(async () => {
+      const input = container.querySelector<HTMLInputElement>('input[type="search"]')!
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '灰度')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await click('能力配置')
+    expect(container.querySelector('[aria-label="能力生命周期"]')).not.toBeNull()
+    expect(container.textContent).not.toContain('正在配置 skills')
+  })
+  it('resets only the scroll container belonging to the selected management page', async () => {
+    fixture()
+    const otherScroll = vi.fn(), ownScroll = vi.fn()
+    const other = document.createElement('div'); other.className = 'lumo-workbench-main'
+    const otherMain = document.createElement('main'); otherMain.scrollTo = otherScroll; other.append(otherMain); document.body.prepend(other)
+    const host = document.createElement('div'); host.className = 'lumo-workbench-main'
+    const ownMain = document.createElement('main'); ownMain.scrollTo = ownScroll
+    container.replaceWith(host); host.append(ownMain); ownMain.append(container)
+    try {
+      await render(<MarketSurface {...props} />)
+      ownScroll.mockClear()
+      await click('协作执行')
+      expect(ownScroll).toHaveBeenCalledWith(0, 0)
+      expect(otherScroll).not.toHaveBeenCalled()
+    } finally { host.replaceWith(container); other.remove() }
+  })
   it('hides organization, recovery and platform usage from ordinary members', () => {
     const entries = managementEntries({ local: false, clusterReady: true, organization: false, platformAdmin: false }).map(entry => entry.id)
     for (const id of ['users', 'departments', 'roles', 'recovery', 'storage', 'token-usage']) expect(entries).not.toContain(id)
