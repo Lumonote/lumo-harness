@@ -33,3 +33,9 @@ type TaskArtifact struct {
 	StorageKey  string     `json:"-"`
 	CanWithdraw bool       `json:"can_withdraw"`
 }
+
+// TaskCollaboratorSet is one consistent snapshot of an explicit grant collection.
+type TaskCollaboratorSet struct {
+	Collaborators []TaskCollaborator `json:"collaborators"`
+	Revision      int64              `json:"revision"`
+}

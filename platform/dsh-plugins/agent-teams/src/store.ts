@@ -1,3 +1,4 @@
+import { parseExecution } from './execution.ts'
 /**
  * @lumo/agent-teams 的团队状态存储。
  *
@@ -104,6 +105,8 @@ export class TeamRecordError extends Error {
 const TASK_STATUSES = new Set(['pending', 'claimed', 'in_progress', 'completed', 'failed', 'cancelled'])
 const MEMBER_STATUSES = new Set(['idle', 'working', 'removed'])
 const TOPOLOGY_SET = new Set(['planner-worker', 'pipeline', 'deliberation'])
+const DEPENDENCY_POLICIES = new Set(['accepted', 'completed'])
+const REVIEW_DECISIONS = new Set(['accepted', 'changes_requested'])
 
 function requireString(value: unknown, field: string, teamId: string): string {
   if (typeof value !== 'string' || value === '') {
@@ -167,6 +170,44 @@ export function parseTeamState(value: unknown, teamId: string): TeamState {
     const evidence = Array.isArray(task['evidence'])
       ? task['evidence'].filter((item): item is string => typeof item === 'string' && item.trim() !== '')
       : []
+    const dependencyPolicy = task['dependencyPolicy']
+    if (dependencyPolicy !== undefined && (typeof dependencyPolicy !== 'string' || !DEPENDENCY_POLICIES.has(dependencyPolicy))) {
+      throw new TeamRecordError(`团队 ${teamId} 的 tasks[${index}].dependencyPolicy 非法`, teamId)
+    }
+    let review: TeamState['tasks'][number]['review']
+    if (task['review'] !== undefined) {
+      const rawReview = task['review']
+      if (typeof rawReview !== 'object' || rawReview === null || Array.isArray(rawReview)) {
+        throw new TeamRecordError(`团队 ${teamId} 的 tasks[${index}].review 不是对象`, teamId)
+      }
+      const candidate = rawReview as Record<string, unknown>
+      if (typeof candidate['decision'] !== 'string' || !REVIEW_DECISIONS.has(candidate['decision'])
+        || typeof candidate['attempt'] !== 'number' || !Number.isInteger(candidate['attempt']) || candidate['attempt'] < 0
+        || typeof candidate['outputDigest'] !== 'string' || !/^[0-9a-f]{64}$/u.test(candidate['outputDigest'])
+        || typeof candidate['reviewer'] !== 'string' || candidate['reviewer'].trim() === ''
+        || typeof candidate['reviewedAt'] !== 'number') {
+        throw new TeamRecordError(`团队 ${teamId} 的 tasks[${index}].review 字段非法`, teamId)
+      }
+      review = {
+        decision: candidate['decision'] as NonNullable<TeamState['tasks'][number]['review']>['decision'],
+        attempt: candidate['attempt'],
+        outputDigest: candidate['outputDigest'],
+        reviewer: candidate['reviewer'],
+        reviewedAt: candidate['reviewedAt'],
+        ...(typeof candidate['reason'] === 'string' ? { reason: candidate['reason'] } : {}),
+      }
+    }
+    let execution: TeamState['tasks'][number]['execution']
+    try {
+      execution = parseExecution(task['execution'])
+      if (execution && (execution.attempt !== task['attempt']
+        || (execution.result && (execution.result.teamId !== teamId
+          || execution.result.taskId !== task['id'] || execution.result.member !== task['assignee'])))) {
+        throw new Error('execution 与任务身份不匹配')
+      }
+    } catch (error) {
+      throw new TeamRecordError(`团队 ${teamId} 的 tasks[${index}].execution 非法：${String(error)}`, teamId)
+    }
     return {
       id: requireString(task['id'], `tasks[${index}].id`, teamId),
       subject: requireString(task['subject'], `tasks[${index}].subject`, teamId),
@@ -176,6 +217,9 @@ export function parseTeamState(value: unknown, teamId: string): TeamState {
       // 「没有验收条件」，于是验收全线 fail-closed —— 而写入侧一切正常。
       // `store.spec.ts` 的 acceptance 往返用例钉的就是这里。
       ...typeof task['acceptance'] === 'string' ? { acceptance: task['acceptance'] } : {},
+      ...typeof dependencyPolicy === 'string' ? { dependencyPolicy: dependencyPolicy as TeamState['tasks'][number]['dependencyPolicy'] } : {},
+      ...review === undefined ? {} : { review },
+      ...execution === undefined ? {} : { execution },
       // 只认显式 `true`：旧行没有这个键，脏数据里的字符串 `"true"` / `1` 都不是它。
       // 漏解析的症状与 `acceptance` 同族但更隐蔽——重启后延续性任务静默退回 spawn，
       // 一切看起来正常，只是每次少了一截上下文。

@@ -1,0 +1,912 @@
+{
+  "date": "2026-12-02",
+  "timezone": "Asia/Shanghai",
+  "scope": [
+    "F02",
+    "F03",
+    "F04",
+    "F07",
+    "skillhub icons and conversation navigation"
+  ],
+  "vitest": {
+    "command": "LUMO_TEST_PG_DSN=<isolated PostgreSQL> node node_modules/vitest/vitest.mjs run dsh-plugins/agent-teams dsh-plugins/lumo-ui --maxWorkers=2 --reporter=json",
+    "numTotalTestSuites": 390,
+    "numPassedTestSuites": 390,
+    "numFailedTestSuites": 0,
+    "numTotalTests": 1719,
+    "numPassedTests": 1719,
+    "numFailedTests": 0,
+    "numPendingTests": 0,
+    "success": true,
+    "suites": [
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/acceptance.spec.ts",
+        "passed": 10,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/concurrency.pg.spec.ts",
+        "passed": 4,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/coordinator.spec.ts",
+        "passed": 11,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/courier.spec.ts",
+        "passed": 22,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/dispatch-provider.spec.ts",
+        "passed": 9,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/execution-recovery.pg.spec.ts",
+        "passed": 3,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/execution-recovery.spec.ts",
+        "passed": 19,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/index.spec.ts",
+        "passed": 17,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/migration.pg.spec.ts",
+        "passed": 7,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/model.spec.ts",
+        "passed": 31,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/quality-eval.spec.ts",
+        "passed": 12,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/quality-gate.spec.ts",
+        "passed": 4,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/roster.spec.ts",
+        "passed": 16,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/runtime-compat.spec.ts",
+        "passed": 2,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/service.spec.ts",
+        "passed": 41,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/store.spec.ts",
+        "passed": 23,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/team-authority.spec.ts",
+        "passed": 19,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/thread-control.spec.ts",
+        "passed": 31,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/thread-dispatch.spec.ts",
+        "passed": 9,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/thread-registry.spec.ts",
+        "passed": 14,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/thread-runner-metering.pg.spec.ts",
+        "passed": 1,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/thread-runner.spec.ts",
+        "passed": 26,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/thread-tools.spec.ts",
+        "passed": 17,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/thread-wake.spec.ts",
+        "passed": 15,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/thread.spec.ts",
+        "passed": 31,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/threads.spec.ts",
+        "passed": 25,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/agent-teams/__tests__/tools.spec.ts",
+        "passed": 20,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/acp-session-panel.spec.ts",
+        "passed": 1,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/acp-session-recovery.spec.tsx",
+        "passed": 18,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/acp-skills.spec.ts",
+        "passed": 2,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/agent-chat-dock.spec.tsx",
+        "passed": 6,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/agent-chat-history.spec.tsx",
+        "passed": 4,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/agent-model-select.spec.tsx",
+        "passed": 3,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/agent-output-profile.spec.tsx",
+        "passed": 5,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/agent-workbench.spec.tsx",
+        "passed": 8,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/anchored-overlays.spec.ts",
+        "passed": 16,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/ask-sources.spec.ts",
+        "passed": 3,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/asks-api.spec.ts",
+        "passed": 3,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/asks-panel.spec.ts",
+        "passed": 2,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/boot-theme.spec.ts",
+        "passed": 7,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/chat-composer-context.spec.tsx",
+        "passed": 10,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/chat-composer.spec.tsx",
+        "passed": 2,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/chat-remote-api.spec.ts",
+        "passed": 6,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/chat-remote-execution.spec.tsx",
+        "passed": 13,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/cli-installation-panel.spec.tsx",
+        "passed": 3,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/client.spec.tsx",
+        "passed": 25,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/collaboration-board.spec.ts",
+        "passed": 12,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/collaboration-layout.spec.ts",
+        "passed": 20,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/collaboration-teams-proxy.spec.ts",
+        "passed": 7,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/collaboration-threads-proxy.spec.ts",
+        "passed": 5,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/collaboration-threads.spec.ts",
+        "passed": 11,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/computer-use-api.spec.ts",
+        "passed": 11,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/computer-use-browser-auth.spec.ts",
+        "passed": 1,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/computer-use-panel.spec.tsx",
+        "passed": 27,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/computer-use-panels-integration.spec.tsx",
+        "passed": 4,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/connected-context-panel.spec.tsx",
+        "passed": 5,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/connected-execution-panel.spec.tsx",
+        "passed": 9,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/connected-http.spec.ts",
+        "passed": 8,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/connected-memory-tools.spec.ts",
+        "passed": 10,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/connected-projects.spec.ts",
+        "passed": 7,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/connected-runners.spec.ts",
+        "passed": 4,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/connected-server-api.spec.ts",
+        "passed": 3,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/connected-server-panel.spec.tsx",
+        "passed": 2,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/connected-servers.spec.ts",
+        "passed": 6,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/connected-task-evidence.spec.ts",
+        "passed": 26,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/connected-task-runner.spec.ts",
+        "passed": 25,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/conversation-catalog.spec.tsx",
+        "passed": 7,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/conversation-durability.spec.tsx",
+        "passed": 14,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/conversation-settings.spec.tsx",
+        "passed": 4,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/conversation-tools.spec.tsx",
+        "passed": 3,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/creation-receipts-proxy.spec.ts",
+        "passed": 2,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/custom-menu-pages.spec.tsx",
+        "passed": 51,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/dashboard-sheet.spec.tsx",
+        "passed": 8,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/desktop-device-panel.spec.tsx",
+        "passed": 4,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/desktop-handoff-auth.spec.ts",
+        "passed": 1,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/desktop-handoff.spec.ts",
+        "passed": 6,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/desktop-pet-receipts.spec.ts",
+        "passed": 17,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/desktop-pet-tasks.spec.tsx",
+        "passed": 7,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/desktop-pet.spec.ts",
+        "passed": 45,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/development-tools.spec.tsx",
+        "passed": 1,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/device-actions-panel.spec.tsx",
+        "passed": 4,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/device-actions.spec.ts",
+        "passed": 11,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/directory-user-picker.spec.tsx",
+        "passed": 10,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/engine-model-picker.spec.tsx",
+        "passed": 7,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/environment-api.spec.ts",
+        "passed": 5,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/environment-panel.spec.tsx",
+        "passed": 22,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/expert-skills-menu.spec.tsx",
+        "passed": 9,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/feature-coordination-read.spec.tsx",
+        "passed": 4,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/feature-coordination.spec.tsx",
+        "passed": 9,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/flow-replay-proxy.spec.ts",
+        "passed": 8,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/flow-runs-panel.spec.tsx",
+        "passed": 2,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/identity.spec.ts",
+        "passed": 4,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/knowledge-coordination.spec.tsx",
+        "passed": 27,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/knowledge-library-editor.spec.tsx",
+        "passed": 5,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/knowledge-library-mutations-api.spec.ts",
+        "passed": 13,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/knowledge-library-page.spec.tsx",
+        "passed": 10,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/knowledge-sources.spec.ts",
+        "passed": 21,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/linked-dependencies.spec.ts",
+        "passed": 45,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/local-assets.spec.ts",
+        "passed": 3,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/lumo-css-tokens.spec.ts",
+        "passed": 3,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/management-progress-api.spec.ts",
+        "passed": 7,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/management-proxy.spec.ts",
+        "passed": 12,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/management-workbench.spec.tsx",
+        "passed": 9,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/mcp-relay-artifact.spec.ts",
+        "passed": 1,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/memory-sync-proxy.spec.ts",
+        "passed": 3,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/native-workbench.spec.tsx",
+        "passed": 2,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/organization-management.spec.tsx",
+        "passed": 8,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/project-budget-api.spec.ts",
+        "passed": 9,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/project-budget-panel.spec.tsx",
+        "passed": 18,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/project-directory-panel.spec.tsx",
+        "passed": 16,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/project-members-panel.spec.tsx",
+        "passed": 2,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/project-memory-panel.spec.tsx",
+        "passed": 8,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/project-operations-integration.spec.tsx",
+        "passed": 7,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/project-resources-panel.spec.tsx",
+        "passed": 13,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/project-settings-panel.spec.tsx",
+        "passed": 9,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/project-space-grants-panel.spec.tsx",
+        "passed": 9,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/project-workflow-panel.spec.tsx",
+        "passed": 14,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/recovery-workflow-api.spec.ts",
+        "passed": 2,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/recovery-workflow-panel.spec.tsx",
+        "passed": 6,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/remote-bundle.spec.ts",
+        "passed": 4,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/remote-computer-api.spec.ts",
+        "passed": 24,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/remote-computer-panel.spec.tsx",
+        "passed": 20,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/remote-hosts-api.spec.ts",
+        "passed": 10,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/remote-hosts-panel.spec.tsx",
+        "passed": 4,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/remote-hosts-reliability.spec.ts",
+        "passed": 14,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/remote-ssh-forward.spec.ts",
+        "passed": 10,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/remote-ssh-trust.spec.ts",
+        "passed": 8,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/repository-evidence-panel.spec.tsx",
+        "passed": 4,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/repository-publication-api.spec.ts",
+        "passed": 5,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/repository-publication.spec.ts",
+        "passed": 10,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/repository-reconciliation-api.spec.ts",
+        "passed": 4,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/repository-reconciliation.spec.ts",
+        "passed": 28,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/role-library.spec.tsx",
+        "passed": 5,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/role-permissions-panel.spec.tsx",
+        "passed": 10,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/role-policy-api.spec.ts",
+        "passed": 2,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/role-responsibilities.spec.tsx",
+        "passed": 5,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/role-room-engines.spec.tsx",
+        "passed": 3,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/role-room-panel.spec.tsx",
+        "passed": 11,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/rollout-selection-proxy.spec.ts",
+        "passed": 1,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/room-live-state.spec.tsx",
+        "passed": 4,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/run-review-panel.spec.tsx",
+        "passed": 14,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/run-review-proxy.spec.ts",
+        "passed": 22,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/run-tree-api.spec.ts",
+        "passed": 5,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/run-tree-panel.spec.tsx",
+        "passed": 3,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/run-tree-recovery.spec.ts",
+        "passed": 6,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/run-tree-stream-ui.spec.tsx",
+        "passed": 1,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/server-health.spec.ts",
+        "passed": 3,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/server-onboarding.spec.tsx",
+        "passed": 7,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/server-workspace.spec.ts",
+        "passed": 6,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/session-control-panels.spec.ts",
+        "passed": 5,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/session-control-proxy.spec.ts",
+        "passed": 7,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/shared-tools.spec.ts",
+        "passed": 3,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/sidebar-identity.spec.ts",
+        "passed": 6,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/skill-conversation.spec.tsx",
+        "passed": 6,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/skill-demos.spec.ts",
+        "passed": 3,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/skill-publish-proxy.spec.ts",
+        "passed": 1,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/skillhub-conversation-integration.spec.tsx",
+        "passed": 2,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/skillhub.spec.ts",
+        "passed": 10,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/storage-quota-api.spec.ts",
+        "passed": 2,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/storage-quota-panel.spec.tsx",
+        "passed": 12,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/surface-api.spec.ts",
+        "passed": 3,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/surface-shell.spec.tsx",
+        "passed": 3,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/task-artifact-lifecycle-api.spec.ts",
+        "passed": 7,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/task-artifact-withdrawal.spec.tsx",
+        "passed": 3,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/task-collaborators-panel.spec.tsx",
+        "passed": 1,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/task-evidence-panels.spec.ts",
+        "passed": 3,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/task-evidence-proxy.spec.ts",
+        "passed": 4,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/team-launcher.spec.tsx",
+        "passed": 7,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/theme-contract.spec.ts",
+        "passed": 2,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/thread-board.spec.ts",
+        "passed": 15,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/upstream-demos.spec.ts",
+        "passed": 9,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/user-directory.spec.tsx",
+        "passed": 2,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/user-security-panel.spec.tsx",
+        "passed": 12,
+        "status": "passed"
+      },
+      {
+        "file": "platform/dsh-plugins/lumo-ui/__tests__/workforce-progress-panel.spec.tsx",
+        "passed": 12,
+        "status": "passed"
+      }
+    ]
+  },
+  "governance": {
+    "command": "GOCACHE=<temporary cache> LUMO_TEST_PG_DSN=<isolated PostgreSQL> go test ./internal/store ./internal/server -count=1",
+    "output": "ok  \tgithub.com/lumo-harness/platform/governance/internal/store\t25.850s\nok  \tgithub.com/lumo-harness/platform/governance/internal/server\t5.494s"
+  },
+  "checks": {
+    "platformTypecheck": "passed",
+    "clientTypecheck": "passed",
+    "lumoPluginBundle": "passed",
+    "platformGuards": "passed with existing baseline warnings",
+    "upstreamTrackedChanges": "none",
+    "upstreamVersion": "dsh-v0.2.3-alpha.2"
+  },
+  "limitations": [
+    "UI tested through jsdom component interactions, not the user-installed desktop app",
+    "Provider cancellation tested with controlled execution handles, not live production network failure",
+    "Recovery tested with injected persistence failures and reopened PostgreSQL stores; no production process killed",
+    "Remaining 18 roadmap items are outside this delivery"
+  ]
+}

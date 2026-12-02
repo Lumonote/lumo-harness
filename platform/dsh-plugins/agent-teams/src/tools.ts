@@ -19,7 +19,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { JsonSchemaNode, ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 
-import { TOPOLOGIES, teamProgress, type TeamState, type Topology } from './model.ts'
+import { TOPOLOGIES, teamProgress, taskOutputDigest, isAcceptedDelivery, type DependencyPolicy, type TeamState, type Topology } from './model.ts'
 import type { AgentTeamsService } from './service.ts'
 import { THREAD_STATES, type ThreadRound, type ThreadRow, type ThreadState } from './thread.ts'
 import type { ThreadsRuntime } from './threads.ts'
@@ -189,6 +189,10 @@ export function defineAgentTeamsTools(
               },
               assignee: { type: 'string', description: '指派给某成员；缺省待认领' },
               dependencies: { type: 'array', items: { type: 'string' }, description: '前置任务 id' },
+              dependencyPolicy: {
+                type: 'string', enum: ['accepted', 'completed'],
+                description: '前置任务解锁策略。默认 accepted；仅纯中间计算可显式设 completed。',
+              },
             },
             additionalProperties: false,
           },
@@ -220,6 +224,9 @@ export function defineAgentTeamsTools(
           ...raw['dependencies'] === undefined
             ? {}
             : { dependencies: requireStringArray(raw['dependencies'], `tasks[${index}].dependencies`, 'agent_teams_create_task') },
+          ...raw['dependencyPolicy'] === undefined
+            ? {}
+            : { dependencyPolicy: requireDependencyPolicy(raw['dependencyPolicy'], `tasks[${index}].dependencyPolicy`) },
         }
       })
       return summarize(await service.addTasks(teamId, tasks))
@@ -229,7 +236,7 @@ export function defineAgentTeamsTools(
   const reassign: ToolDefinition = {
     name: 'agent_teams_reassign_task',
     description:
-      '把任务改派给另一名成员。改派会作废**上一次执行的迟到写回**'
+      '把任务改派给另一名成员。先请求停止旧执行，只有确认结束后才允许改派。改派会作废**上一次执行的迟到写回**'
       + '（执行代数递增），所以旧执行者即便晚一点返回也不会覆盖新结果。',
     parameters: {
       type: 'object',
@@ -254,7 +261,7 @@ export function defineAgentTeamsTools(
 
   const cancelTask: ToolDefinition = {
     name: 'agent_teams_cancel_task',
-    description: '取消一条任务（终态）。依赖它的任务会一直缺依赖，需要人工改图或一并取消。',
+    description: '取消一条任务并请求停止成员执行。execution.stop.state 为 confirmed 才表示已停止，unknown 不能重派。依赖它的任务需要人工改图或一并取消。',
     parameters: {
       type: 'object',
       properties: {
@@ -274,13 +281,46 @@ export function defineAgentTeamsTools(
     },
   }
 
+  const reviewTask: ToolDefinition = {
+    name: 'agent_teams_review_task',
+    description:
+      '审核一条已完成任务的当前产物。只有通过审核的产物才能解锁默认依赖；'
+      + '审核绑定当前执行代数、结论和证据摘要。执行者不能审核自己的任务。'
+      + 'changes_requested 必须给出原因，任务会退回待执行状态。',
+    parameters: {
+      type: 'object',
+      properties: {
+        teamId: { type: 'string', description: '团队标识' },
+        taskId: { type: 'string', description: '待审核任务 id' },
+        decision: { type: 'string', enum: ['accepted', 'changes_requested'], description: '审核决定' },
+        reason: { type: 'string', description: '要求修改时的具体原因' },
+        attempt: { type: 'integer', description: '状态中待审核产物的执行代数' },
+        outputDigest: { type: 'string', description: '状态中待审核产物的 outputDigest' },
+      },
+      required: ['teamId', 'taskId', 'decision', 'attempt', 'outputDigest'],
+      additionalProperties: false,
+    },
+    output: { schema: TEAM_SCHEMA, render: renderJson },
+    async execute(args: unknown): Promise<unknown> {
+      const a = args as { teamId?: string; taskId?: string; decision?: unknown; reason?: string; attempt?: number; outputDigest?: string }
+      const decision = requireReviewDecision(a.decision)
+      return summarize(await service.review(
+        requireString(a.teamId, 'teamId', 'agent_teams_review_task'),
+        requireString(a.taskId, 'taskId', 'agent_teams_review_task'),
+        decision,
+        { attempt: a.attempt!, outputDigest: requireString(a.outputDigest, 'outputDigest', 'agent_teams_review_task') },
+        a.reason,
+      ))
+    },
+  }
+
   const run: ToolDefinition = {
     name: 'agent_teams_run',
     description:
       '推进团队：反复「认领依赖已齐的任务 → 并行派发给成员 → 把结论写回任务板」，'
       + '直到全部任务到达终态、没有可推进的任务、或达到轮次上限。'
       + '这是唯一真正会消耗子代理的工具 —— 调用前先用 agent_teams_status 确认名册与任务图符合预期。'
-      + '返回里每个成员任务的 text 就是它的结论，可直接用来回答用户。',
+      + '成功产出需要读取状态并调用 agent_teams_review_task 独立审核，通过后再次推进。',
     parameters: {
       type: 'object',
       properties: {
@@ -364,7 +404,7 @@ export function defineAgentTeamsTools(
       '等一次派发的结局（走持久会合面，所以「上一轮派发出去、或跑在别的节点上」的执行也能等回来）。'
       + '返回 resolved（含结论）、rejected（成员失败）或 expired。'
       + '**expired 不是「再等等」的信号**：说明那次派发在有效期内没有兑现，'
-      + '应当 agent_teams_reconcile 后重跑，不要再进一次等待。',
+      + '应当 agent_teams_reconcile 恢复已记录结果；unknown 表示原执行结局未确认，禁止直接重跑。',
     parameters: {
       type: 'object',
       properties: {
@@ -392,9 +432,9 @@ export function defineAgentTeamsTools(
   const reconcile: ToolDefinition = {
     name: 'agent_teams_reconcile',
     description:
-      '对账：把「派发者已经不在了」的任务退回待认领，让它们能被重新派发。'
-      + '进程重启、承载节点掉线之后，任务会停在执行中而永远不会写回 —— 用这个把它们救回来。'
-      + '仍在跑的任务不受影响。',
+      '对账：从持久执行日志或结果通道恢复任务结局，不会再次调用成员。'
+      + 'finalized 表示结果已补写，unknown 表示原执行是否结束无法确认，禁止直接重派。'
+      + '通道过期不代表执行没有副作用。',
     parameters: {
       type: 'object',
       properties: { teamId: { type: 'string', description: '团队标识' } },
@@ -439,7 +479,7 @@ export function defineAgentTeamsTools(
   }
 
   const definitions = [
-    create, addMember, removeMember, createTask, reassign, cancelTask,
+    create, addMember, removeMember, createTask, reassign, cancelTask, reviewTask,
     run, status, awaitTask, reconcile, remove,
   ]
   const disposers = definitions.map(definition => ctx.tools.register({
@@ -811,9 +851,26 @@ function taskView(task: TeamState['tasks'][number]): Record<string, unknown> {
     id: task.id,
     subject: task.subject,
     ...task.description === undefined ? {} : { description: task.description },
+    ...task.acceptance === undefined ? {} : { acceptance: task.acceptance },
     status: task.status,
+    outputDigest: taskOutputDigest(task),
+    deliveryState: isAcceptedDelivery(task) ? 'accepted' : task.status === 'completed' ? 'produced' : task.review?.decision === 'changes_requested' ? 'changes_requested' : 'pending',
+    ...task.evidence === undefined ? {} : { evidence: task.evidence },
+    ...task.execution === undefined ? {} : { execution: {
+      state: task.execution.state, attempt: task.execution.attempt,
+      ...task.execution.runId === undefined ? {} : { runId: task.execution.runId },
+      ...task.execution.stop === undefined ? {} : { stop: task.execution.stop },
+    } },
     ...task.assignee === undefined ? {} : { assignee: task.assignee },
     dependencies: task.dependencies,
+    ...task.dependencyPolicy === undefined ? {} : { dependencyPolicy: task.dependencyPolicy },
+    ...task.review === undefined ? {} : { review: {
+      decision: task.review.decision,
+      attempt: task.review.attempt,
+      reviewer: task.review.reviewer,
+      reviewedAt: task.review.reviewedAt,
+      ...task.review.reason === undefined ? {} : { reason: task.review.reason },
+    } },
     attempt: task.attempt,
     ...task.output === undefined ? {} : { output: task.output },
   }
@@ -865,13 +922,45 @@ const TASK_SCHEMA: JsonSchemaNode = {
     id: { type: 'string' },
     subject: { type: 'string' },
     description: { type: 'string' },
+    acceptance: { type: 'string' },
     status: { type: 'string' },
     assignee: { type: 'string' },
     dependencies: { type: 'array', items: { type: 'string' } },
+    outputDigest: { type: 'string' },
+    deliveryState: { type: 'string' },
+    evidence: { type: 'array', items: { type: 'string' } },
+    execution: { type: 'object' },
+    dependencyPolicy: { type: 'string', enum: ['accepted', 'completed'] },
+    review: {
+      type: 'object',
+      required: ['decision', 'attempt', 'reviewer', 'reviewedAt'],
+      properties: {
+        decision: { type: 'string', enum: ['accepted', 'changes_requested'] },
+        attempt: { type: 'number' },
+        reviewer: { type: 'string' },
+        reviewedAt: { type: 'number' },
+        reason: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
     attempt: { type: 'number' },
     output: { type: 'string' },
   },
   additionalProperties: false,
+}
+
+function requireDependencyPolicy(value: unknown, field: string): DependencyPolicy {
+  if (value !== 'accepted' && value !== 'completed') {
+    throw new Error(`${field} 必须是 accepted / completed 之一`)
+  }
+  return value
+}
+
+function requireReviewDecision(value: unknown): 'accepted' | 'changes_requested' {
+  if (value !== 'accepted' && value !== 'changes_requested') {
+    throw new Error('agent_teams_review_task: decision 必须是 accepted / changes_requested 之一')
+  }
+  return value
 }
 
 const TEAM_SCHEMA: JsonSchemaNode = {
@@ -960,6 +1049,8 @@ const RECONCILE_SCHEMA: JsonSchemaNode = {
     requeued: { type: 'array', items: { type: 'string' } },
     running: { type: 'array', items: { type: 'string' } },
     settling: { type: 'array', items: { type: 'string' } },
+    finalized: { type: 'array', items: { type: 'string' } },
+    unknown: { type: 'array', items: { type: 'string' } },
     progress: { type: 'object' },
   },
   additionalProperties: false,

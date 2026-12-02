@@ -1,3 +1,4 @@
+import { prepareSkillConversation, consumeSkillConversation } from './skill-conversation.ts'
 import { SidebarNavigation } from './sidebar-navigation.tsx'
 import { installNativeWorkbench } from './native-workbench.tsx'
 import { installAgentProjectServices, type AgentProjectServices } from './agent-project-picker.tsx'
@@ -344,6 +345,7 @@ function NativeConversationBridgeMount({ input, inputActions }: { input: Convers
   useEffect(() => {
     if (inputActions === undefined) return
     const bridge: NativeConversationBridge = { getDraft: () => draft.current, setDraft: text => inputActions.setDraft(text), submit: () => inputActions.submit() }
+    consumeSkillConversation(bridge)
     nativeConversationBridges.add(bridge)
     publishNativeConversationBridge(bridge)
     return () => {
@@ -745,15 +747,6 @@ function metricValue(value: number): string {
   return String(value)
 }
 
-function mentionInComposer(bridge: NativeConversationBridge | null, names: string[]): boolean {
-  if (bridge === null || names.length === 0) return false
-  const draft = bridge.getDraft()
-  const existing = new Set(draft.split(/\s+/))
-  const tokens = names.map(name => '/' + name).filter(token => !existing.has(token))
-  if (tokens.length) bridge.setDraft(draft + (draft && !/\s$/.test(draft) ? ' ' : '') + tokens.join(' ') + ' ')
-  return true
-}
-
 const SEED_SKILLHUB_FILTERS: Record<SkillHubTab, string[]> = {
   '专家': ['全部', '金融', '科技', '设计', '营销', '法律', '学术', '教育', '人力资源', '电商', '媒体', '医疗', '玄学'],
   '技能': ['全部', '办公效率', '开发编程', '知识管理', '生活服务', '数据分析'],
@@ -993,11 +986,10 @@ function SkillHubSurface({ onClose }: { onClose: () => void }) {
 
   const mention = (kind: SkillHubKind, id: string) => {
     const names = catalog?.installed.commands?.[`${kind}:${id}`] ?? []
-    if (mentionInComposer(bridge, names)) {
-      onClose()
-    } else {
-      setNotice('请先选择工作区并创建会话，再把任务交给它。')
-    }
+    try {
+      if (prepareSkillConversation(names, bridge)) onClose()
+      else setNotice('对话服务正在连接，请稍后再试。')
+    } catch (reason) { setNotice(reason instanceof Error ? reason.message : String(reason)) }
   }
 
   // 底哨兵：滚近末尾就翻页追加。服务端没有总页数，按 loaded < total 判断；排序分页
@@ -1074,7 +1066,7 @@ function SkillHubSurface({ onClose }: { onClose: () => void }) {
         if (next < 0) return
         event.preventDefault(); switchTab(SKILLHUB_TABS[next]!)
         event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus()
-      }}>{SKILLHUB_TABS.map(item => <button type="button" role="tab" id={`${tabsId}-${item}`} aria-controls={`${tabsId}-results`} tabIndex={item === tab ? 0 : -1} aria-label={item} aria-selected={item === tab} key={item} className={item === tab ? 'active' : ''} onClick={() => switchTab(item)}><b>{item}<span>{catalog ? metricValue(item === '技能' ? catalog.counts.skills : catalog.counts.packs + experts.length) : '–'}</span></b><small>{item === '专家' ? '组合多个技能，处理完整任务' : '按需安装，交给当前对话调用'}</small></button>)}</div>
+      }}>{SKILLHUB_TABS.map(item => <button type="button" role="tab" id={`${tabsId}-${item}`} aria-controls={`${tabsId}-results`} tabIndex={item === tab ? 0 : -1} aria-label={item} aria-selected={item === tab} key={item} className={item === tab ? 'active' : ''} onClick={() => switchTab(item)}><b><Glyph surface={item === '专家' ? 'agents' : 'skills'} />{item}<span>{catalog ? metricValue(item === '技能' ? catalog.counts.skills : catalog.counts.packs + experts.length) : '–'}</span></b><small>{item === '专家' ? '组合多个技能，处理完整任务' : '按需安装，交给当前对话调用'}</small></button>)}</div>
       <div className="lumo-skillhub-mode-actions">{tab === '专家' ? <button type="button" className="lumo-button lumo-primary lumo-new-expert-button" disabled={expertDirectoryState !== 'ok' || savingExpert} title={expertDirectoryState === 'ok' ? undefined : expertDirectoryMessage} onClick={() => { setEditingExpert(null); setCreateExpertOpen(open => !open) }}>{createExpertOpen ? '收起创建' : '＋ 新建专家'}</button> : <button type="button" className="lumo-button lumo-secondary" onClick={() => openSurface('skills')}>管理已安装技能</button>}<BusyButton className="lumo-secondary" busy={loading || searching} onClick={refresh}>刷新</BusyButton></div>
     </div>
 

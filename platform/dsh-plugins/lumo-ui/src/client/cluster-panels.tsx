@@ -1,3 +1,4 @@
+export { TaskCollaboratorsPanel } from './task-collaborators-panel.tsx'
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { deriveThreadBoard, type ThreadFacts } from './thread-board.ts'
 import { downloadFile } from './download-file.ts'
@@ -784,67 +785,7 @@ export function readTaskOutput(output: unknown): { present: boolean; text: strin
   return { present: true, text: JSON.stringify(output, null, 2) ?? '' }
 }
 
-interface TaskCollaboratorFact { subject_type: 'user' | 'department'; subject_id: string; access: 'viewer' | 'contributor'; include_children?: boolean; created_by?: string }
 interface TaskArtifactFact { id: string; name: string; content_type: string; size_bytes: number; sha256: string; created_by: string; created_at: string; can_withdraw?: boolean }
-
-export function TaskCollaboratorsPanel({ request, taskID }: { request: Request; taskID: string }) {
-  const [grants, setGrants] = useState<TaskCollaboratorFact[]>([])
-  const [users, setUsers] = useState<Choice[]>([])
-  const [departments, setDepartments] = useState<Choice[]>([])
-  const [subject, setSubject] = useState('')
-  const [access, setAccess] = useState<'viewer' | 'contributor'>('viewer')
-  const [includeChildren, setIncludeChildren] = useState(false)
-  const [loading, setLoading] = useState(false)
-  const [saving, setSaving] = useState(false)
-  const [canManage, setCanManage] = useState(false)
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
-  const load = useCallback(async () => {
-    setLoading(true); setCanManage(false)
-    try {
-      const share = await request<{ collaborators?: TaskCollaboratorFact[]; can_manage?: boolean }>(`/lumo/api/tasks/${encodeURIComponent(taskID)}/collaborators`)
-      setGrants(share.collaborators ?? [])
-      if (share.can_manage) {
-        const [directory, org] = await Promise.all([
-          request<{ users?: Array<{ id: string; display_name?: string; status?: string }> }>('/lumo/api/users'),
-          request<{ departments?: Array<{ id: string; name?: string; status?: string; children?: Array<{ id: string; name?: string; status?: string }> }> }>('/lumo/api/departments'),
-        ])
-        setUsers((directory.users ?? []).filter(item => item.status !== 'disabled' && item.status !== 'suspended').map(item => ({ id: item.id, name: item.display_name ?? item.id })))
-        const flat: Choice[] = []
-        const visit = (rows: Array<{ id: string; name?: string; status?: string; children?: Array<{ id: string; name?: string; status?: string }> }>) => rows.forEach(item => { if (item.status !== 'disabled') flat.push({ id: item.id, name: item.name ?? item.id }); if (item.children) visit(item.children) })
-        visit(org.departments ?? [])
-        setDepartments(flat)
-      } else {
-        setUsers([]); setDepartments([])
-      }
-      setCanManage(share.can_manage === true)
-      setError('')
-    } catch (reason) { setError(message(reason)) }
-    finally { setLoading(false) }
-  }, [request, taskID])
-  useEffect(() => { void load() }, [load])
-  const save = async (next: TaskCollaboratorFact[]) => {
-    setSaving(true); setError(''); setNotice('')
-    try {
-      const result = await request<{ collaborators?: TaskCollaboratorFact[]; can_manage?: boolean }>(`/lumo/api/tasks/${encodeURIComponent(taskID)}/collaborators`, { method: 'PUT', body: JSON.stringify({ collaborators: next }) })
-      setGrants(result.collaborators ?? next); setNotice('任务协作者已更新。')
-      setCanManage(result.can_manage === true)
-    } catch (reason) { setError(message(reason)) }
-    finally { setSaving(false) }
-  }
-  const add = () => {
-    const [subjectType, subjectID] = subject.split(':', 2)
-    if ((subjectType !== 'user' && subjectType !== 'department') || !subjectID || grants.some(item => item.subject_type === subjectType && item.subject_id === subjectID)) return
-    void save([...grants, { subject_type: subjectType, subject_id: subjectID, access, ...(subjectType === 'department' ? { include_children: includeChildren } : {}) }])
-    setSubject(''); setIncludeChildren(false)
-  }
-  return <section className="lumo-section lumo-cluster-panel"><div className="lumo-section-title"><div><b>任务协作者</b><span>{loading ? '正在同步' : `${grants.length} 项用户或部门授权`}</span></div><Button disabled={loading || saving} onClick={() => void load()}>刷新</Button></div>
-    <Feedback error={error} notice={notice} />
-    {canManage ? <div className="lumo-cluster-toolbar"><label>添加用户或部门<select value={subject} onChange={event => setSubject(event.target.value)}><option value="">选择授权对象</option><optgroup label="用户">{users.map(item => <option key={`user:${item.id}`} value={`user:${item.id}`}>{item.name} · {item.id}</option>)}</optgroup><optgroup label="部门">{departments.map(item => <option key={`department:${item.id}`} value={`department:${item.id}`}>{item.name} · {item.id}</option>)}</optgroup></select></label><label>权限<select value={access} onChange={event => setAccess(event.target.value as 'viewer' | 'contributor')}><option value="viewer">查看</option><option value="contributor">协作编辑</option></select></label>{subject.startsWith('department:') ? <label className="lumo-checkbox"><input type="checkbox" checked={includeChildren} onChange={event => setIncludeChildren(event.target.checked)} />包含下级部门</label> : null}<Button disabled={saving || !subject} onClick={add}>添加</Button></div> : null}
-    <div className="lumo-compact-list">{grants.length ? grants.map(item => { const key = `${item.subject_type}:${item.subject_id}`; const label = (item.subject_type === 'user' ? users : departments).find(value => value.id === item.subject_id)?.name ?? item.subject_id; return <div key={key}><span><b>{label}</b><small>{item.subject_type === 'user' ? '用户' : item.include_children ? '部门及下级部门' : '部门'} · {item.access === 'contributor' ? '协作编辑' : '查看'}</small></span>{canManage ? <>{item.subject_type === 'department' ? <label className="lumo-checkbox"><input type="checkbox" checked={!!item.include_children} disabled={saving} onChange={event => void save(grants.map(grant => grant === item ? { ...grant, include_children: event.target.checked } : grant))} />包含下级</label> : null}<select aria-label={`${label} 权限`} value={item.access} disabled={saving} onChange={event => void save(grants.map(grant => grant === item ? { ...grant, access: event.target.value as 'viewer' | 'contributor' } : grant))}><option value="viewer">查看</option><option value="contributor">协作编辑</option></select><Button danger disabled={saving} onClick={() => void save(grants.filter(grant => grant !== item))}>移除</Button></> : null}</div> }) : <p className="lumo-inline-empty">尚未添加协作者。查看权限可读取任务记录与产物；协作编辑可上传产物并创建子任务。</p>}</div>
-    <small className="lumo-form-note">部门授权按用户当前主部门实时计算，并沿任务父子树继承。只有任务发起人或 Realm 管理员可以维护授权。</small>
-  </section>
-}
 
 function TaskArtifactsPanel({ request, taskID, runID }: { request: Request; taskID: string; runID: string }) {
   const [artifacts, setArtifacts] = useState<TaskArtifactFact[]>([])

@@ -29,7 +29,7 @@ export function installNativeWorkbench(ctx: Context, Navigation: ComponentType<{
     })
     scope.slots.inject('sidebar.panellist', function* () {
       yield scope.slots.register({ name: 'sidebar.panellist', id: agentPanel, order: 20, label: '对话与群组' }, () => <MembersIcon size={18} />)
-      yield scope.slots.register({ name: 'sidebar.panellist', id: expertPanel, order: 25, label: '专家与技能' }, () => <Glyph surface="skills" />)
+      yield scope.slots.register({ name: 'sidebar.panellist', id: expertPanel, order: 25, label: '专家与技能' }, ({ size }: { size: number }) => <Glyph surface="skills" size={size} />)
       yield scope.slots.register({ name: 'sidebar.panellist', id: 'lumo-navigation', order: 30, label: '工作台' }, () => <SettingsIcon size={18} />)
     })
   })

@@ -232,7 +232,9 @@ describe('storage hub 存储', () => {
     const { storage } = fakeStorage()
     const store = new StorageHubTeamStore(storage)
     await store.init()
-    await store.save(sampleTeam())
+    const team = sampleTeam()
+    delete team.tasks[0]!.acceptance
+    await store.save(team)
     const task = (await store.load('demo'))?.tasks[0]
     expect(task !== undefined && 'acceptance' in task).toBe(false)
   })
