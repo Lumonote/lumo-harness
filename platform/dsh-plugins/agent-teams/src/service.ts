@@ -38,10 +38,11 @@ import {
   memberByName,
   reassignTask,
   removeMember,
-  requeueTask,
+  reviewTask as recordTaskReview,
   seedTasks,
   startTask,
   taskById,
+  taskOutputDigest,
   TeamError,
   teamProgress,
   type NewTaskInput,
@@ -52,14 +53,14 @@ import {
 } from './model.ts'
 import { acceptanceVerdict, hasAcceptance, type AcceptanceVerdict } from './acceptance.ts'
 import {
-  dispatchMember,
-  evidenceOfRun,
+  foldMemberResult,
   selectDispatchProvider,
-  type MemberOutcome,
   type MemberProviderChoice,
   type MemberSeam,
 } from './roster.ts'
 import { assertTeamId, type AgentTeamStore } from './store.ts'
+import { ActiveExecution } from './active-executions.ts'
+import { executionMayBeRunning, finalizeResult, parseResultEnvelope, resultEnvelope, updateExecution, type TaskResultEnvelope } from './execution.ts'
 import { channelId, DEFAULT_CHANNEL_TTL_MS, type CourierWait, type TeamCourier } from './courier.ts'
 
 /** 服务装配时确定的能力画像（进 `status`，运维一眼看出当前形态）。 */
@@ -105,14 +106,16 @@ export interface RoundResult {
   progress: TeamProgress
 }
 
-/** 对账结果。三个桶互斥，合起来是全部执行中的任务。 */
+/** 对账结果；仅重放已记录的结果，绝不因超时重新执行任务。 */
 export interface ReconcileResult {
-  /** 通道已死 → 已退回待认领，可被重新派发。 */
+  /** 兼容旧接口；当前始终为空，失联任务需先确认原执行结局。 */
   requeued: string[]
   /** 通道仍是 `pending` → 成员还在跑。 */
   running: string[]
   /** 通道已兑现 → 结局已落盘，只等写回。 */
   settling: string[]
+  finalized: string[]
+  unknown: string[]
 }
 
 /** 团队成员上限的默认值：再多人也协调不过来，反而把上下文撑爆。 */
@@ -138,6 +141,8 @@ export interface AgentTeamsServiceOptions {
   /** 成员执行面解析器。返回 `undefined` 表示当前形态不能派发（只读用法仍可用）。 */
   resolveSeam?: () => MemberSurface | undefined
   maxMembers?: number
+  stopTimeoutMs?: number
+  controlPollMs?: number
   /** 时钟注入，测试用。 */
   now?: () => number
   /** 告警出口。 */
@@ -162,6 +167,7 @@ export class AgentTeamsService {
   private readonly warn: (message: string) => void
   /** 每个团队 id 一条串行写链。 */
   private readonly writeChains = new Map<string, Promise<unknown>>()
+  private readonly active = new Map<string, ActiveExecution>()
   private readonly caller = new AsyncLocalStorage<string>()
 
   /** 模型工具的权限边界；异步派发与写回保留同一个船长身份。 */
@@ -329,6 +335,7 @@ export class AgentTeamsService {
         const current = await store.load(teamId)
         if (current === undefined) return
         this.assertAccess(current)
+        if (current.tasks.some(executionMayBeRunning)) throw new TeamError('先取消并确认所有执行已停止，再删除团队', 'CONFLICT')
         if (await store.compareAndSet(teamId, current, undefined)) return
       }
       throw new TeamError(`团队 ${teamId} 删除冲突过多，请重试`, 'CONFLICT')
@@ -357,7 +364,12 @@ export class AgentTeamsService {
     })
   }
 
-  removeMember(teamId: string, name: string): Promise<TeamState> {
+  async removeMember(teamId: string, name: string): Promise<TeamState> {
+    const team = await this.get(teamId)
+    for (const task of team.tasks.filter(t => t.assignee === name && executionMayBeRunning(t))) {
+      await this.mutate(teamId, current => this.markStop(current, task.id))
+      await this.stopExecution(teamId, task.id, task.execution!.dispatchId)
+    }
     return this.mutate(teamId, team => removeMember(team, name, this.now()))
   }
 
@@ -381,12 +393,68 @@ export class AgentTeamsService {
     return this.mutate(teamId, team => failTask(team, taskId, member, output, this.now(), attempt))
   }
 
-  cancel(teamId: string, taskId: string): Promise<TeamState> {
-    return this.mutate(teamId, team => cancelTask(team, taskId, this.now()))
+  /** 船长作为独立协调审核者批准产物，或要求成员按意见重做。 */
+  review(teamId: string, taskId: string, decision: 'accepted' | 'changes_requested', expected: { attempt: number; outputDigest: string }, reason?: string): Promise<TeamState> {
+    const reviewer = this.caller.getStore()
+    if (reviewer === undefined || reviewer === 'unknown-captain') {
+      return Promise.reject(new TeamError('审核需要可信船长身份', 'FORBIDDEN'))
+    }
+    if (decision === 'changes_requested' && (reason === undefined || reason.trim() === '')) {
+      return Promise.reject(new TeamError('要求修改时必须提供原因', 'BAD_STATE'))
+    }
+    return this.mutate(teamId, team => {
+      const task = taskById(team, taskId)
+      if (!expected || expected.attempt !== task.attempt || expected.outputDigest !== taskOutputDigest(task)) {
+        throw new TeamError('产物版本已变化，请重新读取后审核', 'CONFLICT')
+      }
+      if (decision === 'accepted') {
+        const verdict = acceptanceVerdict(task, task.evidence ?? [])
+        if (!verdict.accept) {
+          throw new TeamError(`任务 ${taskId} 不能通过审核：${verdict.reason}`, 'BAD_STATE')
+        }
+      }
+      return recordTaskReview(team, taskId, reviewer, decision, this.now(), reason)
+    })
   }
 
-  reassign(teamId: string, taskId: string, member: string): Promise<TeamState> {
-    return this.mutate(teamId, team => reassignTask(team, taskId, member, this.now()))
+  async cancel(teamId: string, taskId: string): Promise<TeamState> {
+    const updated = await this.mutate(teamId, team => {
+      const task = taskById(team, taskId)
+      const next = task.status === 'cancelled' ? team : cancelTask(team, taskId, this.now())
+      return this.markStop(next, taskId)
+    })
+    await this.stopExecution(teamId, taskId, taskById(updated, taskId).execution?.dispatchId)
+    return this.get(teamId)
+  }
+
+  private markStop(team: TeamState, taskId: string): TeamState {
+    const task = taskById(team, taskId)
+    if (!executionMayBeRunning(task)) return team
+    return updateExecution(team, taskId, task.execution!.dispatchId, execution => ({ ...execution,
+      stop: execution.stop?.state === 'confirmed' ? execution.stop : { state: 'requested', requestedAt: execution.stop?.requestedAt ?? this.now() } }))
+  }
+
+  private async stopExecution(teamId: string, taskId: string, dispatchId?: string): Promise<void> {
+    if (!dispatchId) return
+    const live = this.active.get(dispatchId)
+    live?.stop()
+    if (live) await live.waitForStop(this.options.stopTimeoutMs ?? 1_000)
+    await this.mutate(teamId, team => updateExecution(team, taskId, dispatchId, execution => ({ ...execution,
+      ...(execution.stop && execution.stop.state !== 'confirmed'
+        ? { stop: { ...execution.stop, state: execution.state === 'finished' ? 'confirmed' : 'unknown' } } : {}) })))
+  }
+
+  async reassign(teamId: string, taskId: string, member: string): Promise<TeamState> {
+    const snapshot = await this.mutate(teamId, team => {
+      memberByName(team, member)
+      return this.markStop(team, taskId)
+    })
+    const task = taskById(snapshot, taskId)
+    await this.stopExecution(teamId, taskId, task.execution?.dispatchId)
+    return this.mutate(teamId, current => {
+      if (taskById(current, taskId).attempt !== task.attempt) throw new TeamError('任务版本已变化', 'CONFLICT')
+      return reassignTask(current, taskId, member, this.now())
+    })
   }
 
   /** 状态 + 进度。 */
@@ -432,85 +500,105 @@ export class AgentTeamsService {
       || (task.status !== 'claimed' && task.status !== 'in_progress')) {
       throw new TeamError('任务认领已失效，拒绝启动旧执行', 'CONFLICT')
     }
+    const dispatchId = randomUUID()
+    const live = new ActiveExecution(this.warn)
+    this.active.set(dispatchId, live)
+    const onAbort = () => live.stop()
+    input.signal.addEventListener('abort', onAbort, { once: true })
+    if (input.signal.aborted) live.stop()
+    let poll: ReturnType<typeof setInterval> | undefined
+    let polling = false
+    let started = false
     const channel = channelId(team.id, task.id, input.attempt)
-    await this.openChannel(channel)
-
-    // provider **逐次派发**决定，不是装配期决定（§24.3.1）：延续性任务用 fork 带上父级
-    // 已完成的轮次。守卫与理由全在 `selectDispatchProvider` 里——尤其是「进程外 provider
-    // 一律不动」，否则集群里成员会从承载节点悄悄退回父进程。
-    const provider = selectDispatchProvider({
-      base: surface.provider,
-      available: surface.seam.list(),
-      continuesContext: task.continuesContext === true,
-    })
-
-    const outcome = await dispatchMember(surface.seam, provider, {
-      label: `${team.name}/${task.id}`,
-      prompt: buildMemberPrompt(team, task.id, member),
-      parent: input.parent,
-      signal: input.signal,
-      ...member.model === undefined ? {} : { agentOptions: { model: member.model } },
-    })
-
-    await this.settleChannel(channel, outcome)
-
-    // 写回。代数是硬闸：改了派就作废。
-    //
-    // 证据与结论**同一次写入**：`evidenceOfRun(outcome.runId)` 带上产生这段结论的子 Run
-    // 身份。分开写会出现「结论已上板、证据还没到」的窗口，而那个窗口里任何一次验收都会
-    // 判 `no-evidence` —— 拒收一个其实有证据的交付。
-    let written: TeamState | undefined
-    written = await this.mutate(input.teamId, (current) => {
-      const next = outcome.ok
-        ? completeTask(current, task.id, member.name, outcome.text, this.now(), input.attempt,
-          [evidenceOfRun(outcome.runId)])
-        : failTask(current, task.id, member.name, outcome.text, this.now(), input.attempt)
-      return next
-    }).catch((error: unknown) => {
-      // 写回被拒（代数不符 / 任务已被取消）不该让整轮调度炸掉，但要留痕。
-      this.warn(`agent-teams: 任务 ${task.id} 的结果写回被拒：${describe(error)}`)
-      return undefined
-    })
-
-    // 验收判据在**写回之后**才算：它读的是任务板上的既成事实（验收条件 + 这次带上板的证据）。
-    // 写回被拒时 `written` 为 undefined，此时不给结论 —— 任务板上根本没有这次交付，
-    // 基于旧状态算出来的 `accept` 是编的。
-    const settled = written === undefined
-      ? undefined
-      : written.tasks.find(candidate => candidate.id === task.id)
-
-    return {
-      taskId: task.id,
-      member: member.name,
-      ok: outcome.ok,
-      text: outcome.text,
-      stopReason: outcome.stopReason,
-      ...outcome.diagnostic === undefined ? {} : { diagnostic: outcome.diagnostic },
-      ...settled === undefined ? {} : { acceptance: acceptanceVerdict(settled, settled.evidence ?? []) },
-    }
-  }
-
-  /** 开通道。失败只告警：会合面是增强，不该让派发本身失败。 */
-  private async openChannel(channel: string): Promise<void> {
     try {
-      await this.courier.open(channel, DEFAULT_CHANNEL_TTL_MS)
-    } catch (error: unknown) {
-      this.warn(`agent-teams: 通道 ${channel} 打开失败，本次执行将不可被外部等待：${describe(error)}`)
-    }
-  }
-
-  /** 兑现通道。通道不存在（`unknown`）说明它已被清理，值得留痕。 */
-  private async settleChannel(channel: string, outcome: MemberOutcome): Promise<void> {
-    try {
-      const settled = outcome.ok
-        ? await this.courier.settle(channel, outcome.text)
-        : await this.courier.fail(channel, outcome.text)
-      if (settled.status === 'unknown') {
-        this.warn(`agent-teams: 通道 ${channel} 已不存在，等待方可能拿不到这次结局`)
+      const provider = selectDispatchProvider({ base: surface.provider, available: surface.seam.list(),
+        continuesContext: task.continuesContext === true })
+      const reserved = await this.mutate(team.id, current => {
+        const latest = taskById(current, task.id)
+        if (latest.attempt !== input.attempt || latest.assignee !== member.name
+          || (latest.status !== 'claimed' && latest.status !== 'in_progress') || latest.execution) {
+          throw new TeamError('认领失效或此执行已派发，拒绝重复启动', 'CONFLICT')
+        }
+        return { ...current, tasks: current.tasks.map(t => t.id === task.id ? { ...t,
+          execution: { attempt: input.attempt, dispatchId, provider: provider.provider, state: 'starting' as const } } : t) }
+      })
+      const reservedTask = taskById(reserved, task.id)
+      await this.openChannel(channel)
+      const checkControl = async () => {
+        if (polling) return
+        polling = true
+        try {
+          const current = taskById(await this.get(team.id), task.id)
+          if (current.attempt !== input.attempt || current.execution?.dispatchId !== dispatchId
+            || current.status === 'cancelled' || current.execution.stop) live.stop()
+        } catch (error) { live.stop(); this.warn(`agent-teams: 无法确认执行授权，已请求停止：${describe(error)}`) }
+        finally { polling = false }
       }
-    } catch (error: unknown) {
-      this.warn(`agent-teams: 通道 ${channel} 兑现失败：${describe(error)}`)
+      await checkControl()
+      poll = setInterval(() => { void checkControl() }, this.options.controlPollMs ?? 500)
+      poll.unref?.()
+      live.controller.signal.throwIfAborted()
+      // From this point, even a rejected start may have reached a remote node.
+      started = true
+      const run = await surface.seam.start(provider.provider, {
+        label: `${team.name}/${task.id}`, prompt: buildMemberPrompt(team, task.id, member),
+        parent: input.parent, signal: live.controller.signal,
+        ...member.model === undefined ? {} : { agentOptions: { model: member.model } },
+      })
+      // Observe rejection immediately: persistence can be slower than the member result.
+      const outcomePromise = run.result.then(result => ({ result }), error => ({ error }))
+      live.attach(run)
+      await this.mutate(team.id, current => updateExecution(current, task.id, dispatchId,
+        execution => ({ ...execution, runId: run.id, state: 'running' })))
+        .catch(error => {
+          live.stop()
+          this.warn(`agent-teams: 执行身份写入失败，已请求停止并继续收集结果：${describe(error)}`)
+        })
+      const received = await outcomePromise
+      if ('error' in received) throw received.error
+      const outcome = foldMemberResult(received.result, run.id)
+      const envelope = resultEnvelope(team.id, reservedTask, outcome)
+      // Journal before mailbox and board finalization: either durable copy can recover.
+      await this.mutate(team.id, current => updateExecution(current, task.id, dispatchId, execution => ({
+        ...execution, runId: run.id, state: 'finished', result: envelope,
+        ...(execution.stop ? { stop: { ...execution.stop, state: 'confirmed' } } : {}),
+      }))).catch(error => { this.warn(`agent-teams: 结果日志写入失败：${describe(error)}`) })
+      await this.settleChannel(channel, envelope)
+      const written = await this.mutate(team.id, current => finalizeResult(current, envelope, this.now()))
+        .catch(error => { this.warn(`agent-teams: 任务 ${task.id} 的结果写回被拒：${describe(error)}`); return undefined })
+      live.confirmEnded()
+      const settled = written?.tasks.find(t => t.id === task.id)
+      return { taskId: task.id, member: member.name, ok: outcome.ok, text: outcome.text,
+        stopReason: outcome.stopReason, ...outcome.diagnostic === undefined ? {} : { diagnostic: outcome.diagnostic },
+        ...settled?.status !== 'completed' ? {} : { acceptance: acceptanceVerdict(settled, settled.evidence ?? []) } }
+    } catch (error) {
+      live.stop()
+      await this.mutate(team.id, current => updateExecution(current, task.id, dispatchId, execution => ({ ...execution,
+        state: started ? 'unknown' : 'finished',
+        ...(execution.stop ? { stop: { ...execution.stop, state: started ? 'unknown' : 'confirmed' } } : {}),
+      }))).catch(() => undefined)
+      if (!started) live.confirmEnded()
+      throw error
+    } finally {
+      clearInterval(poll)
+      input.signal.removeEventListener('abort', onAbort)
+      // Disposal may require a remote network timeout; never hold the task board hostage.
+      void live.dispose()
+      this.active.delete(dispatchId)
     }
+  }
+
+  private async openChannel(channel: string): Promise<void> {
+    try { await this.courier.open(channel, DEFAULT_CHANNEL_TTL_MS) }
+    catch (error) { this.warn(`agent-teams: 通道 ${channel} 打开失败：${describe(error)}`) }
+  }
+
+  private async settleChannel(channel: string, envelope: TaskResultEnvelope): Promise<void> {
+    try {
+      // Both success and failure are versioned result values. awaitTask keeps its public shape.
+      const settled = await this.courier.settle(channel, envelope)
+      if (settled.status === 'unknown') this.warn(`agent-teams: 通道 ${channel} 已不存在，结果保留在任务执行日志`)
+    } catch (error) { this.warn(`agent-teams: 通道 ${channel} 兑现失败：${describe(error)}`) }
   }
 
   /**
@@ -522,7 +610,7 @@ export class AgentTeamsService {
    * 单机形态下它退化为进程内等待（`capabilities().durableCourier` 为 false）。
    *
    * 绝不无限等：返回 `expired` 表示该次派发没能在 TTL 内兑现，应当 `reconcile`
-   * 后重试，而不是再进一次等待。
+   * 检查已记录结果；失联不能证明原执行没有副作用，不得直接重跑。
    */
   async awaitTask(input: {
     teamId: string
@@ -534,51 +622,44 @@ export class AgentTeamsService {
     const team = await this.get(input.teamId)
     const task = taskById(team, input.taskId)
     const attempt = input.attempt ?? task.attempt
-    return this.courier.await(channelId(team.id, task.id, attempt), input.timeoutMs)
+    const outcome = await this.courier.await(channelId(team.id, task.id, attempt), input.timeoutMs)
+    const envelope = outcome.state === 'resolved' ? parseResultEnvelope(outcome.value) : undefined
+    if (envelope && envelope.teamId === team.id && envelope.taskId === task.id && envelope.attempt === attempt) {
+      return envelope.ok ? { state: 'resolved', value: envelope.text } : { state: 'rejected', error: envelope.text }
+    }
+    return outcome
   }
 
-  /**
-   * 对账：把「派发者已经不在了」的任务退回待认领。
-   *
-   * 判据是**会合面**而不是时间戳：我们总在派发前 `open` 通道，所以一条执行中任务的
-   * 通道若为 `expired`（TTL 到期）或 `unknown`（从未开过 / 已被清理），就意味着那次
-   * 派发永远不会再写回 —— 进程重启、承载节点掉线都是这个形状。退回 `pending` 后即可
-   * 被重新认领，团队不会永久卡在 `claimed`。
-   *
-   * `pending` 说明成员还在跑；`resolved`/`rejected` 说明兑现已落盘、写回在途 ——
-   * 两者都不动。
-   */
+  /** Replay persisted results. Expiry proves loss of contact, never absence of effects. */
   async reconcile(teamId: string): Promise<ReconcileResult> {
     const team = await this.get(teamId)
-    const active = team.tasks.filter(task => task.status === 'claimed' || task.status === 'in_progress')
-    const requeued: string[] = []
-    const running: string[] = []
-    const settling: string[] = []
-
-    for (const task of active) {
-      const state = await this.courier.state(channelId(team.id, task.id, task.attempt))
-      if (state === 'pending') {
-        running.push(task.id)
-        continue
-      }
-      if (state === 'resolved' || state === 'rejected') {
-        settling.push(task.id)
-        continue
+    const result: ReconcileResult = { requeued: [], running: [], settling: [], finalized: [], unknown: [] }
+    for (const task of team.tasks.filter(t => t.status === 'claimed' || t.status === 'in_progress'
+      || (t.status === 'cancelled' && executionMayBeRunning(t)))) {
+      let envelope = task.execution?.result
+      const channel = channelId(team.id, task.id, task.attempt)
+      if (!envelope) {
+        const state = await this.courier.state(channel)
+        if (state === 'resolved') {
+          const value = await this.courier.await(channel, 1)
+          envelope = value.state === 'resolved' ? parseResultEnvelope(value.value) : undefined
+        }
+        if (!envelope) {
+          if (state === 'pending' && !task.execution?.stop && task.execution?.state !== 'unknown') result.running.push(task.id)
+          else if (state === 'resolved' || state === 'rejected') result.settling.push(task.id)
+          else result.unknown.push(task.id)
+          continue
+        }
       }
       try {
-        await this.mutate(teamId, current => {
-          if (taskById(current, task.id).attempt !== task.attempt) {
-            throw new TeamError('执行代数已变化，拒绝使用旧通道状态重派', 'CONFLICT')
-          }
-          return requeueTask(current, task.id, this.now())
-        })
-        requeued.push(task.id)
-      } catch (error: unknown) {
-        this.warn(`agent-teams: 任务 ${task.id} 退回待认领失败：${describe(error)}`)
+        await this.mutate(teamId, current => finalizeResult(current, envelope!, this.now()))
+        result.finalized.push(task.id)
+      } catch (error) {
+        result.unknown.push(task.id)
+        this.warn(`agent-teams: 任务 ${task.id} 恢复收尾被拒：${describe(error)}`)
       }
     }
-
-    return { requeued, running, settling }
+    return result
   }
 
   /**
@@ -606,6 +687,7 @@ export class AgentTeamsService {
 
     const claimed: { taskId: string; member: string; attempt: number }[] = []
     for (const task of limited) {
+      if (input.signal.aborted) break
       // 已指派的按指派走；未指派的轮流分配给空闲成员（round-robin）。
       const assigned = task.assignee ?? idle[claimed.length % idle.length]!.name
       try {
@@ -637,9 +719,11 @@ export class AgentTeamsService {
       const message = describe(outcome.reason)
       this.warn(`agent-teams: 任务 ${entry.taskId} 派发失败：${message}`)
       // 基础设施故障（承载节点不可达等）：把任务退回失败态，别让它悬着。
-      await this.mutate(input.teamId, current => failTask(
-        current, entry.taskId, entry.member, `派发失败：${message}`, this.now(), entry.attempt,
-      )).catch(() => undefined)
+      await this.mutate(input.teamId, current => {
+        const task = taskById(current, entry.taskId)
+        if (task.execution) return current
+        return failTask(current, entry.taskId, entry.member, `派发失败：${message}`, this.now(), entry.attempt)
+      }).catch(() => undefined)
       dispatched.push({
         taskId: entry.taskId, member: entry.member, ok: false, text: message, stopReason: 'error',
       })

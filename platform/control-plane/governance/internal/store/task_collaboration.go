@@ -96,26 +96,43 @@ FROM ancestors a`, realm, taskID, userID).Scan(&score, &exists)
 	return "", nil
 }
 
-func (s *Store) ListTaskCollaborators(ctx context.Context, realm, taskID string) ([]domain.TaskCollaborator, error) {
-	rows, err := s.pool.Query(ctx, `SELECT subject_type,subject_id,access,include_children,created_by,created_at
+// Read the revision and grants under the same task lock as replacement.
+func (s *Store) ListTaskCollaborators(ctx context.Context, realm, taskID string) (domain.TaskCollaboratorSet, error) {
+	out := domain.TaskCollaboratorSet{Collaborators: []domain.TaskCollaborator{}}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback(ctx)
+	if err = tx.QueryRow(ctx, `SELECT collaborators_revision FROM governance_delegation_tasks WHERE realm=$1 AND id=$2 FOR SHARE`, realm, taskID).Scan(&out.Revision); errors.Is(err, pgx.ErrNoRows) {
+		return out, ErrNotFound
+	} else if err != nil {
+		return out, err
+	}
+	rows, err := tx.Query(ctx, `SELECT subject_type,subject_id,access,include_children,created_by,created_at
 FROM governance_task_collaborators WHERE realm=$1 AND task_id=$2
 ORDER BY subject_type,subject_id`, realm, taskID)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	defer rows.Close()
-	out := []domain.TaskCollaborator{}
 	for rows.Next() {
 		var item domain.TaskCollaborator
 		if err := rows.Scan(&item.SubjectType, &item.SubjectID, &item.Access, &item.IncludeChildren, &item.CreatedBy, &item.CreatedAt); err != nil {
-			return nil, err
+			return out, err
 		}
-		out = append(out, item)
+		out.Collaborators = append(out.Collaborators, item)
 	}
-	return out, rows.Err()
+	if err = rows.Err(); err != nil {
+		return out, err
+	}
+	return out, tx.Commit(ctx)
 }
 
-func (s *Store) ReplaceTaskCollaborators(ctx context.Context, realm, taskID, actor string, items []domain.TaskCollaborator) error {
+func (s *Store) ReplaceTaskCollaborators(ctx context.Context, realm, taskID, actor string, items []domain.TaskCollaborator, expectedRevision int64) error {
+	if expectedRevision < 0 {
+		return fmt.Errorf("%w: expected_revision is required", ErrBadRequest)
+	}
 	if len(items) > 200 {
 		return fmt.Errorf("%w: at most 200 task collaborators are allowed", ErrBadRequest)
 	}
@@ -140,11 +157,14 @@ func (s *Store) ReplaceTaskCollaborators(ctx context.Context, realm, taskID, act
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var lockedTaskID string
-	if err := tx.QueryRow(ctx, `SELECT id FROM governance_delegation_tasks WHERE realm=$1 AND id=$2 FOR UPDATE`, realm, taskID).Scan(&lockedTaskID); errors.Is(err, pgx.ErrNoRows) {
+	var revision int64
+	if err := tx.QueryRow(ctx, `SELECT collaborators_revision FROM governance_delegation_tasks WHERE realm=$1 AND id=$2 FOR UPDATE`, realm, taskID).Scan(&revision); errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	} else if err != nil {
 		return err
+	}
+	if revision != expectedRevision {
+		return fmt.Errorf("%w: collaborators changed; reload before saving", ErrConflict)
 	}
 	for _, item := range normalized {
 		table, label := "governance_users", "user"
@@ -169,7 +189,10 @@ VALUES($1,$2,$3,$4,$5,$6,$7)`, realm, taskID, item.SubjectType, item.SubjectID, 
 			return err
 		}
 	}
-	detail, _ := json.Marshal(map[string]any{"collaborator_count": len(normalized)})
+	if _, err := tx.Exec(ctx, `UPDATE governance_delegation_tasks SET collaborators_revision=collaborators_revision+1 WHERE realm=$1 AND id=$2`, realm, taskID); err != nil {
+		return err
+	}
+	detail, _ := json.Marshal(map[string]any{"collaborator_count": len(normalized), "revision": revision + 1})
 	if err := insertTaskAudit(ctx, tx, taskID, "collaborators_replaced", actor, detail); err != nil {
 		return err
 	}

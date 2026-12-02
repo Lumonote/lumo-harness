@@ -25,7 +25,7 @@ func (s *Server) taskCollaborators(w http.ResponseWriter, r *http.Request) {
 			s.respondStoreError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"collaborators": items, "can_manage": isRealmAdmin(c) || task.RequesterUserID == c.userID})
+		writeJSON(w, http.StatusOK, map[string]any{"collaborators": items.Collaborators, "revision": items.Revision, "can_manage": isRealmAdmin(c) || task.RequesterUserID == c.userID})
 		return
 	}
 	if r.Method != http.MethodPut {
@@ -37,12 +37,17 @@ func (s *Server) taskCollaborators(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Collaborators []domain.TaskCollaborator `json:"collaborators"`
+		Collaborators    []domain.TaskCollaborator `json:"collaborators"`
+		ExpectedRevision *int64                    `json:"expected_revision"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if err := s.store.ReplaceTaskCollaborators(r.Context(), c.realm, task.ID, c.userID, req.Collaborators); err != nil {
+	if req.ExpectedRevision == nil || *req.ExpectedRevision < 0 {
+		writeError(w, http.StatusBadRequest, "bad_request", "expected_revision is required; read collaborators before saving")
+		return
+	}
+	if err := s.store.ReplaceTaskCollaborators(r.Context(), c.realm, task.ID, c.userID, req.Collaborators, *req.ExpectedRevision); err != nil {
 		s.respondStoreError(w, err)
 		return
 	}
@@ -51,7 +56,7 @@ func (s *Server) taskCollaborators(w http.ResponseWriter, r *http.Request) {
 		s.respondStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"collaborators": items, "can_manage": true})
+	writeJSON(w, http.StatusOK, map[string]any{"collaborators": items.Collaborators, "revision": items.Revision, "can_manage": true})
 }
 
 func (s *Server) taskArtifacts(w http.ResponseWriter, r *http.Request) {

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { channelId, MemoryCourier, type TeamCourier } from '../src/courier.ts'
-import { addTasks } from '../src/model.ts'
+import { addTasks, taskOutputDigest } from '../src/model.ts'
 import { buildMemberPrompt, AgentTeamsService, type MemberSurface } from '../src/service.ts'
 import { MemoryTeamStore } from '../src/store.ts'
 import type { MemberProviderChoice, MemberRun, MemberSeam, MemberStartRequest } from '../src/roster.ts'
@@ -52,7 +52,7 @@ function makeService(
   const store = new MemoryTeamStore()
   return new AgentTeamsService({
     resolveStore: () => ({ store, durable: false }),
-    resolveCourier: () => courier ?? new MemoryCourier(),
+    resolveCourier: (() => { const resolved = courier ?? new MemoryCourier(); return () => resolved })(),
     resolveSeam: () => ({ seam, provider: PROVIDER }),
     now: () => NOW,
     ...rest,
@@ -121,7 +121,7 @@ describe('一轮调度', () => {
 
     const first = await service.runRound({ teamId: id, parent: {}, signal: SIGNAL })
     expect(first.dispatched.map(d => d.taskId)).toEqual(['t1'])
-    expect(first.more).toBe(true)
+    expect(first.more).toBe(false)
     expect(calls).toHaveLength(1)
 
     const team = await service.get(id)
@@ -134,9 +134,11 @@ describe('一轮调度', () => {
     const service = makeService(seam)
     const id = await teamWith(service, 'planner-worker', ['执行项 A', '执行项 B'])
     await service.runRound({ teamId: id, parent: {}, signal: SIGNAL })
+    const produced = (await service.get(id)).tasks[0]!
+    await service.asCaptain('s-1', () => service.review(id, 't1', 'accepted', { attempt: produced.attempt, outputDigest: taskOutputDigest(produced) }))
     const second = await service.runRound({ teamId: id, parent: {}, signal: SIGNAL })
     expect(second.dispatched.map(d => d.taskId).sort()).toEqual(['t2', 't3'])
-    expect(second.settled).toBe(true)
+    expect(second.settled).toBe(false)
   })
 
   it('把上游产出带进下游成员的 prompt（one-shot 成员看不到团队状态）', async () => {
@@ -144,6 +146,8 @@ describe('一轮调度', () => {
     const service = makeService(seam)
     const id = await teamWith(service, 'pipeline', ['取数', '清洗'])
     await service.runRound({ teamId: id, parent: {}, signal: SIGNAL })
+    const produced = (await service.get(id)).tasks[0]!
+    await service.asCaptain('s-1', () => service.review(id, 't1', 'accepted', { attempt: produced.attempt, outputDigest: taskOutputDigest(produced) }))
     await service.runRound({ teamId: id, parent: {}, signal: SIGNAL })
 
     const downstream = calls[1]!.request.prompt.join('\n')
@@ -183,14 +187,14 @@ describe('一轮调度', () => {
     expect(team.tasks[2]).toMatchObject({ id: 't3', status: 'pending' })
   })
 
-  it('派发期间被改派：迟到写回被拒并告警，不覆盖新结果', async () => {
+  it('派发期间改派必须等旧执行确认停止', async () => {
     const warnings: string[] = []
     let service!: AgentTeamsService
     // 第一次派发过程中把任务改派给别人 —— 模拟「成员还在跑，船长改了派」。
     const seam: MemberSeam = {
       list: () => ['spawn'],
       start: async () => {
-        await service.reassign('demo', 't1', 'bob')
+        await expect(service.reassign('demo', 't1', 'bob')).rejects.toThrow(/尚未确认停止/)
         return {
           id: 'child',
           result: Promise.resolve({ output: [{ type: 'text', text: '旧执行者的结果' }], stopReason: 'completed' }),
@@ -204,13 +208,13 @@ describe('一轮调度', () => {
 
     const team = await service.get(id)
     // 任务退回待认领（bob），旧结果没有落盘。
-    expect(team.tasks[0]!.assignee).toBe('bob')
-    expect(team.tasks[0]!.status).toBe('pending')
+    expect(team.tasks[0]!.assignee).toBe('alice')
+    expect(team.tasks[0]!.status).toBe('claimed')
     expect(team.tasks[0]!.output).toBeUndefined()
-    expect(warnings.join('\n')).toContain('写回被拒')
+    expect(team.tasks[0]!.execution?.stop?.state).toBe('confirmed')
   })
 
-  it('基础设施故障把任务退回失败态而不是悬着', async () => {
+  it('基础设施失联保留未知执行，不能假定未产生效果', async () => {
     const warnings: string[] = []
     const seam: MemberSeam = {
       list: () => ['spawn'],
@@ -225,8 +229,8 @@ describe('一轮调度', () => {
     const round = await service.runRound({ teamId: id, parent: {}, signal: SIGNAL })
     expect(round.dispatched[0]).toMatchObject({ ok: false, stopReason: 'error' })
     const team = await service.get(id)
-    expect(team.tasks[0]!.status).toBe('failed')
-    expect(team.tasks[0]!.output).toContain('承载节点不可达')
+    expect(team.tasks[0]!.status).toBe('claimed')
+    expect(team.tasks[0]!.execution?.state).toBe('unknown')
     expect(warnings.join('\n')).toContain('派发失败')
   })
 })
@@ -236,8 +240,13 @@ describe('跑到收敛', () => {
     const { seam, calls } = recordingSeam()
     const service = makeService(seam)
     const id = await teamWith(service, 'pipeline', ['取数', '清洗', '入湖'])
-    const result = await service.runToSettle({ teamId: id, parent: {}, signal: SIGNAL })
-    expect(result.settled).toBe(true)
+    for (const taskId of ['t1', 't2', 't3']) {
+      const result = await service.runToSettle({ teamId: id, parent: {}, signal: SIGNAL })
+      expect(result.settled).toBe(false)
+      const task = (await service.get(id)).tasks.find(t => t.id === taskId)!
+      await service.asCaptain('s-1', () => service.review(id, taskId, 'accepted', { attempt: task.attempt, outputDigest: taskOutputDigest(task) }))
+    }
+    expect((await service.status(id)).settled).toBe(true)
     expect(calls).toHaveLength(3)
     const team = await service.get(id)
     expect(team.tasks.map(t => t.status)).toEqual(['completed', 'completed', 'completed'])
@@ -250,7 +259,8 @@ describe('跑到收敛', () => {
     const id = await teamWith(service, 'pipeline', ['a', 'b', 'c'])
     const result = await service.runToSettle({ teamId: id, parent: {}, signal: SIGNAL, maxRounds: 1 })
     expect(result.settled).toBe(false)
-    expect(warnings.join('\n')).toContain('轮次上限')
+    expect(result.rounds).toHaveLength(1)
+    expect(warnings).toEqual([])
   })
 })
 
@@ -415,7 +425,8 @@ describe('成员 prompt 构造', () => {
     const service = makeService(seam)
     const id = await teamWith(service, 'pipeline', ['取数'])
     const team = await service.get(id)
-    const prompt = buildMemberPrompt(team, 't1', team.members[0]!).join('\n')
+    const noCriteria = { ...team, tasks: team.tasks.map(t => ({ ...t, acceptance: undefined })) }
+    const prompt = buildMemberPrompt(noCriteria, 't1', team.members[0]!).join('\n')
     expect(prompt).not.toContain('验收条件')
   })
 
@@ -489,6 +500,7 @@ describe('证据与验收判据的接线（§24.1 / §23.4）', () => {
     const { seam, calls } = recordingSeam()
     const service = makeService(seam)
     const id = await teamWith(service, 'pipeline', ['取数'])
+    await service.mutate(id, team => ({ ...team, tasks: team.tasks.map(t => ({ ...t, acceptance: undefined })) }))
     const round = await service.runRound({ teamId: id, parent: {}, signal: SIGNAL })
     const target = (await service.get(id)).tasks[0]!
     expect(target.evidence).toEqual([`run:${calls[0]!.runId}`])
@@ -502,7 +514,7 @@ describe('证据与验收判据的接线（§24.1 / §23.4）', () => {
     await service.runRound({ teamId: id, parent: {}, signal: SIGNAL })
     const target = (await service.get(id)).tasks[0]!
     expect(target.status).toBe('failed')
-    expect(target !== undefined && 'evidence' in target).toBe(false)
+    expect(target.evidence).toBeUndefined()
   })
 
   it('已经失效的认领在派发前拒绝，既不执行也不给验收结论', async () => {
@@ -563,7 +575,7 @@ describe('会合面（courier）', () => {
       .toMatchObject({ state: 'expired' })
   })
 
-  it('对账：通道 TTL 已过的执行中任务退回待认领，代数递增作废迟到写回', async () => {
+  it('对账：通道 TTL 已过的执行保持未知，不自动重放', async () => {
     let clock = 0
     const courier = new MemoryCourier(() => clock)
     const { seam } = recordingSeam()
@@ -576,21 +588,21 @@ describe('会合面（courier）', () => {
     await courier.open(channelId(id, 't1', attempt), 1_000)
 
     clock = 5_000   // 越过 TTL
-    expect(await service.reconcile(id)).toEqual({ requeued: ['t1'], running: [], settling: [] })
+    expect(await service.reconcile(id)).toEqual({ requeued: [], running: [], settling: [], finalized: [], unknown: ['t1'] })
     expect((await service.get(id)).tasks[0]).toMatchObject({
-      status: 'pending', assignee: 'alice', attempt: attempt + 1,
+      status: 'claimed', assignee: 'alice', attempt,
     })
   })
 
-  it('对账：从未开过通道的执行中任务同样退回（重启后无人认领的形态）', async () => {
+  it('对账：旧记录缺通道时保守保留，不推断尚未执行', async () => {
     const { seam } = recordingSeam()
     const service = makeService(seam)
     const id = await teamWith(service, 'pipeline', ['a'])
     await service.claim(id, 't1', 'alice')
 
     // 通道 unknown ⇒ 那次派发不可能再写回 ⇒ 必须退回，否则团队永久卡在 claimed。
-    expect((await service.reconcile(id)).requeued).toEqual(['t1'])
-    expect((await service.get(id)).tasks[0]!.status).toBe('pending')
+    expect((await service.reconcile(id)).unknown).toEqual(['t1'])
+    expect((await service.get(id)).tasks[0]!.status).toBe('claimed')
   })
 
   it('对账：仍在跑的任务不动', async () => {
@@ -602,7 +614,7 @@ describe('会合面（courier）', () => {
     const claimed = await service.claim(id, 't1', 'alice')
     await courier.open(channelId(id, 't1', claimed.tasks[0]!.attempt), 60_000)
 
-    expect(await service.reconcile(id)).toEqual({ requeued: [], running: ['t1'], settling: [] })
+    expect(await service.reconcile(id)).toEqual({ requeued: [], running: ['t1'], settling: [], finalized: [], unknown: [] })
     expect((await service.get(id)).tasks[0]!.status).toBe('claimed')
   })
 
@@ -617,7 +629,7 @@ describe('会合面（courier）', () => {
     await courier.open(channel, 60_000)
     await courier.settle(channel, '结论')
 
-    expect(await service.reconcile(id)).toEqual({ requeued: [], running: [], settling: ['t1'] })
+    expect(await service.reconcile(id)).toEqual({ requeued: [], running: [], settling: ['t1'], finalized: [], unknown: [] })
     expect((await service.get(id)).tasks[0]!.status).toBe('claimed')
   })
 

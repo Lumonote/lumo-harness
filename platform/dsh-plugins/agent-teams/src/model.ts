@@ -22,8 +22,27 @@
  * `attempt` 是「一次派发」的代数，改派/退回都会递增，用来作废迟到写回。
  */
 
+import { createHash } from 'node:crypto'
+import { acceptanceVerdict } from './acceptance.ts'
+import type { TaskExecution } from './execution.ts'
+
 /** 任务生命周期。顺序即推进方向。 */
 export type TaskStatus = 'pending' | 'claimed' | 'in_progress' | 'completed' | 'failed' | 'cancelled'
+
+/** 下游依赖的解锁门槛。默认 accepted；completed 仅用于明确声明的中间计算。 */
+export type DependencyPolicy = 'accepted' | 'completed'
+
+/** 对一个具体产物修订的审核决定。 */
+export interface TaskReview {
+  decision: 'accepted' | 'changes_requested'
+  /** 审核绑定的执行代数，旧修订的批准不能解锁新产物。 */
+  attempt: number
+  /** 绑定产出和系统记录的证据引用。 */
+  outputDigest: string
+  reviewer: string
+  reviewedAt: number
+  reason?: string
+}
 
 /** 到达这些状态后任务不再可被认领或推进。 */
 export const TERMINAL_TASK_STATUSES: readonly TaskStatus[] = ['completed', 'failed', 'cancelled']
@@ -116,6 +135,11 @@ export interface TeamTask {
    * 也不要让一段没有出处的结论直接过关。
    */
   evidence?: readonly string[]
+  /** 下游依赖默认等待审核通过；纯中间计算必须显式声明 `completed`。 */
+  dependencyPolicy?: DependencyPolicy
+  /** 独立审核记录；其 attempt 和摘要必须匹配当前产出才算有效批准。 */
+  review?: TaskReview
+  execution?: TaskExecution
   status: TaskStatus
   /** 成员名；缺省表示待认领。 */
   assignee?: string
@@ -191,6 +215,8 @@ export interface NewTaskInput {
   description?: string
   /** 验收条件；见 {@link TeamTask.acceptance}。 */
   acceptance?: string
+  /** 下游等待的前置任务门槛；省略时默认等待审核通过。 */
+  dependencyPolicy?: DependencyPolicy
   /** 是否延续父级对话；见 {@link TeamTask.continuesContext}。 */
   continuesContext?: boolean
   assignee?: string
@@ -246,8 +272,24 @@ export function blockersOf(team: TeamState, task: TeamTask): string[] {
     const dep = team.tasks.find(candidate => candidate.id === depId)
     // 依赖缺失按「未满足」处理而不是抛错：读路径不该因为一条脏记录整块失败，
     // 而 `assertDependencyGraph` 会在写入路径把它拦下。
-    return dep === undefined || dep.status !== 'completed'
+    if (dep === undefined || dep.status !== 'completed') return true
+    return task.dependencyPolicy === 'completed' ? false : !isAcceptedDelivery(dep)
   })
+}
+
+/** 当前任务产物是否有与准确执行代数及内容摘要匹配的审核通过记录。 */
+export function isAcceptedDelivery(task: TeamTask): boolean {
+  return task.status === 'completed'
+    && task.review?.decision === 'accepted'
+    && task.review.attempt === task.attempt
+    && task.review.outputDigest === taskOutputDigest(task)
+}
+
+/** 稳定绑定本次任务结果及其证据引用。 */
+export function taskOutputDigest(task: Pick<TeamTask, 'id' | 'attempt' | 'output' | 'evidence' | 'acceptance'>): string {
+  return createHash('sha256')
+    .update(JSON.stringify([task.id, task.attempt, task.output ?? null, task.evidence ?? [], task.acceptance ?? null]))
+    .digest('hex')
 }
 
 /**
@@ -317,6 +359,7 @@ export function addTask(team: TeamState, input: NewTaskInput, now: number): { te
     // 「空串算不算缺省」由验收判据统一裁决（`acceptanceVerdict`），
     // 免得同一件事在写入与验收两处各有一套口径。
     ...input.acceptance === undefined ? {} : { acceptance: input.acceptance },
+    ...input.dependencyPolicy === undefined ? {} : { dependencyPolicy: input.dependencyPolicy },
     // 只在显式 true 时写键：`false` 与缺省同义（正交），写进去只会让存储里多出一堆
     // 无信息的字段，且让「旧行没有这个键」这件事不再可辨别。
     ...input.continuesContext === true ? { continuesContext: true } : {},
@@ -384,11 +427,15 @@ export function addMember(
 /** 移除一名成员。其名下未完成任务退回待认领，避免任务跟着成员一起消失。 */
 export function removeMember(team: TeamState, name: string, now: number): TeamState {
   memberByName(team, name)
+  if (team.tasks.some(task => task.assignee === name && task.execution && task.execution.state !== 'finished' && task.execution.stop?.state !== 'confirmed')) {
+    throw new TeamError('成员仍有未确认停止的执行', 'CONFLICT')
+  }
   return {
     ...team,
     members: team.members.filter(candidate => candidate.name !== name),
     tasks: team.tasks.map(task => (task.assignee === name && !TERMINAL_TASK_STATUSES.includes(task.status)
-      ? { ...task, assignee: undefined, status: 'pending', attempt: task.attempt + 1, updatedAt: now }
+      ? { ...task, assignee: undefined, status: 'pending', attempt: task.attempt + 1,
+        execution: undefined, evidence: undefined, output: undefined, updatedAt: now }
       : task)),
   }
 }
@@ -434,6 +481,9 @@ export function claimTask(team: TeamState, taskId: string, memberName: string, n
     status: 'claimed',
     assignee: memberName,
     attempt: task.attempt + 1,
+    execution: undefined,
+    evidence: undefined,
+    output: undefined,
     updatedAt: now,
   }), memberName, 'working')
   return next
@@ -494,9 +544,63 @@ export function completeTask(
     ...task,
     status: 'completed',
     output,
-    ...normalizedEvidence.length === 0 ? {} : { evidence: normalizedEvidence },
+    evidence: normalizedEvidence.length === 0 ? undefined : normalizedEvidence,
     updatedAt: now,
   }), memberName, 'idle')
+}
+
+/** 独立审核一条已完成交付；拒绝后保留审核痕迹并递增代数以允许重新执行。 */
+export function reviewTask(
+  team: TeamState,
+  taskId: string,
+  reviewer: string,
+  decision: TaskReview['decision'],
+  now: number,
+  reason?: string,
+): TeamState {
+  const task = taskById(team, taskId)
+  if (task.status !== 'completed') {
+    throw new TeamError(`任务 ${taskId} 当前没有可审核的已完成产物`, 'BAD_STATE')
+  }
+  if (task.execution && task.execution.state !== 'finished' && task.execution.stop?.state !== 'confirmed') {
+    throw new TeamError('执行尚未确认结束，不可审核或重做', 'CONFLICT')
+  }
+  if (isAcceptedDelivery(task) && decision !== 'accepted') throw new TeamError('已批准的交付不可撤回重跑', 'BAD_STATE')
+  const normalizedReviewer = reviewer.trim()
+  if (normalizedReviewer === '') throw new TeamError('审核人不能为空', 'BAD_STATE')
+  if (normalizedReviewer === task.assignee) {
+    throw new TeamError('执行者不能审核自己的任务', 'FORBIDDEN')
+  }
+  if (decision !== 'accepted' && decision !== 'changes_requested') {
+    throw new TeamError(`任务 ${taskId} 的审核决定非法`, 'BAD_STATE')
+  }
+  if (decision === 'accepted') {
+    const verdict = acceptanceVerdict(task, task.evidence ?? [])
+    if (!verdict.accept) {
+      throw new TeamError(`任务 ${taskId} 不能通过审核：${verdict.reason}`, 'BAD_STATE')
+    }
+  }
+  if (decision === 'changes_requested' && (reason === undefined || reason.trim() === '')) {
+    throw new TeamError('要求修改时必须提供原因', 'BAD_STATE')
+  }
+  const review: TaskReview = {
+    decision,
+    attempt: task.attempt,
+    outputDigest: taskOutputDigest(task),
+    reviewer: normalizedReviewer,
+    reviewedAt: now,
+    ...(reason === undefined || reason.trim() === '' ? {} : { reason: reason.trim() }),
+  }
+  if (decision === 'accepted') return replaceTask(team, { ...task, review, updatedAt: now })
+  const next = replaceTask(team, {
+    ...task,
+    status: 'pending',
+    attempt: task.attempt + 1,
+    review,
+    execution: undefined,
+    updatedAt: now,
+  })
+  return task.assignee === undefined ? next : setMemberStatus(next, task.assignee, 'idle')
 }
 
 /** 标记任务失败。同样受指派者与代数守卫。 */
@@ -544,12 +648,18 @@ export function reassignTask(team: TeamState, taskId: string, memberName: string
   if (TERMINAL_TASK_STATUSES.includes(task.status)) {
     throw new TeamError(`任务 ${taskId} 已终结（${task.status}），不可改派`, 'BAD_STATE')
   }
+  if (task.execution && task.execution.state !== 'finished' && task.execution.stop?.state !== 'confirmed') {
+    throw new TeamError('旧执行尚未确认停止，不可改派', 'CONFLICT')
+  }
   const previous = task.assignee
   const next = replaceTask(team, {
     ...task,
     assignee: memberName,
     status: 'pending',
     attempt: task.attempt + 1,
+    execution: undefined,
+    evidence: undefined,
+    output: undefined,
     updatedAt: now,
   })
   // 旧执行者若还在 working，退回 idle —— 它的写回已被代数闸作废。
@@ -557,17 +667,14 @@ export function reassignTask(team: TeamState, taskId: string, memberName: string
 }
 
 /**
- * 把一条执行中的任务退回待认领（对账用）。
- *
- * 与 `reassignTask` 的区别：**不改指派**（还是原来那位），因为退回的语义是「这次
- * 派发失联了，重来一次」而不是「换个人做」。但同样递增 `attempt` —— 于是那次失联
- * 派发的迟到写回会被代数闸作废，不会覆盖重来的结果。
- *
- * 典型触发：派发者进程重启、承载节点掉线 —— 任务停在 `claimed`/`in_progress`
- * 而通道已死（`AgentTeamsService.reconcile`）。
+ * 将已确认结束的执行退回待认领，保留指派者并递增代数。
+ * 失联和通道过期不能确认执行已结束，因此不能触发退回。
  */
 export function requeueTask(team: TeamState, taskId: string, now: number): TeamState {
   const task = taskById(team, taskId)
+  if (task.execution && task.execution.state !== 'finished' && task.execution.stop?.state !== 'confirmed') {
+    throw new TeamError('旧执行尚未确认停止，不可退回重跑', 'CONFLICT')
+  }
   if (TERMINAL_TASK_STATUSES.includes(task.status)) {
     throw new TeamError(`任务 ${taskId} 已终结（${task.status}），不可退回`, 'BAD_STATE')
   }
@@ -578,6 +685,9 @@ export function requeueTask(team: TeamState, taskId: string, now: number): TeamS
     ...task,
     status: 'pending',
     attempt: task.attempt + 1,
+    execution: undefined,
+    evidence: undefined,
+    output: undefined,
     updatedAt: now,
   })
   return task.assignee === undefined ? next : setMemberStatus(next, task.assignee, 'idle')
@@ -621,7 +731,9 @@ export function teamProgress(team: TeamState): TeamProgress {
 
 /** 判定整个团队是否已收敛：所有任务都到达终态。 */
 export function isSettled(team: TeamState): boolean {
-  return team.tasks.every(task => TERMINAL_TASK_STATUSES.includes(task.status))
+  return team.tasks.every(task => (!task.execution || task.execution.state === 'finished' || task.execution.stop?.state === 'confirmed')
+    && TERMINAL_TASK_STATUSES.includes(task.status)
+    && (task.status !== 'completed' || isAcceptedDelivery(task)))
 }
 
 /** 创建空团队。 */
@@ -662,19 +774,33 @@ export function seedTasks(topology: Topology, subjects: readonly string[]): NewT
   }
   switch (topology) {
     case 'planner-worker': {
-      const plan: NewTaskInput = { subject: '规划：拆解目标并确定执行项', dependencies: [] }
-      return [plan, ...subjects.map(subject => ({ subject, dependencies: ['t1'] }))]
+      const plan: NewTaskInput = {
+        subject: '规划：拆解目标并确定执行项',
+        acceptance: '给出可执行的任务拆解，并为每项说明交付物和验证方式。',
+        dependencies: [],
+      }
+      return [plan, ...subjects.map(subject => ({
+        subject,
+        acceptance: '针对任务主题给出具体结论，并说明可核查依据。',
+        dependencies: ['t1'],
+      }))]
     }
     case 'pipeline': {
       return subjects.map((subject, index) => ({
         subject,
+        acceptance: '针对任务主题给出具体结论，并说明可核查依据。',
         dependencies: index === 0 ? [] : [`t${index}`],
       }))
     }
     case 'deliberation': {
-      const opinions: NewTaskInput[] = subjects.map(subject => ({ subject: `观点：${subject}`, dependencies: [] }))
+      const opinions: NewTaskInput[] = subjects.map(subject => ({
+        subject: `观点：${subject}`,
+        acceptance: '给出明确观点，并提供支持该观点的可核查依据。',
+        dependencies: [],
+      }))
       const converge: NewTaskInput = {
         subject: '收敛：汇总观点并给出结论',
+        acceptance: '比较已审核的观点，说明分歧并给出有依据的结论。',
         dependencies: opinions.map((_, index) => `t${index + 1}`),
       }
       return [...opinions, converge]

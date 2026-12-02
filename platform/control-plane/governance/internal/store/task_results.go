@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS governance_task_results (
 CREATE INDEX IF NOT EXISTS governance_task_results_task_idx
   ON governance_task_results(realm,task_id,created_at);
 
+ALTER TABLE governance_delegation_tasks ADD COLUMN IF NOT EXISTS collaborators_revision BIGINT NOT NULL DEFAULT 0;
+
 CREATE TABLE IF NOT EXISTS governance_task_collaborators (
   realm TEXT NOT NULL,
   task_id TEXT NOT NULL REFERENCES governance_delegation_tasks(id) ON DELETE CASCADE,

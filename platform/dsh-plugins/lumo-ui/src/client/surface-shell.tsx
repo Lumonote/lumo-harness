@@ -2,7 +2,7 @@ import { useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode
 import type { Surface } from './surface-types.ts'
 import { surfaceMeta } from './surface-navigation.ts'
 
-export function Glyph({ surface }: { surface: Surface }) {
+export function Glyph({ surface, size = 18 }: { surface: Surface; size?: number }) {
   const paths: Record<Surface, ReactNode> = {
     agents: <><circle cx="8" cy="7" r="3" /><path d="M2 20v-2a6 6 0 0 1 12 0v2M16 4a3 3 0 0 1 0 6m2 4a5 5 0 0 1 4 5v1M15 14l-3 3 3 3" /></>,
     computer: <><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8M12 17v4m-1-12 4 3-3 1-1 3z" /></>,
@@ -17,7 +17,7 @@ export function Glyph({ surface }: { surface: Surface }) {
     market: <><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5z" /><path d="m8 9 4 2.25L16 9M12 11.25V17" /></>,
     skillhub: <><rect x="4" y="4" width="16" height="16" rx="3" /><path d="M4 9h16M9 4v16M4 14h16" /></>,
   }
-  return <svg className="lumo-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>{paths[surface]}</svg>
+  return <svg className="lumo-glyph" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>{paths[surface]}</svg>
 }
 
 export function MagneticButton({ className = '', children, ...props }: ButtonHTMLAttributes<HTMLButtonElement>) {

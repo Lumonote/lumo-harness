@@ -138,7 +138,7 @@ describe('工具面注册', () => {
     }, { signal: SIGNAL } as ToolRunContext)).rejects.toThrow(/会话身份不可用/)
     expect(await h.service.list()).toEqual([])
   })
-  it('注册全部 11 个 agent_teams_* 工具，名字无遗漏', () => {
+  it('注册全部 12 个 agent_teams_* 工具，名字无遗漏', () => {
     const h = harness()
     expect([...h.tools.keys()].sort()).toEqual([
       'agent_teams_add_member',
@@ -150,6 +150,7 @@ describe('工具面注册', () => {
       'agent_teams_reassign_task',
       'agent_teams_reconcile',
       'agent_teams_remove_member',
+      'agent_teams_review_task',
       'agent_teams_run',
       'agent_teams_status',
     ])
@@ -169,7 +170,7 @@ describe('工具面注册', () => {
 
   it('注销时清空全部工具', () => {
     const h = harness()
-    expect(h.tools.size).toBe(11)
+    expect(h.tools.size).toBe(12)
     h.dispose()
     expect(h.tools.size).toBe(0)
   })
@@ -228,27 +229,17 @@ describe('入参校验', () => {
 })
 
 describe('一次完整协同', () => {
-  it('create → add_member → run 闭环，任务结论写回任务板', async () => {
+  it('create → run → review → run → review completes a pipeline', async () => {
     const h = harness()
     const teamId = await seed(h)
-
-    const run = await h.call('agent_teams_run', { teamId }) as {
-      settled: boolean
-      rounds: { dispatched: { taskId: string; ok: boolean; text: string }[] }[]
-      tasks: { id: string; status: string; output?: string }[]
-      progress: Record<string, unknown>
+    for (const taskId of ['t1', 't2']) {
+      const run = await h.call('agent_teams_run', { teamId }) as { settled: boolean; tasks: { id: string; attempt: number; outputDigest: string }[] }
+      expect(run.settled).toBe(false)
+      const task = run.tasks.find(t => t.id === taskId)!
+      await h.call('agent_teams_review_task', { teamId, taskId, decision: 'accepted', attempt: task.attempt, outputDigest: task.outputDigest })
     }
-
-    expect(run.settled).toBe(true)
-    expect(run.progress).toEqual({
-      total: 2, pending: 0, active: 0, completed: 2, failed: 0, cancelled: 0, ready: [], blocked: [],
-    })
-    expect(run.tasks.map(task => task.status)).toEqual(['completed', 'completed'])
-    expect(run.tasks.map(task => task.output)).toEqual(['结论:演示/t1', '结论:演示/t2'])
-    // 两轮：t1 先跑，t2 依赖它。
-    expect(run.rounds).toHaveLength(2)
-    expect(run.rounds[0]!.dispatched.map(d => d.taskId)).toEqual(['t1'])
-    expect(run.rounds[1]!.dispatched.map(d => d.taskId)).toEqual(['t2'])
+    const status = await h.call('agent_teams_status', { teamId }) as { settled: boolean }
+    expect(status.settled).toBe(true)
   })
 
   it('run 的轮次上限被夹在服务端配置内（模型改不大）', async () => {
@@ -343,7 +334,7 @@ describe('会合面与对账', () => {
     expect(outcome.state).toBe('expired')
   })
 
-  it('reconcile 把「通道已死」的执行中任务退回待认领', async () => {
+  it('reconcile 将失联任务标为结局未知，不重派', async () => {
     let clock = NOW
     const courier = new MemoryCourier(() => clock)
     const h = harness({ courier, now: () => clock })
@@ -362,7 +353,7 @@ describe('会合面与对账', () => {
       settling: string[]
       tasks: { id: string; status: string; attempt: number }[]
     }
-    expect(result).toMatchObject({ teamId: 'demo', requeued: ['t1'], running: [], settling: [] })
-    expect(result.tasks[0]).toMatchObject({ status: 'pending', attempt: attempt + 1 })
+    expect(result).toMatchObject({ teamId: 'demo', requeued: [], running: [], settling: [], unknown: ['t1'] })
+    expect(result.tasks[0]).toMatchObject({ status: 'claimed', attempt })
   })
 })
