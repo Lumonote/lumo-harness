@@ -64,4 +64,30 @@ describe('shared native consumer services over MCP', () => {
     const loaded = harness({ knowledgeQueryTool: query }); expect(loaded.gateway.listTools('acp')).toHaveLength(1)
     dispose.splice(0).forEach(off => off()); expect(loaded.gateway.listTools()).toEqual([])
   })
+  it('dispatches receipt reads with current session scope without invoking external operations', async () => {
+    const client = new ConnectorClient({ gatewayUrl: 'http://fixture.invalid', ...identity, roles: ['operator'] })
+    const execution = vi.spyOn(client, 'execution').mockResolvedValue({ id: 'effect', connectorId: 'crm', state: 'unknown' } as never)
+    const unresolved = vi.spyOn(client, 'unresolved').mockResolvedValue({ items: [{ id: 'effect', connectorId: 'crm' }, { id: 'hidden', connectorId: 'other' }] } as never)
+    const invoke = vi.spyOn(client, 'invoke')
+    let tools!: ConnectorTools, allowed = ['crm']
+    defineConnectorTools({ tools: { register: () => () => {} }, emit: vi.fn() } as never, client, { allowedFor: () => allowed } as never, { publish: value => { tools = value } })
+    const { gateway } = harness({ connectors: client, connectorTools: tools })
+    expect(gateway.listTools('acp').map(entry => entry.tool).filter(tool => ['connector_inspect', 'connector_unresolved'].includes(tool.name))).toEqual([
+      expect.objectContaining({ name: 'connector_inspect', action: 'connector:list', risk: 'low' }),
+      expect.objectContaining({ name: 'connector_unresolved', action: 'connector:list', risk: 'low' }),
+    ])
+    expect(await call(gateway, 'connector_inspect', { executionId: 'effect' })).toMatchObject({ result: { isError: false, structuredContent: { execution: { id: 'effect', state: 'unknown' } } } })
+    expect(execution).toHaveBeenCalledWith('effect', caller.sessionRef, expect.any(AbortSignal))
+    expect(await call(gateway, 'connector_unresolved', { cursor: 'before' })).toMatchObject({ result: { isError: false, structuredContent: { items: [{ id: 'effect' }] } } })
+    expect(unresolved).toHaveBeenCalledWith('before', caller.sessionRef, expect.any(AbortSignal))
+    allowed = []
+    expect(await call(gateway, 'connector_inspect', { executionId: 'effect' })).toMatchObject({ result: { isError: true } })
+    expect(await call(gateway, 'connector_inspect', { executionId: 'effect' }, { ...caller, userId: 'other' })).toMatchObject({ result: { isError: true } })
+    expect(execution).toHaveBeenCalledTimes(2)
+    expect(invoke).not.toHaveBeenCalled()
+  })
+  it('rejects an unexpected connector tool definition before advertising it', () => {
+    const client = new ConnectorClient({ gatewayUrl: 'http://fixture.invalid', ...identity, roles: ['operator'] })
+    expect(() => harness({ connectors: client, connectorTools: { definitions: [{ name: 'connector_investigate', description: 'unexpected', parameters: { type: 'object' } }] } })).toThrow('未支持的连接器工具')
+  })
 })

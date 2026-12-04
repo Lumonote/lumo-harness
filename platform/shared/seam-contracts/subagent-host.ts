@@ -1,3 +1,4 @@
+import { validateHandoff, type ContextHandoff } from './context-handoff.ts'
 /**
  * 跨节点子代理委派的 wire 契约（行 5 切片 1：one-shot spawn）。
  *
@@ -110,6 +111,7 @@ export function projectWorkspaceCapability(project: RemoteProjectReference): str
 
 /** 承载侧建立远端子代理的确定性输入。 */
 export interface StartChildRequest {
+  readonly handoff?: ContextHandoff
   /** 父侧 mint 的 child session id（幂等键：承载侧已存在 → notFound/invalid）。 */
   readonly childId: string
   readonly realm: string
@@ -122,6 +124,8 @@ export interface StartChildRequest {
   /** 子代理描述（`SubagentDescriptorData` 结构等价；承载侧 append `subagent/descriptor`）。 */
   readonly descriptor: unknown
   readonly parent: ChildParentDescriptor
+  /** Opaque grant issued by the parent metering service; identity/pool are never wire input. */
+  readonly meteringDelegation?: { readonly id: string }
   readonly project?: RemoteProjectReference
   /** 完成/中止结果回执端点（承载侧 POST `ChildResultBody`）。 */
   readonly callbackUrl: string
@@ -239,6 +243,15 @@ export function assertStartChildRequest(v: unknown): asserts v is StartChildRequ
     throw invalid('subagent-host: StartChildRequest 必须是对象')
   }
   const req = v as Record<string, unknown>
+  if (req.handoff !== undefined) {
+    const handoff = req.handoff as ContextHandoff
+    validateHandoff(handoff, { ...handoff.permissions, realm: String(req.realm), tools: [] }, Date.now())
+  }
+  if (req.meteringDelegation !== undefined) {
+    const grant = req.meteringDelegation as Record<string, unknown> | null
+    if (!grant || Array.isArray(grant) || Object.keys(grant).length !== 1 || typeof grant.id !== 'string'
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(grant.id)) throw invalid('subagent-host: invalid metering delegation')
+  }
   if (req.schedulerAttempt !== undefined || req.schedulerNodeId !== undefined) {
     if (!Number.isSafeInteger(req.schedulerAttempt) || Number(req.schedulerAttempt) < 1
       || typeof req.schedulerNodeId !== 'string' || !req.schedulerNodeId) {

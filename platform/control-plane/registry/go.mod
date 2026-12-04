@@ -41,3 +41,7 @@ require (
 	golang.org/x/text v0.41.0 // indirect
 	gopkg.in/ini.v1 v1.67.3 // indirect
 )
+
+require github.com/lumo-harness/platform/connector-gateway/contract v0.0.0
+
+replace github.com/lumo-harness/platform/connector-gateway/contract => ../connector-gateway/contract

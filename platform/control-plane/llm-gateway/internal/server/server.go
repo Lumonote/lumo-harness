@@ -13,6 +13,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"sync"
 	"time"
@@ -35,7 +36,8 @@ type Server struct {
 	log       *slog.Logger
 	// coalescer 批处理汇聚（§7.2）。为 nil 或窗口为 0 时 `Acquire` 直通，
 	// 调用路径与没有这一层完全同形——「没配」和「配成关闭」走同一条代码。
-	coalescer *batch.Coalescer
+	coalescer       *batch.Coalescer
+	strictMaxTokens int64
 
 	// budgetMu / budget* 缓存预算树计数，见 metrics.go：抓取路径不做全表聚合。
 	budgetMu     sync.Mutex
@@ -53,6 +55,11 @@ func WithCoalescer(c *batch.Coalescer) Option {
 	return func(s *Server) { s.coalescer = c }
 }
 
+// WithStrictReservation reserves a configured per-request token upper bound. Zero keeps legacy preflight.
+func WithStrictReservation(maxTokens int64) Option {
+	return func(s *Server) { s.strictMaxTokens = maxTokens }
+}
+
 func New(st *store.Store, gw *gateway.Gateway, log *slog.Logger, opts ...Option) *Server {
 	if log == nil {
 		log = slog.Default()
@@ -68,6 +75,10 @@ func New(st *store.Store, gw *gateway.Gateway, log *slog.Logger, opts ...Option)
 
 func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/chat/completions", s.chat)
+	mux.HandleFunc("GET /v1/metering/pending", s.pendingIntents)
+	mux.HandleFunc("POST /v1/metering/{id}/reconcile", s.reconcileIntent)
+	mux.HandleFunc("PUT /v1/deployments/{id}", s.putDeployment)
+	mux.HandleFunc("GET /v1/deployments", s.listDeployments)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
@@ -139,8 +150,8 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
-	if err != nil || len(body) == 0 {
+	body, err := io.ReadAll(io.LimitReader(r.Body, (4<<20)+1))
+	if err != nil || len(body) == 0 || len(body) > 4<<20 {
 		writeErr(w, http.StatusBadRequest, "invalid_body", "request body required")
 		return
 	}
@@ -173,7 +184,39 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// ③ 路由
-	p, err := s.store.Provider(r.Context(), req.Model)
+	var raw map[string]any
+	_ = json.Unmarshal(body, &raw)
+	capabilities := []string{"chat"}
+	if req.Stream {
+		capabilities = append(capabilities, "stream")
+	}
+	if format, ok := raw["response_format"].(map[string]any); ok {
+		if kind, _ := format["type"].(string); kind == "json_schema" || kind == "json_object" {
+			capabilities = append(capabilities, "structured-output")
+		}
+	}
+
+	if tools, ok := raw["tools"].([]any); ok && len(tools) > 0 {
+		capabilities = append(capabilities, "tools")
+	}
+	for _, capability := range []string{"vision", "audio"} {
+		if requestHasMedia(raw["messages"], capability) {
+			capabilities = append(capabilities, capability)
+		}
+	}
+	if s.strictMaxTokens > 0 {
+		// Strict mode admits bounded text requests only. Reserve the configured full
+		// upper bound and constrain output; multimodal expansion requires a tokenizer.
+		maxOutput, _ := raw["max_completion_tokens"].(float64)
+		legacyMax, _ := raw["max_tokens"].(float64)
+		maxOutput = math.Max(maxOutput, legacyMax)
+		n, _ := raw["n"].(float64)
+		if maxOutput <= 0 || math.Trunc(maxOutput) != maxOutput || maxOutput > float64(s.strictMaxTokens) || int64(len(body))*4+4096+int64(maxOutput) > s.strictMaxTokens || n > 1 || !boundedTextMessages(raw["messages"]) {
+			writeErr(w, 400, "strict_bound_required", "strict mode requires a bounded text request and max_tokens within configured reservation")
+			return
+		}
+	}
+	candidates, err := s.store.Deployments(r.Context(), req.Model, r.Header.Get("X-Lumo-Realm"), capabilities)
 	if err != nil {
 		if errors.Is(err, store.ErrUnknownModel) {
 			writeErr(w, http.StatusNotFound, "unknown_model", req.Model)
@@ -200,63 +243,83 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// ⑥ 批处理汇聚（§7.2）：把并发请求**对齐成同时到达**，上游的连续批处理才
-	// 组得出大 batch——请求散着来，每个调度窗口只组出 1~2 条，GPU 一直在跑小
-	// batch。按**模型**分 key：不同模型走不同上游，混批等于把请求发给错的上游。
-	//
-	// 位置刻意放在路由之后、转发之前：key 要用模型名，而 reserve 已经判过预算
-	// （先排队再判预算会让等待期间余额变化的请求拿到过期结论）。窗口为 0 时
-	// 这里是直通，与没有这一层完全同形。
-	if err := s.coalescer.Acquire(r.Context(), req.Model); err != nil {
-		if r.Context().Err() == nil {
-			s.log.Error("汇聚等待异常", "err", err, "trace", trace)
-			writeErr(w, http.StatusInternalServerError, "internal", "batch coalesce failed")
+	for attempt, p := range candidates {
+		if attempt > 0 && !p.ApprovedFallback {
+			continue
 		}
-		return
-	}
-
-	// ⑥ commit：流结束时一次落账（qty=tokens=input+output；costUsd 按费率）
-	up := gateway.Upstream{BaseURL: p.UpstreamBaseURL, APIKey: p.APIKey}
-	meter := func(ctx context.Context, usage *domain.Usage, model string) {
-		if model == "" {
-			model = req.Model
+		if r.Context().Err() != nil {
+			return
 		}
-		var tokens, input, output int64
-		if usage != nil {
-			input, output = usage.PromptTokens, usage.CompletionTokens
-			tokens = input + output
-			if usage.TotalTokens > tokens {
-				tokens = usage.TotalTokens // 上游显式给了 total 以它为准
+		admission, id, err := s.store.BeginIntent(r.Context(), store.IntentInput{Realm: r.Header.Get("X-Lumo-Realm"), Context: a, TraceID: trace, LogicalModel: req.Model, ActualModel: p.ActualModel, DeploymentID: p.ID, RateIn: p.PriceInPerMtok, RateOut: p.PriceOutPerMtok, Strict: s.strictMaxTokens > 0, MaxTokens: s.strictMaxTokens})
+		if err != nil {
+			s.log.Error("计量意图写入失败", "err", err)
+			writeErr(w, 503, "metering_not_ready", "durable metering unavailable")
+			return
+		}
+		if !admission.Approved {
+			writeErr(w, 402, admission.Reason, "budget reservation denied")
+			return
+		}
+		release := func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			defer cancel()
+			if err := s.store.ReleaseIntent(ctx, id); err != nil {
+				s.log.Error("预留释放失败", "intent", id, "err", err)
 			}
 		}
-		cost := (float64(input)*p.PriceInPerMtok + float64(output)*p.PriceOutPerMtok) / 1e6
-		e := domain.CostEvent{
-			Context:  a,
-			CostType: "llm.tokens",
-			Qty:      float64(tokens),
-			Unit:     "tokens",
-			TraceID:  trace,
-			Emitter:  Emitter,
-			CostUSD:  cost,
-			Tokens:   &tokens,
-			Model:    model,
+		if err := s.coalescer.Acquire(r.Context(), req.Model); err != nil {
+			release()
+			return
 		}
-		if err := s.store.Commit(ctx, e); err != nil {
-			// 计量失败不毁响应（响应已经/即将交给客户端）——但必须响亮告警：
-			// 这是账缺口，不是噪音
-			s.log.Error("计量落账失败（账缺口！）", "err", err, "trace", trace, "tokens", tokens)
+		if r.Context().Err() != nil {
+			release()
+			return
 		}
-	}
-
-	if req.Stream {
-		if err := s.gw.ChatStream(r.Context(), up, body, w, meter); err != nil {
-			s.log.Warn("流式转发异常收尾", "err", err, "trace", trace)
+		var routed map[string]any
+		_ = json.Unmarshal(body, &routed)
+		routed["model"] = p.ActualModel
+		routedBody, err := json.Marshal(routed)
+		if err != nil {
+			release()
+			writeErr(w, 400, "invalid_body", "invalid routed body")
+			return
+		}
+		if err = s.store.DispatchIntent(r.Context(), id); err != nil {
+			release()
+			writeErr(w, 503, "metering_not_ready", "dispatch intent unavailable")
+			return
+		}
+		startedAt := time.Now()
+		result, upErr := s.gw.Exchange(r.Context(), gateway.Upstream{BaseURL: p.UpstreamBaseURL, APIKey: p.APIKey}, routedBody, req.Stream, w)
+		meterCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+		observation := store.Observation{State: "unknown", ActualModel: result.Model, UpstreamRequestID: result.RequestID}
+		if result.Usage != nil {
+			observation.InputTokens = result.Usage.PromptTokens
+			observation.OutputTokens = result.Usage.CompletionTokens
+			observation.State = "estimated"
+			if result.Complete && result.Usage.Complete && observation.InputTokens >= 0 && observation.OutputTokens >= 0 && result.Usage.TotalTokens <= observation.InputTokens+observation.OutputTokens {
+				observation.State = "known"
+			}
+		}
+		if err := s.store.ObserveIntent(meterCtx, id, observation); err != nil {
+			s.log.Error("待结算计量保留", "intent", id, "err", err)
+		}
+		if err := s.store.DeploymentOutcome(meterCtx, p.ID, result.Retryable || upErr != nil, time.Since(startedAt)); err != nil {
+			s.log.Warn("部署健康更新失败", "err", err)
+		}
+		cancel()
+		if result.Retryable && !result.Started && r.Context().Err() == nil {
+			continue
+		}
+		if upErr != nil {
+			s.log.Warn("上游请求异常", "intent", id, "err", upErr)
+			if !result.Started {
+				writeErr(w, 502, "upstream_error", "upstream request failed")
+			}
 		}
 		return
 	}
-	if err := s.gw.Chat(r.Context(), up, body, w, meter); err != nil {
-		writeErr(w, http.StatusBadGateway, "upstream_error", err.Error())
-	}
+	writeErr(w, 502, "upstream_error", "approved deployments unavailable")
 }
 
 // isUndefinedTable PG 42P01（metering 表未初始化）。
@@ -264,6 +327,66 @@ func isUndefinedTable(err error) bool {
 	var pgErr interface{ SQLState() string }
 	if errors.As(err, &pgErr) {
 		return pgErr.SQLState() == "42P01"
+	}
+	return false
+}
+
+// Strict accounting cannot bound provider-side expansion of images, files or audio.
+func boundedTextMessages(value any) bool {
+	messages, ok := value.([]any)
+	if !ok {
+		return false
+	}
+	for _, item := range messages {
+		message, ok := item.(map[string]any)
+		if !ok {
+			return false
+		}
+		switch content := message["content"].(type) {
+		case nil, string:
+		case []any:
+			for _, part := range content {
+				p, ok := part.(map[string]any)
+				if !ok {
+					return false
+				}
+				kind, _ := p["type"].(string)
+				if kind != "text" && kind != "input_text" {
+					return false
+				}
+				if _, ok := p["text"].(string); !ok {
+					return false
+				}
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// Derive media requirements from typed message content, not words inside text.
+func requestHasMedia(value any, capability string) bool {
+	switch v := value.(type) {
+	case []any:
+		for _, child := range v {
+			if requestHasMedia(child, capability) {
+				return true
+			}
+		}
+	case map[string]any:
+		kind, _ := v["type"].(string)
+		if capability == "vision" && (kind == "image" || kind == "image_url" || kind == "input_image") {
+			return true
+		}
+		if capability == "audio" && (kind == "audio" || kind == "input_audio" || kind == "output_audio") {
+			return true
+		}
+		for _, child := range v {
+			if requestHasMedia(child, capability) {
+				return true
+			}
+		}
 	}
 	return false
 }

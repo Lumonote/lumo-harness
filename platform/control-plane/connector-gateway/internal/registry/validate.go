@@ -1,10 +1,13 @@
 package registry
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 
+	"github.com/lumo-harness/platform/connector-gateway/internal/contract"
 	"github.com/lumo-harness/platform/connector-gateway/internal/domain"
 )
 
@@ -58,8 +61,41 @@ func Validate(c domain.Connector) error {
 		return fmt.Errorf("connector %s: 工具面为空（无可调用操作）", c.ID)
 	}
 	for name, op := range c.Operations {
+		if op.ProviderHeaderConflictsWithAuth(c.Auth) {
+			return fmt.Errorf("connector %s operation %s: provider idempotency header conflicts with authentication header", c.ID, name)
+		}
+		for _, role := range op.Roles {
+			found := false
+			for _, allowed := range c.Roles {
+				if role == allowed {
+					found = true
+				}
+			}
+			if !found {
+				return fmt.Errorf("connector %s: operation roles must be a subset of connector roles", c.ID)
+			}
+		}
 		if err := validateOperation(c.ID, name, op); err != nil {
 			return err
+		}
+		if op.Compensates != "" {
+			original, ok := c.Operations[op.Compensates]
+			if !ok || !op.Write || !original.Write || op.Compensates == name || original.Compensates != "" {
+				return fmt.Errorf("connector %s: compensation must reference another declared write operation", c.ID)
+			}
+		}
+		if op.ResultQuery != nil {
+			q := op.ResultQuery
+			query, ok := c.Operations[q.Operation]
+			allowed := false
+			for _, key := range query.AllowedQuery {
+				if key == q.KeyParameter {
+					allowed = true
+				}
+			}
+			if !op.Write || op.Idempotency == nil || !ok || query.Write || strings.ToUpper(query.Method) != "GET" || strings.Contains(query.Path, "{") || !allowed || q.ResourceIDPointer == "" || len(q.ResourceIDPointer) > 512 || !strings.HasPrefix(q.ResourceIDPointer, "/") {
+				return fmt.Errorf("connector %s: resultQuery requires a declared GET operation, provider key query and resourceIdPointer", c.ID)
+			}
 		}
 	}
 	if len(c.Roles) == 0 {
@@ -125,6 +161,47 @@ var allowedMethods = map[string]bool{
 }
 
 func validateOperation(connID, name string, op domain.Operation) error {
+	if op.Retry != "" && op.Retry != "never" && op.Retry != "same_identity" {
+		return fmt.Errorf("connector %s: retry must be never or same_identity", connID)
+	}
+	if len(op.Examples) > 16 || len(op.ErrorSchemas) > 32 {
+		return fmt.Errorf("connector %s: too many contract examples/errors", connID)
+	}
+	for code, schema := range op.ErrorSchemas {
+		status, err := strconv.Atoi(code)
+		if err != nil || status < 400 || status > 599 || len(schema) == 0 {
+			return fmt.Errorf("connector %s: errorSchemas require HTTP 400-599 keys and schemas", connID)
+		}
+		if err = contract.Check(schema); err != nil {
+			return err
+		}
+	}
+	for _, example := range op.Examples {
+		if len(op.InputSchema) == 0 || len(op.OutputSchema) == 0 || len(example.Input) == 0 || len(example.Output) == 0 {
+			return fmt.Errorf("connector %s: examples require typed input/output", connID)
+		}
+		if err := contract.Validate(op.InputSchema, example.Input); err != nil {
+			return err
+		}
+		if err := contract.Validate(op.OutputSchema, example.Output); err != nil {
+			return err
+		}
+	}
+	if op.Idempotency != nil {
+		if !op.Write || (op.Idempotency.Header != "Idempotency-Key" && op.Idempotency.Header != "X-Idempotency-Key") || op.Idempotency.RetentionSeconds < 1 || op.Idempotency.RetentionSeconds > 604800 {
+			return fmt.Errorf("connector %s operation %s: invalid provider idempotency adapter", connID, name)
+		}
+		for _, header := range op.AllowedHeaders {
+			if strings.EqualFold(header, op.Idempotency.Header) {
+				return fmt.Errorf("connector %s: provider idempotency header cannot be caller controlled", connID)
+			}
+		}
+	}
+	for _, schema := range []json.RawMessage{op.InputSchema, op.OutputSchema} {
+		if err := contract.Check(schema); err != nil {
+			return fmt.Errorf("connector %s operation %s: %w", connID, name, err)
+		}
+	}
 	if !allowedMethods[strings.ToUpper(op.Method)] {
 		return fmt.Errorf("connector %s 操作 %s: 不支持的 method %q", connID, name, op.Method)
 	}

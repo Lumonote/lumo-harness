@@ -14,7 +14,11 @@ import (
 	"github.com/lumo-harness/platform/governance/internal/domain"
 )
 
-func collaborationRecordsFixture(t *testing.T) (http.Handler, *pgxpool.Pool, *atomic.Value) {
+func collaborationRecordsFixture(t *testing.T, permissionHooks ...func()) (http.Handler, *pgxpool.Pool, *atomic.Value) {
+	return collaborationRecordsPermissionFixture(t, nil, permissionHooks...)
+}
+
+func collaborationRecordsPermissionFixture(t *testing.T, override func(string, []string) []string, permissionHooks ...func()) (http.Handler, *pgxpool.Pool, *atomic.Value) {
 	t.Helper()
 	st, pool := receiptHTTPStore(t)
 	_, err := pool.Exec(context.Background(), `
@@ -42,8 +46,37 @@ VALUES('r1','task-1','user','u2','viewer','u1');`)
 	permissions := &atomic.Value{}
 	permissions.Store([]string{"read", "edit", "publish"})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, hook := range permissionHooks {
+			hook()
+		}
+		allowed := func(space string) []string {
+			value := permissions.Load().([]string)
+			if override != nil {
+				return override(space, value)
+			}
+			return value
+		}
+		if r.URL.Path == "/v1/runtime/spaces/permissions" {
+			var input struct {
+				ProjectID string `json:"project_id"`
+				Spaces    []struct {
+					SpaceID     string `json:"space_id"`
+					Incarnation string `json:"incarnation"`
+				} `json:"spaces"`
+			}
+			if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&input) != nil {
+				http.Error(w, "invalid batch", 400)
+				return
+			}
+			facts := []map[string]any{}
+			for _, space := range input.Spaces {
+				facts = append(facts, map[string]any{"space_id": space.SpaceID, "incarnation": space.Incarnation, "permissions": allowed(space.SpaceID)})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"realm": r.Header.Get("X-Lumo-Realm"), "project_id": input.ProjectID, "user_id": r.Header.Get("X-Lumo-User"), "spaces": facts})
+			return
+		}
 		parts := strings.Split(r.URL.Path, "/")
-		_ = json.NewEncoder(w).Encode(map[string]any{"realm": r.Header.Get("X-Lumo-Realm"), "space_id": parts[len(parts)-2], "user_id": r.Header.Get("X-Lumo-User"), "permissions": permissions.Load().([]string)})
+		_ = json.NewEncoder(w).Encode(map[string]any{"realm": r.Header.Get("X-Lumo-Realm"), "space_id": parts[len(parts)-2], "user_id": r.Header.Get("X-Lumo-User"), "permissions": allowed(parts[len(parts)-2])})
 	}))
 	t.Cleanup(upstream.Close)
 	s, err := New(st, Config{DeploymentMode: domain.ModeCluster, ClusterStatus: domain.ClusterReady, Health: healthyCluster(), CollaboratorURL: upstream.URL, ControlPlaneToken: "fixture-service"}, nil)
@@ -295,6 +328,7 @@ func TestProjectMemorySupersessionReauthorizesPriorTask(t *testing.T) {
 	h, pool, _ := collaborationRecordsFixture(t)
 	ctx := context.Background()
 	_, err := pool.Exec(ctx, `
+UPDATE governance_task_collaborators SET actions=ARRAY['publish'],reason='审核并纠正已有结论' WHERE task_id='task-1' AND subject_id='u2';
 INSERT INTO governance_delegation_tasks(id,realm,title,intent,project_id,requester_user_id,assignee_user_id,state,business_state)
 VALUES('task-2','r1','New evidence','Correct facts','p1','u2','worker','COMPLETED','DONE');
 INSERT INTO governance_task_runs(id,realm,task_id,attempt,worker_id,state,session_ref,assigned_node_id)
@@ -336,7 +370,7 @@ VALUES('run-2','r1','task-2','{"task_id":"task-2","run_id":"run-2","state":"COMP
 	if err = pool.QueryRow(ctx, `SELECT state FROM governance_project_memories WHERE id=$1`, prior).Scan(&state); err != nil || state != "published" {
 		t.Fatalf("prior memory was retired without source task access: %q %v", state, err)
 	}
-	if _, err = pool.Exec(ctx, `INSERT INTO governance_task_collaborators(realm,task_id,subject_type,subject_id,access,created_by) VALUES('r1','task-1','user','u2','viewer','u1')`); err != nil {
+	if _, err = pool.Exec(ctx, `INSERT INTO governance_task_collaborators(realm,task_id,subject_type,subject_id,access,created_by,actions,reason) VALUES('r1','task-1','user','u2','viewer','u1',ARRAY['publish'],'恢复纠正结论授权')`); err != nil {
 		t.Fatal(err)
 	}
 	publish("u2", replacement, 200)

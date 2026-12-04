@@ -76,7 +76,6 @@ describe('registry', () => {
     ['qoder', 'qoder', ['--acp']], ['zcode', 'zcode-acp-server', []],
     ['kimi-code', 'kimi', ['acp']], ['kilo', 'kilo', ['acp']],
     ['muse', 'muse', ['acp']],
-    ['cursor', 'cursor-agent', ['acp']],
     ['deepseek-harness', 'dsh', ['--profile', 'acp']],
     ['grok-build', 'grok', ['agent', 'stdio']], ['minimax-code', 'mcode', ['acp']],
   ] as const)('connects the installed %s tool through its ACP entry', (id, bin, args) => {
@@ -91,11 +90,11 @@ describe('registry', () => {
   })
   it('only offers the selected development tools and excludes unwanted catalog extensions', () => {
     const registry = new EngineRegistry()
-    for (const id of ['droid', 'auggie', 'cline', 'goose', 'mistral-vibe', 'junie']) expect(registry.get(id)).toBeUndefined()
-    for (const id of ['claude-code', 'codex', 'workbuddy', 'kiro', 'zcode', 'qoder', 'cursor', 'kimi-code', 'minimax-code', 'grok-build', 'deepseek-harness', 'kilo', 'muse']) expect(registry.get(id)).toBeDefined()
+    for (const id of ['cursor', 'droid', 'auggie', 'cline', 'goose', 'mistral-vibe', 'junie']) expect(registry.get(id)).toBeUndefined()
+    for (const id of ['claude-code', 'codex', 'workbuddy', 'kiro', 'zcode', 'qoder', 'kimi-code', 'minimax-code', 'grok-build', 'deepseek-harness', 'kilo', 'muse']) expect(registry.get(id)).toBeDefined()
   })
-  it('supports current and earlier Cursor and Qoder CLI names', () => {
-    for (const [id, bin, args] of [['cursor', 'agent', ['acp']], ['qoder', 'qodercli', ['--acp']], ['zcode', 'zcode-acp', []]] as const) {
+  it('supports current and earlier Qoder and ZCode CLI names', () => {
+    for (const [id, bin, args] of [['qoder', 'qodercli', ['--acp']], ['zcode', 'zcode-acp', []]] as const) {
       const registry = new EngineRegistry(BUILTIN_ENGINES, new Set(), { isExecutable: path => path === `/opt/homebrew/bin/${bin}` })
       expect(registry.resolve(id)).toMatchObject({ bin: `/opt/homebrew/bin/${bin}`, args: [...args] })
     }
@@ -103,6 +102,11 @@ describe('registry', () => {
   it('detects the MiniMax official installer directory without shell PATH setup', () => {
     const registry = new EngineRegistry(BUILTIN_ENGINES, new Set(), { home: '/fixture', pathEnv: '', isExecutable: path => path === '/fixture/.minimax-code/bin/mcode' })
     expect(registry.resolve('minimax-code')).toMatchObject({ bin: '/fixture/.minimax-code/bin/mcode', args: ['acp'] })
+  })
+  it('detects Grok Build in its official installer directory without shell PATH setup', () => {
+    const registry = new EngineRegistry(BUILTIN_ENGINES, new Set(), { home: '/fixture', pathEnv: '', isExecutable: path => path === '/fixture/.grok/bin/grok' })
+    expect(registry.resolve('grok-build')).toMatchObject({ bin: '/fixture/.grok/bin/grok', args: ['agent', 'stdio'] })
+    expect(registry.resolve('cursor')).toMatchObject({ error: expect.stringContaining('未知引擎') })
   })
   it('distinguishes the WorkBuddy app bundle from standalone CodeBuddy and TRAE', () => {
     const cli = '/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli'
@@ -113,7 +117,7 @@ describe('registry', () => {
     expect(registry.resolve('trae')).toMatchObject({ bin: '/opt/homebrew/bin/traecli', args: ['--acp'] })
     expect(registry.resolve('workbuddy')).toHaveProperty('error')
     files.add(`${cli}/dist/codebuddy-lite-wb.mjs`)
-    expect(registry.resolve('workbuddy')).toMatchObject({ bin: `${cli}/bin/codebuddy`, args: ['--acp'] })
+    expect(registry.resolve('workbuddy')).toMatchObject({ bin: `${cli}/bin/codebuddy`, args: ['--acp', '--serve'] })
     expect(registry.probeStatic().find(engine => engine.id === 'workbuddy')).not.toHaveProperty('capabilities')
   })
   it('按候选顺序解析、禁用与未知引擎报错', () => {

@@ -6,6 +6,9 @@
 package asks
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"strings"
 	"sync"
 	"time"
@@ -105,6 +108,7 @@ func ParseConnectorID(id string) (string, bool) {
 
 // Event 统一事件。
 type Event struct {
+	ID   string    `json:"id"`
 	Type string    `json:"type"`
 	Ask  Ask       `json:"ask"`
 	At   time.Time `json:"at"`
@@ -138,7 +142,14 @@ func (b *Broker) Publish(typ string, a Ask) {
 	if b == nil {
 		return
 	}
-	ev := Event{Type: typ, Ask: a, At: time.Now().UTC()}
+	// The ID describes immutable approval state, not delivery time or a process
+	// counter. Duplicate publications and replica restarts retain the same ID.
+	raw, _ := json.Marshal(struct {
+		Type string
+		Ask  Ask
+	}{typ, a})
+	digest := sha256.Sum256(raw)
+	ev := Event{ID: hex.EncodeToString(digest[:]), Type: typ, Ask: a, At: time.Now().UTC()}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for ch, realm := range b.subs {

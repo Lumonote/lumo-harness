@@ -1,14 +1,15 @@
 /**
  * 统一审批 / 提问面板（P0-1）。读 /lumo/api/asks，按 kind 渲染：approval 用批准/拒绝，
  * choice 用选项按钮，question 用文本框。订阅 /lumo/api/asks/events（SSE）做刷新提示，
- * 事件流不可用时退化为手动刷新——列表接口永远是事实来源。
+ * 事件流断开时退避重连，定时补齐其他来源；列表接口永远是事实来源。
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Ask } from '../../../../shared/seam-contracts/asks.ts'
 import { effectiveStatus } from '../../../../shared/seam-contracts/asks.ts'
 import { api } from './api.ts'
 import { BusyButton, Empty, Notice, Section } from './surface-shell.tsx'
 import { answerPath, isApproveOption, isHighRisk, loadAllAsks, sourceOf, visibleOptions } from './ask-sources.ts'
+import { watchAskUpdates, type AskConnectionState } from './ask-refresh.ts'
 import './device-actions-panel.css'
 
 export const ASK_STATUS_LABEL: Record<string, string> = {
@@ -28,20 +29,24 @@ export function AsksPanel({ onChange }: { onChange?: () => void }) {
   const [loading, setLoading] = useState(false)
   const [notice, setNotice] = useState('')
   const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [connection, setConnection] = useState<AskConnectionState>('reconnecting')
+  const sequence = useRef(0)
 
   const load = useCallback(async () => {
+    const request = ++sequence.current
     setLoading(true)
     // 统一列表 ∪ 插件工具审批 ∪ SSH 远端操作 ∪ ACP 会话权限（ask-sources.ts）；未启用的来源静默跳过
-    try { const r = await loadAllAsks(path => api<{ asks?: Ask[] }>(path)); setAsks(r.asks); if (r.errors.length) setNotice(r.errors.join('；')) } catch (reason) { setNotice(reason instanceof Error ? reason.message : String(reason)) } finally { setLoading(false) }
+    try {
+      const result = await loadAllAsks(path => api<{ asks?: Ask[] }>(path))
+      if (request !== sequence.current) return
+      setAsks(result.asks)
+      if (result.errors.length) setNotice(result.errors.join('；'))
+    } catch (reason) { if (request === sequence.current) setNotice(reason instanceof Error ? reason.message : String(reason)) }
+    finally { if (request === sequence.current) setLoading(false) }
   }, [])
-  useEffect(() => { void load() }, [load])
+  useEffect(() => { void load(); return () => { ++sequence.current } }, [load])
   useEffect(() => {
-    if (typeof EventSource === 'undefined') return
-    const source = new EventSource('/lumo/api/asks/events')
-    const refresh = () => { void load() }
-    for (const type of ['ask.created', 'ask.answered', 'ask.rejected', 'ask.expired', 'ask.cancelled', 'ask.consumed']) source.addEventListener(type, refresh)
-    source.onerror = () => source.close()
-    return () => source.close()
+    return watchAskUpdates(load, setConnection)
   }, [load])
 
   const answer = async (ask: Ask, value: string) => {
@@ -55,6 +60,7 @@ export function AsksPanel({ onChange }: { onChange?: () => void }) {
 
   const pending = asks.filter(ask => effectiveStatus(ask) === 'pending').length
   return <Section title="待处理审批与提问" meta={`${pending} 项待处理 · 共 ${asks.length} 项`} actions={<BusyButton busy={loading} onClick={() => void load()}>刷新</BusyButton>}>
+    {connection !== 'live' ? <p role="status">{connection === 'paused' ? '后台或离线时暂停同步，返回后自动补齐。' : connection === 'polling' ? '每 30 秒同步审批状态。' : '实时连接恢复中，仍会定时同步审批状态。'}</p> : null}
     {notice ? <Notice close={() => setNotice('')}>{notice}</Notice> : null}
     {asks.length ? <div className="lumo-market-note-grid">{asks.map(ask => {
       const live = effectiveStatus(ask) === 'pending'

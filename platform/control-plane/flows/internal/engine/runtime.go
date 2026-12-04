@@ -3,6 +3,8 @@ package engine
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -64,12 +66,13 @@ func (e *Engine) registerRuntime(config RuntimeConfig) {
 	client := *config.Client
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	config.Client = &client
+	e.runtime = config
 	for _, spec := range []struct {
 		names          []string
 		endpoint, kind string
 	}{
 		{[]string{"llm.chat", "llm.answer"}, config.LLMURL, "llm"},
-		{[]string{"connector.invoke", "tool.invoke"}, config.ConnectorURL, "connector"},
+		{[]string{"connector.invoke", "tool.invoke", "connector.compensate"}, config.ConnectorURL, "connector"},
 		{[]string{"knowledge.query", "kb.query"}, config.KnowledgeURL, "knowledge"},
 		// 决策固化（§24.4 第 5 条）：本算子是**只读**执行体，它把固化任务接上既有
 		// TriggerBus，而不新建任何调度机制——定时来自 project_automations 里的 cron
@@ -152,16 +155,47 @@ func (config RuntimeConfig) invoke(ctx context.Context, kind, endpoint string, i
 		args["stream"] = false
 		path, body = "/v1/chat/completions", args
 	case "connector":
-		connector, _ := args["connectorId"].(string)
-		operation, _ := args["operation"].(string)
+		connector, _ := node.Config["connectorId"].(string)
+		operation, _ := node.Config["operation"].(string)
 		if connector == "" || operation == "" {
 			return nil, fmt.Errorf("connector/tool operator requires connectorId and operation")
 		}
-		if args["body"] == nil {
-			args["body"] = input
+		executionKey, _ := ctx.Value(executionKey{}).(string)
+		if executionKey == "" {
+			return nil, fmt.Errorf("connector operator requires durable execution key")
 		}
-		delete(args, "connectorId")
-		path, body = "/connectors/"+url.PathEscape(connector)+"/invoke", args
+		scope, _ := json.Marshal([]string{identity.Realm, identity.UserID, executionKey, node.ID})
+		digest := sha256.Sum256(scope)
+		invocation := map[string]any{"operation": operation, "idempotencyKey": "flow-" + hex.EncodeToString(digest[:]), "body": input}
+		for _, key := range []string{"body", "pathParams", "query"} {
+			if value, ok := node.Config[key]; ok {
+				invocation[key] = value
+			}
+		}
+		if resume, _ := ctx.Value(nodeResumeKey{}).(map[string]any); resume != nil {
+			approval, _ := resume["approval"].(map[string]any)
+			if id, _ := approval["id"].(string); id != "" {
+				refreshed, refreshErr := config.checkApproval(ctx, identity, node, resume)
+				if refreshErr != nil {
+					return refreshed, refreshErr
+				}
+				invocation["approvalId"] = id
+			}
+		}
+		if node.Operator == "connector.compensate" {
+			source, _ := ctx.Value(compensationSourceKey{}).(map[string]any)
+			receipt, _ := source["execution"].(map[string]any)
+			id, _ := receipt["id"].(string)
+			if id == "" || receipt["state"] != "completed" {
+				return nil, fmt.Errorf("compensation requires confirmed source execution")
+			}
+			if waiting, err := config.checkCompensation(ctx, identity, node, id); err != nil {
+				return waiting, err
+			}
+			invocation["compensates"] = id
+		}
+		path, body = "/connectors/"+url.PathEscape(connector)+"/invoke", invocation
+
 	case "knowledge":
 		text, _ := args["text"].(string)
 		if text == "" {
@@ -240,15 +274,37 @@ func (config RuntimeConfig) invoke(ctx context.Context, kind, endpoint string, i
 	}
 	res, err := config.Client.Do(req)
 	if err != nil {
+		if kind == "connector" {
+			return nil, fmt.Errorf("%w: %v", ErrUnknown, err)
+		}
 		return nil, err
 	}
 	defer res.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(res.Body, (8<<20)+1))
 	if err != nil {
+		if kind == "connector" {
+			return nil, fmt.Errorf("%w: %v", ErrUnknown, err)
+		}
 		return nil, err
 	}
 	if len(raw) > 8<<20 {
+		if kind == "connector" {
+			return nil, ErrUnknown
+		}
 		return nil, fmt.Errorf("flow operator response exceeds 8 MiB")
+	}
+	if kind == "connector" {
+		var envelope map[string]any
+		if json.Unmarshal(raw, &envelope) == nil && envelope["code"] == "approval_invalid" {
+			if prior, _ := ctx.Value(nodeResumeKey{}).(map[string]any); prior != nil {
+				refreshed, refreshErr := config.checkApproval(ctx, identity, node, prior)
+				if refreshErr == nil {
+					return recoveryReceipt(prior, "approval_invocation_mismatch", "", false), fmt.Errorf("connector rejected an approved authorization for this invocation; a new reviewed plan is required")
+				}
+				return refreshed, refreshErr
+			}
+		}
+		return connectorOutcome(ctx, res.StatusCode, raw)
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return nil, fmt.Errorf("%s operator upstream returned HTTP %d", kind, res.StatusCode)
@@ -263,6 +319,50 @@ func (config RuntimeConfig) invoke(ctx context.Context, kind, endpoint string, i
 			return nil, fmt.Errorf("knowledge operator failed")
 		}
 		return envelope["value"], nil
+	}
+	return result, nil
+}
+
+// A connector approval is a persisted non-dispatch receipt. Resume reuses its
+// exact key and approval ID; only the gateway can consume that authorization.
+func connectorOutcome(ctx context.Context, status int, raw []byte) (any, error) {
+	var result map[string]any
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("%w: invalid connector receipt", ErrUnknown)
+	}
+	code, _ := result["code"].(string)
+	if status == http.StatusPreconditionRequired && code == "approval_required" {
+		approval, _ := result["approval"].(map[string]any)
+		if id, _ := approval["id"].(string); id != "" {
+			return result, ErrWaiting
+		}
+		return result, ErrUnknown
+	}
+
+	if code == "connector_outcome_unknown" || code == "execution_pending" {
+		return result, ErrUnknown
+	}
+	node, _ := ctx.Value(nodeKey{}).(domain.FlowNode)
+	if status == 400 && code == "operation_invalid" && node.Operator == "connector.compensate" {
+		message, _ := result["error"].(string)
+		if strings.Contains(message, "investigated original effect") || strings.Contains(message, "evidence that the original effect occurred") {
+			source, _ := ctx.Value(compensationSourceKey{}).(map[string]any)
+			receipt, _ := source["execution"].(map[string]any)
+			id, _ := receipt["id"].(string)
+			return recoveryReceipt(nil, "compensation_investigation_required", id, false), ErrWaiting
+		}
+	}
+	if status < 200 || status >= 300 {
+		return result, fmt.Errorf("connector operator upstream returned HTTP %d (%s)", status, code)
+	}
+	receipt, ok := result["execution"].(map[string]any)
+	id, _ := receipt["id"].(string)
+	providerStatus, statusOK := result["status"].(float64)
+	if !ok || strings.TrimSpace(id) == "" || receipt["state"] != "completed" || !statusOK || providerStatus < 100 || providerStatus > 599 || providerStatus != float64(int(providerStatus)) {
+		return result, fmt.Errorf("%w: connector completed receipt required", ErrUnknown)
+	}
+	if providerStatus, ok := result["status"].(float64); ok && (providerStatus < 200 || providerStatus >= 300) {
+		return result, fmt.Errorf("connector provider returned HTTP %.0f", providerStatus)
 	}
 	return result, nil
 }

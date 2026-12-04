@@ -91,22 +91,32 @@ export const overriddenPackageDirectories = [
  */
 export function applyLumoDshOverrides(root) {
   addLibraryDocumentPreview(root)
-  patchFile(root, 'packages/client/ui-model-selection/src/client/directory.ts', [
+  const modelFile = 'packages/client/ui-model-selection/src/client/directory.ts'
+  const modelSource = readFileSync(resolve(root, modelFile), 'utf8')
+  // 841f76d3 gives continuable subagents their own model projection: a missing
+  // child selection must not fall back to the ordinary session's default.
+  const addressedDefault = "    const defaultSelection = this.address() === undefined\n"
+    + "      ? catalog.value?.default\n"
+    + "      : undefined\n"
+  const addressedModels = modelSource.includes('    const defaultSelection = ')
+  const defaultSelection = addressedModels ? 'defaultSelection' : 'catalog.value.default'
+  patchFile(root, modelFile, [
+    ...(addressedModels ? [[addressedDefault, addressedDefault]] : []),
     [
       "    if (catalog.status !== 'ready' || catalog.value === null || projected === undefined) {\n",
       "    // LUMO_MODEL_CATALOG: advisory models do not wait for history restoration.\n"
         + "    if (catalog.status !== 'ready' || catalog.value === null) {\n",
     ],
     [
-      "    const selection = projected.next ?? catalog.value.default\n",
+      `    const selection = projected.next ?? ${defaultSelection}\n`,
       "    // A missing projection is unknown, not an empty durable selection.\n"
         + "    const selection = projected === undefined\n"
         + "      ? this.store.getSnapshot().current\n"
-        + "      : projected.next ?? catalog.value.default\n",
+        + `      : projected.next ?? ${defaultSelection}\n`,
     ],
     [
-      "    const routable = catalog.value.groups.some(group => group.id === selection.provider\n",
-      "    const routable = selection === null ? null : catalog.value.groups.some(group => group.id === selection.provider\n",
+      `    const routable = ${addressedModels ? 'selection !== undefined && ' : ''}catalog.value.groups.some(group => group.id === selection.provider\n`,
+      `    const routable = selection === null ? null : ${addressedModels ? 'selection !== undefined && ' : ''}catalog.value.groups.some(group => group.id === selection.provider\n`,
     ],
   ], 'LUMO_MODEL_CATALOG')
 
@@ -319,6 +329,8 @@ export function applyLumoDshOverrides(root) {
     // unknown layouts instead of silently bypassing compatibility diagnostics.
     const bootFile = 'packages/client/web/src/boot.ts'
     const bootSource = readFileSync(resolve(root, bootFile), 'utf8')
+    const entriesFile = 'packages/client/modules/src/client/entries.ts'
+    const entriesSource = readFileSync(resolve(root, entriesFile), 'utf8')
     // 2e39e704 also requires session-status and passes the local module loader.
     const sessionStatusEntry = "  '@deepseek-ai/dsh-client-ui-session-status',\n"
     const nativeBootAnchors = [
@@ -339,8 +351,22 @@ export function applyLumoDshOverrides(root) {
           + "  }\n",
         "  warn(`web boot: warning: ${String(failures.length)} ${entryNoun(failures.length)} did not activate\\n${lines.join('\\n')}`)\n",
       ]],
-      ['packages/client/modules/src/client/entries.ts', [
-        "      await Promise.all(this.desired.plugins.map(async ({ id }) => {\n"
+      [entriesFile, [
+        entriesSource.includes('      const create = async (')
+          // Native isolated realm providers must finish before other plugins
+          // execute. Check the full known sequence, preserving its bytes and
+          // failure isolation instead of replacing it with the older startup.
+          ? "      const create = async ({ id }: { readonly id: string }): Promise<void> => {\n"
+            + "        await this.create(loader, id).catch((error: unknown) => { loader.ctx.logger.error(error) })\n"
+            + "      }\n"
+            + "      // The registry must be installed and its iframe factory registered before an isolated bundle executes.\n"
+            + "      if (manifest.modules.some(row => row.isolation.script)) {\n"
+            + "        await Promise.all(manifest.plugins.filter(row => ISOLATED_REALM_PROVIDER_ROWS.includes(row.id)).map(create))\n"
+            + "        await loader.await()\n"
+            + "      }\n"
+            + "      await Promise.all(manifest.plugins.filter(row => !this.managed.has(row.id)).map(create))\n"
+            + "      await loader.await()\n"
+          : "      await Promise.all(this.desired.plugins.map(async ({ id }) => {\n"
           + "        await this.create(loader, id).catch((error: unknown) => { loader.ctx.logger.error(error) })\n"
           + "      }))\n"
           + "      await loader.await()\n",

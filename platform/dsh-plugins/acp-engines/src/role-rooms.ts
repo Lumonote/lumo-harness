@@ -24,6 +24,7 @@ export class RoleRooms {
   private events = new RoomEvents()
   constructor(private readonly host: RoomEngine, private readonly store = new RoleRoomStore(), private readonly attachments = new AttachmentStore(), private readonly skills?: AgentSkills) {}
   listAgents(scope: SessionScope) { return this.store.listAgents(scope) }
+  skillDependencies(id: string, commands: string[], scope: SessionScope) { return this.store.skillDependencies(id, commands, scope) }
   saveAgent(value: unknown, scope: SessionScope) { return this.store.saveAgent(value, scope) }
   removeAgent(id: string, scope: SessionScope) { this.store.removeAgent(id, scope) }
   sessionOwner(id: string, scope: SessionScope) { return [...this.active.values()].map(l => l.room).find(r => sameScope(r, scope) && (r.roles.some(role => role.sessionId === id) || r.workflows?.some(run => workflowSessions(run).includes(id)))) ?? this.store.sessionOwner(id, scope) }

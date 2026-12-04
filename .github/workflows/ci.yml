@@ -250,6 +250,7 @@ jobs:
   control-plane-go:
     runs-on: ubuntu-latest
     env:
+      GO_REPORT_NAME: ${{ matrix.report_name || matrix.module }}
       LUMO_TEST_PG_DSN: postgres://lumo_test:lumo_test@127.0.0.1:5432/lumo_test?sslmode=disable
       LUMO_TEST_REDIS_DSN: redis://127.0.0.1:6379
       LUMO_TEST_REDIS_ADDR: 127.0.0.1:6379
@@ -284,6 +285,7 @@ jobs:
           - governance
           - heartbeat
           - llm-gateway
+          - metering-schema
           - observability
           - projects
           - ratelimit
@@ -293,6 +295,9 @@ jobs:
           - storageledger
           - terminal-gateway
           - usage-ledger
+        include:
+          - module: connector-gateway/contract
+            report_name: connector-gateway-contract
     defaults:
       run:
         working-directory: platform/control-plane/${{ matrix.module }}
@@ -335,7 +340,7 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version: '1.25.x'
-          cache-dependency-path: 'platform/control-plane/*/go.sum'
+          cache-dependency-path: 'platform/control-plane/**/go.sum'
 
       - name: Build
         run: go build ./...
@@ -352,28 +357,28 @@ jobs:
           LUMO_TEST_PG_DSN: postgres://lumo_test:lumo_test@127.0.0.1:5432/lumo_test?sslmode=disable
         run: |
           set -euo pipefail
-          go list ./... > "$RUNNER_TEMP/go-packages-${{ matrix.module }}.txt"
+          go list ./... > "$RUNNER_TEMP/go-packages-${{ env.GO_REPORT_NAME }}.txt"
           test_flags=()
           case '${{ matrix.module }}' in
             governance|session-control|scheduler|flows|registry|collaborator|ratelimit) test_flags+=(-race) ;;
           esac
-          if ! go test "${test_flags[@]}" -count=1 -json ./... > "$RUNNER_TEMP/go-tests-${{ matrix.module }}.jsonl"; then
-            cat "$RUNNER_TEMP/go-tests-${{ matrix.module }}.jsonl"
+          if ! go test "${test_flags[@]}" -count=1 -json ./... > "$RUNNER_TEMP/go-tests-${{ env.GO_REPORT_NAME }}.jsonl"; then
+            cat "$RUNNER_TEMP/go-tests-${{ env.GO_REPORT_NAME }}.jsonl"
             exit 1
           fi
 
       - name: Require every discovered Go package and zero skipped tests
         if: ${{ !cancelled() && steps.go-tests.outcome != 'skipped' }}
-        run: node ../../tools/verify-go-test-report.mjs "$RUNNER_TEMP/go-tests-${{ matrix.module }}.jsonl" --packages "$RUNNER_TEMP/go-packages-${{ matrix.module }}.txt"
+        run: node "$GITHUB_WORKSPACE/platform/tools/verify-go-test-report.mjs" "$RUNNER_TEMP/go-tests-${{ env.GO_REPORT_NAME }}.jsonl" --packages "$RUNNER_TEMP/go-packages-${{ env.GO_REPORT_NAME }}.txt"
 
       - name: Preserve Go test evidence
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: go-tests-${{ matrix.module }}-${{ github.run_id }}
+          name: go-tests-${{ env.GO_REPORT_NAME }}-${{ github.run_id }}
           path: |
-            ${{ runner.temp }}/go-tests-${{ matrix.module }}.jsonl
-            ${{ runner.temp }}/go-packages-${{ matrix.module }}.txt
+            ${{ runner.temp }}/go-tests-${{ env.GO_REPORT_NAME }}.jsonl
+            ${{ runner.temp }}/go-packages-${{ env.GO_REPORT_NAME }}.txt
           if-no-files-found: warn
 
       - name: Clean up Go live dependencies
@@ -414,14 +419,14 @@ jobs:
             echo "::error::control-plane-go 的测试步骤没有注入 LUMO_TEST_PG_DSN —— 活库用例会静默跳过而退出码仍为 0"
             exit 1
           fi
-          for d in platform/control-plane/*/; do
-            [ -f "$d/go.mod" ] || continue
-            mod="$(basename "$d")"
-            if ! grep -qE "^[[:space:]]+- ${mod}[[:space:]]*$" <<<"$job"; then
+          while IFS= read -r go_mod; do
+            mod="${go_mod#platform/control-plane/}"
+            mod="${mod%/go.mod}"
+            if ! grep -qE "^[[:space:]]+- (module: )?${mod}[[:space:]]*$" <<<"$job"; then
               echo "::error::模块 $mod 不在 control-plane-go 的 matrix 里 —— 它的测试在 CI 上永远不会跑"
               exit 1
             fi
-          done
+          done < <(find platform/control-plane -name go.mod -not -path '*/vendor/*' -print)
           echo "live-DB DSN is unconditional and every Go module is in the matrix"
 
       - name: Vet

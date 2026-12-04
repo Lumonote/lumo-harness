@@ -78,6 +78,41 @@ func roundIdentity() store.ThreadRoundIdentity {
 	return store.ThreadRoundIdentity{OwnerUserID: "owner", AgentID: "agent", PresetRevision: 3, MaxConcurrency: 2, Provider: "provider", Model: "model"}
 }
 
+func TestThreadRoundCleanupRecoversSavedOutcomeAndBlocksNewExecution(t *testing.T) {
+	st, pool := roundStore(t)
+	thread := roundThread(t, st, "cleanup")
+	admitted, _, err := admitRound(st, thread, 1, "run-cleanup", roundIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	saved, err := st.CheckpointThreadRound(ctx, thread.Realm, thread.ID, admitted.RunID, admitted.Token, "completed", "immutable business result")
+	if err != nil || !saved.CleanupPending {
+		t.Fatalf("checkpoint: %+v %v", saved, err)
+	}
+	if _, _, err = admitRound(st, thread, 2, "run-next", roundIdentity()); !errors.Is(err, store.ErrThreadRoundConflict) {
+		t.Fatalf("cleanup released concurrency early: %v", err)
+	}
+	restarted := store.NewPGOnly(pool)
+	replay, fresh, err := admitRound(restarted, thread, 1, admitted.RunID, roundIdentity())
+	if err != nil || fresh || !replay.CleanupPending {
+		t.Fatalf("restart: %+v %v", replay, err)
+	}
+	if _, err = restarted.RecoverThreadRound(ctx, thread.Realm, thread.ID, admitted.RunID, strings.Repeat("b", 64)); !errors.Is(err, store.ErrThreadRoundConflict) {
+		t.Fatal("changed request accepted")
+	}
+	if _, err = restarted.CheckpointThreadRound(ctx, thread.Realm, thread.ID, admitted.RunID, admitted.Token, "failed", "changed"); !errors.Is(err, store.ErrThreadRoundConflict) {
+		t.Fatal("changed result accepted")
+	}
+	final, err := restarted.RecoverThreadRound(ctx, thread.Realm, thread.ID, admitted.RunID, admitted.RequestHash)
+	if err != nil || final.CleanupPending || final.State != "completed" || final.Summary != "immutable business result" {
+		t.Fatalf("recover: %+v %v", final, err)
+	}
+	if _, err = restarted.RecoverThreadRound(ctx, thread.Realm, thread.ID, admitted.RunID, admitted.RequestHash); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func admitRound(st *store.Store, thread domain.Thread, attempt int, runID string, identity store.ThreadRoundIdentity) (store.ThreadRoundReceipt, bool, error) {
 	return st.AdmitThreadRound(context.Background(), thread.Realm, thread.ID, thread.NodeID,
 		thread.CoordinatorSessionRef, thread.TaskID, attempt, strings.Repeat("a", 64), runID, identity)

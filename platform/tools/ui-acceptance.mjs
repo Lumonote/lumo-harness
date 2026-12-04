@@ -67,11 +67,19 @@ async function settle(page) {
   await page.waitForFunction(() => !document.querySelector('.lumo-workbench [aria-busy="true"]'))
 }
 
+/** Fixture gaps must fail acceptance even when a panel catches its read error. */
+export function assertFixtureHealth(report, notices = []) {
+  if (report.environment !== 'isolated-source-fixture') return
+  assert.deepEqual(report.fixtureReadFailures ?? [], [], 'The source fixture is missing an API response')
+  assert.deepEqual(notices, [], 'The source fixture rendered an unexpected alert')
+}
+
 async function recordPage(page, options, report, name) {
   await settle(page)
   const geometry = await checkGeometry(page)
-  const notices = await workbench(page).getByRole('alert').allTextContents()
   await page.screenshot({ path: join(options.output, `${name}.png`) })
+  const notices = await workbench(page).getByRole('alert').allTextContents()
+  assertFixtureHealth(report, notices)
   report.checks.push({ name, status: 'passed', geometry, notices })
 }
 
@@ -126,7 +134,7 @@ export async function runUIAcceptance(options, { chromium } = {}) {
   chromium ??= (await playwrightModule()).chromium
   // A new directory prevents old PASS reports or screenshots from surviving a failed run.
   await mkdir(options.output, { recursive: false })
-  const report = { schema: 'lumo-ui-acceptance/v1', startedAt: new Date().toISOString(), baseURL: options.baseURL, environment: 'deployment', headless: options.headless === true, checks: [], blockedRequests: [], pageErrors: [], status: 'failed', limitations: ['Read-only workbench flows; no writes, live model calls, native OS actions or PDF/Excel rendering are certified.'] }
+  const report = { schema: 'lumo-ui-acceptance/v1', startedAt: new Date().toISOString(), baseURL: options.baseURL, environment: 'deployment', headless: options.headless === true, checks: [], blockedRequests: [], pageErrors: [], fixtureReadFailures: [], status: 'failed', limitations: ['Read-only workbench flows; no writes, live model calls, native OS actions or PDF/Excel rendering are certified.'] }
   let browser
   try {
     browser = await chromium.launch({ headless: options.headless === true })
@@ -142,6 +150,11 @@ export async function runUIAcceptance(options, { chromium } = {}) {
     const page = await context.newPage()
     page.setDefaultTimeout(15000)
     page.on('pageerror', error => report.pageErrors.push(error.message))
+    page.on('response', response => {
+      if (response.status() === 501 && response.headers()['x-lumo-acceptance-fixture']) {
+        report.fixtureReadFailures.push({ method: response.request().method(), path: new URL(response.url()).pathname, status: response.status() })
+      }
+    })
     const runtimeResponse = await context.request.get(new URL('/lumo/api/overview', options.baseURL).href)
     assert(runtimeResponse.ok(), `Cannot determine deployment mode: HTTP ${runtimeResponse.status()}`)
     const runtime = await runtimeResponse.json()
@@ -200,6 +213,7 @@ export async function runUIAcceptance(options, { chromium } = {}) {
     report.checks.push({ name: 'opener-focus-restored', status: 'passed' })
     assert.deepEqual(report.pageErrors, [], 'Browser emitted unhandled errors')
     assert.deepEqual(report.blockedRequests, [], 'The read-only run attempted a write or off-origin request')
+    assertFixtureHealth(report)
     report.status = 'passed'
     return report
   } catch (error) { report.error = error instanceof Error ? error.message : String(error); throw error }

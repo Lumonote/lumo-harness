@@ -113,46 +113,34 @@ func main() {
 			if !shouldRun {
 				continue
 			}
+			run, err := st.TriggerRun(runCtx, event.ID, binding.AutomationID)
+			if err != nil {
+				return err
+			}
 			identity, identityErr := st.AutomationIdentity(runCtx, event.Realm, binding.FlowID)
-			var result *engine.Result
+			executionCtx, cancel := context.WithTimeout(runCtx, store.RunTimeout)
+			executionCtx, scopeErr := engine.WithBotScope(executionCtx, event.BotScope, binding.FlowID, binding.FlowVersion)
 			if identityErr != nil {
 				err = identityErr
 			} else {
-				executionCtx, cancel := context.WithTimeout(runCtx, store.RunTimeout)
-				executionCtx, err = engine.WithBotScope(executionCtx, event.BotScope, binding.FlowID, binding.FlowVersion)
-				if err == nil {
-					executionScope, _ := json.Marshal([]any{"trigger", event.ID, binding.AutomationID, binding.FlowID, binding.FlowVersion})
-					// 这次执行是**被事件叫醒的**，唤醒源就是触发本身（event.ID）。把它交给
-					// 执行面，算子出站时带上 X-Lumo-Trace，网关据此写 usage_ledger.trace_id，
-					// 于是「这次唤醒烧了多少钱」可用一条等值查询回答（§24.9 第 1 条、
-					// domain.WakeTrace 的注释给出查询形状）。
-					result, err = flowEngine.Run(
-						engine.WithExecutionKey(engine.WithWakeTrace(engine.WithIdentity(executionCtx, identity), domain.WakeTrace(event.ID)),
-							string(executionScope)),
-						&def, event.Payload)
-				}
-				cancel()
+				err = scopeErr
 			}
-			if err != nil {
-				if finishErr := st.FinishTriggerRun(runCtx, event.ID, binding.AutomationID, "failed", nil, err); finishErr != nil {
-					return finishErr
-				}
-				// Execution failure is a terminal ledger entry, not a delivery error.
-				// Ack the source event so only an authorized explicit replay creates a
-				// new business attempt; continue independent bindings on this event.
-				log.Warn("flow trigger failed", "trigger_id", event.ID, "automation_id", binding.AutomationID,
-					"flow_id", binding.FlowID, "replay_of_run_id", event.ReplayOfRunID, "err", err)
-				continue
+			var finished store.ManualRun
+			if err == nil {
+				finished, err = flowEngine.RunDurable(engine.WithWakeTrace(engine.WithIdentity(executionCtx, identity), domain.WakeTrace(event.ID)), st, run, &def, event.Payload)
+			} else {
+				finalCtx, finalCancel := context.WithTimeout(context.WithoutCancel(runCtx), 10*time.Second)
+				finished, err = st.FinishRun(finalCtx, run.ID, run.Generation, "failed", err)
+				finalCancel()
 			}
-			output, err := json.Marshal(result)
+			cancel()
 			if err != nil {
 				return err
 			}
-			if err := st.FinishTriggerRun(runCtx, event.ID, binding.AutomationID, "succeeded", output, nil); err != nil {
-				return err
-			}
-			log.Info("flow trigger executed", "trigger_id", event.ID, "automation_id", binding.AutomationID,
-				"flow_id", binding.FlowID, "event", event.Name, "replay_of_run_id", event.ReplayOfRunID)
+			// Waiting is durable. Acknowledge the trigger and release the worker;
+			// explicit resume uses the same frozen version and node ledger.
+			log.Info("flow trigger recorded", "trigger_id", event.ID, "run_id", run.ID, "flow_id", binding.FlowID, "status", finished.Status)
+
 		}
 		return nil
 	})

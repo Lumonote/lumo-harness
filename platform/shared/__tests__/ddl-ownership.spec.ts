@@ -47,6 +47,7 @@ import { fileURLToPath } from 'node:url'
 import { beforeAll, describe, expect, it } from 'vitest'
 
 import { schemaDsn } from '../../dsh-plugins/session-log/__tests__/pg-schema.ts'
+import { ddl as knowledgeDdl } from '../../dsh-plugins/knowledge/src/pg-provider.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const platformRoot = resolve(here, '../..')
@@ -245,26 +246,31 @@ function declarations(): Promise<Map<string, Set<string>>> {
 interface DdlSource {
   /** 整段取用（迁移 .sql）或从这些文件里提取 constName 的模板字面量。 */
   files: string[]
-  constName?: string
+  constName?: string | string[]
 }
 
 const ddlCache = new Map<string, Promise<string>>()
 
 function ddlOf(src: DdlSource): Promise<string> {
-  const key = `${src.files.join(',')}#${src.constName ?? ''}`
+  const key = `${src.files.join(',')}#${JSON.stringify(src.constName ?? '')}`
   let p = ddlCache.get(key)
   if (p === undefined) {
     p = (async () => {
       const texts = await Promise.all(src.files.map(readText))
       if (src.constName === undefined) return texts.join(';\n')
 
-      const match = new RegExp(`const ${src.constName}\\s*=\\s*\`([\\s\\S]*?)\``, 'u').exec(texts.join('\n'))
-      expect(match, `${src.files.join(', ')} 里找不到 const ${src.constName} 的模板字面量`).not.toBeNull()
-      const body = match![1]!
-      expect(
-        body,
-        `${src.files.join(', ')} 的 ${src.constName} 含插值——静态提取不完整，判据会静默变弱`,
-      ).not.toContain('${')
+      const names = Array.isArray(src.constName) ? src.constName : [src.constName]
+      const body = names.map(name => {
+        const match = new RegExp(`const ${name}\\s*=\\s*\`([\\s\\S]*?)\``, 'u').exec(texts.join('\n'))
+        expect(match, `${src.files.join(', ')} 里找不到 const ${name} 的模板字面量`).not.toBeNull()
+        const literal = match![1]!
+        expect(
+          literal,
+          `${src.files.join(', ')} 的 ${name} 含插值——静态提取不完整，判据会静默变弱`,
+        ).not.toContain('${')
+        expect(literal, `${name} 里没有建表或升级语句`).toMatch(/(?:CREATE|ALTER) TABLE/u)
+        return literal
+      }).join(';\n')
       // 解析器自证：取到的必须是真 DDL，不是某个同名的短字符串。
       expect(body, `${src.constName} 里没有 CREATE TABLE`).toContain('CREATE TABLE')
       return body
@@ -284,7 +290,20 @@ function tablesIn(ddl: string): string[] {
  * 共表对：两份 DDL 各建一遍，比较**实际结构**。
  * 比较的表 = 两份 DDL 都建的表的交集（不手抄清单：手抄的那份会与 DDL 脱节）。
  */
-const SHAPE_CHECKS: Array<{ label: string; a: DdlSource; b: DdlSource; prerequisites?: DdlSource | DdlSource[] }> = [
+const SHAPE_CHECKS: Array<{ label: string; a: DdlSource; b: DdlSource; prerequisites?: DdlSource | DdlSource[] | (() => string) }> = [
+  {
+    label: '资料正文历史版本（Knowledge Provider ↔ 迁移 054）',
+    a: { files: [`${MIGRATION_DIR}/054_library_content_versions.sql`] },
+    b: { files: ['dsh-plugins/knowledge/src/library-content-store.ts'], constName: 'LIBRARY_CONTENT_DDL' },
+    prerequisites: () => {
+      // Use the provider's real FK parents without installing vector into one
+      // comparison schema and making it unavailable to the other schema.
+      const parents = statementsOf(stripComments(knowledgeDdl(3)))
+        .filter(sql => /^CREATE TABLE IF NOT EXISTS knowledge_library_(?:folders|files) /u.test(sql))
+      expect(parents).toHaveLength(2)
+      return parents.join(';\n')
+    },
+  },
   {
     label: '协作记录与项目记忆（Go governance ↔ 迁移 051）',
     a: { files: [`${MIGRATION_DIR}/051_collaboration_records.sql`] },
@@ -332,8 +351,8 @@ const SHAPE_CHECKS: Array<{ label: string; a: DdlSource; b: DdlSource; prerequis
     ],
   },
   {
-    label: '动态 Session one-use connector receipts（Go connector-gateway ↔ 迁移 030）',
-    a: { files: [`${MIGRATION_DIR}/030_owned_connector_receipts.sql`] },
+    label: '动态 Session one-use connector receipts（Go connector-gateway ↔ 迁移 030/055）',
+    a: { files: [`${MIGRATION_DIR}/030_owned_connector_receipts.sql`, `${MIGRATION_DIR}/055_owned_connector_execution_receipts.sql`] },
     b: { files: ['control-plane/connector-gateway/internal/owned/store.go'], constName: 'DDL' },
   },
   {
@@ -383,8 +402,8 @@ const SHAPE_CHECKS: Array<{ label: string; a: DdlSource; b: DdlSource; prerequis
     prerequisites: { files: ['control-plane/governance/internal/store/store.go'], constName: 'DDL' },
   },
   {
-    label: 'Thread 异步命令（Go collaborator ↔ 迁移 016）',
-    a: {files: [`${MIGRATION_DIR}/016_collaborator_thread_commands.sql`]},
+    label: 'Thread 异步命令（Go collaborator ↔ 迁移 016/053）',
+    a: {files: [`${MIGRATION_DIR}/016_collaborator_thread_commands.sql`, `${MIGRATION_DIR}/053_thread_round_cleanup_delegation.sql`]},
     b: {files: ['control-plane/collaborator/internal/store/thread_commands.go'], constName: 'threadCommandsDDL'},
     prerequisites: {files: ['control-plane/collaborator/internal/store/store.go'], constName: 'DDL'},
   },
@@ -409,10 +428,13 @@ const SHAPE_CHECKS: Array<{ label: string; a: DdlSource; b: DdlSource; prerequis
     ],
   },
   {
-    label: 'Thread 持久轮次（Go collaborator ↔ 迁移 015）',
-    a: { files: [`${MIGRATION_DIR}/015_collaborator_thread_rounds.sql`] },
-    b: { files: ['control-plane/collaborator/internal/store/store.go'], constName: 'DDL' },
-    prerequisites: { files: ['control-plane/collaborator/internal/store/store.go'], constName: 'DDL' },
+    label: 'Thread 持久轮次（Go collaborator ↔ 迁移 015/053）',
+    a: { files: [`${MIGRATION_DIR}/015_collaborator_thread_rounds.sql`, `${MIGRATION_DIR}/053_thread_round_cleanup_delegation.sql`] },
+    b: { files: ['control-plane/collaborator/internal/store/store.go'], constName: ['DDL', 'threadRoundCleanupDDL'] },
+    prerequisites: [
+      { files: ['control-plane/collaborator/internal/store/store.go'], constName: 'DDL' },
+      { files: ['control-plane/collaborator/internal/store/thread_commands.go'], constName: 'threadCommandsDDL' },
+    ],
   },
   {
     label: '委派持久回执（Go governance ↔ 迁移 012）',
@@ -984,7 +1006,9 @@ describe(`共表结构一致（需 LUMO_TEST_PG_DSN，当前${dsnState}）`, () 
   for (const [index, check] of SHAPE_CHECKS.entries()) {
     live(`${check.label}：两份 DDL 建出的结构逐项相同`, async () => {
       const tables = await sharedTablesOf(check)
-      const prerequisites = check.prerequisites ? (await Promise.all((Array.isArray(check.prerequisites) ? check.prerequisites : [check.prerequisites]).map(ddlOf))).join(';\n') : undefined
+      const prerequisites = typeof check.prerequisites === 'function'
+        ? check.prerequisites()
+        : check.prerequisites ? (await Promise.all((Array.isArray(check.prerequisites) ? check.prerequisites : [check.prerequisites]).map(ddlOf))).join(';\n') : undefined
       const a = await shapeUnderDdl(await ddlOf(check.a), tables, `ddlshape_a_${index}`, prerequisites)
       const b = await shapeUnderDdl(await ddlOf(check.b), tables, `ddlshape_b_${index}`, prerequisites)
       for (const table of tables) {

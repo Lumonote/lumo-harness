@@ -236,5 +236,5 @@ export function useAcpSession(identityKey: string, onIdentity?: (key: string) =>
     const entry = selected.current; if (!entry) return
     try { const result = await acpCall<{session: SessionView}>(`/lumo/api/acp/sessions/${entry.id}/metadata`, post(value)); if (selected.current?.id === entry.id) { selected.current = result.session; setSession(result.session) }; refreshConversationCatalog(); void refresh() } catch (e) { setError(errorText(e)) }
   }
-  return { sessions, session, draftKey, draftError, hasMore, loadEarlier, metadata, continueSession, items, asks, text, setText, running, busy, ready, error: error || approvalError, setError, connection, refresh, start, attach, clear, action, answer, setModel }
+  return { sessions, session, draftKey, draftError, hasMore, loadEarlier, metadata, continueSession, items, asks, text, setText, running, busy, ready, resolvedIdentity: identity.current, error: error || approvalError, setError, connection, refresh, start, attach, clear, action, answer, setModel }
 }

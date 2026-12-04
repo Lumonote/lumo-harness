@@ -84,7 +84,12 @@ func (r *PgRegistry) Lookup(ctx context.Context, realm domain.RealmID, id string
 	if ok && time.Since(hit.at) < r.ttl {
 		return hit.conn, nil
 	}
+	return r.LookupCurrent(ctx, realm, id)
+}
 
+// LookupCurrent bypasses the discovery cache for dispatch and receipt access.
+// Role changes and disabling a connector must take effect across replicas.
+func (r *PgRegistry) LookupCurrent(ctx context.Context, realm domain.RealmID, id string) (domain.Connector, error) {
 	var raw []byte
 	var version int
 	err := r.pool.QueryRow(ctx,
@@ -104,7 +109,7 @@ func (r *PgRegistry) Lookup(ctx context.Context, realm domain.RealmID, id string
 	c.ID, c.Realm, c.Version, c.Enabled = id, realm, version, true
 
 	r.mu.Lock()
-	r.cache[key] = cacheEntry{conn: c, at: time.Now()}
+	r.cache[cacheKey(realm, id)] = cacheEntry{conn: c, at: time.Now()}
 	r.mu.Unlock()
 	return c, nil
 }

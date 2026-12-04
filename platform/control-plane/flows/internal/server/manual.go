@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/lumo-harness/platform/flows/internal/domain"
 	"github.com/lumo-harness/platform/flows/internal/engine"
@@ -57,18 +56,11 @@ func (s *Server) executeManualRun(w http.ResponseWriter, r *http.Request, c call
 	// finalize with a fresh context so a deadline cannot discard the receipt.
 	executionCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), store.RunTimeout)
 	defer cancel()
-	if key != "" {
-		scope, _ := json.Marshal([]string{"manual", f.ID, strconv.Itoa(version), key})
-		executionCtx = engine.WithExecutionKey(executionCtx, string(scope))
-	}
 	dept := ""
 	if len(c.depts) > 0 {
 		dept = c.depts[0]
 	}
-	_, runErr := s.engine.RunWithRecorder(engine.WithIdentity(executionCtx, observability.Identity{Realm: c.realm, UserID: c.user, Roles: c.roles, ProjectID: f.ProjectID, DeptID: dept}), def, input, manualRecorder{store: s.store, runID: run.ID})
-	finalCtx, finalCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer finalCancel()
-	finished, err := s.store.FinishManualRun(finalCtx, run.ID, runErr)
+	finished, err := s.engine.RunDurable(engine.WithIdentity(executionCtx, observability.Identity{Realm: c.realm, UserID: c.user, Roles: c.roles, ProjectID: f.ProjectID, DeptID: dept}), s.store, run, def, input)
 	if err != nil {
 		s.log.Error("finalize manual flow run", "run_id", run.ID, "err", err)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "execution outcome could not be recorded; inspect run before retry", "runId": run.ID})
@@ -77,40 +69,10 @@ func (s *Server) executeManualRun(w http.ResponseWriter, r *http.Request, c call
 	s.writeManualRun(w, finished)
 }
 
-type manualRecorder struct {
-	store *store.Store
-	runID int64
-}
-
-func (m manualRecorder) Started(ctx context.Context, node domain.FlowNode) error {
-	receiptCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	return m.store.StartManualNode(receiptCtx, m.runID, node.ID, node.Operator)
-}
-
-func (m manualRecorder) Finished(ctx context.Context, node domain.FlowNode, output any, nodeErr error) error {
-	// The operator's deadline must not discard its final receipt.
-	receiptCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	status := "succeeded"
-	if nodeErr != nil {
-		status = "failed"
-		if errors.Is(nodeErr, context.DeadlineExceeded) || errors.Is(nodeErr, context.Canceled) {
-			status = "unknown"
-			nodeErr = fmt.Errorf("execution interrupted; outcome may be unknown; inspect effects before retry: %w", nodeErr)
-		}
-	}
-	raw, err := json.Marshal(output)
-	if err != nil {
-		return err
-	}
-	return m.store.FinishManualNode(receiptCtx, m.runID, node.ID, status, raw, nodeErr)
-}
-
 func (s *Server) writeManualRun(w http.ResponseWriter, run store.ManualRun) {
 	switch run.Status {
-	case "running":
-		writeJSON(w, http.StatusAccepted, map[string]any{"runId": run.ID, "status": run.Status})
+	case "running", "waiting":
+		writeJSON(w, http.StatusAccepted, map[string]any{"runId": run.ID, "status": run.Status, "generation": run.Generation})
 	case "succeeded":
 		writeJSON(w, http.StatusOK, run.Output)
 	default:
@@ -136,8 +98,8 @@ func (s *Server) manualRunResult(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid run id"})
 		return
 	}
-	run, err := s.store.ManualRunResult(r.Context(), c.realm, c.user, f.ID, id)
-	if errors.Is(err, store.ErrNotFound) {
+	run, err := s.store.RunExecution(r.Context(), c.realm, f.ID, id)
+	if errors.Is(err, store.ErrNotFound) || err == nil && run.Executor != c.user {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "run not found"})
 		return
 	}

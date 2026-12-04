@@ -1,0 +1,2307 @@
+{
+  "schema": "lumo-automated-validation/v1",
+  "date": "2026-12-04",
+  "timezone": "Asia/Shanghai",
+  "workspace": {
+    "baseCommit": "1fb8faa5acbefb1942f36e7511a1980ff777e190",
+    "branch": "v1.3.1",
+    "uncommitted": true
+  },
+  "aggregation": "Latest complete TypeScript result per spec; latest Go module result plus service tests replace skipped identities, leaf tests only; Node tests replace same test title. Overlapping reruns are not added.",
+  "typescript": {
+    "totals": {
+      "files": 494,
+      "passed": 4331,
+      "failed": 0,
+      "skipped": 0
+    },
+    "stages": [
+      {
+        "stage": "full",
+        "files": 494,
+        "passed": 3822,
+        "failed": 91,
+        "skipped": 384
+      },
+      {
+        "stage": "document-parsers",
+        "files": 1,
+        "passed": 24,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "scale",
+        "files": 1,
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "threaded-comments-green",
+        "files": 3,
+        "passed": 22,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "http",
+        "files": 22,
+        "passed": 162,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-01",
+        "files": 1,
+        "passed": 7,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-02",
+        "files": 1,
+        "passed": 44,
+        "failed": 2,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-03",
+        "files": 1,
+        "passed": 4,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-04",
+        "files": 1,
+        "passed": 3,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-05",
+        "files": 1,
+        "passed": 7,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-06",
+        "files": 1,
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-07",
+        "files": 1,
+        "passed": 8,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-08",
+        "files": 1,
+        "passed": 5,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-09",
+        "files": 1,
+        "passed": 7,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-10",
+        "files": 1,
+        "passed": 4,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-11",
+        "files": 1,
+        "passed": 10,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-12",
+        "files": 1,
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-13",
+        "files": 1,
+        "passed": 7,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-14",
+        "files": 1,
+        "passed": 4,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-15",
+        "files": 1,
+        "passed": 2,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-16",
+        "files": 1,
+        "passed": 7,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-17",
+        "files": 1,
+        "passed": 2,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-18",
+        "files": 1,
+        "passed": 3,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-19",
+        "files": 1,
+        "passed": 2,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-20",
+        "files": 1,
+        "passed": 3,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-21",
+        "files": 1,
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-22",
+        "files": 1,
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-23",
+        "files": 1,
+        "passed": 11,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-24",
+        "files": 1,
+        "passed": 8,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-25",
+        "files": 1,
+        "passed": 2,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-26",
+        "files": 1,
+        "passed": 6,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-27",
+        "files": 1,
+        "passed": 7,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-28",
+        "files": 1,
+        "passed": 7,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-29",
+        "files": 1,
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-30",
+        "files": 1,
+        "passed": 5,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-31",
+        "files": 1,
+        "passed": 10,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-32",
+        "files": 1,
+        "passed": 3,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-33",
+        "files": 1,
+        "passed": 6,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-34",
+        "files": 1,
+        "passed": 7,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-35",
+        "files": 1,
+        "passed": 11,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-36",
+        "files": 1,
+        "passed": 9,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-37",
+        "files": 1,
+        "passed": 19,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-38",
+        "files": 1,
+        "passed": 7,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-39",
+        "files": 1,
+        "passed": 8,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-40",
+        "files": 1,
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-41",
+        "files": 1,
+        "passed": 10,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-42",
+        "files": 1,
+        "passed": 8,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-43",
+        "files": 1,
+        "passed": 21,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-44",
+        "files": 1,
+        "passed": 4,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-45",
+        "files": 1,
+        "passed": 34,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-46",
+        "files": 1,
+        "passed": 3,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "pg-47",
+        "files": 1,
+        "passed": 4,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "ddl-final",
+        "files": 1,
+        "passed": 46,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "ui-fixture-final",
+        "files": 1,
+        "passed": 63,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "services-minio-0",
+        "files": 1,
+        "passed": 6,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "services-minio-1",
+        "files": 1,
+        "passed": 8,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "services-minio-2",
+        "files": 1,
+        "passed": 13,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "services-minio-3",
+        "files": 1,
+        "passed": 6,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "services-minio-4",
+        "files": 1,
+        "passed": 2,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "services-minio-5",
+        "files": 1,
+        "passed": 15,
+        "failed": 0,
+        "skipped": 0
+      },
+      {
+        "stage": "services-redis-0",
+        "files": 1,
+        "passed": 7,
+        "failed": 0,
+        "skipped": 0
+      }
+    ]
+  },
+  "go": {
+    "toolchain": "go1.25.5 darwin/arm64",
+    "database": "PostgreSQL 16.4",
+    "moduleCount": 18,
+    "buildPassed": 18,
+    "vetPassed": 18,
+    "totals": {
+      "passed": 2520,
+      "failed": 0,
+      "skipped": 0
+    },
+    "modules": [
+      {
+        "module": "collaborator",
+        "build": "passed",
+        "vet": "passed",
+        "race": true,
+        "leaf": {
+          "passed": 114,
+          "failed": 0,
+          "skipped": 0
+        },
+        "packages": 10,
+        "packagesWithoutTests": 3,
+        "evidence": "collaborator-utf8-test.jsonl",
+        "sha256": "ad160bc3f40339f7a9c2fb14f0ad86e482e1210a3d92d8dc4409208e18b04596",
+        "supersedes": "collaborator-test.jsonl",
+        "skipped": [],
+        "serviceReplacements": [
+          {
+            "test": "TestQuiescedLegacyRedisWALImportPreservesTailAndRequiresSource",
+            "status": "passed",
+            "evidence": "services-redis-collaborator.jsonl"
+          }
+        ]
+      },
+      {
+        "module": "connector-gateway",
+        "build": "passed",
+        "vet": "passed",
+        "race": true,
+        "leaf": {
+          "passed": 109,
+          "failed": 0,
+          "skipped": 0
+        },
+        "packages": 17,
+        "packagesWithoutTests": 6,
+        "evidence": "connector-gateway-test.jsonl",
+        "sha256": "2c3fbe25c3465f77da0b13c8967b8e8b44dc8ea6cb58f830df7a47c1d7ef5c54",
+        "skipped": []
+      },
+      {
+        "module": "connector-gateway/contract",
+        "build": "passed",
+        "vet": "passed",
+        "race": true,
+        "leaf": {
+          "passed": 1,
+          "failed": 0,
+          "skipped": 0
+        },
+        "packages": 1,
+        "packagesWithoutTests": 0,
+        "evidence": "connector-gateway-contract-test.jsonl",
+        "sha256": "5b281537f0dd58adeae321dd5f59416462f3b3a5df1e38727ccabd815f026d4d",
+        "skipped": []
+      },
+      {
+        "module": "edge-gateway",
+        "build": "passed",
+        "vet": "passed",
+        "race": true,
+        "leaf": {
+          "passed": 45,
+          "failed": 0,
+          "skipped": 0
+        },
+        "packages": 8,
+        "packagesWithoutTests": 2,
+        "evidence": "edge-gateway-test.jsonl",
+        "sha256": "09c7964a62f96f96eb525a597faa5e65e10d9c50ec0f779b54efab6a362e0a94",
+        "skipped": []
+      },
+      {
+        "module": "flows",
+        "build": "passed",
+        "vet": "passed",
+        "race": true,
+        "leaf": {
+          "passed": 310,
+          "failed": 0,
+          "skipped": 0
+        },
+        "packages": 11,
+        "packagesWithoutTests": 1,
+        "evidence": "flows-test.jsonl",
+        "sha256": "f6f9d0fd9f77b9c4d91a8e086450fba4d25c6bbe0ef1b5ce2189e53da42faf01",
+        "skipped": []
+      },
+      {
+        "module": "governance",
+        "build": "passed",
+        "vet": "passed",
+        "race": true,
+        "leaf": {
+          "passed": 644,
+          "failed": 0,
+          "skipped": 0
+        },
+        "packages": 12,
+        "packagesWithoutTests": 3,
+        "evidence": "governance-test.jsonl",
+        "sha256": "1219ae51f0653b5cb12bcb3008175257b7fe23e202bb4ccac94647531f276df4",
+        "skipped": []
+      },
+      {
+        "module": "heartbeat",
+        "build": "passed",
+        "vet": "passed",
+        "race": true,
+        "leaf": {
+          "passed": 61,
+          "failed": 0,
+          "skipped": 0
+        },
+        "packages": 1,
+        "packagesWithoutTests": 0,
+        "evidence": "heartbeat-test.jsonl",
+        "sha256": "84034a370acb393a27b131db5e34283df55b460ea4d24bc7ed19a25e91e85fb2",
+        "skipped": []
+      },
+      {
+        "module": "llm-gateway",
+        "build": "passed",
+        "vet": "passed",
+        "race": true,
+        "leaf": {
+          "passed": 79,
+          "failed": 0,
+          "skipped": 0
+        },
+        "packages": 6,
+        "packagesWithoutTests": 3,
+        "evidence": "llm-gateway-test.jsonl",
+        "sha256": "6859d0643bb86275131decb46782560e9d75bd69796610f830a4879f521fd1f5",
+        "skipped": []
+      },
+      {
+        "module": "metering-schema",
+        "build": "passed",
+        "vet": "passed",
+        "race": true,
+        "leaf": {
+          "passed": 8,
+          "failed": 0,
+          "skipped": 0
+        },
+        "packages": 1,
+        "packagesWithoutTests": 0,
+        "evidence": "metering-schema-utf8-test.jsonl",
+        "sha256": "f96de961162ad354b2e70f4a1d96ab196ea541b72747eebc3fe8319e0a510f75",
+        "supersedes": "metering-schema-test.jsonl",
+        "skipped": []
+      },
+      {
+        "module": "observability",
+        "build": "passed",
+        "vet": "passed",
+        "race": true,
+        "leaf": {
+          "passed": 38,
+          "failed": 0,
+          "skipped": 0
+        },
+        "packages": 2,
+        "packagesWithoutTests": 0,
+        "evidence": "observability-test.jsonl",
+        "sha256": "532394424776221f3228d0ddb85d490191f3590cef8edb297a4271ab7a38e440",
+        "skipped": []
+      },
+      {
+        "module": "projects",
+        "build": "passed",
+        "vet": "passed",
+        "race": true,
+        "leaf": {
+          "passed": 95,
+          "failed": 0,
+          "skipped": 0
+        },
+        "packages": 6,
+        "packagesWithoutTests": 2,
+        "evidence": "projects-test.jsonl",
+        "sha256": "b65cad25d9cd452c9efb57b456475450b2f1bda8194cec217429ffe0ca829fcd",
+        "skipped": []
+      },
+      {
+        "module": "ratelimit",
+        "build": "passed",
+        "vet": "passed",
+        "race": true,
+        "leaf": {
+          "passed": 25,
+          "failed": 0,
+          "skipped": 0
+        },
+        "packages": 1,
+        "packagesWithoutTests": 0,
+        "evidence": "ratelimit-test.jsonl",
+        "sha256": "22057c2cc2da6c86b49715dddb7bef0466f805c96ba3b53829d072780a945a23",
+        "skipped": [],
+        "serviceReplacements": [
+          {
+            "test": "TestLiveBurstExhaustedThenRecovers",
+            "status": "passed",
+            "evidence": "services-redis-ratelimit.jsonl"
+          },
+          {
+            "test": "TestLiveKeysAreIsolated",
+            "status": "passed",
+            "evidence": "services-redis-ratelimit.jsonl"
+          },
+          {
+            "test": "TestLiveBucketExpires",
+            "status": "passed",
+            "evidence": "services-redis-ratelimit.jsonl"
+          },
+          {
+            "test": "TestLiveNoOversubscriptionUnderConcurrency",
+            "status": "passed",
+            "evidence": "services-redis-ratelimit.jsonl"
+          },
+          {
+            "test": "TestLiveRejectedRetryAfterLetsNextRequestThrough",
+            "status": "passed",
+            "evidence": "services-redis-ratelimit.jsonl"
+          }
+        ]
+      },
+      {
+        "module": "registry",
+        "build": "passed",
+        "vet": "passed",
+        "race": true,
+        "leaf": {
+          "passed": 157,
+          "failed": 0,
+          "skipped": 0
+        },
+        "packages": 22,
+        "packagesWithoutTests": 4,
+        "evidence": "registry-test.jsonl",
+        "sha256": "2015b50beeeb1edf71e71ff53ca4a1274ead4aa524ad07c223f8e044123cb1c9",
+        "skipped": [],
+        "serviceReplacements": [
+          {
+            "test": "TestS3RoundTrip",
+            "status": "passed",
+            "evidence": "services-minio-registry.jsonl"
+          },
+          {
+            "test": "TestS3PutRejectsDigestMismatch",
+            "status": "passed",
+            "evidence": "services-minio-registry.jsonl"
+          },
+          {
+            "test": "TestS3GetNotFound",
+            "status": "passed",
+            "evidence": "services-minio-registry.jsonl"
+          },
+          {
+            "test": "TestS3HasFalseForMissing",
+            "status": "passed",
+            "evidence": "services-minio-registry.jsonl"
+          }
+        ]
+      },
+      {
+        "module": "scheduler",
+        "build": "passed",
+        "vet": "passed",
+        "race": true,
+        "leaf": {
+          "passed": 424,
+          "failed": 0,
+          "skipped": 0
+        },
+        "packages": 9,
+        "packagesWithoutTests": 2,
+        "evidence": "scheduler-test.jsonl",
+        "sha256": "17edd1320c32fccd966faa8927b0f7ccf68c192f5127f1f6982c09d9a4f34327",
+        "skipped": []
+      },
+      {
+        "module": "session-control",
+        "build": "passed",
+        "vet": "passed",
+        "race": true,
+        "leaf": {
+          "passed": 292,
+          "failed": 0,
+          "skipped": 0
+        },
+        "packages": 8,
+        "packagesWithoutTests": 1,
+        "evidence": "session-control-test.jsonl",
+        "sha256": "ffb7483147a46d33ca9c71b123cb6fcc6fa9a18a6ee9bce5f76821180ff68bf8",
+        "skipped": []
+      },
+      {
+        "module": "storageledger",
+        "build": "passed",
+        "vet": "passed",
+        "race": true,
+        "leaf": {
+          "passed": 5,
+          "failed": 0,
+          "skipped": 0
+        },
+        "packages": 1,
+        "packagesWithoutTests": 0,
+        "evidence": "storageledger-test.jsonl",
+        "sha256": "141d066ce6460d703d0feb79dd65956fb054bf86d0a4503805d8865cba12ee5f",
+        "skipped": []
+      },
+      {
+        "module": "terminal-gateway",
+        "build": "passed",
+        "vet": "passed",
+        "race": true,
+        "leaf": {
+          "passed": 73,
+          "failed": 0,
+          "skipped": 0
+        },
+        "packages": 7,
+        "packagesWithoutTests": 1,
+        "evidence": "terminal-gateway-test.jsonl",
+        "sha256": "3371e2a39d0caa76c95ae1d198633a03867bda315b71ba962c22c20491292938",
+        "skipped": []
+      },
+      {
+        "module": "usage-ledger",
+        "build": "passed",
+        "vet": "passed",
+        "race": true,
+        "leaf": {
+          "passed": 40,
+          "failed": 0,
+          "skipped": 0
+        },
+        "packages": 7,
+        "packagesWithoutTests": 3,
+        "evidence": "usage-ledger-test.jsonl",
+        "sha256": "1b2ad5fecae4de9ac70f32746599b96b2867cd3a80fba0a43863d909032cc93a",
+        "skipped": [],
+        "serviceReplacements": [
+          {
+            "test": "TestRMQTransportE2E",
+            "status": "passed",
+            "evidence": "services-rocketmq-usage-ledger.jsonl"
+          },
+          {
+            "test": "TestPublisherBatchFailureNoMark",
+            "status": "passed",
+            "evidence": "services-rocketmq-usage-ledger.jsonl"
+          },
+          {
+            "test": "TestConsumerRejectsPoison",
+            "status": "passed",
+            "evidence": "services-rocketmq-usage-ledger.jsonl"
+          }
+        ]
+      }
+    ],
+    "serviceEvidence": [
+      {
+        "service": "redis",
+        "module": "ratelimit",
+        "success": true,
+        "evidence": "services-redis-ratelimit.jsonl",
+        "sha256": "c443559132c7ca57ccbdc37b4becd8a4e8f4a74b0412f0a7d6b5db6595e08fb9"
+      },
+      {
+        "service": "redis",
+        "module": "collaborator",
+        "success": true,
+        "evidence": "services-redis-collaborator.jsonl",
+        "sha256": "3f425c206fa72418192191b097441362cf2b78a8d76a51993c0ae3402239aedd"
+      },
+      {
+        "service": "minio",
+        "module": "registry",
+        "success": true,
+        "evidence": "services-minio-registry.jsonl",
+        "sha256": "1bc3f9f9210d4c195d13da0abd881f9f2bace627d282c58b83e9d34fd4d23752"
+      },
+      {
+        "service": "rocketmq",
+        "module": "usage-ledger",
+        "success": true,
+        "evidence": "services-rocketmq-usage-ledger.jsonl",
+        "sha256": "0b2936f52491367a3b7726390d5f27dcea8ab8ed378025e6930e612313a57114"
+      }
+    ],
+    "serviceValidationErrors": []
+  },
+  "goBuildVetCommands": [
+    {
+      "module": "connector-gateway",
+      "build": {
+        "code": 0,
+        "previouslyValidated": true
+      },
+      "vet": {
+        "code": 0,
+        "previouslyValidated": true
+      }
+    },
+    {
+      "module": "collaborator",
+      "build": {
+        "code": 0,
+        "previouslyValidated": true
+      },
+      "vet": {
+        "code": 0,
+        "previouslyValidated": true
+      }
+    },
+    {
+      "module": "edge-gateway",
+      "build": {
+        "code": 0,
+        "previouslyValidated": true
+      },
+      "vet": {
+        "code": 0,
+        "previouslyValidated": true
+      }
+    },
+    {
+      "module": "flows",
+      "build": {
+        "code": 0,
+        "previouslyValidated": true
+      },
+      "vet": {
+        "code": 0,
+        "previouslyValidated": true
+      }
+    },
+    {
+      "module": "heartbeat",
+      "build": {
+        "code": 0,
+        "previouslyValidated": true
+      },
+      "vet": {
+        "code": 0,
+        "previouslyValidated": true
+      }
+    },
+    {
+      "module": "llm-gateway",
+      "build": {
+        "code": 0,
+        "previouslyValidated": true
+      },
+      "vet": {
+        "code": 0,
+        "previouslyValidated": true
+      }
+    },
+    {
+      "module": "metering-schema",
+      "build": {
+        "code": 0,
+        "previouslyValidated": true
+      },
+      "vet": {
+        "code": 0,
+        "previouslyValidated": true
+      }
+    },
+    {
+      "module": "observability",
+      "build": {
+        "code": 0,
+        "previouslyValidated": true
+      },
+      "vet": {
+        "code": 0,
+        "previouslyValidated": true
+      }
+    },
+    {
+      "module": "projects",
+      "build": {
+        "code": 0,
+        "previouslyValidated": true
+      },
+      "vet": {
+        "code": 0,
+        "previouslyValidated": true
+      }
+    },
+    {
+      "module": "ratelimit",
+      "build": {
+        "code": 0,
+        "previouslyValidated": true
+      },
+      "vet": {
+        "code": 0,
+        "previouslyValidated": true
+      }
+    },
+    {
+      "module": "registry",
+      "build": {
+        "code": 0,
+        "previouslyValidated": true
+      },
+      "vet": {
+        "code": 0,
+        "previouslyValidated": true
+      }
+    },
+    {
+      "module": "governance",
+      "build": {
+        "code": 0,
+        "previouslyValidated": true
+      },
+      "vet": {
+        "code": 0,
+        "previouslyValidated": true
+      }
+    },
+    {
+      "module": "scheduler",
+      "build": {
+        "code": 0,
+        "previouslyValidated": true
+      },
+      "vet": {
+        "code": 0,
+        "previouslyValidated": true
+      }
+    },
+    {
+      "module": "storageledger",
+      "build": {
+        "code": 0,
+        "previouslyValidated": true
+      },
+      "vet": {
+        "code": 0,
+        "previouslyValidated": true
+      }
+    },
+    {
+      "module": "terminal-gateway",
+      "build": {
+        "code": 0,
+        "previouslyValidated": true
+      },
+      "vet": {
+        "code": 0,
+        "previouslyValidated": true
+      }
+    },
+    {
+      "module": "session-control",
+      "build": {
+        "code": 0,
+        "previouslyValidated": true
+      },
+      "vet": {
+        "code": 0,
+        "previouslyValidated": true
+      }
+    },
+    {
+      "module": "connector-gateway/contract",
+      "build": {
+        "code": 0,
+        "previouslyValidated": true
+      },
+      "vet": {
+        "code": 0,
+        "previouslyValidated": true
+      }
+    },
+    {
+      "module": "usage-ledger",
+      "build": {
+        "code": 0,
+        "seconds": 6.5,
+        "command": "/Users/palmer/.cache/lumo-toolchain/go/bin/go build -p=2 ./...",
+        "log": "/tmp/lumo-validation-20261204/go/usage-ledger-build.log"
+      },
+      "vet": {
+        "code": 0,
+        "seconds": 1.5,
+        "command": "/Users/palmer/.cache/lumo-toolchain/go/bin/go vet -p=2 ./...",
+        "log": "/tmp/lumo-validation-20261204/go/usage-ledger-vet.log"
+      }
+    }
+  ],
+  "finalStaticChecks": {
+    "date": "2026-12-04",
+    "timezone": "Asia/Shanghai",
+    "checks": [
+      {
+        "name": "diff-check",
+        "command": "git diff --check",
+        "cwd": "/Users/palmer/IdeaProjects/projectSync/AI/project/lumo-harness",
+        "exitCode": 0,
+        "output": ""
+      },
+      {
+        "name": "upstream-version",
+        "command": "git -C deepseek-harness describe --tags --dirty",
+        "cwd": "/Users/palmer/IdeaProjects/projectSync/AI/project/lumo-harness",
+        "exitCode": 0,
+        "output": "dsh-v0.2.3-alpha.2\n"
+      },
+      {
+        "name": "upstream-clean",
+        "command": "git -C deepseek-harness status --porcelain -uno",
+        "cwd": "/Users/palmer/IdeaProjects/projectSync/AI/project/lumo-harness",
+        "exitCode": 0,
+        "output": ""
+      },
+      {
+        "name": "guard",
+        "command": "node platform/tools/guards/run.mjs",
+        "cwd": "/Users/palmer/IdeaProjects/projectSync/AI/project/lumo-harness",
+        "exitCode": 0,
+        "output": "✓ file-size — 源文件体积上限（baseline 棘轮：只许变小）（6 个警告）\n    warn:  control-plane/governance/internal/server/server.go: 已从 90095 缩小到 87285 字节，可运行 pnpm guard:baseline 收紧 baseline\n    warn:  control-plane/governance/internal/store/store.go: 已从 119902 缩小到 115673 字节，可运行 pnpm guard:baseline 收紧 baseline\n    warn:  dsh-plugins/lumo-ui/src/client/cluster-panels.tsx: 已从 118993 缩小到 113413 字节，可运行 pnpm guard:baseline 收紧 baseline\n    warn:  dsh-plugins/lumo-ui/src/client/index.tsx: 已从 276380 缩小到 273571 字节，可运行 pnpm guard:baseline 收紧 baseline\n    warn:  dsh-plugins/lumo-ui/src/client/lumo.css: 已从 281146 缩小到 281134 字节，可运行 pnpm guard:baseline 收紧 baseline\n    warn:  dsh-plugins/lumo-ui/src/index.ts: 已从 166310 缩小到 162932 字节，可运行 pnpm guard:baseline 收紧 baseline\n✓ dsh-boundary — 禁止 import / 修改 deepseek-harness 内部路径（存量按文件计数棘轮）\n✓ no-backup-files — 禁止项目内出现 *.bak* / *.orig 等备份文件\n✓ css-vars — CSS 引用的 --lumo-* 变量必须在 lumo.css 定义\n✓ migrations-append-only — 迁移只能追加，不许改旧迁移（sha256 清单 baseline）（3 个警告）\n    warn:  deploy/migrations/053_thread_round_cleanup_delegation.sql: 新迁移尚未登记，合入时运行 pnpm guard:baseline 登记哈希\n    warn:  deploy/migrations/054_library_content_versions.sql: 新迁移尚未登记，合入时运行 pnpm guard:baseline 登记哈希\n    warn:  deploy/migrations/055_owned_connector_execution_receipts.sql: 新迁移尚未登记，合入时运行 pnpm guard:baseline 登记哈希\n✓ hardcoded-colors — 组件内禁止写死颜色（仅警告）（5 个警告）\n    warn:  dsh-plugins/lumo-ui/src/client/index.tsx: 7 处写死颜色（L202 #f49a58，L203 #65c9bb，L204 #8ba8ee …），建议改用 var(--lumo-*)\n    warn:  dsh-plugins/lumo-ui/src/client/registry-panel.tsx: 5 处写死颜色（L71 #7da9ed，L71 #63c9b9，L71 #b796e8 …），建议改用 var(--lumo-*)\n    warn:  dsh-plugins/lumo-ui/src/client/room-appearance.tsx: 6 处写死颜色（L4 #5078d4，L5 #5078d4，L5 #33856d …），建议改用 var(--lumo-*)\n    warn:  dsh-plugins/lumo-ui/src/client/run-tree-panel.tsx: 6 处写死颜色（L38 #8a8f98，L38 #3b82f6，L38 #d97706 …），建议改用 var(--lumo-*)\n    warn:  dsh-plugins/lumo-ui/src/client/token-usage-panel.tsx: 2 处写死颜色（L130 #16866b，L142 #fff），建议改用 var(--lumo-*)\n"
+      },
+      {
+        "name": "typecheck",
+        "command": "node node_modules/typescript/bin/tsc -b --noEmit",
+        "cwd": "/Users/palmer/IdeaProjects/projectSync/AI/project/lumo-harness/platform",
+        "exitCode": 0,
+        "output": ""
+      }
+    ]
+  },
+  "node": {
+    "totals": {
+      "passed": 119,
+      "failed": 0,
+      "skipped": 0
+    },
+    "tests": [
+      {
+        "name": "explicit unsigned builds isolate inherited credentials before source preparation and Tauri",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "unsigned and mandatory certificate signing conflict before preparing any dependencies",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "legacy local mandatory signing retains its inherited identities and credentials",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "explicit signed builds enable preflight before preparing dependencies without requiring a second flag",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "conflicting or invalid desktop signing modes fail before preparing dependencies",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "image-only builds do not apply desktop signing policy",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "preview and release reuse one verified native build, while Lumo finalization still runs",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "changed native inputs, missing output and modified output each invalidate the cache",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "failed build, incomplete build and interrupted branding never leave a successful receipt",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "malformed receipts rebuild, and extra stale artifacts invalidate a previously verified set",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "cache identity follows upstream commit, public environment and build recipe, not Lumo artwork",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "native pnpm receives private module directories with workspace links inside the build stage",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "the actual CI preparation reconstructs pinned skills from an empty checkout without desktop installation",
+        "status": "passed",
+        "evidence": "deploy/node-http-final.log"
+      },
+      {
+        "name": "the bootstrap contract rejects an omitted preparation or preparation after pip",
+        "status": "passed",
+        "evidence": "deploy/node-http-final.log"
+      },
+      {
+        "name": "both actual MinIO readiness commands retry a connection reset and bypass proxies",
+        "status": "passed",
+        "evidence": "deploy/node-http-final.log"
+      },
+      {
+        "name": "both MinIO readiness commands fail within a bounded retry budget when never ready",
+        "status": "passed",
+        "evidence": "deploy/node-http-final.log"
+      },
+      {
+        "name": "clean desktop unit checkout prepares the Windows resource before cargo without building a runtime",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "counts a completed parent/subtest and explicit no-test package",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "accepts pause/continue and concurrent package events",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "rejects any skipped test even when the package passes",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "rejects empty, malformed, failed and unfinished evidence",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "rejects duplicate test execution or duplicate terminal events",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "rejects package skip without explicit no-test-files evidence",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "requires exact discovered package coverage",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "rejects a passed test without an execution start and failures in another package",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "the desktop UI compiler emits its cross-plugin graph and advertised type entrypoints",
+        "status": "passed",
+        "evidence": "deploy/ui-fixture-final.log"
+      },
+      {
+        "name": "rejects pre-existing certificates, shared keys and ambiguous signers before persisting private keys",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "inspection rejection never invokes import or deletes an existing certificate",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "partial import failure removes every planned certificate and private key while protecting pre-existing identities",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "changed signer output after completed import still triggers complete cleanup",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "an import collision detected before mutation does not delete the newly observed existing certificate",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "cleanup failure retains its exact public receipt for a retry but removes raw secrets",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "malformed cleanup receipt cannot authorize deleting a pre-existing certificate",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "darwin: no credentials builds unsigned, independently of the other platform",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "darwin: complete auto and explicit signed configurations require signing",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "darwin: a partial or invalid certificate configuration never downgrades to unsigned",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "darwin: explicitly unsigned ignores optional certificate configuration",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "win32: no credentials builds unsigned, independently of the other platform",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "win32: complete auto and explicit signed configurations require signing",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "win32: a partial or invalid certificate configuration never downgrades to unsigned",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "win32: explicitly unsigned ignores optional certificate configuration",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "invalid signing modes fail without exporting a successful build mode",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "exports only the resolved mode and required flag, preserving multiline secret confidentiality",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "a formal release tag binds all four product versions",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "malformed, duplicate, missing and arbitrary release versions fail closed",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "release checks the product tag before resolving and building sources",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "only one full master SHA can become the release source identity",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "dsh is pinned to an immutable commit; empty ref selects the pin",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "release requires basic CI and cluster evidence from the same upstream commit",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "release contract rejects missing CI dependency, independent master and failure bypass",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "Go CI supplies live gates, structured package coverage and concurrency checks",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "both signed and unsigned packaging preserve evidence and use the resolved per-platform mode",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "desktop signing contract rejects tag-forced signing and bypassed credential cleanup",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "signing inputs fail closed without required credentials or valid certificate framing",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "Mac credential import never places certificate password or API key content on argv",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "setup failure removes raw secrets and emits no successful environment receipt",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "Windows certificate import returns one identity and cleanup removes it without password argv",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "actual entry health command validates HTTP identity, version and dependencies",
+        "status": "passed",
+        "evidence": "deploy/node-http-final.log"
+      },
+      {
+        "name": "rejects a checksummed legacy bundle without an executable before switching current",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "unhealthy rollback fails and restores the prior current release",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "retrying rollback keeps its fixed target and never toggles to the newer version",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "manual rollback without an operation id is also repeatable",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "a completed operation cannot roll back a later upgrade",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "posix shebang and strict mode",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "idempotent, locked, atomic switch, rollback",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "dsh pin and https-only bundle with checksum",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "versioned bundle name, SHA256SUMS fail-closed, optional signature",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "offline scp push via incoming directory",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "systemd unit, nohup fallback and health check with rollback",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "bundle naming",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "pin is the single source for dsh",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "treeDshHead reads detached and ref HEAD",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "pack refuses a tree that is not on the dsh pin",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "pack produces tarball, sidecar sha256, manifest and SHA256SUMS",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "packs the verified portable macOS runtime and rejects target/version mismatch",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "fileSums lists every regular file except itself and manifest",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "repairs an old ABI using official target options and verifies an actual in-memory query",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "unchanged compatible payload is reused and repeated packaging recovers from the verified cache",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "a successful download that still has an incompatible ABI fails packaging",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "missing official prebuild falls back to the dependency native build and validates its output",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "CLI defaults to a bounded preview and normalizes precise UTC",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "structured receipt replay secrets are recursively removed without content replacement",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "Go digest fixture covers field order, HTML, separators and omitted files",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "dataset enforces complete controlled bytes and receipt evidence",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "text-only manifests allow zero blobs and failed unsealed results remain unproven",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "archive round-trip preserves UTF-8 BOM bytes in private files and never overwrites",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "verifier rejects changed payload bytes",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "verifier rejects path traversal even when a payload descriptor has plausible hash",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "verifier rejects symlink and non-private files",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "verifier rejects undeclared payloads and incomplete archives",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "verifier checks logical complete-set integrity beyond rehashed local payloads",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "verifier rejects unsupported or falsified evidence declarations",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "未定义变量报错，已定义与 runtimeVars 放行",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "缺少 lumo.css 时报错",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "legacy 登记的存量缺失变量放行，snapshot 生成 legacy",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "classify：公开入口放行，内部路径拦截",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "越界引用超过 baseline 报错，等于 baseline 通过",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "require 与 vi.mock 也算引用",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "新文件超过上限报错，未超限通过",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "baseline 中的大文件只许变小",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "跳过 node_modules / lib 等目录，snapshot 只记录超限文件",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "findColors 识别字符串里的 hex / rgb / hsl，忽略注释与 var()",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "只警告不报错，测试文件跳过",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "未改动通过；追加新迁移只告警",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "修改或删除旧迁移报错；CRLF 不算修改",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "插队编号、重复编号、无编号都报错",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "识别各种备份文件名",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "仓库内备份文件报错，node_modules / deepseek-harness 下忽略",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "统一入口：--update-baseline 后再检查通过；错误计入退出码",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "六个守卫都已注册且有 check",
+        "status": "passed",
+        "evidence": "deploy/node.log"
+      },
+      {
+        "name": "source workbench compiles as a browser script and loads the Word shaper from its shipped same-origin assets",
+        "status": "passed",
+        "evidence": "deploy/ui-fixture-final.log"
+      },
+      {
+        "name": "all current management-panel reads have explicit fixture responses, including paired requests",
+        "status": "passed",
+        "evidence": "deploy/ui-acceptance-data-final.log"
+      },
+      {
+        "name": "personal inbox and user-directory fixtures satisfy the current pagination contracts",
+        "status": "passed",
+        "evidence": "deploy/ui-acceptance-data-final.log"
+      },
+      {
+        "name": "query-dependent reads preserve token date range and project quota scope",
+        "status": "passed",
+        "evidence": "deploy/ui-acceptance-data-final.log"
+      },
+      {
+        "name": "read-only event fixtures initialize the actual stream protocols without fabricated mutations",
+        "status": "passed",
+        "evidence": "deploy/ui-acceptance-data-final.log"
+      },
+      {
+        "name": "native device reads remain disabled and limited to the local deployment fixture",
+        "status": "passed",
+        "evidence": "deploy/ui-acceptance-data-final.log"
+      },
+      {
+        "name": "deployment fixtures retain real capability and cluster-only API boundaries",
+        "status": "passed",
+        "evidence": "deploy/ui-acceptance-data-final.log"
+      },
+      {
+        "name": "combined asks and lazy environment reads have explicit empty or disabled contracts in every mode",
+        "status": "passed",
+        "evidence": "deploy/ui-acceptance-data-final.log"
+      },
+      {
+        "name": "fixture acceptance rejects swallowed missing reads and visible contract errors",
+        "status": "passed",
+        "evidence": "deploy/ui-acceptance-data-final.log"
+      }
+    ]
+  },
+  "rust": {
+    "passed": 113,
+    "failed": 0,
+    "skipped": 0
+  },
+  "python": {
+    "passed": 39,
+    "failed": 0,
+    "skipped": 0
+  },
+  "browser": {
+    "status": "passed",
+    "environment": "isolated-source-fixture",
+    "deployment": "cluster",
+    "checks": 95,
+    "screenshots": 94,
+    "pageErrors": [],
+    "blockedRequests": [],
+    "notices": [],
+    "limitations": [
+      "Read-only workbench flows; no writes, live model calls, native OS actions or PDF/Excel rendering are certified."
+    ],
+    "startedAt": "2026-12-04T05:54:56.027Z",
+    "finishedAt": "2026-12-04T05:55:13.255Z"
+  },
+  "browserModes": [
+    {
+      "mode": "cluster",
+      "status": "passed",
+      "checks": 95,
+      "screenshots": 94,
+      "unexpectedAlerts": 0,
+      "pageErrors": [],
+      "blockedRequests": [],
+      "fixtureReadFailures": [],
+      "evidence": "ui-browser-accepted/report.json"
+    },
+    {
+      "mode": "standalone",
+      "status": "passed",
+      "checks": 71,
+      "screenshots": 70,
+      "unexpectedAlerts": 0,
+      "pageErrors": [],
+      "blockedRequests": [],
+      "fixtureReadFailures": [],
+      "evidence": "ui-browser-accepted-standalone/report.json"
+    },
+    {
+      "mode": "local",
+      "status": "passed",
+      "checks": 71,
+      "screenshots": 70,
+      "unexpectedAlerts": 0,
+      "pageErrors": [],
+      "blockedRequests": [],
+      "fixtureReadFailures": [],
+      "evidence": "ui-browser-accepted-local/report.json"
+    }
+  ],
+  "browserTotals": {
+    "modes": 3,
+    "checks": 237,
+    "screenshots": 234
+  },
+  "notExecuted": [
+    "GitHub hosted full CI/release pipeline",
+    "Signed desktop packaging and real OS/keyring/multiwindow validation",
+    "External enterprise IdP, paid model/provider accounts and real multi-host deployment",
+    "Helm CLI rendering (binary unavailable)"
+  ],
+  "rawEvidenceRoot": "/tmp/lumo-validation-20261204",
+  "evidence": [
+    {
+      "path": "deploy/fixture-coverage-red.log",
+      "sha256": "99e38d1b488f28e2057fef8d00f4b429653aefa8f04c128c3f7cb83db65b8480"
+    },
+    {
+      "path": "deploy/node-http-final.log",
+      "sha256": "4771006a4f6851962478cf2ff7e3ff7f7fb022e39ccdcceea82bdb8b5ff73889"
+    },
+    {
+      "path": "deploy/node.log",
+      "sha256": "5b2795d9958cb93d9aaaacba8e9cf3e0e2da3defe952f0a66867c0e0cbedbc17"
+    },
+    {
+      "path": "deploy/overlay-candidate.log",
+      "sha256": "15003834d8eff75d9872483f3fa6d8fe358ac18451a286d3335079d1177ec0ce"
+    },
+    {
+      "path": "deploy/overlay-pin.log",
+      "sha256": "77123b2a03a1b8fa913700dec70ea6bccacdaaaaa8837a9937c9afa37e013584"
+    },
+    {
+      "path": "deploy/python-final.log",
+      "sha256": "adfe0a82aa5a6ce6c57274e910c6af5806931eaa9f20ce64ae6b951dcca65610"
+    },
+    {
+      "path": "deploy/python.log",
+      "sha256": "eefd1dae0ebdf235e779ac88cee6f172e6cb1ba2fd7fd4426f07f4d052f9a37e"
+    },
+    {
+      "path": "deploy/ui-acceptance-data-final.log",
+      "sha256": "7be3a8eebda470a6e0744b7b3b49207d0edf0fe1c558b5ea77c08b5bd3884e56"
+    },
+    {
+      "path": "deploy/ui-fixture-final.log",
+      "sha256": "edc4f21933261c178299702fd1f85aad387ee41921747be568b45c34ebd27262"
+    },
+    {
+      "path": "deploy/ui-fixture-red.log",
+      "sha256": "6aec1b6ffce358dba06920c3ff60d303a09400a5914d5b35e170f9597df2d984"
+    },
+    {
+      "path": "document-quality/final-format-regressions.log",
+      "sha256": "e13bb8cf0c1d9cb506c773d08d80f735c40526a473d92d42d82853626a9c0c7f"
+    },
+    {
+      "path": "document-quality/report.md",
+      "sha256": "37aace20ee67bc933fded4be14f23b32a6d9a78fdd4f4af0c6428bb38989b9e7"
+    },
+    {
+      "path": "document-quality/threaded-comments-alt-green.log",
+      "sha256": "1170ffea0522149cd4348313ca518c95c04d5e348bb96c7e3aa8056ece0ae9f3"
+    },
+    {
+      "path": "document-quality/threaded-comments-final.log",
+      "sha256": "1170ffea0522149cd4348313ca518c95c04d5e348bb96c7e3aa8056ece0ae9f3"
+    },
+    {
+      "path": "go/collaborator-test.jsonl",
+      "sha256": "da11019afefe779d6a9f2beaceea54e4d18a7bc31d4fe3cd669545979b970eaa"
+    },
+    {
+      "path": "go/collaborator-utf8-test.jsonl",
+      "sha256": "ad160bc3f40339f7a9c2fb14f0ad86e482e1210a3d92d8dc4409208e18b04596"
+    },
+    {
+      "path": "go/connector-gateway-contract-test.jsonl",
+      "sha256": "5b281537f0dd58adeae321dd5f59416462f3b3a5df1e38727ccabd815f026d4d"
+    },
+    {
+      "path": "go/connector-gateway-test.jsonl",
+      "sha256": "2c3fbe25c3465f77da0b13c8967b8e8b44dc8ea6cb58f830df7a47c1d7ef5c54"
+    },
+    {
+      "path": "go/edge-gateway-test.jsonl",
+      "sha256": "09c7964a62f96f96eb525a597faa5e65e10d9c50ec0f779b54efab6a362e0a94"
+    },
+    {
+      "path": "go/final-report.md",
+      "sha256": "7ec118b9bd068d1e9da3754e52ea409d0c58f91661208ccf2395b46e93166ce0"
+    },
+    {
+      "path": "go/flows-test.jsonl",
+      "sha256": "f6f9d0fd9f77b9c4d91a8e086450fba4d25c6bbe0ef1b5ce2189e53da42faf01"
+    },
+    {
+      "path": "go/followup.log",
+      "sha256": "d0d3a271c4857594a3e64e0559d69903710cc8c35434ab92057b459a03bd2e0d"
+    },
+    {
+      "path": "go/governance-test.jsonl",
+      "sha256": "1219ae51f0653b5cb12bcb3008175257b7fe23e202bb4ccac94647531f276df4"
+    },
+    {
+      "path": "go/heartbeat-test.jsonl",
+      "sha256": "84034a370acb393a27b131db5e34283df55b460ea4d24bc7ed19a25e91e85fb2"
+    },
+    {
+      "path": "go/initial-services-rocketmq-usage-ledger.jsonl",
+      "sha256": "4076fad26385b118c15df9f790037667504e644813f348440ef452cc94188a67"
+    },
+    {
+      "path": "go/llm-gateway-test.jsonl",
+      "sha256": "6859d0643bb86275131decb46782560e9d75bd69796610f830a4879f521fd1f5"
+    },
+    {
+      "path": "go/metering-schema-utf8-test.jsonl",
+      "sha256": "f96de961162ad354b2e70f4a1d96ab196ea541b72747eebc3fe8319e0a510f75"
+    },
+    {
+      "path": "go/observability-test.jsonl",
+      "sha256": "532394424776221f3228d0ddb85d490191f3590cef8edb297a4271ab7a38e440"
+    },
+    {
+      "path": "go/projects-test.jsonl",
+      "sha256": "b65cad25d9cd452c9efb57b456475450b2f1bda8194cec217429ffe0ca829fcd"
+    },
+    {
+      "path": "go/ratelimit-test.jsonl",
+      "sha256": "22057c2cc2da6c86b49715dddb7bef0466f805c96ba3b53829d072780a945a23"
+    },
+    {
+      "path": "go/registry-test.jsonl",
+      "sha256": "2015b50beeeb1edf71e71ff53ca4a1274ead4aa524ad07c223f8e044123cb1c9"
+    },
+    {
+      "path": "go/scheduler-test.jsonl",
+      "sha256": "17edd1320c32fccd966faa8927b0f7ccf68c192f5127f1f6982c09d9a4f34327"
+    },
+    {
+      "path": "go/services-minio-registry.jsonl",
+      "sha256": "1bc3f9f9210d4c195d13da0abd881f9f2bace627d282c58b83e9d34fd4d23752"
+    },
+    {
+      "path": "go/services-redis-collaborator.jsonl",
+      "sha256": "3f425c206fa72418192191b097441362cf2b78a8d76a51993c0ae3402239aedd"
+    },
+    {
+      "path": "go/services-redis-ratelimit.jsonl",
+      "sha256": "c443559132c7ca57ccbdc37b4becd8a4e8f4a74b0412f0a7d6b5db6595e08fb9"
+    },
+    {
+      "path": "go/services-rocketmq-usage-ledger.jsonl",
+      "sha256": "0b2936f52491367a3b7726390d5f27dcea8ab8ed378025e6930e612313a57114"
+    },
+    {
+      "path": "go/session-control-test.jsonl",
+      "sha256": "ffb7483147a46d33ca9c71b123cb6fcc6fa9a18a6ee9bce5f76821180ff68bf8"
+    },
+    {
+      "path": "go/static-summary.json",
+      "sha256": "b8a550f9c598e4bce136f1f8163dd9a50b904ee96c43f641d7405aaada5de296"
+    },
+    {
+      "path": "go/storageledger-test.jsonl",
+      "sha256": "141d066ce6460d703d0feb79dd65956fb054bf86d0a4503805d8865cba12ee5f"
+    },
+    {
+      "path": "go/summary.json",
+      "sha256": "fdff4ed9f59d2ab7cd112d85d5a5e563163aa4e8b9e4cc9ea3a09cf4fc763890"
+    },
+    {
+      "path": "go/terminal-gateway-test.jsonl",
+      "sha256": "3371e2a39d0caa76c95ae1d198633a03867bda315b71ba962c22c20491292938"
+    },
+    {
+      "path": "go/usage-ledger-test.jsonl",
+      "sha256": "1b2ad5fecae4de9ac70f32746599b96b2867cd3a80fba0a43863d909032cc93a"
+    },
+    {
+      "path": "root/desktop-test-unrestricted.log",
+      "sha256": "6be24b8f1922f6d46eb3b53058e7b9a5ea6897d79ee2c650a13f2335b8aeb80e"
+    },
+    {
+      "path": "root/desktop-test.log",
+      "sha256": "111405e67b88fa430f1ef692f95392c5a5883cfa2c1d8c3b592c3b147b2dc4e4"
+    },
+    {
+      "path": "root/final-static-checks.json",
+      "sha256": "c3bc794afaf49a3961ad795a24a8427ba2a20cd50f6d0b0301db29bb43b5afc9"
+    },
+    {
+      "path": "root/guard-latest.log",
+      "sha256": "a800131a8634595343bab744ce3e7f24c26def3083269fc230814bdbd562bb99"
+    },
+    {
+      "path": "root/lumo-build.log",
+      "sha256": "1daabc2f5503bc50715b85e227378c4ad7de6f946c273096792d5cb749a3652b"
+    },
+    {
+      "path": "root/plugin-baseline.log",
+      "sha256": "84ac976dc7dbbe5eae100ecd83c18ed9ef1273f324ca68a0aabd50ea756db58f"
+    },
+    {
+      "path": "root/skillhub-seed.log",
+      "sha256": "4db3d3a7ab086441581511f7e7e943fe41d6bd964aa79786cd3a433115bff7ea"
+    },
+    {
+      "path": "root/types-agent-eval.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "root/types-client-final.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "root/types-final.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "root/types-knowledge-eval.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "root/types-latest.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "root/ui-browser-accepted.log",
+      "sha256": "5dab718c763f005af868947e933681d9a5318d7b12cea48cc327711ef752af23"
+    },
+    {
+      "path": "root/ui-browser.log",
+      "sha256": "667f2a45338ee843187a983c5576fe13188ac52ab767876fb6bddd6493d887d4"
+    },
+    {
+      "path": "root/ui-bundle.log",
+      "sha256": "4f09919280b99a258ae027c498a08dcaca69918c7d4dd1baec24ccfb9667cdca"
+    },
+    {
+      "path": "services/cleanup.log",
+      "sha256": "232e75c43d749ab1d79b924dd5b1f52853dbb9b134b329c7dabc75ef93d5f810"
+    },
+    {
+      "path": "services/rocketmq-port-diagnosis.md",
+      "sha256": "4a7f412911058f3fbe705c8b7176bae0fd1ff6087bbe5fa514ac6a786335caeb"
+    },
+    {
+      "path": "ts/ddl-final.json",
+      "sha256": "56bbf0a9fb225a5d01d271c1e27e025717630af18be610082dd1fd376a929433"
+    },
+    {
+      "path": "ts/document-parsers.json",
+      "sha256": "98d0a27f360bc0bb2b0b4db6eeac54fbf78c9390ea1016491517c98869409f08"
+    },
+    {
+      "path": "ts/full.json",
+      "sha256": "31aec050b01e8475de3e39c841d3218514c68d3e395c80806a9143987f5da81c"
+    },
+    {
+      "path": "ts/http.json",
+      "sha256": "de2e6c60981ea47d7440e5ff6ff36e572284fae81e7efe7a46d69af5b5cca9d6"
+    },
+    {
+      "path": "ts/pg-01.json",
+      "sha256": "e6552adf3bb04ab7742d4273fb93ef428d1b18ef3c47f89292e5f2c05818a440"
+    },
+    {
+      "path": "ts/pg-02.json",
+      "sha256": "b227a91731e38f67518a847305bfd34ba5a3a24138f4ff2300ba6534f03b9a4a"
+    },
+    {
+      "path": "ts/pg-03.json",
+      "sha256": "2f784d010f1dd3a03f72d731c61a603233c7e606a0b99353d758dc10ef0124c5"
+    },
+    {
+      "path": "ts/pg-04.json",
+      "sha256": "213db7844a1eef7a91a544609732e9712a2d31ec8517af4fac8e243d1e2ae2ac"
+    },
+    {
+      "path": "ts/pg-05.json",
+      "sha256": "7fc5b42de1b155ceeb524f1167ef8ae84a0c6af54af9af073633b9e8b42e7994"
+    },
+    {
+      "path": "ts/pg-06.json",
+      "sha256": "5772b817a7afb5aa286e54c10c0ed6ea8fdc373e6e9fc9b4529a67583e93203b"
+    },
+    {
+      "path": "ts/pg-07.json",
+      "sha256": "09f0adf7677d6bc3719984f011a2704fff4da1c9f1526e18c256c8e56d514829"
+    },
+    {
+      "path": "ts/pg-08.json",
+      "sha256": "1c873bb672f9c91c6baba7d3121418e5c108a7f4fea5f0690ccdf4a2267d3602"
+    },
+    {
+      "path": "ts/pg-09.json",
+      "sha256": "12f5bab39de1c7f291219b5b3163533a2717d10be981bc50692fd6b879f24c77"
+    },
+    {
+      "path": "ts/pg-10.json",
+      "sha256": "f53807985843c9ce93fa928f682626288589e8a852cbf5b699b38a4ecc26ceca"
+    },
+    {
+      "path": "ts/pg-11.json",
+      "sha256": "18f03d6de93fafec1b306d73c61179e1fc7f28da7302347cc7cb6b973549e588"
+    },
+    {
+      "path": "ts/pg-12.json",
+      "sha256": "2ed3ff93df4f1274df97409981cefdfc8938019f287893fca4cda8854ce04f64"
+    },
+    {
+      "path": "ts/pg-13.json",
+      "sha256": "67c9d0412b280cac89ae745396c830fffed227f279ad83fd0123188d838ccd88"
+    },
+    {
+      "path": "ts/pg-14.json",
+      "sha256": "21c4404230e0a11e815fc77231af0de34a258f19069d0fcf1db92817dc2a6a1d"
+    },
+    {
+      "path": "ts/pg-15.json",
+      "sha256": "1213a8403aed938453cbf9deb3683e7b2cc735ec06e6d00735ed9442b70b8d68"
+    },
+    {
+      "path": "ts/pg-16.json",
+      "sha256": "344c8fc776c85c7186dd4dcb97f9845a3cc22593a4f48c724c067611893dccc5"
+    },
+    {
+      "path": "ts/pg-17.json",
+      "sha256": "e4a796451f235a1b00b7a9115834d157a78d5742e611e35bfe127c78c7d6b823"
+    },
+    {
+      "path": "ts/pg-18.json",
+      "sha256": "b8fea81d82ecd14ef0ea90016d5034261a5dac1c8f068eded75a9567e2c2fcd5"
+    },
+    {
+      "path": "ts/pg-19.json",
+      "sha256": "6fd68258125fff30a4bca666abf85592ce4d1feb45f685629369d9eb2f252aad"
+    },
+    {
+      "path": "ts/pg-20.json",
+      "sha256": "b5cbb70c4c732eb287d9352642468af1c71e3186691eadfdca0cfad1f60fc572"
+    },
+    {
+      "path": "ts/pg-21.json",
+      "sha256": "d295caf1355ea73b7afc9fc76ca69600d829e13133f57b708bb2fc9dcd38de61"
+    },
+    {
+      "path": "ts/pg-22.json",
+      "sha256": "de4d2a5fcf9fde6c63d4194d07fd948d9957c8b4b41ab51d3e9707baa4d38dfd"
+    },
+    {
+      "path": "ts/pg-23.json",
+      "sha256": "3cc0b6468fe0fc7c8d16f723875e2324dbb70fa78ab11c6d63d3e9f7e2027492"
+    },
+    {
+      "path": "ts/pg-24.json",
+      "sha256": "f41b21f3d87f33eba4caae10a2c697d3c56e211508e42ca9a04b4ede5310e4eb"
+    },
+    {
+      "path": "ts/pg-25.json",
+      "sha256": "3fa4209d219dbd2f0b38be406be2914f094be55b41e3174f904b1978f7f4b36f"
+    },
+    {
+      "path": "ts/pg-26.json",
+      "sha256": "112ed5d1ad85b793b8a087d9bad40c8280fac48023c6fe47e73b5dd3d40adf80"
+    },
+    {
+      "path": "ts/pg-27.json",
+      "sha256": "2ffa9d4ead3cf3ab5258064f468b2f59e918ec28c0e1c1309d4d7bd124326d07"
+    },
+    {
+      "path": "ts/pg-28.json",
+      "sha256": "054bbe3c088398706058daad7637020085e61e4bbe4a25dfa6602ba9eedcfd1c"
+    },
+    {
+      "path": "ts/pg-29.json",
+      "sha256": "5a1451fcc73eb341965d5dcf9c353765ffa85e89fcf5113f94e718511d431b7a"
+    },
+    {
+      "path": "ts/pg-30.json",
+      "sha256": "73a1f7683e3ad079d339bd9707a87be82d6ba06497de3f9c601513742a0b470e"
+    },
+    {
+      "path": "ts/pg-31.json",
+      "sha256": "f4afc52a3b7ce5c1a9742521724c0094cbd18488288d46e79c7153c29b375de7"
+    },
+    {
+      "path": "ts/pg-32.json",
+      "sha256": "dc0b2d8fdb86e7afd817595384338f02ec54968cabcccfcab198632b89dc9a5e"
+    },
+    {
+      "path": "ts/pg-33.json",
+      "sha256": "a983c993ad35b8c39b78142d644d075ca9c69fc0362049bf96faafa62d967319"
+    },
+    {
+      "path": "ts/pg-34.json",
+      "sha256": "8399466f894d75f4888c8aa118fbb25f90a77efe16ca32e0c5ddf6f5cbaa7952"
+    },
+    {
+      "path": "ts/pg-35.json",
+      "sha256": "7635a831375f3fe56a7c41983a20d03e85282127475bd427e37107154f7bdc19"
+    },
+    {
+      "path": "ts/pg-36.json",
+      "sha256": "23ecd2b83416842b9d177411e0c4adc64db0b038886da96f456379d426d5566c"
+    },
+    {
+      "path": "ts/pg-37.json",
+      "sha256": "6440fe0fe676b91ae7b7a7899ee7e77d2b4aaebc71b5edcdd5de2c0b6d397def"
+    },
+    {
+      "path": "ts/pg-38.json",
+      "sha256": "896693a0cb1c7cec712818dedd3eb3b3ed8444a67c0d6b5edb7cdefdac973dd9"
+    },
+    {
+      "path": "ts/pg-39.json",
+      "sha256": "2d031f5f68ee4f4517684616becd5961961eede6db473c48524925e12cbdc0da"
+    },
+    {
+      "path": "ts/pg-40.json",
+      "sha256": "6f9709b3558ea7a1cf718170b70f1ea433fcb5cc50fe8771cb00e747c20c5d7a"
+    },
+    {
+      "path": "ts/pg-41.json",
+      "sha256": "80a326899ee23cff2a8431c82e8876de3b30e2245233b51e3f8dd63ecade14ac"
+    },
+    {
+      "path": "ts/pg-42.json",
+      "sha256": "037476c9accec4a6b12ffb9cb74713dbc04f74e7845dfa6b339d7597cefbc5db"
+    },
+    {
+      "path": "ts/pg-43.json",
+      "sha256": "9e7b282c3bba9073a273f96943480c284e46a1d6fd4c5cdfbfcbd27846ab6436"
+    },
+    {
+      "path": "ts/pg-44.json",
+      "sha256": "d1a0d0d1a7f161a4ff8c831134257dff2688322de8ec7f51cb1d791487b5ab2e"
+    },
+    {
+      "path": "ts/pg-45.json",
+      "sha256": "3b5490e456e49c40650c51b5097937c8ccce604342097d65701aecd75d5c1f7e"
+    },
+    {
+      "path": "ts/pg-46.json",
+      "sha256": "603c165b760b9af4b978906596fd62b5b2ef902bf824e07ff12a2f9a8441a9aa"
+    },
+    {
+      "path": "ts/pg-47.json",
+      "sha256": "c37a6bdb2b23c9d5e36e0353370d7dbbf683eebe6dfe90f5b24ba68ff606e36a"
+    },
+    {
+      "path": "ts/scale.json",
+      "sha256": "0447564debb33c9b6225486a960f02d1c9e40179b0bcba1f6fe293d15797942e"
+    },
+    {
+      "path": "ts/services-minio-0.json",
+      "sha256": "91423903c70e7273a2b40ad3d4251a88ff2166b81443507c3d54e64658812a3f"
+    },
+    {
+      "path": "ts/services-minio-1.json",
+      "sha256": "16713bd1f7b445e024d7e186abed1abd5a97b1b2eb6925e3ca0569c2ab591abb"
+    },
+    {
+      "path": "ts/services-minio-2.json",
+      "sha256": "92aefa4aeb28d1b3173cc3e0a0eff7d86489c54196daee8f231d25a43bf46505"
+    },
+    {
+      "path": "ts/services-minio-3.json",
+      "sha256": "f2c4a7df335a7c7860efbda5f36497861d55e5df9c866f1fff5fdd35b9bee72e"
+    },
+    {
+      "path": "ts/services-minio-4.json",
+      "sha256": "4f76492734e183fe0b8414d4268a29a95965737ee2cb28f5fcad04cbde06e7f7"
+    },
+    {
+      "path": "ts/services-minio-5.json",
+      "sha256": "f49c4a0b3e0f31b7b1bb3c2cd07f65582d7f10a9ce32c0d896f9ffb3e5fdaa3c"
+    },
+    {
+      "path": "ts/services-redis-0.json",
+      "sha256": "6fdae0c6f5b13d6596c10f18f4e3a4694f5e9d86c889baa536fa36717e87d24e"
+    },
+    {
+      "path": "ts/threaded-comments-green.json",
+      "sha256": "ce9632070f23996933e402b33b906a79d9c398fc111d60ff9b098d014f8cd521"
+    },
+    {
+      "path": "ts/threaded-comments-red.log",
+      "sha256": "a038c02285297706a740f1daa327922dc04c9ce57c6af789e3c61b4555b1bb22"
+    },
+    {
+      "path": "ts/threaded-comments-relocated-red.log",
+      "sha256": "2ae3dbfbfbb05d0ca953f51f74f478e9d7fcc1eb460b35d918ae9f14ab631f04"
+    },
+    {
+      "path": "ts/ui-fixture-final.json",
+      "sha256": "d436e4025c08109415a6a68150082b6264c0ae33b8d49e1b91b3024a5750f4ce"
+    },
+    {
+      "path": "ui-browser-accepted-local/report.json",
+      "sha256": "e22c62fb1562994505cfe9b9ec085e0bceb5ac5758a570dbfa801f1cfc42ece0"
+    },
+    {
+      "path": "ui-browser-accepted-standalone/report.json",
+      "sha256": "281a1a1ce56fb91ce1f232ff2d30b437bcc05609952f8fbdac81aa43618ba7ac"
+    },
+    {
+      "path": "ui-browser-accepted/report.json",
+      "sha256": "4d550fe882702c5611b3c3f34fd62d3d7da331d43bee34b4a706a2f48a21cd68"
+    },
+    {
+      "path": "ui-browser-chrome/report.json",
+      "sha256": "480724b34dfa8fed866f15ffdbdf641edd1f2d2dc24ecb5762a26385aa978be4"
+    },
+    {
+      "path": "ui-browser-final-local/report.json",
+      "sha256": "84dc8194986a82480d4626c5154c12cb8c994d444e3948db64d587b8be78d3c8"
+    },
+    {
+      "path": "ui-browser-final-standalone/report.json",
+      "sha256": "a639ad9b8eb10ec7703464831f198ade23ee6d29f8bdca8a6ecd655799a72844"
+    },
+    {
+      "path": "ui-browser-final/report.json",
+      "sha256": "23cb6363ba09a7a70fc16e8c2a7499b2de8ab0f0eb744fc7b63d5bc5d882f676"
+    },
+    {
+      "path": "ui-browser-verified-local/report.json",
+      "sha256": "1692e860c3ca4d13f8a404acd550de7c0dcd02cff1c93bea962016a11692ca83"
+    },
+    {
+      "path": "ui-browser-verified-standalone/report.json",
+      "sha256": "80fbc08a880d01fe666e75e9b1ca8e1f984e05fac98222b6b24bb1b6bf91b4b8"
+    },
+    {
+      "path": "ui-browser-verified/report.json",
+      "sha256": "2a95747e3e367bb8ed1d15f87c9bbfe0dd32dd84340dab789598e3cc6b94d401"
+    }
+  ]
+}

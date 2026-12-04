@@ -14,6 +14,7 @@ afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi
 const button = (name: string) => [...host.querySelectorAll('button')].find(value => (value.getAttribute('aria-label') ?? value.textContent) === name)!
 const click = (name: string) => act(async () => { button(name).click() })
 const select = (name: string, value: string) => act(async () => { const field = host.querySelector<HTMLSelectElement>(`[aria-label="${name}"]`)!; field.value = value; field.dispatchEvent(new Event('change', { bubbles: true })) })
+const search = (value: string) => act(async () => { const field = host.querySelector<HTMLInputElement>('[aria-label="搜索项目记忆"]')!; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value); field.dispatchEvent(new Event('input', { bubbles: true })) })
 function fixture() {
   let state = 'published', revision = 1, denied = false
   const memory = { id: 'memory', realm: 'team', project_id: 'project', space_id: 'space', task_id: 'task', run_id: 'run', title: 'Knowledge', text: 'Reviewed instructions', source_sha256: 'a'.repeat(64), author: 'alice', updated_at: '2026-11-29T00:00:00Z' }
@@ -125,4 +126,47 @@ it('retries the same durable candidate request after a lost response and remount
   expect(writes).toHaveLength(2); expect(writes[0]).toBe(writes[1])
   expect(JSON.parse(writes[0]!).request_key).toBeTruthy()
   expect(button('核对候选提交')).toBeUndefined()
+})
+
+it('debounces published hybrid search and displays citations, uncertain conflicts and scan limits', async () => {
+  vi.useFakeTimers()
+  const f = fixture()
+  const request = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.includes('/memories/search?')) return {
+      memories: [{ id: 'reviewed', realm: 'team', project_id: 'project', space_id: 'space', task_id: 'task', run_id: 'run', artifact_id: 'artifact', title: '已审核说明', text: '版本一', state: 'published', revision: 3, source_sha256: 'b'.repeat(64), author: 'alice', updated_at: '',
+        retrieval: { matched_by: ['keyword', 'task'], score: .5, keyword_score: 1, task_related: true }, citation: { memory_id: 'reviewed', revision: 3, task_id: 'task', run_id: 'run', artifact_id: 'artifact', source_sha256: 'b'.repeat(64), reviewed_by: 'independent-reviewer' } },
+        { id: 'other', realm: 'team', project_id: 'project', space_id: 'space', task_id: 'task', run_id: 'run', title: '已审核说明', text: '版本二', state: 'published', revision: 1, source_sha256: 'c'.repeat(64), author: 'alice', updated_at: '', retrieval: { matched_by: ['task'], score: .05, keyword_score: 0, task_related: true }, citation: { memory_id: 'other', revision: 1, task_id: 'task', run_id: 'run', source_sha256: 'c'.repeat(64), reviewed_by: 'reviewer-2' } }],
+      next_cursor: '', semantic_status: 'unavailable', searched_candidates: 200, truncated: true,
+      conflicts: [{ memory_ids: ['reviewed', 'other'], reason: '同一主题存在不同陈述，需对照来源。', status: 'needs_authorized_review' }],
+    }
+    return f.request(path, init)
+  }) as ReturnType<typeof vi.fn> & RemoteRequest
+  await act(async () => root.render(<ProjectMemoryPanel request={request} scope={scope} projectId="project" snapshot={snapshot} onOpenTask={vi.fn()} />))
+  await search('已'); await search('已审核')
+  expect(request.mock.calls.filter(([path]) => path.includes('/memories/search?'))).toHaveLength(0)
+  await act(async () => { await vi.advanceTimersByTimeAsync(350) })
+  const calls = request.mock.calls.filter(([path]) => path.includes('/memories/search?'))
+  expect(calls).toHaveLength(1)
+  const params = new URL(calls[0]![0], 'http://local').searchParams
+  expect(params.get('q')).toBe('已审核'); expect(params.get('task_id')).toBe('task'); expect(params.has('cursor')).toBe(false)
+  expect(host.textContent).toContain('关键词'); expect(host.textContent).toContain('当前任务')
+  expect(host.textContent).toContain('语义检索暂不可用'); expect(host.textContent).toContain('200')
+  expect(host.textContent).toContain('待授权审核'); expect(host.textContent).toContain('同一主题存在不同陈述')
+  expect(host.textContent).toContain('reviewed v3'); expect(host.textContent).toContain('independent-reviewer')
+  await select('项目记忆状态', 'candidate')
+  expect(request.mock.calls.at(-1)![0]).toContain('/memories?state=candidate')
+  expect(host.textContent).not.toContain('待授权审核')
+})
+
+it('discards a late search after the query changes and never leaks it across accounts', async () => {
+  vi.useFakeTimers()
+  const f = fixture(); let finish: ((value: unknown) => void) | undefined
+  const request: RemoteRequest = async <T,>(path: string, init?: RequestInit) => path.includes('/memories/search?') ? new Promise<T>(resolve => { finish = resolve as (value: unknown) => void }) : f.request<T>(path, init)
+  await act(async () => root.render(<ProjectMemoryPanel request={request} scope={scope} projectId="project" snapshot={snapshot} onOpenTask={vi.fn()} />))
+  await search('old query'); await act(async () => { await vi.advanceTimersByTimeAsync(350) })
+  await search('new query')
+  await act(async () => { finish!({ memories: [{ id: 'stale', realm: 'team', project_id: 'project', space_id: 'space', task_id: 'task', run_id: 'run', title: 'Stale private search', text: 'secret', state: 'published', revision: 1 }], next_cursor: '' }) })
+  expect(host.textContent).not.toContain('Stale private search')
+  await act(async () => root.render(<ProjectMemoryPanel request={request} scope={{ ...scope, userId: 'bob' }} projectId="project" snapshot={snapshot} onOpenTask={vi.fn()} />))
+  expect(host.querySelector<HTMLInputElement>('[aria-label="搜索项目记忆"]')!.value).toBe('')
 })

@@ -26,6 +26,33 @@ async function api(action, request, signal) {
   }
   return res.json();
 }
+const recovery = document.createElement('details'); recovery.id = 'connector-recovery'; recovery.className = 'migration-panel';
+recovery.innerHTML = '<summary>核查外部操作</summary><p>输入操作回执编号，读取当前状态。结果未知时先核对外部记录；查询和核查不会重放原操作。</p><form id="connector-inspect-form"><label>回执编号 <input id="connector-receipt" required pattern="[a-f0-9]{48}" maxlength="48" aria-label="外部操作回执编号"></label><button id="connector-inspect" type="submit">读取操作回执</button><button id="connector-query" type="button" disabled>查询外部结果</button></form><p id="connector-recovery-status" role="status"></p><pre id="connector-receipt-view"></pre><form id="connector-investigate-form" hidden><label>核查结论 <select id="connector-outcome"><option value="inconclusive">尚不能确认</option><option value="effect_confirmed">确认已生效</option><option value="effect_absent">确认未生效</option></select></label><label>核查证据 <textarea id="connector-evidence" required maxlength="2048" aria-label="外部操作核查证据"></textarea></label><label>核查说明 <textarea id="connector-note" required maxlength="4096" aria-label="外部操作核查说明"></textarea></label><label>外部资源编号 <input id="connector-resource" maxlength="512" aria-label="外部资源编号"></label><button id="connector-investigate" type="submit">提交人工核查</button></form>';
+$('prompt').before(recovery);
+let recoverySequence = 0, recoveryReceipt = '', recoveryBusy = false;
+function resetRecovery() { recoverySequence++; recoveryReceipt = ''; recoveryBusy = false; $('connector-receipt').value = ''; $('connector-receipt-view').textContent = ''; $('connector-recovery-status').textContent = ''; $('connector-investigate-form').hidden = true; $('connector-inspect').disabled = false; $('connector-query').disabled = true; $('connector-investigate').disabled = false; for (const key of ['connector-evidence','connector-note','connector-resource']) $(key).value = ''; }
+$('connector-receipt').oninput = () => { recoverySequence++; recoveryReceipt = ''; $('connector-receipt-view').textContent = ''; $('connector-investigate-form').hidden = true; $('connector-query').disabled = true; };
+async function recoverConnector(action, investigation) {
+  if (!selected || recoveryBusy) return;
+  const receiptId = $('connector-receipt').value.trim(); if (!/^[a-f0-9]{48}$/.test(receiptId) || action !== 'connectorInspect' && receiptId !== recoveryReceipt) return;
+  const id = selected, revision = generation, read = ++recoverySequence; recoveryBusy = true;
+  for (const key of ['connector-inspect','connector-query','connector-investigate']) $(key).disabled = true;
+  $('connector-recovery-status').textContent = '正在核查…';
+  try {
+    const view = await api(action,{sessionId:id,receiptId,...(investigation ? {investigation} : {})},viewController.signal);
+    if (!current(id,revision) || read !== recoverySequence) return;
+    if (view.receipt?.id !== receiptId || !view.execution || view.execution.connectorId !== view.receipt.connector_id || view.execution.operation !== view.receipt.operation) throw Error('操作回执不匹配，请重新读取。');
+    recoveryReceipt = receiptId; $('connector-receipt-view').textContent = JSON.stringify(view,null,2);
+    const unknown = view.execution.state === 'unknown'; $('connector-investigate-form').hidden = !unknown;
+    $('connector-query').disabled = !unknown;
+    $('connector-recovery-status').textContent = action === 'connectorInvestigate' ? '人工核查已记录；补偿仍需要新的明确批准。' : '已读取当前操作回执。';
+  } catch(error) { if (current(id,revision) && read === recoverySequence) { recoveryReceipt = ''; $('connector-receipt-view').textContent = ''; $('connector-investigate-form').hidden = true; $('connector-query').disabled = true; $('connector-recovery-status').textContent = error.message || '核查未确认，请重新读取。'; } }
+  finally { if (current(id,revision)) { recoveryBusy = false; $('connector-inspect').disabled = false; $('connector-investigate').disabled = false; } }
+}
+$('connector-inspect-form').onsubmit = event => { event.preventDefault(); void recoverConnector('connectorInspect'); };
+$('connector-query').onclick = () => void recoverConnector('connectorQuery');
+$('connector-investigate-form').onsubmit = event => { event.preventDefault(); const resourceId = $('connector-resource').value.trim(); void recoverConnector('connectorInvestigate',{outcome:$('connector-outcome').value,evidence:$('connector-evidence').value,note:$('connector-note').value,...(resourceId ? {resourceId} : {})}); };
+
 function render(events) {
   const root = $('history'), nearEnd = root.scrollHeight - root.scrollTop - root.clientHeight < 80, previous = root.scrollTop;
   root.replaceChildren();
@@ -184,7 +211,7 @@ async function open(id, preserveDraft = false) {
   if (migrationUncertain) { $('migration-panel').open = true; $('migration-state').textContent = '迁移提交结果尚未确认，请查询状态；历史消息不会重发。'; }
   $('interactions').replaceChildren(); $('uploaded-attachments').replaceChildren(); attachmentCursor = ''; $('attachment-more').hidden = true; $('attachment-usage').textContent = '读取后查看当前名额及逻辑保留容量。';
   if (!preserveDraft && selected !== id) { stagedAttachments = []; $('text').value = ''; renderAttachments(); }
-  selected = id; modelView = null; const revision = ++generation; modelControls();
+  selected = id; modelView = null; const revision = ++generation; resetRecovery(); modelControls();
   $('history').replaceChildren(); $('history').dataset.loaded = 'false'; $('history').textContent = '正在读取会话…'; $('history').setAttribute('aria-busy','true');
   $('title').textContent = '项目会话';
   for (const el of $('sessions').querySelectorAll('button')) el.classList.toggle('active',el.dataset.id === id);

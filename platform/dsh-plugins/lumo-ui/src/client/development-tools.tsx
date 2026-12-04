@@ -17,7 +17,7 @@ export const DevelopmentTools = ({ engines, identity, refresh, createAgent, open
   const shown = engines.filter(e => `${e.label} ${e.id}`.toLowerCase().includes(query.trim().toLowerCase()))
   return <section className="lumo-dev-tools" aria-label="开发工具与模型">
     <header><h2>开发工具与模型</h2><p className="lumo-muted">使用工具已有的登录和订阅。先检查入口，再连接读取它实际支持的模型。</p></header>
-    <div className="lumo-role-toolbar"><input aria-label="搜索开发工具" placeholder="搜索 Qoder、ZCode、Cursor、Kimi Code…" value={query} onChange={e => setQuery(e.target.value)} /><button type="button" onClick={refresh}>重新检测工具</button></div>
+    <div className="lumo-role-toolbar"><input aria-label="搜索开发工具" placeholder="搜索 Qoder、Grok Build、Kimi Code…" value={query} onChange={e => setQuery(e.target.value)} /><button type="button" onClick={refresh}>重新检测工具</button></div>
     <div className="lumo-dev-layout"><div className="lumo-dev-catalog" aria-label="开发工具目录">{shown.map(engine => <button type="button" key={engine.id} aria-pressed={engine.id === selected} onClick={() => choose(engine.id)}>
       <span className="lumo-engine-heading"><EngineLogo engineId={engine.id} /><b>{engine.label}</b></span><span>{engine.available ? engine.launchKind === 'on-demand' ? '适配器按需启动' : '已检测到入口' : '未就绪'}</span><small>{engine.available ? '登录与模型需连接确认' : engine.reason}</small>
     </button>)}{!shown.length ? <p>没有匹配的开发工具。</p> : null}</div>

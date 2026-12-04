@@ -85,7 +85,174 @@ function read(root: string, relativePath: string): string {
   return readFileSync(resolve(root, relativePath), 'utf8')
 }
 
+// The two-phase startup in upstream 841f76d3 preserves per-entry failure
+// isolation, but must register isolated realm providers before other plugins.
+const ISOLATED_BOOT = `      const create = async ({ id }: { readonly id: string }): Promise<void> => {
+        await this.create(loader, id).catch((error: unknown) => { loader.ctx.logger.error(error) })
+      }
+      // The registry must be installed and its iframe factory registered before an isolated bundle executes.
+      if (manifest.modules.some(row => row.isolation.script)) {
+        await Promise.all(manifest.plugins.filter(row => ISOLATED_REALM_PROVIDER_ROWS.includes(row.id)).map(create))
+        await loader.await()
+      }
+      await Promise.all(manifest.plugins.filter(row => !this.managed.has(row.id)).map(create))
+      await loader.await()
+`
+
+function modelFixture(layout: 'pinned' | 'addressed'): string {
+  const addressed = layout === 'addressed'
+  return `class ModelDirectory {
+  private syncInputs(): void {
+    if (this.disposed) return
+    const catalog = this.catalog.store.getSnapshot()
+    const projected = modelSelectionProjection(this.projected.getSnapshot())
+${addressed ? `    const defaultSelection = this.address() === undefined
+      ? catalog.value?.default
+      : undefined
+` : ''}    if (catalog.status !== 'ready' || catalog.value === null || projected === undefined) {
+      this.store.set({
+        current: catalog.value === null ? null : this.store.getSnapshot().current,
+        routable: null,
+        groups: catalog.value?.groups ?? [],
+        failures: catalog.value?.failures ?? [],
+        status: catalog.status === 'error' ? 'error' : 'loading',
+        pending: this.store.getSnapshot().pending,
+        error: catalog.error,
+      })
+      return
+    }
+    const selection = projected.next ?? ${addressed ? 'defaultSelection' : 'catalog.value.default'}
+    const routable = ${addressed ? 'selection !== undefined && ' : ''}catalog.value.groups.some(group => group.id === selection.provider
+      && group.models.some(model => model.id === selection.model))
+    this.store.set({
+      current: selection${addressed ? ' ?? null' : ''},
+      routable,
+      groups: catalog.value.groups,
+      failures: catalog.value.failures,
+      status: this.store.getSnapshot().status === 'selecting'
+        ? 'selecting'
+        : 'ready',
+      pending: this.store.getSnapshot().pending,
+      error: null,
+    })
+  }
+}
+`
+}
+
 describe('applyLumoDshOverrides', () => {
+  it.each(['pinned', 'addressed'] as const)('模型目录兼容 %s 布局且保留未知选择与会话默认值语义', (layout) => {
+    const root = stagePristineUpstream(`model-${layout}`)
+    const file = 'packages/client/ui-model-selection/src/client/directory.ts'
+    writeFileSync(resolve(root, file), modelFixture(layout))
+    applyLumoDshOverrides(root)
+    const patched = read(root, file)
+    // Execute the patched syncInputs body itself; no modeled replacement logic.
+    const body = patched.split('  private syncInputs(): void {\n')[1]!.split('\n  }\n}')[0]!
+    const sync = new Function('modelSelectionProjection', `return function () {${body}\n}`)((value: unknown) => value)
+    const defaultModel = { provider: 'p', model: 'default' }
+    const savedModel = { provider: 'p', model: 'saved' }
+    let projected: { next?: typeof defaultModel } | undefined
+    let address: object | undefined
+    let state: Record<string, unknown> = { current: null, pending: null }
+    const catalog = { status: 'ready', value: { default: defaultModel, groups: [{ id: 'p', models: [{ id: 'default' }, { id: 'saved' }] }], failures: [] }, error: null }
+    const context = {
+      catalog: { store: { getSnapshot: () => catalog } }, projected: { getSnapshot: () => projected },
+      address: () => address, store: { getSnapshot: () => state, set: (value: typeof state) => { state = value } },
+    }
+    sync.call(context)
+    expect(state).toMatchObject({ status: 'ready', current: null, routable: null, groups: catalog.value.groups })
+    projected = { next: savedModel }
+    sync.call(context)
+    expect(state).toMatchObject({ current: savedModel, routable: true })
+    projected = undefined
+    sync.call(context)
+    expect(state).toMatchObject({ current: savedModel, status: 'ready' })
+    projected = {}
+    sync.call(context)
+    expect(state).toMatchObject({ current: defaultModel, routable: true })
+    if (layout === 'addressed') {
+      address = { mode: 'continuable' }
+      sync.call(context)
+      expect(state).toMatchObject({ current: null, routable: false })
+      projected = { next: savedModel }
+      sync.call(context)
+      expect(state).toMatchObject({ current: savedModel, routable: true })
+    }
+    applyLumoDshOverrides(root)
+    expect(read(root, file)).toBe(patched)
+  })
+
+  it('841f76d3 分阶段原生启动保留隔离提供方先行与每项失败隔离，不改源码', () => {
+    const root = stagePristineUpstream('isolated-boot')
+    const file = 'packages/client/modules/src/client/entries.ts'
+    writeFileSync(resolve(root, file), ISOLATED_BOOT)
+    expect(diagnoseOverlayAnchors(root)).toEqual([])
+    expect(read(root, file)).toBe(ISOLATED_BOOT)
+    applyLumoDshOverrides(root)
+    expect(read(root, file)).toBe(ISOLATED_BOOT)
+  })
+
+  it.each([false, true])('原生启动实际执行时等待隔离提供方且可选失败不阻止其他插件 (isolated: %s)', async (isolated) => {
+    const root = stagePristineUpstream('execute-isolated-boot')
+    const file = 'packages/client/modules/src/client/entries.ts'
+    writeFileSync(resolve(root, file), ISOLATED_BOOT)
+    applyLumoDshOverrides(root)
+    // Execute the retained upstream sequence, removing only TypeScript annotations.
+    const body = read(root, file)
+      .replace('({ id }: { readonly id: string }): Promise<void>', '({ id })')
+      .replace('(error: unknown)', '(error)')
+    const start = new Function('manifest', 'loader', 'ISOLATED_REALM_PROVIDER_ROWS', `return async function () {${body}}`)
+    const events: string[] = []
+    const managed = new Map<string, boolean>()
+    let providerReady = false
+    const failure = new Error('optional entry unavailable')
+    const loader = {
+      ctx: { logger: { error: (error: unknown) => {
+        expect(error).toBe(failure)
+        events.push('error:optional')
+      } } },
+      await: async () => { providerReady = true; events.push('settled') },
+    }
+    const manifest = {
+      modules: [{ isolation: { script: isolated } }],
+      plugins: ['consumer', 'provider', 'optional'].map(id => ({ id })),
+    }
+    const context = {
+      managed,
+      create: async (_loader: unknown, id: string) => {
+        if (isolated && id !== 'provider') expect(providerReady).toBe(true)
+        expect(managed.has(id)).toBe(false)
+        managed.set(id, true)
+        events.push(`create:${id}`)
+        if (id === 'optional') throw failure
+      },
+    }
+    await start(manifest, loader, ['provider']).call(context)
+    expect(events).toEqual(isolated
+      ? ['create:provider', 'settled', 'create:consumer', 'create:optional', 'error:optional', 'settled']
+      : ['create:consumer', 'create:provider', 'create:optional', 'error:optional', 'settled'])
+  })
+
+  it.each([
+    (source: string) => source.replace('.catch((error: unknown) => { loader.ctx.logger.error(error) })', ''),
+    (source: string) => source.replace('!this.managed.has(row.id)', 'this.managed.has(row.id)'),
+    (source: string) => source + source,
+  ])('分阶段启动失去失败隔离、重复执行保护或出现歧义时仍拒绝', (change) => {
+    const root = stagePristineUpstream('invalid-isolated-boot')
+    const file = 'packages/client/modules/src/client/entries.ts'
+    writeFileSync(resolve(root, file), change(ISOLATED_BOOT))
+    expect(() => applyLumoDshOverrides(root)).toThrow(/entries\.ts/u)
+    expect(diagnoseOverlayAnchors(root)).toEqual([expect.objectContaining({ file })])
+  })
+
+  it('新模型目录的未知选择表达式仍报告失配', () => {
+    const root = stagePristineUpstream('invalid-model')
+    const file = 'packages/client/ui-model-selection/src/client/directory.ts'
+    writeFileSync(resolve(root, file), modelFixture('addressed').replace('projected.next ?? defaultSelection', 'projected.next || defaultSelection'))
+    expect(() => applyLumoDshOverrides(root)).toThrow(/directory\.ts/u)
+  })
+
   it('全部锚点与上游 HEAD 同步,一次报全漂移点而不是逐个抛错', () => {
     // 上游一次重构常同时漂移多处，而 replaceExactlyOnce 在第一个失配处就抛错——
     // 逐个修要跑 N 遍完整桌面构建才知道下一个卡在哪。诊断模式一次报全：返回非空

@@ -27,6 +27,7 @@ import { TeiRerankClient } from './rerank.ts'
 import { authenticatedKnowledgeRequest, type AuthenticatedKnowledgeQuery, type KnowledgeSeam } from '../../../shared/seam-contracts/knowledge.ts'
 import type { GraphSeam } from '../../../shared/seam-contracts/graph.ts'
 import { initializeProviders } from './startup.ts'
+import type { KnowledgeMemoryRanker } from '../../../shared/seam-contracts/knowledge-memory.ts'
 
 export interface EmbeddingConfig {
   /** TEI HTTP 地址（deploy/compose.local.yml 的 lumo-platform-tei :55433） */
@@ -190,6 +191,12 @@ export async function apply(ctx: Context, config: KnowledgeConfig): Promise<void
       signal.throwIfAborted()
       if (principal.realm !== config.realm) throw new Error('knowledge: authenticated query must match the configured realm')
       const hits = await provider.query(authenticatedKnowledgeRequest(principal, request))
+      signal.throwIfAborted()
+      return hits
+    }, async rankMemories(principal, request, signal) {
+      signal.throwIfAborted()
+      if (principal.realm !== config.realm) throw new Error('knowledge: authenticated memory rank must match the configured realm')
+      const hits = await (provider as KnowledgeSeam & KnowledgeMemoryRanker).rankMemoryCandidates({ ...request, realm: principal.realm, userId: principal.userId, roles: [...principal.roles] })
       signal.throwIfAborted()
       return hits
     } })

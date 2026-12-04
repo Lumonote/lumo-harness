@@ -27,7 +27,7 @@ function summarize(cases: QualityCase[], runs: QualityRun[]) {
   const fn = decisions.filter(item => item.correct && item.decision === 'reject').length
   const successes = judged.filter(item => item.success)
   const knownCosts = runs.flatMap(run => run.cost.microusd === null ? [] : [run.cost.microusd])
-  const knownTotal = sum(knownCosts)
+  const knownTotal = sum(runs.map(run => run.cost.microusd ?? run.cost.known_microusd ?? 0))
   const trialsByCase = cases.map(c => ({ case_id: c.id, trials: judged.filter(item => item.run.case_id === c.id).length, successes: successes.filter(item => item.run.case_id === c.id).length }))
   return {
     coverage: { suite_cases: cases.length, observed_cases: trialsByCase.filter(c => c.trials > 0).length, missing_case_ids: trialsByCase.filter(c => c.trials === 0).map(c => c.case_id), balanced_repetitions: trialsByCase.length && trialsByCase[0]!.trials > 0 && trialsByCase.every(c => c.trials === trialsByCase[0]!.trials) ? trialsByCase[0]!.trials : null, trials_by_case: trialsByCase },
@@ -57,7 +57,7 @@ function summarize(cases: QualityCase[], runs: QualityRun[]) {
     cost: {
       unit: 'microUSD', measured_trials: knownCosts.length, missing_trials: runs.length - knownCosts.length,
       coverage: ratio(knownCosts.length, runs.length), total_known_microusd: knownTotal,
-      mean_measured_microusd: ratio(knownTotal, knownCosts.length),
+      mean_measured_microusd: ratio(sum(knownCosts), knownCosts.length),
       // Include costs of failed attempts/trials; dividing successful-run cost
       // alone hides the cost of reaching those successes. Missing cost forbids
       // this aggregate instead of making a more efficient-looking estimate.

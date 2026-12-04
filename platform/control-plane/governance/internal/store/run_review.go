@@ -85,6 +85,13 @@ func (s *Store) PrepareRunExecution(ctx context.Context, realm, runID string, re
 	if run.ID != runID || run.SchedulerTaskID != runID || run.AssignedNodeID != req.NodeID || run.SessionRef != req.SessionRef || !strings.HasPrefix(run.WorkerID, "agent:") || run.State != domain.DelegationRunning || !domain.DelegationStateActive(task.State) {
 		return out, fmt.Errorf("%w: execution is not the current running Agent binding", ErrConflict)
 	}
+	var trustedContract bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM governance_trusted_deliveries WHERE realm=$1 AND run_id=$2)`, realm, runID).Scan(&trustedContract); err != nil {
+		return out, err
+	}
+	if trustedContract {
+		return out, fmt.Errorf("%w: this run already has a trusted delivery contract", ErrConflict)
+	}
 	stored, err := executionSnapshotTx(ctx, tx, realm, runID)
 	if err == nil {
 		if stored.NodeID != req.NodeID || stored.SessionRef != req.SessionRef || stored.PresetRevision != req.PresetRevision || stored.Provider != req.Provider || stored.Model != req.Model {
@@ -322,6 +329,23 @@ func (s *Store) CreateRunReview(ctx context.Context, producerTaskID, producerRun
 }
 
 func sealRunOutputTx(ctx context.Context, tx pgx.Tx, realm string, result domain.TaskResult, trusted bool) error {
+	delivery, deliveryErr := trustedDeliveryTx(ctx, tx, realm, result.RunID)
+	if deliveryErr == nil {
+		if trusted && result.State != domain.DelegationCompleted {
+			return nil
+		}
+		if !trusted || delivery.Manifest == nil {
+			return fmt.Errorf("%w: prepared delivery requires its submission endpoint", ErrForbidden)
+		}
+		output, err := buildDeliveryOutput(result)
+		if err != nil || deliveryDigest(output) != deliveryDigest(delivery.Manifest.Output) {
+			return ErrConflict
+		}
+		return nil
+	}
+	if !errors.Is(deliveryErr, pgx.ErrNoRows) {
+		return deliveryErr
+	}
 	snapshot, err := executionSnapshotTx(ctx, tx, realm, result.RunID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if len(result.Files) > 0 || len(result.ReviewFileReceipts) > 0 || len(result.RepositoryFiles) > 0 {
@@ -386,11 +410,15 @@ func sealRunOutputTx(ctx context.Context, tx pgx.Tx, realm string, result domain
 // Closed historical deliverables may be superseded without their own approval:
 // their snapshots and manifests still prove that they granted no external tools.
 func requireProvenTaskHistoryTx(ctx context.Context, tx pgx.Tx, realm, taskID string) error {
+	trustedRuns, err := trustedDeliveryHistoryTx(ctx, tx, realm, taskID)
+	if err != nil {
+		return err
+	}
 	var unprovenRunID string
-	err := tx.QueryRow(ctx, `SELECT r.id FROM governance_task_runs r
+	err = tx.QueryRow(ctx, `SELECT r.id FROM governance_task_runs r
 	 LEFT JOIN governance_run_execution_snapshots s ON s.realm=r.realm AND s.run_id=r.id AND s.task_id=r.task_id
 	 LEFT JOIN governance_run_output_manifests m ON m.realm=r.realm AND m.run_id=r.id AND m.task_id=r.task_id
-	 WHERE r.realm=$1 AND r.task_id=$2 AND (
+	 WHERE r.realm=$1 AND r.task_id=$2 AND NOT(r.id=ANY($5::text[])) AND (
 	   (s.run_id IS NOT NULL AND NOT COALESCE(s.snapshot->>'output_profile'=ANY($3::text[]),false))
 	   OR EXISTS(SELECT 1 FROM governance_task_artifacts a WHERE a.realm=r.realm AND a.run_id=r.id AND a.revoked_at IS NULL)
 	   OR ((r.started_at IS NOT NULL OR r.state='COMPLETED'
@@ -399,7 +427,7 @@ func requireProvenTaskHistoryTx(ctx context.Context, tx pgx.Tx, realm, taskID st
 	       AND s.snapshot->>'task_id'=r.task_id AND s.snapshot->>'run_id'=r.id
 	       AND m.manifest->>'scope'=s.snapshot->>'output_profile' AND m.manifest->>'task_id'=r.task_id AND m.manifest->>'run_id'=r.id,false))
 	   OR (EXISTS(SELECT 1 FROM governance_run_file_blobs f WHERE f.realm=r.realm AND f.run_id=r.id) AND NOT COALESCE(s.snapshot->>'output_profile'=ANY($4::text[]),false))
-	 ) ORDER BY r.attempt LIMIT 1`, realm, taskID, []string{domain.ClosedTextOutputProfile, domain.ClosedTextFilesOutputProfile, domain.ClosedRepositoryOutputProfile}, []string{domain.ClosedTextFilesOutputProfile, domain.ClosedRepositoryOutputProfile}).Scan(&unprovenRunID)
+	 ) ORDER BY r.attempt LIMIT 1`, realm, taskID, []string{domain.ClosedTextOutputProfile, domain.ClosedTextFilesOutputProfile, domain.ClosedRepositoryOutputProfile}, []string{domain.ClosedTextFilesOutputProfile, domain.ClosedRepositoryOutputProfile}, trustedRuns).Scan(&unprovenRunID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return verifyHistoricalRunBlobsTx(ctx, tx, realm, taskID)
 	}
@@ -418,6 +446,11 @@ func requireRunReviewTx(ctx context.Context, tx pgx.Tx, realm, taskID string) (m
 	}
 	var producerRunID string
 	if err := tx.QueryRow(ctx, `SELECT id FROM governance_task_runs WHERE realm=$1 AND task_id=$2 ORDER BY attempt DESC LIMIT 1`, realm, taskID).Scan(&producerRunID); err != nil {
+		return nil, err
+	}
+	if evidence, err := requireTrustedDeliveryReviewTx(ctx, tx, realm, taskID, producerRunID); err == nil {
+		return evidence, nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
 	producer, err := executionSnapshotTx(ctx, tx, realm, producerRunID)

@@ -110,11 +110,11 @@ func (s *Store) activeAdminCount(ctx context.Context, tx pgx.Tx, realm string) (
 		count(DISTINCT u.id) FILTER (WHERE c.enabled), count(DISTINCT u.id) FILTER (WHERE c.enabled AND ur.expires_at IS NULL)
 		FROM governance_users u
 		LEFT JOIN governance_auth_credentials c ON c.realm=u.realm AND c.user_id=u.id AND c.enabled
-		LEFT JOIN governance_auth_oidc_identities i ON i.realm=u.realm AND i.user_id=u.id AND i.enabled AND i.issuer=$2 AND i.realm=$3
+		LEFT JOIN governance_auth_oidc_identities i ON i.realm=u.realm AND i.user_id=u.id AND i.enabled AND i.issuer=COALESCE(($2::jsonb)->>i.realm,'')
 		JOIN governance_user_roles ur ON ur.realm=u.realm AND ur.user_id=u.id
 		JOIN governance_roles r ON r.realm=ur.realm AND r.id=ur.role_id AND r.status='active'
 		WHERE u.realm=$1 AND u.status='active' AND r.id IN ('realm_admin','platform_admin','admin')
-		AND (c.enabled OR i.user_id IS NOT NULL) AND (ur.expires_at IS NULL OR ur.expires_at>now())`, realm, s.oidcIssuer, s.oidcRealm).Scan(&count.active, &count.durable, &count.local, &count.durableLocal)
+		AND (c.enabled OR i.user_id IS NOT NULL) AND (ur.expires_at IS NULL OR ur.expires_at>now())`, realm, s.oidcProviderJSON()).Scan(&count.active, &count.durable, &count.local, &count.durableLocal)
 	return count, err
 }
 

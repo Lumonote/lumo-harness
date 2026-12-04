@@ -19,6 +19,9 @@ uuid = { version = "1", features = ["v4"] }
 # 跨设备记忆同步由 Rust 发请求（tauri 已间接依赖 reqwest 0.13，这里只额外打开 rustls TLS）
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 arboard = { version = "3", default-features = false }
+base64 = "0.22"
+cookie = "0.18"
+keyring = { version = "3.6", default-features = false, features = ["apple-native", "windows-native", "linux-native-sync-persistent", "crypto-rust"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type pg from 'pg'
 import { assertExecutionPreset, type ExecutionPreset } from './worker-binding.ts'
 import type { RuntimeReportConfig } from './runtime-report.ts'
+import { governedDeliveryRequest, type TrustedDeliveryReceipt } from './trusted-delivery.ts'
 
 export interface GovernedTask {
   id: string
@@ -34,6 +35,8 @@ export interface GovernedResult {
   files?: import('./controlled-files.ts').ControlledTextFile[]
   review_file_receipts?: {id:string;receipt:string}[]
   repository_files?:{path:string;text:string}[]
+  /** Immutable executor metadata, removed from the nested TaskResult on delivery. */
+  trusted_delivery?: TrustedDeliveryReceipt
 }
 
 // This consumer deliberately shares the cluster PostgreSQL database with
@@ -51,6 +54,7 @@ CREATE TABLE IF NOT EXISTS lumo_governed_executions (
   delivery_attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT ''
 );
 ALTER TABLE lumo_governed_executions ADD COLUMN IF NOT EXISTS delivery_token TEXT;
+ALTER TABLE lumo_governed_executions ADD COLUMN IF NOT EXISTS metering_cleanup_pending BOOLEAN NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS lumo_governed_result_pending
   ON lumo_governed_executions(realm,node_id,next_delivery_at) WHERE result IS NOT NULL AND delivered_at IS NULL;`
 
@@ -177,34 +181,47 @@ export class PgGovernedDispatch {
     return recovered.rowCount ?? 0
   }
 
-  async save(execution: GovernedExecution, result: GovernedResult): Promise<void> {
+  async save(execution: GovernedExecution, result: GovernedResult, meteringCleanupPending = false): Promise<void> {
     if (result.run_id !== execution.runId || result.task_id !== execution.task.id ||
         result.session_ref !== execution.sessionRef || result.node_id !== this.config.nodeId) throw new ExecutionConflictError('execution result identity mismatch')
-    const saved = await this.pool.query(`UPDATE lumo_governed_executions SET result=$4::jsonb
+    const saved = await this.pool.query(`UPDATE lumo_governed_executions SET result=$4::jsonb,
+      metering_cleanup_pending=CASE WHEN result IS NULL THEN $5 ELSE metering_cleanup_pending END
       WHERE realm=$1 AND run_id=$2 AND instance_id=$3 AND (result IS NULL OR result=$4::jsonb) RETURNING run_id`,
-    [this.config.realm, execution.runId, this.instanceId, JSON.stringify(result)])
+    [this.config.realm, execution.runId, this.instanceId, JSON.stringify(result), meteringCleanupPending])
     if (!saved.rowCount) throw new ExecutionConflictError('execution result is immutable or belongs to another runtime instance')
   }
 
-  async deliver(): Promise<void> {
+  async deliver(revokeMetering?: (sessionRef: string) => Promise<void>): Promise<void> {
     // Identical replays are accepted by Governance and Scheduler. No execution
     // identity refresh is needed to deliver already persisted receipts.
     const token = randomUUID()
     // Bound each delivery tick and fence acknowledgments after a claim expires.
-    const rows = await this.pool.query<{ result: GovernedResult; attempt: number }>(`WITH picked AS (
+    const rows = await this.pool.query<{ result: GovernedResult; attempt: number; metering_cleanup_pending: boolean }>(`WITH picked AS (
       SELECT run_id FROM lumo_governed_executions
       WHERE realm=$1 AND node_id=$2 AND result IS NOT NULL AND delivered_at IS NULL AND next_delivery_at<=now()
       ORDER BY next_delivery_at,accepted_at LIMIT 1 FOR UPDATE SKIP LOCKED
     ) UPDATE lumo_governed_executions e SET delivery_token=$3,next_delivery_at=now()+interval '15 seconds',
-      delivery_attempts=delivery_attempts+1 FROM picked WHERE e.run_id=picked.run_id RETURNING e.result,e.attempt`,
+      delivery_attempts=delivery_attempts+1 FROM picked WHERE e.run_id=picked.run_id RETURNING e.result,e.attempt,e.metering_cleanup_pending`,
     [this.config.realm, this.config.nodeId, token])
     for (const row of rows.rows) {
       const result = row.result
       try {
-        const response = await fetch(`${this.config.governanceUrl.replace(/\/+$/, '')}/v1/runtime/task-runs/${encodeURIComponent(result.run_id)}/result`, {
+        // The immutable result survives a cleanup failure or process restart.
+        // Only this fenced transition releases it for Governance delivery.
+        if (row.metering_cleanup_pending) {
+          if (!revokeMetering) throw new Error('governed result cleanup requires the metering authority')
+          await revokeMetering(result.session_ref)
+          const cleaned = await this.pool.query(`UPDATE lumo_governed_executions
+            SET metering_cleanup_pending=false WHERE realm=$1 AND run_id=$2
+            AND delivered_at IS NULL AND delivery_token=$3 RETURNING run_id`,
+          [this.config.realm, result.run_id, token])
+          if (!cleaned.rowCount) continue
+        }
+        const delivery = governedDeliveryRequest(result)
+        const response = await fetch(`${this.config.governanceUrl.replace(/\/+$/, '')}/v1/runtime/task-runs/${encodeURIComponent(result.run_id)}${delivery.suffix}`, {
           method: 'PUT', redirect: 'error', signal: AbortSignal.timeout(5_000),
           headers: { authorization: `Bearer ${this.config.token}`, 'x-lumo-realm': this.config.realm, 'content-type': 'application/json' },
-          body: JSON.stringify(result),
+          body: JSON.stringify(delivery.body),
         })
         await response.body?.cancel()
         if (!response.ok) throw new Error(`governed result delivery: HTTP ${response.status}`)

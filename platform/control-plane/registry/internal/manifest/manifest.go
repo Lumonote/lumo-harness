@@ -12,6 +12,8 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/lumo-harness/platform/connector-gateway/contract"
 )
 
 // APIVersion 五类制品共用一个 apiVersion，kind 区分类别。
@@ -66,20 +68,22 @@ type Runtime struct {
 	Type       string   `json:"type"`
 	Entrypoint string   `json:"entrypoint"`
 	Args       []string `json:"args,omitempty"`
+	Protocol   string   `json:"protocol,omitempty"`
 }
 
 // Manifest 制品清单。
 type Manifest struct {
-	APIVersion    string   `json:"apiVersion"`
-	Kind          Kind     `json:"kind"`
-	Name          string   `json:"name"`
-	Version       string   `json:"version"`
-	Publisher     string   `json:"publisher"`
-	Scopes        []string `json:"scopes"`
-	Requires      Requires `json:"requires,omitempty"`
-	Deps          []Dep    `json:"deps,omitempty"`
-	PayloadDigest string   `json:"payload_digest,omitempty"`
-	Runtime       *Runtime `json:"runtime,omitempty"`
+	APIVersion    string    `json:"apiVersion"`
+	Kind          Kind      `json:"kind"`
+	Name          string    `json:"name"`
+	Version       string    `json:"version"`
+	Publisher     string    `json:"publisher"`
+	Scopes        []string  `json:"scopes"`
+	Requires      Requires  `json:"requires,omitempty"`
+	Deps          []Dep     `json:"deps,omitempty"`
+	PayloadDigest string    `json:"payload_digest,omitempty"`
+	Runtime       *Runtime  `json:"runtime,omitempty"`
+	Contract      *Contract `json:"contract,omitempty"`
 }
 
 var (
@@ -101,6 +105,9 @@ func RequiredFields(_ Kind) []string {
 func Parse(raw []byte) (*Manifest, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil, fmt.Errorf("registry: manifest 为空字节")
+	}
+	if _, err := contract.Canonical(raw); err != nil {
+		return nil, fmt.Errorf("registry: manifest JSON 非法: %w", err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -139,6 +146,9 @@ func (m *Manifest) validate() error {
 	if err := m.validateRuntime(); err != nil {
 		return err
 	}
+	if err := m.validateContract(); err != nil {
+		return err
+	}
 	for _, s := range m.Scopes {
 		if !scopeRe.MatchString(s) {
 			return fmt.Errorf("registry: scopes 中 %q 格式非法（应形如 kb:query 或 data:read:warehouse）", s)
@@ -175,6 +185,12 @@ func (m *Manifest) validateRuntime() error {
 	}
 	if m.Runtime.Type != "process" {
 		return fmt.Errorf("registry: runtime.type 仅支持 %q", "process")
+	}
+	if m.Runtime.Protocol != "" && m.Runtime.Protocol != "stdio-json" {
+		return fmt.Errorf("registry: runtime.protocol 仅支持 stdio-json")
+	}
+	if m.Runtime.Protocol == "stdio-json" && m.Contract == nil {
+		return fmt.Errorf("registry: stdio-json runtime 必须声明 contract")
 	}
 	if !safePayloadPath(m.Runtime.Entrypoint) {
 		return fmt.Errorf("registry: runtime.entrypoint 必须是 payload 内的安全相对路径")

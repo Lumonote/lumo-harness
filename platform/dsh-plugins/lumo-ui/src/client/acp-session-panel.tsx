@@ -21,6 +21,7 @@ import { useChatAttachments } from './chat-attachments.tsx'
 import { createPortal } from 'react-dom'
 import { AgentMarkdown, AgentThought, UserChatMessage, useChatScroll } from './agent-chat-message.tsx'
 import { AgentModelSelect } from './agent-model-select.tsx'
+import { EngineModelPicker } from './engine-model-picker.tsx'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Section } from './surface-shell.tsx'
 import { useAcpSession } from './use-acp-session.ts'
@@ -45,9 +46,10 @@ export function acpPanelEnabled(): boolean {
 export interface EngineProbeView { id: string; label: string; protocol: string; available: boolean; reason?: string; authHint?: string; launchKind?: 'installed' | 'on-demand'; homepage?: string; integration?: 'native' | 'community-adapter' }
 export function AcpEngineSelect({ engines, value, onChange, disabled }: { engines: EngineProbeView[]; value: string; onChange: (id: string) => void; disabled?: boolean }) {
   return <label className="lumo-acp-engine-select">
-    <span className="lumo-engine-heading"><EngineLogo engineId={value} small /><span>引擎</span></span>
+    <span className="lumo-engine-heading"><EngineLogo engineId={value} small /><span>执行工具</span></span>
     <select value={value} disabled={disabled} onChange={e => onChange(e.target.value)} aria-label="选择 Agent 引擎">
-      {engines.map(e => <option key={e.id} value={e.id} disabled={!e.available}>{e.label}{e.available ? '（已检测到入口）' : '（不可用）'}</option>)}
+      {!engines.some(e => e.id === value && e.available) ? <option value={value} disabled>{engines.find(e => e.id === value)?.label ?? value}（未就绪）</option> : null}
+      {engines.filter(e => e.available).map(e => <option key={e.id} value={e.id}>{e.label}</option>)}
     </select>
   </label>
 }
@@ -64,7 +66,7 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
   const [cwd, setCwd] = useState(defaultCwd)
   const [modelId, setModelId] = useState(initialModelId)
   const [unavailable, setUnavailable] = useState<string>()
-  const { sessions, session, draftKey, draftError, hasMore, loadEarlier, metadata, continueSession, items, asks, text, setText, running, busy, ready, error, setError, connection, refresh, start: create, attach, clear, action, answer, setModel } = useAcpSession(identityKey, onIdentity)
+  const { sessions, session, draftKey, draftError, hasMore, loadEarlier, metadata, continueSession, items, asks, text, setText, running, busy, ready, resolvedIdentity, error, setError, connection, refresh, start: create, attach, clear, action, answer, setModel } = useAcpSession(identityKey, onIdentity)
   useEffect(() => { if (session) setCwd(session.cwd) }, [session?.id, session?.cwd])
   const [panel, setPanel] = useConversationDraft<ChatPanel>(draftKey, 'panel', null)
   const [continuing, setContinuing] = useState(false)
@@ -159,6 +161,7 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
     </> : <>
       <AcpEngineSelect engines={engines} value={engineId} onChange={choose} disabled={busy} />
       <AgentProjectPicker value={cwd} onChange={setCwd} recent={sessions.map(s => s.cwd)} disabled={busy || attachments.sending} />
+      <EngineModelPicker key={`${engineId}:${resolvedIdentity}:${cwd}`} engineId={engineId} identity={resolvedIdentity ?? identityKey} available={!!current?.available} cwd={cwd} setCwd={setCwd} hideWorkspace modelId={modelId} setModelId={setModelId} disabled={!ready || !resolvedIdentity || busy || attachments.sending} label="新会话模型" />
       <ChatButton type="button" onClick={() => void start()} disabled={!ready || busy || !current?.available || cwd.trim() === ''}>{busy ? '正在连接…' : '开始会话'}</ChatButton>
       {modelId ? <small>初始模型：{modelId}</small> : null}
     </>}

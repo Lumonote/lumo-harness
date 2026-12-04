@@ -30,6 +30,8 @@ export function navigationSurfaces(localMode: boolean): Surface[] {
 export const OPEN_EVENT = 'lumo:open-workbench'
 
 export const CLOSE_EVENT = 'lumo:close-workbench'
+export const BEFORE_NAVIGATE_EVENT = 'lumo:before-workbench-navigation'
+export function allowWorkbenchNavigation(): boolean { return window.dispatchEvent(new Event(BEFORE_NAVIGATE_EVENT, { cancelable: true })) }
 
 const nativeSurfaces = new Map<Surface, () => void>()
 export const hasNativeSurface = (surface: Surface) => nativeSurfaces.has(surface)
@@ -53,6 +55,6 @@ export function setQuerySurface(surface: Surface | null): void {
 
 export function openSurface(surface: Surface): void {
   const native = nativeSurfaces.get(surface)
-  if (native) { window.dispatchEvent(new Event(CLOSE_EVENT)); native(); return }
+  if (native) { if (!window.dispatchEvent(new Event(CLOSE_EVENT, { cancelable: true }))) return; native(); return }
   window.dispatchEvent(new CustomEvent<Surface>(OPEN_EVENT, { detail: surface }))
 }

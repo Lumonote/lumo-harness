@@ -9,19 +9,21 @@ import (
 	"time"
 
 	"github.com/lumo-harness/platform/connector-gateway/internal/domain"
+	"github.com/lumo-harness/platform/connector-gateway/internal/effects"
 	"github.com/lumo-harness/platform/connector-gateway/internal/owned"
 	"github.com/lumo-harness/platform/observability"
 )
 
 type ownedRequest struct {
-	ProjectID   string            `json:"project_id"`
-	Execution   owned.Scope       `json:"execution"`
-	ConnectorID string            `json:"connector_id,omitempty"`
-	Invocation  domain.Invocation `json:"invocation"`
-	ReceiptID   string            `json:"receipt_id,omitempty"`
-	Digest      string            `json:"digest,omitempty"`
-	Revision    int64             `json:"revision,omitempty"`
-	Approve     *bool             `json:"approve,omitempty"`
+	Investigation effects.Investigation `json:"investigation"`
+	ProjectID     string                `json:"project_id"`
+	Execution     owned.Scope           `json:"execution"`
+	ConnectorID   string                `json:"connector_id,omitempty"`
+	Invocation    domain.Invocation     `json:"invocation"`
+	ReceiptID     string                `json:"receipt_id,omitempty"`
+	Digest        string                `json:"digest,omitempty"`
+	Revision      int64                 `json:"revision,omitempty"`
+	Approve       *bool                 `json:"approve,omitempty"`
 }
 
 func ownedError(w http.ResponseWriter, err error) {
@@ -67,6 +69,53 @@ func (s *Server) handleOwnedConnector(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.PathValue("action") {
+	case "inspect", "investigate", "query":
+		receipt, err := s.owned.Store.Get(r.Context(), scope, input.ReceiptID)
+		if err != nil {
+			ownedError(w, err)
+			return
+		}
+		if !s.owned.Allowed(scope, receipt.ConnectorID, receipt.Operation) {
+			ownedError(w, owned.ErrDenied)
+			return
+		}
+		execution, err := s.gw.OwnedExecution(r.Context(), caller, receipt.ConnectorID, receipt.Operation, receipt.ID, receipt.ConnectorVersion)
+		if err != nil {
+			status, code := classify(err)
+			writeJSON(w, status, map[string]string{"error": err.Error(), "code": code})
+			return
+		}
+		if r.PathValue("action") == "investigate" {
+			execution, err = s.gw.Investigate(r.Context(), caller, execution.ID, input.Investigation)
+			if err != nil {
+				status, code := classify(err)
+				writeJSON(w, status, map[string]string{"error": err.Error(), "code": code})
+				return
+			}
+		}
+		if r.PathValue("action") == "query" {
+			execution, err = s.gw.QueryExecution(r.Context(), caller, execution.ID, func(connID, operation string) bool { return s.owned.Allowed(scope, connID, operation) })
+			if err != nil {
+				status, code := classify(err)
+				writeJSON(w, status, map[string]string{"error": err.Error(), "code": code})
+				return
+			}
+		}
+		// Re-resolve after database/policy I/O so revoked login, owner or lease
+		// cannot retain receipt visibility while this request was in flight.
+		current, err := s.owned.Resolve(r.Context(), credential, scope)
+		if err != nil {
+			ownedError(w, err)
+			return
+		}
+		execution, err = s.gw.Execution(r.Context(), current, execution.ID)
+		if err != nil {
+			status, code := classify(err)
+			writeJSON(w, status, map[string]string{"error": err.Error(), "code": code})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"receipt": receipt, "execution": execution})
+		return
 	case "list":
 		connectors, err := s.reg.List(r.Context(), caller.Realm)
 		if err != nil {
@@ -95,7 +144,7 @@ func (s *Server) handleOwnedConnector(w http.ResponseWriter, r *http.Request) {
 				if op.Write && op.Sensitivity == "high" {
 					continue
 				}
-				ops = append(ops, map[string]any{"name": op.Name, "method": op.Method, "write": op.Write, "pathParams": op.Path, "allowedQuery": op.AllowedQuery})
+				ops = append(ops, map[string]any{"name": op.Name, "method": op.Method, "write": op.Write, "pathParams": op.Path, "allowedQuery": op.AllowedQuery, "inputSchema": op.InputSchema, "outputSchema": op.OutputSchema, "compensates": op.Compensates, "idempotency": op.Idempotency, "resultQuery": op.ResultQuery, "examples": op.Examples, "errorSchemas": op.ErrorSchemas, "roles": op.Roles, "retry": op.Retry})
 			}
 			if len(ops) > 0 {
 				summaries = append(summaries, map[string]any{"id": conn.ID, "name": conn.Name, "version": conn.Version, "operations": ops})
@@ -111,7 +160,7 @@ func (s *Server) handleOwnedConnector(w http.ResponseWriter, r *http.Request) {
 			ownedError(w, owned.ErrDenied)
 			return
 		}
-		conn, op, err := s.gw.Validate(r.Context(), caller, inv)
+		conn, op, err := s.gw.ValidateOwned(r.Context(), caller, inv)
 		if err != nil || op.Write && op.Sensitivity == "high" {
 			ownedError(w, owned.ErrDenied)
 			return
@@ -166,7 +215,7 @@ func (s *Server) handleOwnedConnector(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		inv.ConnectorID = receipt.ConnectorID
-		conn, op, err := s.gw.Validate(r.Context(), caller, inv)
+		conn, op, err := s.gw.ValidateOwned(r.Context(), caller, inv)
 		if err != nil || !op.Write || op.Sensitivity == "high" || conn.Version != receipt.ConnectorVersion {
 			ownedError(w, owned.ErrChanged)
 			return
@@ -178,10 +227,12 @@ func (s *Server) handleOwnedConnector(w http.ResponseWriter, r *http.Request) {
 			ownedError(w, err)
 			return
 		}
-		if _, err = s.owned.Store.Consume(r.Context(), scope, input.ReceiptID, input.Digest, input.Revision); err != nil {
+		consumed, err := s.owned.Store.Consume(r.Context(), scope, input.ReceiptID, input.Digest, input.Revision)
+		if err != nil {
 			ownedError(w, err)
 			return
 		}
+		inv.DispatchToken = consumed.DispatchToken
 		s.invokeOwned(w, r, scope, credential, caller, inv, receipt.ID, receipt.ConnectorVersion)
 		return
 	default:
@@ -215,6 +266,14 @@ func (s *Server) invokeOwned(w http.ResponseWriter, r *http.Request, scope owned
 	current, err := s.owned.Resolve(ctx, credential, scope)
 	var result domain.Result
 	if err == nil {
+		if receiptID != "" {
+			inv.IdempotencyKey = "owned:" + receiptID
+			// The just-consumed owner consent is a new authorization for this
+			// compensation only; the original receipt never becomes usable again.
+			if inv.Compensates != "" {
+				current.Approved = true
+			}
+		}
 		result, err = s.gw.InvokeVersion(ctx, current, inv, version)
 	}
 	if err == nil {
@@ -248,7 +307,7 @@ func (s *Server) invokeOwned(w http.ResponseWriter, r *http.Request, scope owned
 	}
 	if outcome == "unknown" {
 		observability.RecordBusinessResult(observability.BusinessConnectorRequest, observability.BusinessUnknown)
-		writeJSON(w, 502, map[string]string{"error": "connector_outcome_unknown", "code": "connector_outcome_unknown"})
+		writeJSON(w, 502, map[string]any{"error": "connector_outcome_unknown", "code": "connector_outcome_unknown", "execution": result.Execution})
 		return
 	}
 	observability.RecordBusinessResult(observability.BusinessConnectorRequest, metricOutcome)

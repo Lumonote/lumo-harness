@@ -151,7 +151,7 @@ describe('一轮调度', () => {
     await service.runRound({ teamId: id, parent: {}, signal: SIGNAL })
 
     const downstream = calls[1]!.request.prompt.join('\n')
-    expect(downstream).toContain('上游任务的产出')
+    expect(downstream).toContain('artifacts')
     expect(downstream).toContain('产出:演示团队/t1')
     expect(downstream).toContain('清洗')
   })
@@ -430,7 +430,7 @@ describe('成员 prompt 构造', () => {
     expect(prompt).not.toContain('验收条件')
   })
 
-  it('延续性任务经 fork 派发，正交任务仍走装配期 provider（§24.3.1 接线）', async () => {
+  it('延续性任务使用结构交接而不复制父级会话历史', async () => {
     // 纯函数单测绿不等于接线对：这条证明 `dispatchClaimed` 真的把 task 上的
     // `continuesContext` 传给了选择判据，并且真的用了选出来的 provider。
     const { seam, calls } = recordingSeam(undefined, ['spawn', 'fork'])
@@ -451,7 +451,8 @@ describe('成员 prompt 构造', () => {
       attempt: (await service.get(id)).tasks.find(t => t.id === continuation.id)!.attempt,
       parent: {}, signal: SIGNAL,
     })
-    expect(calls.at(-1)!.provider).toBe('fork')
+    expect(calls.at(-1)!.provider).toBe('spawn')
+    expect(JSON.stringify(calls.at(-1)!.request.prompt)).toContain('lumo-context-handoff/v1')
 
     await service.claim(id, orthogonal.id, 'alice')
     await service.dispatchClaimed({

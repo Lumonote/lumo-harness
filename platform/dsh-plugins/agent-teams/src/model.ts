@@ -134,19 +134,19 @@ export interface TeamTask {
    * 于是**该任务不能被自动验收**。这是 fail-closed 的方向——宁可要人看一眼，
    * 也不要让一段没有出处的结论直接过关。
    */
-  evidence?: readonly string[]
+  evidence?: readonly string[] | undefined
   /** 下游依赖默认等待审核通过；纯中间计算必须显式声明 `completed`。 */
   dependencyPolicy?: DependencyPolicy
   /** 独立审核记录；其 attempt 和摘要必须匹配当前产出才算有效批准。 */
   review?: TaskReview
-  execution?: TaskExecution
+  execution?: TaskExecution | undefined
   status: TaskStatus
   /** 成员名；缺省表示待认领。 */
-  assignee?: string
+  assignee?: string | undefined
   /** 必须先 `completed` 的任务 id。 */
   dependencies: string[]
   /** 执行者写回的结果，完成或失败时置入。 */
-  output?: string
+  output?: string | undefined
   /** 单调递增的执行代数；重新指派使更早的尝试失效。 */
   attempt: number
   createdAt: number

@@ -39,6 +39,9 @@ type ThreadRoundIdentity struct {
 // Token is returned only to the caller whose admission committed; it must be
 // added explicitly to that response, never serialized by a generic JSON writer.
 type ThreadRoundReceipt struct {
+	OutcomeState   string `json:"outcome_state,omitempty"`
+	OutcomeSummary string `json:"outcome_summary,omitempty"`
+	CleanupPending bool   `json:"cleanup_pending,omitempty"`
 	ThreadRoundIdentity
 	Realm                 string     `json:"realm"`
 	ThreadID              string     `json:"thread_id"`
@@ -58,13 +61,13 @@ type ThreadRoundReceipt struct {
 
 const threadRoundColumns = `realm, thread_id, node_id, coordinator_session_ref, task_id,
 	attempt, request_hash, run_id, owner_user_id, agent_id, preset_revision, max_concurrency, provider, model,
-	session_mode, state, summary, created_at, finished_at`
+	session_mode, state, summary, created_at, finished_at, outcome_state, outcome_summary, cleanup_pending`
 
 func scanThreadRound(row pgx.Row) (ThreadRoundReceipt, error) {
 	var r ThreadRoundReceipt
 	err := row.Scan(&r.Realm, &r.ThreadID, &r.NodeID, &r.CoordinatorSessionRef, &r.TaskID,
 		&r.Attempt, &r.RequestHash, &r.RunID, &r.OwnerUserID, &r.AgentID, &r.PresetRevision, &r.MaxConcurrency,
-		&r.Provider, &r.Model, &r.SessionMode, &r.State, &r.Summary, &r.CreatedAt, &r.FinishedAt)
+		&r.Provider, &r.Model, &r.SessionMode, &r.State, &r.Summary, &r.CreatedAt, &r.FinishedAt, &r.OutcomeState, &r.OutcomeSummary, &r.CleanupPending)
 	return r, err
 }
 
@@ -211,8 +214,12 @@ func (s *Store) GetThreadRound(ctx context.Context, realm, threadID, runID strin
 // immutable terminal outcome. The thread lock also fences node-loss handling,
 // so a late success can never resurrect a failed thread.
 func (s *Store) FinishThreadRound(ctx context.Context, realm, threadID, runID, token, state, summary string) (ThreadRoundReceipt, error) {
+	return s.finishThreadRound(ctx, realm, threadID, runID, token, state, summary, false)
+}
+
+func (s *Store) finishThreadRound(ctx context.Context, realm, threadID, runID, token, state, summary string, recovery bool) (ThreadRoundReceipt, error) {
 	if (state != "completed" && state != "failed" && state != "cancelled") ||
-		!validRoundText(summary) || utf8.RuneCountInString(summary) > 16000 || !threadRoundHash.MatchString(token) {
+		!validRoundText(summary) || utf8.RuneCountInString(summary) > 16000 || (!recovery && !threadRoundHash.MatchString(token)) {
 		return ThreadRoundReceipt{}, fmt.Errorf("%w: invalid round outcome, summary or token", domain.ErrInvalidThread)
 	}
 	if err := domain.ValidateThreadID(threadID); err != nil {
@@ -248,8 +255,14 @@ func (s *Store) FinishThreadRound(ctx context.Context, realm, threadID, runID, t
 		return ThreadRoundReceipt{}, err
 	}
 	tokenHash := sha256.Sum256([]byte(token))
-	if subtle.ConstantTimeCompare([]byte(storedHash), []byte(hex.EncodeToString(tokenHash[:]))) != 1 {
+	if !recovery && subtle.ConstantTimeCompare([]byte(storedHash), []byte(hex.EncodeToString(tokenHash[:]))) != 1 {
 		return ThreadRoundReceipt{}, fmt.Errorf("%w: execution token does not match", ErrThreadRoundConflict)
+	}
+	if recovery && (receipt.OutcomeState != state || receipt.OutcomeSummary != summary) {
+		return receipt, ErrThreadRoundConflict
+	}
+	if receipt.OutcomeState != "" && (receipt.OutcomeState != state || receipt.OutcomeSummary != summary) {
+		return receipt, ErrThreadRoundConflict
 	}
 	if receipt.State != "running" {
 		if receipt.State != state || receipt.Summary != summary {
@@ -260,7 +273,7 @@ func (s *Store) FinishThreadRound(ctx context.Context, realm, threadID, runID, t
 	if state == "completed" && thread.State != domain.ThreadStateRunning {
 		return ThreadRoundReceipt{}, fmt.Errorf("%w: success cannot complete a terminated thread", ErrThreadRoundConflict)
 	}
-	receipt, err = scanThreadRound(tx.QueryRow(ctx, `UPDATE thread_rounds SET state=$4,summary=$5,finished_at=now()
+	receipt, err = scanThreadRound(tx.QueryRow(ctx, `UPDATE thread_rounds SET state=$4,summary=$5,finished_at=now(),cleanup_pending=false
 		WHERE realm=$1 AND thread_id=$2 AND run_id=$3 RETURNING `+threadRoundColumns, realm, threadID, runID, state, summary))
 	if err != nil {
 		return ThreadRoundReceipt{}, err

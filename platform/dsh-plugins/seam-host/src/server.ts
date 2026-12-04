@@ -170,8 +170,9 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: SeamHo
     // 文件资料 ACL 需要用户级身份。不能把 query body 中的 userId 或
     // libraryAdmin 当成身份来源：签名模式用已验证调用者覆盖；兼容令牌模式无可信
     // userId/角色声明，因此清掉字段，使 Provider 对私有文件 fail closed。
-    if (seamName === 'knowledge' && method === 'query') {
+    if (seamName === 'knowledge' && (method === 'query' || method === 'rankMemoryCandidates')) {
       const query = payload.args[0] as Record<string, unknown>
+      if (method === 'rankMemoryCandidates' && options.identityAssertionSecret === undefined) throw forbidden('memory ranking requires a signed current user identity')
       if (options.identityAssertionSecret !== undefined) {
         if (query['userId'] !== undefined && query['userId'] !== caller.userId) {
           throw forbidden('knowledge query userId must match the signed caller identity')

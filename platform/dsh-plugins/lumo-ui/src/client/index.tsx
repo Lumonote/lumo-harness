@@ -7,13 +7,14 @@ import { EnvironmentEntry } from './environment-panel.tsx'
 import { localizedSkillName, localizedProvider, localizedSource, localizedSkillKind, localizedVisibility, localizedSkillDescription, localizedSkillWhenToUse, type RuntimeSkill } from './skill-labels.ts'
 import type { Surface, ServiceState, NodeState, DeploymentState, Row, Overview, AuthAccount } from './surface-types.ts'
 import { ApiError, api, optionalApi, type OptionalApiResult } from './api.ts'
-import { surfaceMeta, availableSurfaces, navigationSurfaces, OPEN_EVENT, CLOSE_EVENT, querySurface, setQuerySurface, openSurface } from './surface-navigation.ts'
+import { surfaceMeta, availableSurfaces, navigationSurfaces, OPEN_EVENT, CLOSE_EVENT, querySurface, setQuerySurface, openSurface, allowWorkbenchNavigation } from './surface-navigation.ts'
 import { Glyph, WorkbenchRail, MagneticButton, BusyButton, ConfirmButton, SpotlightCard, ClickSpark, Section, Empty, Notice, formatSync, WorkspaceHero, Metric } from './surface-shell.tsx'
 import { useFocusTrap } from './focus-trap.ts'
 import { KnowledgeSurface } from './knowledge-surface.tsx'
 import { MarketSurface } from './market-surface.tsx'
 import { AccountSurface } from './account-surface.tsx'
 import { AsksPanel } from './asks-panel.tsx'
+import { SkillHubLifecyclePanel } from './skillhub-lifecycle-panel.tsx'
 import { LocalManagementPanel } from './local-management-panel.tsx'
 import { SettingsManagement } from './settings-management.tsx'
 import { RunTreePanel, runTreeEnabled } from './run-tree-panel.tsx'
@@ -52,10 +53,15 @@ import { resolveSidebarIdentity, type SidebarIdentity } from './sidebar-identity
 import { ClusterNodesPanel, SchedulerClustersPanel, SkillAccessPanel, ProjectMembersPanel, ConnectorManifestPanel, ConnectorAccountPanel, AgentPresetEditor, FlowManagementPanel, TaskIntentContractPanel, TaskCollaboratorsPanel, TaskCollaborationPanel, TaskEvidencePanel, SessionControlPanel, ThreadBoardPanel, type AgentPreset, type ProjectMember, type TaskIntentFacts, type TaskIntentContract, type TaskScoreBreakdown, type TaskResultFacts, type TaskCollaborationFacts } from './cluster-panels.tsx'
 import { downloadFile } from './download-file.ts'
 import { AgentOutputProfileField, TEXT_OUTPUT_PROFILE, agentOutputProfileError, agentOutputProfileLabel, useClusterCapabilities } from './cluster-panels.tsx'
+import { ModelOperationsPanel } from './model-operations-panel.tsx'
+import { TeamQualityPanel } from './team-quality-panel.tsx'
+import { ConnectorRecoveryPanel } from './connector-recovery-panel.tsx'
 import { TokenUsagePanel } from './token-usage-panel.tsx'
 import { ProjectDirectoryPanel } from './project-directory-panel.tsx'
 import { WorkforceProgressPanel, TaskProgressPanel } from './workforce-progress-panel.tsx'
+import { PersonalInboxPanel } from './personal-inbox-panel.tsx'
 import { UserSecurityPanel } from './user-security-panel.tsx'
+import { IdentityProviderPanel } from './identity-provider-panel.tsx'
 import { ProjectSettingsPanel } from './project-settings-panel.tsx'
 import { ProjectBudgetPanel } from './project-budget-panel.tsx'
 import { ProjectSpacesPanel, ProjectAutomationsPanel, ProjectArtifactsPanel, type ProjectResourceSpace, type ProjectResourceArtifact } from './project-resources-panel.tsx'
@@ -129,7 +135,7 @@ interface ConnectorApproval {
 interface ConnectorApprovals { approvals: ConnectorApproval[] }
 
 interface Dashboard { project?: Row; yourRole?: string; members?: unknown[]; artifacts?: unknown[]; spaces?: unknown[]; automations?: Automation[]; usage?: unknown[]; budget?: { amount?: number; remaining?: number } }
-interface ProbeResult { status?: number; url?: string; durationMs?: number; redacted?: boolean; contentType?: string; body?: unknown; headers?: Record<string, string>; encoding?: string }
+interface ProbeResult { status?: number; url?: string; durationMs?: number; redacted?: boolean; contentType?: string; body?: unknown; headers?: Record<string, string>; encoding?: string; execution?: { id: string; state: string } }
 
 /** 单机版 vault 知识源运行态（/lumo/api/knowledge/vault/status；未装配=集群版） */
 
@@ -1059,6 +1065,8 @@ function SkillHubSurface({ onClose }: { onClose: () => void }) {
     {error ? <Notice error>{error}<BusyButton busy={loading} onClick={refresh}>重新读取目录</BusyButton></Notice> : null}
     {notice ? <Notice close={() => setNotice('')}>{notice}</Notice> : null}
 
+    <SkillHubLifecyclePanel request={api} revision={catalog?.generatedAt ?? ''} onChanged={refresh} />
+
     <div className="lumo-skillhub-modebar">
       <div className="lumo-skillhub-tabs" role="tablist" aria-label="技能中心目录" onKeyDown={event => {
         const index = SKILLHUB_TABS.indexOf(tab)
@@ -1188,12 +1196,16 @@ function ConnectorsSurface({ onClose }: { onClose: () => void }) {
   const [pathParams, setPathParams] = useState('')
   const [queryParams, setQueryParams] = useState('')
   const [invokeBody, setInvokeBody] = useState('')
+  const [invokeKey, setInvokeKey] = useState(() => `ui:${crypto.randomUUID()}`)
+  const [compensates, setCompensates] = useState('')
+  const [recoveryScope, setRecoveryScope] = useState('')
+  useEffect(() => { let active = true; void api<AuthAccount>('/auth/account', { headers: { 'X-Lumo-Auth-Request': '1' } }).then(account => { if (active && account.realm && account.userId) setRecoveryScope(`${account.realm}:${account.userId}`) }).catch(() => { if (active) setRecoveryScope('') }); return () => { active = false } }, [])
   const load = useCallback(async () => { setLoading(true); try { const [next, approvalData, connectorData] = await Promise.all([api<Overview>('/lumo/api/overview'), api<ConnectorApprovals>('/lumo/api/connector-approvals').catch(() => null), api<{ connectors: Row[] }>('/lumo/api/connectors?includeDisabled=true').catch(() => null)]); const merged = { ...next, connectors: connectorData?.connectors ?? next.connectors }; setData(merged); setApprovals(approvalData?.approvals ?? []); setSelectedId(current => current || merged.connectors[0]?.id || ''); setError('') } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)) } finally { setLoading(false) } }, [])
   useEffect(() => { void load() }, [load])
   const connectors = useMemo(() => data.connectors.filter(connector => `${connector.name ?? ''} ${connector.id ?? ''} ${connector.protocol ?? ''}`.toLowerCase().includes(filter.toLowerCase())), [data.connectors, filter])
   const selected = data.connectors.find(connector => connector.id === selectedId) ?? connectors[0]
   const operations = selected?.operations ?? []
-  useEffect(() => { if (selected && !operations.some(operation => operation.name === invokeOperation)) setInvokeOperation(operations[0]?.name ?? '') }, [invokeOperation, operations, selected])
+  useEffect(() => { if (selected && !operations.some(operation => operation.name === invokeOperation) && !compensates) setInvokeOperation(operations[0]?.name ?? '') }, [invokeOperation, operations, selected, compensates])
   const remove = async (connector: Row) => {
     if (!connector.id) return
     try { await api(`/lumo/api/connectors/${encodeURIComponent(connector.id)}`, { method: 'DELETE' }); setConfirm(null); setNotice(`连接器「${connector.name ?? connector.id}」已停用。`); await load() }
@@ -1208,12 +1220,12 @@ function ConnectorsSurface({ onClose }: { onClose: () => void }) {
     if (!selected?.id || !invokeOperation) { setNotice('请选择一个可调用操作。'); return }
     setInvokeBusy(true); setNotice(''); setInvokeResult(null)
     try {
-      const result = await api<ProbeResult>(`/lumo/api/connectors/${encodeURIComponent(selected.id)}/invoke`, { method: 'POST', body: JSON.stringify({ operation: invokeOperation, pathParams: parseOptionalObject(pathParams, '路径参数'), query: parseOptionalObject(queryParams, '查询参数'), body: parseOptionalJSON(invokeBody, '请求体'), correlationId: `lumo-ui-${Date.now()}`, ...(approvalId === undefined ? {} : { approvalId }) }) })
-      setInvokeResult(result); setNotice('连接器调用已完成，结果经过网关脱敏。')
+      const result = await api<ProbeResult>(`/lumo/api/connectors/${encodeURIComponent(selected.id)}/invoke`, { method: 'POST', body: JSON.stringify({ operation: invokeOperation, pathParams: parseOptionalObject(pathParams, '路径参数'), query: parseOptionalObject(queryParams, '查询参数'), body: parseOptionalJSON(invokeBody, '请求体'), correlationId: invokeKey, idempotencyKey: invokeKey, ...(compensates ? { compensates } : {}), ...(approvalId === undefined ? {} : { approvalId }) }) })
+      setInvokeResult(result); setNotice(`连接器调用已完成，结果经过网关脱敏。${result.execution ? ` 执行回执：${result.execution.id} · ${result.execution.state}` : ''}`)
     } catch (reason) {
       const approval = reason instanceof ApiError && reason.status === 428 && typeof reason.body === 'object' && reason.body !== null ? (reason.body as { approval?: ConnectorApproval }).approval : undefined
       if (approval !== undefined) { setApprovals(current => [approval, ...current.filter(item => item.id !== approval.id)]); setNotice(`高敏感写操作已创建审批「${approval.id}」。管理员批准后，使用下方“按已批准请求执行”按钮重试同一请求。`) }
-      else setNotice(reason instanceof Error ? reason.message : String(reason))
+      else { const receipt = reason instanceof ApiError && reason.body && typeof reason.body === 'object' ? (reason.body as { execution?: { id?: string; state?: string } }).execution : undefined; setNotice(`${reason instanceof Error ? reason.message : String(reason)}${receipt?.id ? ` · 外部执行回执 ${receipt.id}（${receipt.state}），请在下方核查。` : ''}`) }
     }
     finally { setInvokeBusy(false) }
   }
@@ -1237,7 +1249,7 @@ function ConnectorsSurface({ onClose }: { onClose: () => void }) {
     </WorkspaceHero>
     {error ? <Notice error>{error}</Notice> : null}{notice ? <Notice close={() => setNotice('')}>{notice}</Notice> : null}
     <Section title="连接器目录" meta={`${connectors.length} 个可见能力`} actions={<label className="lumo-filter"><span>搜索</span><input value={filter} onChange={event => setFilter(event.target.value)} placeholder="连接器名称、协议或 ID" /></label>}>
-      {connectors.length ? <div className="lumo-connector-layout"><div className="lumo-connector-grid">{connectors.map((connector, index) => <SpotlightCard className={`lumo-connector-card ${selected?.id === connector.id ? 'selected' : ''}`} index={index} key={connector.id} onClick={() => setSelectedId(connector.id ?? '')}><header><span className="lumo-connector-mark">{(connector.name ?? connector.id ?? 'C').slice(0, 1).toUpperCase()}</span><div><b>{connector.name ?? connector.id}</b><small>{connector.protocol ?? '未知协议'} · {connector.operations?.length ?? 0} 项操作</small></div><i className={`lumo-status-dot ${connector.enabled === false ? 'disabled' : ''}`} /></header><div className="lumo-operation-list">{connector.operations?.slice(0, 5).map(operation => <span key={operation.name}>{operation.method || '调用'} · {operation.name}</span>)}</div><footer><span>{connector.enabled === false ? '已停用 · 可恢复' : connector.version ? `能力清单 v${connector.version}` : '能力清单已启用'}</span><span>查看能力 ↗</span></footer>{connector.enabled === false ? <BusyButton className="lumo-primary lumo-small" onClick={event => { event.stopPropagation(); void enable(connector) }}>恢复连接器</BusyButton> : confirm === connector.id ? <div className="lumo-inline-confirm" onClick={event => event.stopPropagation()}><p>停用后运行中的工作流将无法调用它。</p><span><BusyButton onClick={() => setConfirm(null)}>取消</BusyButton><BusyButton className="lumo-danger" onClick={() => void remove(connector)}>确认停用</BusyButton></span></div> : <BusyButton className="lumo-danger lumo-small" onClick={event => { event.stopPropagation(); setConfirm(connector.id ?? null) }}>停用连接器</BusyButton>}</SpotlightCard>)}</div><aside className="lumo-inspector lumo-connector-inspector">{selected ? <><span className="lumo-inspector-label">连接器检查</span><h3>连接器详情 · {selected.name ?? selected.id}</h3><p>所有外部调用都经过网关策略、凭证闸门、限流、熔断和审计。</p><div className="lumo-detail-stack"><div><span>连接器 ID</span><b>{selected.id}</b></div><div><span>协议</span><b>{selected.protocol ?? '未声明'}</b></div><div><span>版本</span><b>{selected.version ?? '未声明'}</b></div><div><span>可用操作</span><b>{selected.operations?.length ?? 0}</b></div></div><div className="lumo-operation-detail"><span>操作面</span>{selected.operations?.length ? selected.operations.map(operation => <div key={operation.name}><b>{operation.name}</b><small>{operation.method || '调用'} · {operation.write ? '写入需审批' : '只读'}</small></div>) : <Empty>该能力清单没有声明操作。</Empty>}</div>{selected.enabled === false ? <Empty>该连接器已停用，恢复后才能再次调用。</Empty> : <form className="lumo-invoke-form" onSubmit={invoke}><label><span>操作</span><select value={invokeOperation} onChange={event => setInvokeOperation(event.target.value)}><option value="" disabled>选择操作</option>{operations.map(operation => <option key={operation.name} value={operation.name}>{operation.name} · {operation.method || '调用'}</option>)}</select></label><label><span>路径参数 JSON</span><textarea rows={2} value={pathParams} onChange={event => setPathParams(event.target.value)} placeholder='{"id":"order-42"}' /></label><label><span>查询参数 JSON</span><textarea rows={2} value={queryParams} onChange={event => setQueryParams(event.target.value)} placeholder='{"limit":"20"}' /></label><label><span>请求体 JSON</span><textarea rows={3} value={invokeBody} onChange={event => setInvokeBody(event.target.value)} placeholder='{"dryRun":true}' /></label><BusyButton type="submit" busy={invokeBusy} className="lumo-primary">受控调用</BusyButton></form>}{invokeResult ? <div className="lumo-invoke-result"><div><b>{invokeResult.status ?? '未返回'}</b><span>{invokeResult.contentType ?? '响应'} · {invokeResult.durationMs ?? 0} ms</span></div><small>{invokeResult.redacted ? '响应已按策略脱敏' : '响应未脱敏'}</small><pre>{typeof invokeResult.body === 'string' ? invokeResult.body : JSON.stringify(invokeResult.body ?? {}, null, 2)}</pre></div> : null}</> : <Empty>当前没有可见连接器。</Empty>}</aside></div> : <Empty>{loading ? '正在读取连接器能力清单' : '连接器清单为空；登记成功的能力清单会出现在这里。'}</Empty>}
+      {connectors.length ? <div className="lumo-connector-layout"><div className="lumo-connector-grid">{connectors.map((connector, index) => <SpotlightCard className={`lumo-connector-card ${selected?.id === connector.id ? 'selected' : ''}`} index={index} key={connector.id} onClick={() => setSelectedId(connector.id ?? '')}><header><span className="lumo-connector-mark">{(connector.name ?? connector.id ?? 'C').slice(0, 1).toUpperCase()}</span><div><b>{connector.name ?? connector.id}</b><small>{connector.protocol ?? '未知协议'} · {connector.operations?.length ?? 0} 项操作</small></div><i className={`lumo-status-dot ${connector.enabled === false ? 'disabled' : ''}`} /></header><div className="lumo-operation-list">{connector.operations?.slice(0, 5).map(operation => <span key={operation.name}>{operation.method || '调用'} · {operation.name}</span>)}</div><footer><span>{connector.enabled === false ? '已停用 · 可恢复' : connector.version ? `能力清单 v${connector.version}` : '能力清单已启用'}</span><span>查看能力 ↗</span></footer>{connector.enabled === false ? <BusyButton className="lumo-primary lumo-small" onClick={event => { event.stopPropagation(); void enable(connector) }}>恢复连接器</BusyButton> : confirm === connector.id ? <div className="lumo-inline-confirm" onClick={event => event.stopPropagation()}><p>停用后运行中的工作流将无法调用它。</p><span><BusyButton onClick={() => setConfirm(null)}>取消</BusyButton><BusyButton className="lumo-danger" onClick={() => void remove(connector)}>确认停用</BusyButton></span></div> : <BusyButton className="lumo-danger lumo-small" onClick={event => { event.stopPropagation(); setConfirm(connector.id ?? null) }}>停用连接器</BusyButton>}</SpotlightCard>)}</div><aside className="lumo-inspector lumo-connector-inspector">{selected ? <><span className="lumo-inspector-label">连接器检查</span><h3>连接器详情 · {selected.name ?? selected.id}</h3><p>所有外部调用都经过网关策略、凭证闸门、限流、熔断和审计。</p><div className="lumo-detail-stack"><div><span>连接器 ID</span><b>{selected.id}</b></div><div><span>协议</span><b>{selected.protocol ?? '未声明'}</b></div><div><span>版本</span><b>{selected.version ?? '未声明'}</b></div><div><span>可用操作</span><b>{selected.operations?.length ?? 0}</b></div></div><div className="lumo-operation-detail"><span>操作面</span>{selected.operations?.length ? selected.operations.map(operation => <div key={operation.name}><b>{operation.name}</b><small>{operation.method || '调用'} · {operation.write ? '写入需审批' : '只读'}</small></div>) : <Empty>该能力清单没有声明操作。</Empty>}</div>{selected.enabled === false ? <Empty>该连接器已停用，恢复后才能再次调用。</Empty> : <form className="lumo-invoke-form" onSubmit={invoke}><p>本次业务请求标识：{invokeKey}</p><button type="button" className="lumo-button lumo-secondary" disabled={invokeBusy} onClick={() => { setInvokeKey(`ui:${crypto.randomUUID()}`); setCompensates(''); setInvokeResult(null); setNotice('已创建新的业务请求。请核对操作与参数后提交。') }}>开始新的业务请求</button>{compensates ? <p>独立补偿原执行：{compensates}。请选择已声明的补偿操作；网关会要求新审批。</p> : null}<label><span>操作</span><select value={invokeOperation} onChange={event => setInvokeOperation(event.target.value)}><option value="" disabled>选择操作</option>{operations.map(operation => <option key={operation.name} value={operation.name}>{operation.name} · {operation.method || '调用'}</option>)}</select></label><label><span>路径参数 JSON</span><textarea rows={2} value={pathParams} onChange={event => setPathParams(event.target.value)} placeholder='{"id":"order-42"}' /></label><label><span>查询参数 JSON</span><textarea rows={2} value={queryParams} onChange={event => setQueryParams(event.target.value)} placeholder='{"limit":"20"}' /></label><label><span>请求体 JSON</span><textarea rows={3} value={invokeBody} onChange={event => setInvokeBody(event.target.value)} placeholder='{"dryRun":true}' /></label><BusyButton type="submit" busy={invokeBusy} className="lumo-primary">受控调用</BusyButton></form>}{invokeResult ? <div className="lumo-invoke-result"><div><b>{invokeResult.status ?? '未返回'}</b><span>{invokeResult.contentType ?? '响应'} · {invokeResult.durationMs ?? 0} ms</span></div><small>{invokeResult.redacted ? '响应已按策略脱敏' : '响应未脱敏'}</small><pre>{typeof invokeResult.body === 'string' ? invokeResult.body : JSON.stringify(invokeResult.body ?? {}, null, 2)}</pre></div> : null}</> : <Empty>当前没有可见连接器。</Empty>}</aside></div> : <Empty>{loading ? '正在读取连接器能力清单' : '连接器清单为空；登记成功的能力清单会出现在这里。'}</Empty>}
     </Section>
     <AsksPanel onChange={() => void load()} />
     {data.deployment.clusterReady ? <ConnectorManifestPanel request={api} refresh={load} /> : <div className="lumo-workspace-note" role="status">连接器配置与 OAuth 管理需要集群模式。当前仍可查看已登记连接器、审批和 Web 出站诊断。</div>}
@@ -1245,6 +1257,7 @@ function ConnectorsSurface({ onClose }: { onClose: () => void }) {
     <Section title="高敏感写入审批" meta="审批绑定连接器版本、操作和请求参数；每次批准只能执行一次" actions={<BusyButton busy={loading} onClick={() => void load()}>刷新</BusyButton>}>
       {approvals.length ? <div className="lumo-market-note-grid">{approvals.map(approval => <div key={approval.id}><span>{approval.status === 'pending' ? '等待管理员处理' : approval.status === 'approved' ? '已批准 · 等待一次执行' : approval.status === 'consumed' ? '已使用' : approval.status === 'expired' ? '已过期' : '已拒绝'}</span><b>{approval.connector_id} · {approval.operation}</b><small>申请人 {approval.requester_user_id} · v{approval.connector_version} · 到期 {approval.expires_at}{approval.approver_user_id ? ` · 处理人 ${approval.approver_user_id}` : ''}</small>{approval.status === 'pending' ? <span className="lumo-surface-actions"><BusyButton busy={approvalBusy === `approve:${approval.id}`} onClick={() => void decideApproval(approval, 'approve')}>批准</BusyButton><BusyButton className="lumo-danger" busy={approvalBusy === `reject:${approval.id}`} onClick={() => void decideApproval(approval, 'reject')}>拒绝</BusyButton></span> : null}{approval.status === 'approved' && selected?.id === approval.connector_id && invokeOperation === approval.operation ? <BusyButton className="lumo-primary" busy={invokeBusy} onClick={() => void invokeCurrent(approval.id)}>按已批准请求执行</BusyButton> : null}</div>)}</div> : <Empty>没有待展示的连接器审批。高敏感写操作会在网关策略命中后创建一次性审批。</Empty>}
     </Section>
+    {recoveryScope ? <ConnectorRecoveryPanel key={recoveryScope} request={api} scope={recoveryScope} onCompensate={receipt => { setSelectedId(receipt.connectorId); setCompensates(receipt.id); setInvokeKey(`ui:${crypto.randomUUID()}`); setInvokeOperation(''); setInvokeResult(null); setNotice(`已准备 ${receipt.operation} 的独立补偿。请在调用表单选择补偿操作与参数，提交后另行审批。`) }} /> : null}
     <Section title="Web 出站诊断" meta="复用连接器网关的 SSRF / 出站策略"><form className="lumo-inline-form" onSubmit={probeWeb}><label><span>目标 URL</span><input name="url" type="url" placeholder="https://api.example.com/health" /></label><BusyButton type="submit" busy={probeBusy} className="lumo-primary">检查策略</BusyButton></form>{probe ? <div className="lumo-probe-result"><b>{probe.status ?? '未返回'}</b><span>{probe.contentType ?? '响应'} · {probe.durationMs ?? 0} ms</span><small>{probe.redacted ? '响应已按策略脱敏' : probe.url ?? '策略允许访问'}</small></div> : <div className="lumo-diagnostic-empty"><span>输入公网 URL 进行一次受控探测</span><small>私有网络、凭证和未经允许的请求会被网关拒绝。</small></div>}</Section>
   </div>
 }
@@ -2233,9 +2246,13 @@ function OperationsSurface({ area, setArea }: { area: OperationsArea; setArea: (
 	}
   if (data.deployment.mode === 'local') return <LocalManagementPanel area={area} plugins={data.plugins} />
   return <div className="lumo-operations-content">
+    {area === 'team-quality' && reviewActor ? <TeamQualityPanel request={api} actor={reviewActor} admin={organizationAllowed} /> : null}
     <div className="lumo-surface-actions"><BusyButton className="lumo-secondary" busy={loading} onClick={() => void load()}>重新读取</BusyButton></div>
     {notice ? <Notice error={notice.includes('失败') || notice.includes('unavailable')} close={() => setNotice('')}>{notice}</Notice> : null}
-    {area === 'progress' && data.deployment.clusterReady ? <WorkforceProgressPanel request={api} onOpen={id => { setArea('delivery'); void openTaskByID(id) }} /> : null}
+    {area === 'progress' && data.deployment.clusterReady ? <>
+      {reviewActor ? <PersonalInboxPanel key={`${reviewActor.realm}:${reviewActor.userId}`} request={api} actor={reviewActor} onOpen={id => { setArea('delivery'); void openTaskByID(id) }} /> : null}
+      <WorkforceProgressPanel request={api} onOpen={id => { setArea('delivery'); void openTaskByID(id) }} />
+    </> : null}
     {area === 'operations' ? <>
     <DeploymentBanner deployment={data.deployment} />
     {data.deployment.clusterReady ? <ClusterNodesPanel request={api} /> : null}
@@ -2259,7 +2276,7 @@ function OperationsSurface({ area, setArea }: { area: OperationsArea; setArea: (
     <Section title="专家运行管理" meta={agentPresetError ? '专家目录不可用' : `${agentPresets.length} 个专家 · 配置与运行态分离`} actions={<button type="button" className="lumo-button lumo-secondary" onClick={() => openSurface('skillhub')}>前往技能中心新建专家</button>}><div className="lumo-agent-preset-layout directory"><div className="lumo-table-list">{agentPresets.length ? agentPresets.map(preset => <div key={preset.id}><span><b>{preset.name}</b><small>{preset.provider} · {preset.model_ref} · {agentOutputProfileLabel(preset.output_profile)} · v{preset.version} · 所有者 {preset.owner_user_id}{preset.project_id ? ` · 项目 ${preset.project_id}` : ' · 全 Realm'}</small></span><em>{preset.status === 'active' ? `启用 · ${preset.max_concurrency} 并发 · ${agentRuntimeLabel(preset)}` : `已停用 · ${agentRuntimeLabel(preset)}`}</em><BusyButton className={preset.status === 'active' ? 'lumo-danger lumo-small' : 'lumo-secondary lumo-small'} busy={busy === `agent-preset-${preset.id}`} onClick={() => void toggleAgentPreset(preset)}>{preset.status === 'active' ? '停用' : '启用'}</BusyButton></div>) : <Empty>{agentPresetError || '尚未创建专家。普通成员只能看到自己拥有的专家。'}</Empty>}</div></div></Section>
     </> : null}
     {area === 'permissions' ? <Section title="权限诊断" meta="Realm ∩ Project ∩ Space · 未知边界默认拒绝"><p className="lumo-form-hint">这里展示当前登录身份的有效权限和判定依据；用户角色分配在“用户管理”中维护。</p><div className="lumo-compact-list">{governance?.permissions?.ok ? permissionDecisions.map(decision => <div key={decision.action}><span><b>{decision.action}</b><small>{decision.reason}</small></span><em>{decision.allowed ? `允许 · ${decision.matched_policies.join(' + ')}` : '拒绝'}</em></div>) : <Empty>{governance?.permissions?.error || '权限策略版本尚未部署；当前不会将其伪装为空权限。'}</Empty>}</div></Section> : null}
-    {area === 'token-usage' && platformAdmin ? <TokenUsagePanel platformAdmin={platformAdmin} /> : null}
+    {area === 'token-usage' && platformAdmin ? <><TokenUsagePanel platformAdmin={platformAdmin} />{reviewActor ? <ModelOperationsPanel key={`${reviewActor.realm}:${reviewActor.userId}`} request={api} actor={reviewActor} platformAdmin={platformAdmin} /> : null}</> : null}
     {area === 'recovery' && organizationAllowed && data.deployment.clusterReady ? <RecoveryWorkflowPanel request={api} /> : null}
     {area === 'storage' && organizationAllowed && data.deployment.clusterReady ? <StorageQuotaPanel request={api} /> : null}
     {area === 'delivery' ? <>
@@ -2272,7 +2289,7 @@ function OperationsSurface({ area, setArea }: { area: OperationsArea; setArea: (
       <TaskCollaborationPanel progress={taskCollaboration} error={collaborationError} label={localizedTaskState} open={openChildTask} />
       <div className="lumo-compact-list">{taskRuns.length ? taskRuns.map(run => <div key={run.id}><span><b>尝试 {run.attempt} · {localizedTaskState(run.state)}</b><small>{run.worker_id} · {run.assigned_node_id ?? '等待节点'}{run.last_error ? ` · ${run.last_error}` : ''}</small></span><em>{run.ended_at ? `结束 ${formatSync(run.ended_at)}` : run.started_at ? `开始 ${formatSync(run.started_at)}` : formatSync(run.created_at)}</em>{run.session_ref ? <BusyButton className="lumo-secondary lumo-small" onClick={() => setControlSession(current => current === run.session_ref ? '' : (run.session_ref ?? ''))}>会话控制</BusyButton> : null}<BusyButton className="lumo-secondary lumo-small" busy={evidenceBusy === run.id} onClick={() => void loadRunEvidence(runsTask, run.id)}>查看证据</BusyButton></div>) : <Empty>该任务尚未生成 Run；创建新尝试时会保留旧调度记录。</Empty>}</div>
       {taskRuns.filter(run => run.state === 'COMPLETED' && !taskRuns.some(other => other.attempt > run.attempt)).map(run => <RunReviewPanel<DelegatedTask> key={`${reviewActor?.realm}:${reviewActor?.userId}:${runsTask.id}:${run.id}`} request={api} actor={reviewActor} taskID={runsTask.id} projectID={runsTask.project_id} run={run} workers={agentWorkers} workersError={agentRuntimeError} onOpen={task => void showTaskRuns(task)} />)}
-      {runEvidence ? <TaskEvidencePanel taskID={runsTask.id} request={api} runID={runEvidence.runID} result={runEvidence.result} error={evidenceError} busy={evidenceBusy !== ''} label={localizedTaskState} close={closeEvidence} /> : null}
+      {runEvidence ? <TaskEvidencePanel taskID={runsTask.id} request={api} actor={reviewActor} run={taskRuns.find(run => run.id === runEvidence.runID)} runID={runEvidence.runID} result={runEvidence.result} error={evidenceError} busy={evidenceBusy !== ''} label={localizedTaskState} close={closeEvidence} /> : null}
       {controlSession ? <SessionControlPanel request={api} sessionRef={controlSession} close={() => setControlSession('')} /> : null}
       <div className="lumo-compact-list"><header><b>操作审计</b><span>{taskAudit.length} 条</span></header>{taskAudit.length ? taskAudit.map(event => <div key={event.id}><span><b>{event.event}</b><small>{event.actor} · {Object.entries(event.detail).map(([key, value]) => `${key}=${String(value)}`).join(' · ') || '无额外详情'}</small></span><em>{formatSync(event.created_at)}</em></div>) : <Empty>尚无可显示的控制操作。</Empty>}</div>
     </Section> : null}
@@ -2465,6 +2482,7 @@ export function OrganizationManagement({ view }: { view: 'users' | 'departments'
   return <Section title={title} meta={meta} actions={<div className="lumo-form-actions"><BusyButton className="lumo-secondary" busy={loading} disabled={Boolean(busy) || searchPending} onClick={() => void load(currentPage ? page.offset : 0)}>刷新</BusyButton>{view === 'users' ? <BusyButton className="lumo-primary" disabled={Boolean(busy)} onClick={() => { setCreating(true); setError(''); setNotice('') }}>新建用户</BusyButton> : null}</div>}>
     {error ? <Notice error>{error}</Notice> : null}
     {notice ? <Notice close={() => setNotice('')}>{notice}</Notice> : null}
+    {view === 'users' ? <IdentityProviderPanel request={api} /> : null}
     <div className="lumo-organization-grid" id="lumo-organization-users" hidden={view !== 'users'}>
       <div>
         <div className="lumo-organization-filter"><label><span>搜索用户</span><input value={query} disabled={Boolean(busy)} onChange={event => setQuery(event.target.value)} placeholder="名称或用户 ID" /></label><label><span>用户状态</span><select value={status} disabled={Boolean(busy)} onChange={event => setStatus(event.target.value)}><option value="all">全部状态</option><option value="active">正常</option><option value="suspended">已暂停</option><option value="disabled">已停用</option></select></label><label><span>所属部门</span><select value={departmentID} disabled={Boolean(busy)} onChange={event => setDepartmentID(event.target.value)}><option value="">全部部门</option>{departments.map(department => <option key={department.id} value={department.id}>{department.name}{department.status === 'active' ? '' : '（已停用）'}</option>)}</select></label></div>
@@ -2777,8 +2795,8 @@ export function LumoOverlay(_props: OverlayProps) {
     openedRef.current = false
   }, [surface, desktopTasks])
   useEffect(() => {
-    const open = (event: Event) => { const next = (event as CustomEvent<Surface>).detail; captureOpener(); setDesktopTasks(false); setSurface(next); setQuerySurface(next) }
-    const closeWorkbench = () => { setDesktopTasks(false); setSurface(null); setQuerySurface(null) }
+    const open = (event: Event) => { if (!allowWorkbenchNavigation()) { event.preventDefault(); return }; const next = (event as CustomEvent<Surface>).detail; captureOpener(); setDesktopTasks(false); setSurface(next); setQuerySurface(next) }
+    const closeWorkbench = (event?: Event) => { if (!allowWorkbenchNavigation()) { event?.preventDefault(); return }; setDesktopTasks(false); setSurface(null); setQuerySurface(null) }
     const key = (event: globalThis.KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
@@ -2790,13 +2808,13 @@ export function LumoOverlay(_props: OverlayProps) {
     }
     window.addEventListener(OPEN_EVENT, open); window.addEventListener(CLOSE_EVENT, closeWorkbench); window.addEventListener('keydown', key)
     const stopPetSurface = registerDesktopPetSurface(window, target => {
-      window.dispatchEvent(new CustomEvent(CLOSE_EVENT))
+      if (!window.dispatchEvent(new CustomEvent(CLOSE_EVENT, { cancelable: true }))) return
       if (target === 'tasks') { captureOpener(); setCommandOpen(false); setDesktopTasks(true) }
     })
     return () => { stopPetSurface(); window.removeEventListener(OPEN_EVENT, open); window.removeEventListener(CLOSE_EVENT, closeWorkbench); window.removeEventListener('keydown', key) }
   }, [commandOpen])
-  const close = () => { setSurface(null); setQuerySurface(null) }
-  const select = (next: Surface) => { setSurface(next); setQuerySurface(next) }
+  const close = () => { if (allowWorkbenchNavigation()) { setSurface(null); setQuerySurface(null) } }
+  const select = (next: Surface) => { if (allowWorkbenchNavigation()) { setSurface(next); setQuerySurface(next) } }
   const toggleCommand = () => setCommandOpen(current => !current)
   return <ClickSpark>{desktopTasks ? <DesktopPetTasks onClose={() => window.dispatchEvent(new CustomEvent(CLOSE_EVENT))} /> : surface === null ? null : <Workbench surface={surface} close={close} select={select} commandOpen={commandOpen} toggleCommand={toggleCommand} />}</ClickSpark>
 }

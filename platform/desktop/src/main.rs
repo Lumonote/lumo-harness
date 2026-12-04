@@ -35,6 +35,7 @@ mod device_server;
 mod desktop_connections;
 mod server_book;
 mod server_workspace;
+mod server_login;
 mod pet;
 mod pet_acp;
 

@@ -5,6 +5,8 @@
 // 首风险）。两侧测试同矩阵：budget_test.go 逐格对照 TS budget-policy.spec 的判序。
 package domain
 
+import "encoding/json"
+
 // BudgetState 四态（严重度序：within < soft < overdraft < hard）。
 const (
 	StateWithin    = "within"
@@ -95,10 +97,14 @@ func StateOfTree(row *TreeRow, need int64) string {
 		}
 		return StateWithin
 	}
+	soft := *row.BudgetTotal
+	if row.SoftLimit != nil {
+		soft = *row.SoftLimit
+	}
 	used := *row.BudgetTotal - *row.Budget + need
 	return BudgetState(used, BudgetLimits{
 		Budget:    *row.BudgetTotal,
-		SoftLimit: deref(row.SoftLimit),
+		SoftLimit: soft,
 		Overdraft: deref(row.Overdraft),
 	})
 }
@@ -138,7 +144,31 @@ type Attribution struct {
 
 // Usage OpenAI 兼容 usage 对象（流式末 chunk 或非流式响应内）。
 type Usage struct {
+	Complete         bool  `json:"-"`
 	PromptTokens     int64 `json:"prompt_tokens"`
 	CompletionTokens int64 `json:"completion_tokens"`
 	TotalTokens      int64 `json:"total_tokens"`
+}
+
+// Missing counters are unknown, including an empty usage object. Explicit zero is valid.
+func (u *Usage) UnmarshalJSON(data []byte) error {
+	var value struct {
+		Prompt     *int64 `json:"prompt_tokens"`
+		Completion *int64 `json:"completion_tokens"`
+		Total      *int64 `json:"total_tokens"`
+	}
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	u.Complete = value.Prompt != nil && value.Completion != nil
+	if value.Prompt != nil {
+		u.PromptTokens = *value.Prompt
+	}
+	if value.Completion != nil {
+		u.CompletionTokens = *value.Completion
+	}
+	if value.Total != nil {
+		u.TotalTokens = *value.Total
+	}
+	return nil
 }

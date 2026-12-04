@@ -3,8 +3,10 @@ import type { RuntimeReportConfig } from './runtime-report.ts';
 import { createHash } from 'node:crypto'
 import { CLOSED_FILES_PROFILE,CLOSED_TEXT_PROFILE,validateControlledFile } from './controlled-files.ts'
 import { CLOSED_REPOSITORY_PROFILE,loadRepositorySnapshot,validateRepositorySnapshot,type RepositorySnapshot } from './controlled-repository.ts'
+import { agentDeliveryContext, externalCapabilities, TrustedDeliveryJournal, validateAgentDelivery, type AgentDeliveryPreparation } from './trusted-delivery.ts'
 export interface ReviewFileEntry {id:string;name:string;media_type:string;bytes:number;sha256:string}
 export interface PreparedRun {
+    trustedDelivery?: TrustedDeliveryJournal
     snapshot: {
         realm: string;
         task_id: string;
@@ -98,6 +100,17 @@ export async function prepareGovernedRun(config: RuntimeReportConfig, execution:
     try {
         active.throwIfAborted()
         const b = config.binding
+        if (externalCapabilities(execution).length) {
+            const value = await authorityJSON(fetcher, `${config.governanceUrl.replace(/\/+$/u, '')}/v1/runtime/task-runs/${encodeURIComponent(execution.runId)}/trusted-delivery/prepare`, {
+                method: 'PUT', headers: { authorization: `Bearer ${config.token}`, 'x-lumo-realm': config.realm, 'content-type': 'application/json' },
+                body: JSON.stringify({ kind: 'agent', node_id: config.nodeId, session_ref: execution.sessionRef, preset_revision: b.presetRevision, execution_context: agentDeliveryContext(execution) }),
+            }, active, 1_000_000, 'Trusted execution refused') as AgentDeliveryPreparation
+            validateAgentDelivery(value, config, execution)
+            active.throwIfAborted()
+            return { snapshot: { realm: config.realm, task_id: execution.task.id, run_id: execution.runId, worker_id: `agent:${b.agentId}`,
+                node_id: config.nodeId, session_ref: execution.sessionRef, preset_id: b.agentId, preset_revision: b.presetRevision, provider: b.provider, model: b.model, output_profile: 'unknown' },
+                trustedDelivery: new TrustedDeliveryJournal(config, execution, value.contract_digest, fetcher) }
+        }
         const repository=execution.preset.output_profile===CLOSED_REPOSITORY_PROFILE?await loadRepositorySnapshot(config.repositorySource,active):undefined
         const base = `${config.governanceUrl.replace(/\/+$/u, '')}/v1/runtime/task-runs/${encodeURIComponent(execution.runId)}`
         const value = await authorityJSON(fetcher, `${base}/prepare`, {
@@ -106,6 +119,7 @@ export async function prepareGovernedRun(config: RuntimeReportConfig, execution:
         }, active, 1_000_000, 'Execution snapshot refused') as PreparedRun
         // The authority cannot pre-populate executor-only read evidence.
         delete value.reviewFileReceipts
+        delete value.trustedDelivery
         const s = value?.snapshot
         for (const [key, expected] of Object.entries({ realm: config.realm, task_id: execution.task.id, run_id: execution.runId, worker_id: `agent:${b.agentId}`, node_id: config.nodeId, session_ref: execution.sessionRef, preset_id: b.agentId, preset_revision: b.presetRevision, provider: b.provider, model: b.model }))
             if (s?.[key as keyof typeof s] !== expected) throw new Error(`Execution snapshot ${key} mismatch`)

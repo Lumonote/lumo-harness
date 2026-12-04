@@ -57,6 +57,7 @@ export const BUILTIN_ENGINES: readonly EngineDefinition[] = [
   },
   {
     id: 'codex-acp', label: 'Codex（ACP 适配器）', protocol: 'acp', provider: 'codex',
+    homepage: 'https://github.com/agentclientprotocol/codex-acp',
     commands: [{ bin: 'codex-acp', args: [] }],
     authHint: '需要先执行 codex login',
   },
@@ -67,7 +68,8 @@ export const BUILTIN_ENGINES: readonly EngineDefinition[] = [
   },
   {
     id: 'workbuddy', label: 'WorkBuddy', protocol: 'acp', provider: 'workbuddy',
-    commands: [{ bin: `${workBuddyCLI}/bin/codebuddy`, args: ['--acp'], requiredFile: `${workBuddyCLI}/dist/codebuddy-lite-wb.mjs` }],
+    // WorkBuddy 的 lite bundle 只在服务模式启动 ACP；单独 --acp 会正常退出而不握手。
+    commands: [{ bin: `${workBuddyCLI}/bin/codebuddy`, args: ['--acp', '--serve'], requiredFile: `${workBuddyCLI}/dist/codebuddy-lite-wb.mjs` }],
     env: { CODEBUDDY_FORCE_LITE_WB_BUNDLE: '1' },
     authHint: '需要当前引擎宿主安装含 ACP 入口的 macOS WorkBuddy',
   },
@@ -120,6 +122,7 @@ export function searchDirs(bin: string, options: LookupOptions = {}): string[] {
   if (home && isAbsolute(home)) {
     dirs.push(join(home, '.local/bin'))
     if (bin === 'mcode') dirs.push(join(home, '.minimax-code/bin'))
+    if (bin === 'grok') dirs.push(join(home, '.grok/bin'))
   }
   dirs.push('/opt/homebrew/bin', '/usr/local/bin')
   if (home && isAbsolute(home)) {

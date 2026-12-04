@@ -20,3 +20,6 @@ allowBuilds:
   protobufjs: true
   sharp: true
   tldjs: true
+
+# Peer defaults must never replace the shell's explicit React 18 links.
+autoInstallPeers: false

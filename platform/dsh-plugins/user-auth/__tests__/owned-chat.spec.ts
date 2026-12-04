@@ -36,3 +36,30 @@ describe('owned Session page',()=>{
   expect(fetcher.mock.calls.every(([url])=>url.startsWith('/lumo/sessions/')||url.startsWith('/lumo/session-attachments/'))).toBe(true)
  })
 })
+
+it('lets the owner inspect and record evidence without replaying an external operation',async()=>{
+ const id='session-'+'a'.repeat(32),receiptId='b'.repeat(48)
+ const record={receipt:{id:receiptId,connector_id:'issues',operation:'create'},execution:{id:'c'.repeat(40),connectorId:'issues',operation:'create',state:'unknown',investigations:[]}}
+ const fetcher=vi.fn(async(url:string,init?:RequestInit)=>{
+  const action=url.split('/').at(-1)
+  if(action==='wait')return new Promise<Response>(()=>{})
+  if(action==='list')return new Response(JSON.stringify({owners:[{session_ref:id,created_at:'2026-12-03'}]}))
+  if(action==='models')return new Response(JSON.stringify({choices:[],can_select:false}))
+  if(action==='connectorInspect'||action==='connectorQuery'||action==='connectorInvestigate')return new Response(JSON.stringify(record))
+  return new Response('{}')
+ })
+ vi.stubGlobal('fetch',fetcher);document.body.innerHTML=ownedChatHtml;Function(ownedChatScript)()
+ await waitFor(()=>expect(document.querySelectorAll('#sessions button')).toHaveLength(1));fireEvent.click(document.querySelector('#sessions button')!)
+ fireEvent.change(document.getElementById('connector-receipt')!,{target:{value:receiptId}})
+ fireEvent.submit(document.getElementById('connector-inspect-form')!)
+ await waitFor(()=>expect(document.getElementById('connector-receipt-view')!.textContent).toContain('unknown'))
+ fireEvent.change(document.getElementById('connector-evidence')!,{target:{value:'audit:one'}})
+ fireEvent.change(document.getElementById('connector-note')!,{target:{value:'external records checked'}})
+ fireEvent.submit(document.getElementById('connector-investigate-form')!)
+ await waitFor(()=>expect(document.getElementById('connector-recovery-status')!.textContent).toContain('人工核查已记录'))
+ const submitted=fetcher.mock.calls.find(([url])=>url.endsWith('/connectorInvestigate'))!
+ expect(JSON.parse(String(submitted[1]?.body))).toEqual({sessionId:id,receiptId,investigation:{outcome:'inconclusive',evidence:'audit:one',note:'external records checked'}})
+ fireEvent.click(document.getElementById('connector-query')!)
+ await waitFor(()=>expect(fetcher.mock.calls.some(([url])=>url.endsWith('/connectorQuery'))).toBe(true))
+ expect(fetcher.mock.calls.some(([url])=>/invoke|execute|decide/.test(url))).toBe(false)
+})

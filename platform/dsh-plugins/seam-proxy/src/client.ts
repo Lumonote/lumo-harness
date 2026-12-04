@@ -7,6 +7,7 @@
  */
 import { Balancer, type EndpointHealth } from './balancer.ts'
 import { authenticatedKnowledgeRequest, type AuthenticatedKnowledgeRequest, type KnowledgeHit, type KnowledgeQueryPrincipal } from '../../../shared/seam-contracts/knowledge.ts'
+import { assertMemoryRankRequest, type AuthenticatedMemoryRankRequest, type MemoryRankHit } from '../../../shared/seam-contracts/knowledge-memory.ts'
 import { request as httpsRequest } from 'node:https'
 import {
   RemoteSeamError,
@@ -145,6 +146,13 @@ export class SeamProxyClient {
     if (!this.identityAssertionSecret || principal.realm !== this.realm) throw new RemoteSeamError('forbidden', 'knowledge: current user queries require same-realm signed identity')
     const query = authenticatedKnowledgeRequest(principal, request)
     return this.invoke('knowledge', 'query', [query], { realm: query.realm, userId: query.userId!, roles: [...query.roles] }, signal) as Promise<KnowledgeHit[]>
+  }
+
+  async rankMemoriesAs(principal: KnowledgeQueryPrincipal, request: AuthenticatedMemoryRankRequest, signal: AbortSignal): Promise<MemoryRankHit[]> {
+    if (!this.identityAssertionSecret || principal.realm !== this.realm) throw new RemoteSeamError('forbidden', 'knowledge: memory ranking requires same-realm signed identity')
+    const input = { ...request, realm: principal.realm, userId: principal.userId, roles: [...principal.roles] }
+    assertMemoryRankRequest(input)
+    return this.invoke('knowledge', 'rankMemoryCandidates', [input], { realm: input.realm, userId: input.userId, roles: input.roles }, signal) as Promise<MemoryRankHit[]>
   }
 
   private async invoke(seam: string, method: string, args: unknown[], identity?: KnowledgeQueryPrincipal, signal?: AbortSignal): Promise<unknown> {

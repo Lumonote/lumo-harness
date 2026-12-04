@@ -307,7 +307,12 @@ export function selectDispatchProvider(input: {
   available: readonly string[]
   /** 这条任务是否延续父级对话（`TeamTask.continuesContext`）。 */
   continuesContext: boolean
+  structuredHandoff?: boolean
 }): MemberProviderChoice {
+  if (input.structuredHandoff && input.base.kind === 'in-process') {
+    if (!input.available.includes('spawn')) throw new MemberProviderError('结构交接需要独立 spawn；不能复制父级会话历史', [...input.available])
+    return { provider: 'spawn', kind: 'in-process', reason: '使用有来源和权限的结构交接包' }
+  }
   // 守卫 1：进程外 provider 一律不动。改 provider 不得改变执行位置。
   if (input.base.kind !== 'in-process') return input.base
 

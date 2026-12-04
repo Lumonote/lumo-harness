@@ -1,6 +1,7 @@
 import type { ExecutionPreset, WorkerBinding } from '../src/worker-binding.ts'
 import type { RuntimeReportConfig } from '../src/runtime-report.ts'
 import type { GovernedExecution, GovernedResult } from '../src/governed-dispatch.ts'
+import { agentDeliveryContext, externalCapabilities } from '../src/trusted-delivery.ts'
 
 export const binding: WorkerBinding = {
   agentId: 'writer', userId: 'owner', projectId: 'project', presetRevision: 7, provider: 'mock', model: 'mock',
@@ -26,4 +27,12 @@ export function execution(runId = 'run-1'): GovernedExecution {
 export function resultFor(item: GovernedExecution): GovernedResult {
   return { task_id: item.task.id, run_id: item.runId, session_ref: item.sessionRef, node_id: config.nodeId,
     state: 'COMPLETED', summary: 'Verified deliverable', output: { a: 1, b: 2 } }
+}
+export function trustedPreparation(item: GovernedExecution) {
+  return { contract_digest: 'a'.repeat(64), contract: { version: 1, kind: 'agent', realm: config.realm,
+    task_id: item.task.id, run_id: item.runId, attempt: item.attempt, worker_id: `agent:${binding.agentId}`,
+    node_id: config.nodeId, session_ref: item.sessionRef, responsible_user_id: binding.userId, reviewer_user_id: 'manager',
+    input_digest: 'b'.repeat(64), authorization_revision: 'c'.repeat(64), capability_revision: 'd'.repeat(64),
+    capabilities: ['deliverable:text', 'deliverable:file', ...externalCapabilities(item)], intent: item.task.intent,
+    intent_contract: item.task.intent_contract, execution_context: agentDeliveryContext(item) } }
 }

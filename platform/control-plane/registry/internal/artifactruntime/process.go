@@ -13,6 +13,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/lumo-harness/platform/registry/internal/manifest"
 )
 
 type State string
@@ -33,6 +35,8 @@ type Spec struct {
 	Args       []string
 	Dir        string
 	LogPath    string
+	Protocol   string
+	Contract   *manifest.Contract
 }
 
 // Status is a safe local projection: it includes no command arguments or
@@ -73,6 +77,9 @@ func NewSupervisor(stopTimeout time.Duration) *Supervisor {
 }
 
 func (s *Supervisor) Start(spec Spec) (Status, error) {
+	if spec.Protocol == "stdio-json" {
+		return Status{}, errors.New("runtime: stdio-json components use invoke, not background start")
+	}
 	if err := validateSpec(spec); err != nil {
 		return Status{}, err
 	}

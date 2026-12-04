@@ -60,3 +60,22 @@ func TestBrokerRealmIsolation(t *testing.T) {
 	var nilBroker *Broker
 	nilBroker.Publish("ask.created", Ask{}) // must not panic
 }
+
+func TestEventIdentitySurvivesDuplicatePublicationAndBrokerRestart(t *testing.T) {
+	ask := Ask{ID: "connector:a", Realm: "r1", Status: "answered", SourceStatus: "approved", CreatedAt: time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)}
+	publish := func(b *Broker, typ string, a Ask) Event {
+		ch, cancel := b.Subscribe("r1")
+		defer cancel()
+		b.Publish(typ, a)
+		return <-ch
+	}
+	first := publish(NewBroker(), "ask.answered", ask)
+	second := publish(NewBroker(), "ask.answered", ask)
+	if first.ID == "" || first.ID != second.ID {
+		t.Fatal("duplicate state has unstable event identity")
+	}
+	ask.SourceStatus = "consumed"
+	if last := publish(NewBroker(), "ask.consumed", ask); last.ID == first.ID {
+		t.Fatal("consumed event collided with approval")
+	}
+}

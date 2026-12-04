@@ -19,7 +19,7 @@ func delegationVisibilityQuery(realm, userID string, all, departmentScope bool) 
 	query := delegationSelect + ` WHERE t.realm=$1`
 	args := []any{realm}
 	if !all {
-		query += ` AND (t.requester_user_id=$2 OR t.assignee_user_id=$2`
+		query += ` AND EXISTS(SELECT 1 FROM governance_users WHERE realm=$1 AND id=$2 AND status='active') AND (t.requester_user_id=$2 OR t.assignee_user_id=$2`
 		query += ` OR EXISTS (
 			WITH RECURSIVE ancestors(id,parent_task_id,requester_user_id,assignee_user_id,visited) AS (
 				SELECT t.id,t.intent_contract->>'parent_task_id',t.requester_user_id,t.assignee_user_id,ARRAY[t.id]::text[]
@@ -30,7 +30,7 @@ func delegationVisibilityQuery(realm, userID string, all, departmentScope bool) 
 			)
 			SELECT 1 FROM ancestors a
 			WHERE a.requester_user_id=$2 OR a.assignee_user_id=$2 OR EXISTS (
-				SELECT 1 FROM governance_task_collaborators g WHERE g.realm=t.realm AND g.task_id=a.id AND (
+				SELECT 1 FROM governance_task_collaborators g WHERE g.realm=t.realm AND g.task_id=a.id AND (g.expires_at IS NULL OR g.expires_at>clock_timestamp()) AND (
 				(g.subject_type='user' AND g.subject_id=$2)
 				OR (g.subject_type='department' AND EXISTS (
 					SELECT 1 FROM governance_users u
@@ -40,15 +40,16 @@ func delegationVisibilityQuery(realm, userID string, all, departmentScope bool) 
 					  AND (ud.id=gd.id OR (g.include_children AND left(ud.path, length(gd.path)) = gd.path))
 				))
 				)
-			)
-		)`
+			)`
 		if departmentScope {
 			query += ` OR EXISTS (
 				SELECT 1
 				FROM governance_departments managed
-				LEFT JOIN governance_users requester ON requester.realm=t.realm AND requester.id=t.requester_user_id
+				JOIN governance_user_roles ur ON ur.realm=t.realm AND ur.user_id=$2 AND ur.role_id='dept_manager' AND (ur.expires_at IS NULL OR ur.expires_at>clock_timestamp())
+				JOIN governance_roles role ON role.realm=ur.realm AND role.id=ur.role_id AND role.status='active'
+				LEFT JOIN governance_users requester ON requester.realm=t.realm AND requester.id=a.requester_user_id
 				LEFT JOIN governance_departments requester_dept ON requester_dept.realm=t.realm AND requester_dept.id=requester.primary_dept_id AND requester_dept.status='active'
-				LEFT JOIN governance_users assignee ON assignee.realm=t.realm AND assignee.id=t.assignee_user_id
+				LEFT JOIN governance_users assignee ON assignee.realm=t.realm AND assignee.id=a.assignee_user_id
 				LEFT JOIN governance_departments assignee_dept ON assignee_dept.realm=t.realm AND assignee_dept.id=assignee.primary_dept_id AND assignee_dept.status='active'
 				WHERE managed.realm=t.realm AND managed.manager_user_id=$2 AND managed.status='active'
 				  AND (
@@ -57,7 +58,7 @@ func delegationVisibilityQuery(realm, userID string, all, departmentScope bool) 
 				  )
 			)`
 		}
-		query += `)`
+		query += `))`
 		args = append(args, userID)
 	}
 	return query, args

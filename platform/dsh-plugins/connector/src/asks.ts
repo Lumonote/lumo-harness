@@ -9,6 +9,7 @@ import { askFromConnectorApproval, withAskContext, type Ask, type ConnectorAppro
 import { GatewayError, type ConnectorClient, type InvokeRequest, type InvokeResult } from './client.ts'
 
 export interface AskGateOptions {
+  authorize?(): Promise<void>
   /** 返回 Ask 的最新状态（通常轮询 GET /asks 或订阅 /asks/events）。 */
   fetchAsk: (askID: string, signal?: AbortSignal) => Promise<Ask | undefined>
   /** 新建 Ask 时通知上层（例如渲染到会话里的 user-approval 卡片）。 */
@@ -56,6 +57,7 @@ export async function waitForAsk(askID: string, options: AskGateOptions): Promis
 
 export async function invokeWithAsk(client: Pick<ConnectorClient, 'invoke'>, req: InvokeRequest, options: AskGateOptions): Promise<InvokeResult> {
   try {
+    await options.authorize?.()
     return await client.invoke(req, options.signal)
   } catch (error) {
     const raw = askFromGatewayError(error)
@@ -74,6 +76,7 @@ export async function invokeWithAsk(client: Pick<ConnectorClient, 'invoke'>, req
     options.onSettled?.(settled)
     if (settled.status !== 'answered' || settled.answer?.value === 'reject') throw new AskRejectedError(settled)
     options.signal?.throwIfAborted()
+    await options.authorize?.()
     return client.invoke({ ...req, approvalId: settled.source.ref }, options.signal)
   }
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/lumo-harness/platform/llm-gateway/internal/domain"
+	meteringschema "github.com/lumo-harness/platform/metering-schema"
 )
 
 // DDL 只含网关自有表（llm_providers）。
@@ -64,7 +65,7 @@ func (s *Store) Init(ctx context.Context) error {
 	if _, err := s.pool.Exec(ctx, DDL); err != nil {
 		return fmt.Errorf("建 llm_providers 失败: %w", err)
 	}
-	if _, err := s.pool.Exec(ctx, ddlUpgrade); err != nil {
+	if _, err := s.pool.Exec(ctx, ddlUpgrade+deploymentDDL+meteringschema.Settlement); err != nil {
 		return fmt.Errorf("升级 llm_providers 失败: %w", err)
 	}
 	return nil
@@ -134,6 +135,14 @@ func (s *Store) Reserve(ctx context.Context, a domain.Attribution, estimate int6
 	if userState == domain.StateHard {
 		return ReserveResult{Approved: false, Reason: "denied-user-budget", State: worst}, nil
 	}
+	var cap, spent float64
+	err = tx.QueryRow(ctx, `SELECT cap_cents,spent_cents FROM budget_scope_caps WHERE scope='governed-run' AND id=$1`, a.SessionRef).Scan(&cap, &spent)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return ReserveResult{}, err
+	}
+	if err == nil && spent >= cap {
+		return ReserveResult{Approved: false, Reason: "denied-scope-budget", State: domain.StateHard}, nil
+	}
 	return ReserveResult{Approved: true, Reason: "ok", State: worst}, nil
 }
 
@@ -158,6 +167,9 @@ func (s *Store) Commit(ctx context.Context, e domain.CostEvent) error {
 		return err
 	}
 	if err := deduct("project", e.Context.ProjectID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE budget_scope_caps SET spent_cents=spent_cents+$2 WHERE scope='governed-run' AND id=$1`, e.Context.SessionRef, e.CostUSD*100); err != nil {
 		return err
 	}
 	payload, err := json.Marshal(e)

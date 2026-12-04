@@ -43,6 +43,7 @@ import (
 	"github.com/lumo-harness/platform/connector-gateway/internal/breaker"
 	"github.com/lumo-harness/platform/connector-gateway/internal/credentials"
 	"github.com/lumo-harness/platform/connector-gateway/internal/domain"
+	"github.com/lumo-harness/platform/connector-gateway/internal/effects"
 	"github.com/lumo-harness/platform/connector-gateway/internal/gateway"
 	"github.com/lumo-harness/platform/connector-gateway/internal/policy"
 	"github.com/lumo-harness/platform/connector-gateway/internal/ratelimit"
@@ -296,8 +297,13 @@ func setup(t *testing.T, upstreamURL string, webEgress domain.WebEgress, limiter
 	if err := reg.Init(context.Background()); err != nil {
 		t.Fatalf("init registry: %v", err)
 	}
+	executions := effects.New(pool)
+	if err := executions.Init(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	gw := gateway.New(gateway.Options{
 		Registry: reg,
+		Effects:  executions,
 		Creds:    credentials.NewEnvStore("CG_TEST_CRED_"),
 		Policy:   policy.DefaultRules(),
 		Limiter:  limiter,

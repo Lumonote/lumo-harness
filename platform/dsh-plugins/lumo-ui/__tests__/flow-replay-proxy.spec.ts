@@ -11,8 +11,8 @@ const config = {
   deploymentMode: 'standalone', storageBackend: 'postgres', middleware: [], clusterStatus: 'not_ready', plugins: [],
 } as Config
 
-function request(method = 'POST', url = '/lumo/api/flows/flow-ops/runs/42/replay') {
-  return Object.assign(Readable.from([]), { method, url, headers: {} })
+function request(method = 'POST', url = '/lumo/api/flows/flow-ops/runs/42/replay', body?: unknown) {
+  return Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]), { method, url, headers: { 'x-lumo-user': 'forged' } })
 }
 
 function response(): { res: import('node:http').ServerResponse; result: { status: number; body: unknown } } {
@@ -27,6 +27,23 @@ function response(): { res: import('node:http').ServerResponse; result: { status
 
 describe('failed flow run replay proxy', () => {
   afterEach(() => vi.unstubAllGlobals())
+  it('forwards frozen node decisions, safe retry and preview bodies without accepting browser identity', async () => {
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response('{}'))); vi.stubGlobal('fetch', fetchMock)
+    for (const [suffix, body] of [['runs/42/nodes/check%3A%3Aapprove/decision', { attempt: 2, decision: 'approve' }], ['runs/42/nodes/write/renew-approval', { attempt: 2 }], ['runs/42/retry', { nodeId: 'read', attempt: 1 }], ['runs/42/resume', {}], ['preview', { definition: { nodes: [], edges: [] }, dryRun: true }]] as const) {
+      const { res, result } = response()
+      await api(config, undefined, undefined, undefined, undefined, request('POST', `/lumo/api/flows/flow-ops/${suffix}`, body) as never, res)
+      expect(result.status).toBe(200)
+      expect(fetchMock).toHaveBeenLastCalledWith(`http://flows.test/v1/flows/flow-ops/${suffix}`, expect.objectContaining({ method: 'POST', body: JSON.stringify(body), headers: expect.objectContaining({ 'X-Lumo-User': 'editor-a' }) }))
+    }
+    for (const suffix of ['runs/42/waiting', 'operators']) {
+      const { res } = response(), path = suffix === 'operators' ? '/lumo/api/flows/operators' : `/lumo/api/flows/flow-ops/${suffix}`
+      await api(config, undefined, undefined, undefined, undefined, request('GET', path) as never, res)
+      expect(fetchMock.mock.calls.at(-1)![0]).toBe(suffix === 'operators' ? 'http://flows.test/v1/operators' : `http://flows.test/v1/flows/flow-ops/${suffix}`)
+    }
+    const { res, result } = response()
+    await api(config, undefined, undefined, undefined, undefined, request('POST', '/lumo/api/flows/flow-ops/runs/42/nodes/bad%2Fid/decision', {}) as never, res)
+    expect(result.status).toBe(400); expect(fetchMock).toHaveBeenCalledTimes(7)
+  })
 
   it('forwards only a validated flow/run pair to the flows service', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ status: 'queued', replay_trigger_id: 43, already_queued: false }), { status: 202 }))

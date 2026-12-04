@@ -104,6 +104,10 @@ func (s *Server) Routes() *http.ServeMux {
 	mux.HandleFunc("DELETE /connectors/{id}", s.handleDisable)
 	mux.HandleFunc("POST /connectors/{id}/enable", s.handleEnable)
 	mux.HandleFunc("POST /connectors/{id}/invoke", s.handleInvoke)
+	mux.HandleFunc("GET /executions/{id}", s.handleExecution)
+	mux.HandleFunc("GET /executions", s.handleUnresolved)
+	mux.HandleFunc("POST /executions/{id}/investigate", s.handleInvestigate)
+	mux.HandleFunc("POST /executions/{id}/query", s.handleQueryExecution)
 	mux.HandleFunc("POST /owned/sessions/{ref}/{action}", s.handleOwnedConnector)
 	mux.HandleFunc("GET /connectors/{id}/oauth", s.handleOAuthStatus)
 	mux.HandleFunc("POST /connectors/{id}/oauth/start", s.handleOAuthStart)
@@ -111,6 +115,7 @@ func (s *Server) Routes() *http.ServeMux {
 	mux.HandleFunc("POST /connectors/{id}/oauth/refresh", s.handleOAuthRefresh)
 	mux.HandleFunc("DELETE /connectors/{id}/oauth", s.handleOAuthDisconnect)
 	mux.HandleFunc("GET /approvals", s.handleListApprovals)
+	mux.HandleFunc("GET /approvals/{id}", s.handleGetApproval)
 	mux.HandleFunc("POST /approvals/{id}/approve", s.handleApprove)
 	mux.HandleFunc("POST /approvals/{id}/reject", s.handleReject)
 	// 统一 Ask 接口（P0-1）：与 /approvals 同存储，旧路由保留兼容。
@@ -199,6 +204,8 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 				"name": name, "method": op.Method,
 				"write": op.Write, "sensitivity": op.Sensitivity,
 				"pathParams": placeholders(op.Path), "allowedQuery": op.AllowedQuery,
+				"inputSchema": op.InputSchema, "outputSchema": op.OutputSchema, "compensates": op.Compensates, "idempotency": op.Idempotency, "resultQuery": op.ResultQuery,
+				"examples": op.Examples, "errorSchemas": op.ErrorSchemas, "roles": op.Roles, "retry": op.Retry,
 			})
 		}
 		out = append(out, map[string]any{
@@ -301,14 +308,28 @@ func (s *Server) handleInvoke(w http.ResponseWriter, r *http.Request) {
 	if inv.CorrelationID == "" {
 		inv.CorrelationID = r.Header.Get("X-Lumo-Correlation-Id")
 	}
+	if inv.IdempotencyKey != "" {
+		result, found, replayErr := s.gw.Replay(r.Context(), caller, inv)
+		if replayErr != nil {
+			status, code := classify(replayErr)
+			writeJSON(w, status, map[string]any{"error": replayErr.Error(), "code": code, "execution": result.Execution})
+			return
+		}
+		if found {
+			writeJSON(w, http.StatusOK, result)
+			return
+		}
+	}
+	approvedVersion := 0
 	if input.ApprovalID != "" {
 		if s.approvals == nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "审批存储未配置，拒绝执行高敏感写操作", "code": "approval_unavailable"})
 			return
 		}
-		conn, lookupErr := s.reg.Lookup(r.Context(), caller.Realm, inv.ConnectorID)
-		if lookupErr != nil {
-			writeJSON(w, http.StatusNotFound, map[string]any{"error": "连接器不存在或不可用", "code": "connector_not_found"})
+		conn, _, lookupErr := s.gw.Validate(r.Context(), caller, inv)
+		if lookupErr != nil && !errors.Is(lookupErr, domain.ErrApproval) {
+			status, code := classify(lookupErr)
+			writeJSON(w, status, map[string]any{"error": lookupErr.Error(), "code": code})
 			return
 		}
 		consumed, consumeErr := s.approvals.Consume(r.Context(), input.ApprovalID, caller, inv, conn.Version)
@@ -321,16 +342,18 @@ func (s *Server) handleInvoke(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		caller.Approved = true
+		approvedVersion = conn.Version
 		s.publishAsk(asks.FromApproval(consumed))
 	}
 
-	result, err := s.gw.Invoke(r.Context(), caller, inv)
+	result, err := s.gw.InvokeVersion(r.Context(), caller, inv, approvedVersion)
 	if err != nil {
 		status, code := classify(err)
 		if errors.Is(err, domain.ErrApproval) && s.approvals != nil {
-			conn, lookupErr := s.reg.Lookup(r.Context(), caller.Realm, inv.ConnectorID)
-			if lookupErr != nil {
-				writeJSON(w, http.StatusNotFound, map[string]any{"error": "连接器不存在或不可用", "code": "connector_not_found"})
+			conn, _, lookupErr := s.gw.Validate(r.Context(), caller, inv)
+			if lookupErr != nil && !errors.Is(lookupErr, domain.ErrApproval) {
+				status, code := classify(lookupErr)
+				writeJSON(w, status, map[string]any{"error": lookupErr.Error(), "code": code})
 				return
 			}
 			request, createErr := s.approvals.Create(r.Context(), caller, inv, conn.Version, approvalTTL)
@@ -350,7 +373,7 @@ func (s *Server) handleInvoke(w http.ResponseWriter, r *http.Request) {
 		s.log.Info("连接器调用被拒绝或失败",
 			"connector", inv.ConnectorID, "operation", inv.Operation,
 			"user", caller.UserID, "code", code, "err", err)
-		writeJSON(w, status, map[string]any{"error": err.Error(), "code": code})
+		writeJSON(w, status, map[string]any{"error": err.Error(), "code": code, "execution": result.Execution})
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
@@ -372,6 +395,29 @@ func (s *Server) handleListApprovals(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"approvals": requests})
+}
+
+func (s *Server) handleGetApproval(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	caller, err := s.auth.Authenticate(r)
+	if err != nil {
+		writeErr(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	if s.approvals == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "审批存储未配置", "code": "approval_unavailable"})
+		return
+	}
+	request, err := s.approvals.Get(r.Context(), r.PathValue("id"), string(caller.Realm), caller.UserID, hasAnyRole(caller.Roles, s.AdminRoles))
+	if errors.Is(err, approval.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, "approval not found")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, request)
 }
 
 func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request) {
@@ -453,6 +499,16 @@ func (s *Server) handleWebFetch(w http.ResponseWriter, r *http.Request) {
 // 前端与 agent 才能区分「没权限」「太快了」「上游挂了」「等审批」。
 func classify(err error) (int, string) {
 	switch {
+	case errors.Is(err, domain.ErrOutcomeUnknown):
+		return http.StatusConflict, "connector_outcome_unknown"
+	case errors.Is(err, domain.ErrExecutionPending):
+		return http.StatusConflict, "execution_pending"
+	case errors.Is(err, domain.ErrIdempotencyConflict):
+		return http.StatusConflict, "idempotency_conflict"
+	case errors.Is(err, domain.ErrContract):
+		return http.StatusUnprocessableEntity, "contract_invalid"
+	case errors.Is(err, domain.ErrExecutionUnavailable):
+		return http.StatusServiceUnavailable, "execution_unavailable"
 	case errors.Is(err, domain.ErrNotFound):
 		return http.StatusNotFound, "connector_not_found"
 	case errors.Is(err, domain.ErrOperation):

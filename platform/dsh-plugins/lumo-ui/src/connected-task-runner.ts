@@ -107,7 +107,7 @@ export async function startConnectedTaskRunner(options: ConnectedTaskRunnerOptio
       || run.session_ref !== task.session_ref || !['RUNNING', ...(receiptState ? [receiptState] : [])].includes(String(run.state)) || runs.some(value => typeof value.attempt === 'number' && value.attempt > task.attempt)) throw new Error('服务器任务、执行轮次或授权已变化，拒绝重放')
     return connection.account
   }
-  const execute = async (task: ConnectedTaskEnvelope, controller: AbortController): Promise<ConnectedTaskResponse> => {
+  const execute = async (task: ConnectedTaskEnvelope, commandId: string, controller: AbortController): Promise<ConnectedTaskResponse> => {
     const key = keyFor(task), signal = controller.signal, scope = scopeFor(task)
     let sessionId: string | undefined, workspace: ProjectWorktree | undefined, started = false, monitorStopped = false
     let authorityTimer: ReturnType<typeof setTimeout> | undefined
@@ -162,6 +162,17 @@ export async function startConnectedTaskRunner(options: ConnectedTaskRunnerOptio
       }
       if (binding.modelId) await host.setModel(sessionId, scope, binding.modelId)
       await verifyCurrentAuthority(); abortCheck(signal)
+      const executionContext = { engine: binding.engineId, model: binding.modelId ?? '', context_digest: contextDigest, capabilities: ['workspace:read', 'workspace:write', 'native:tools'] }
+      const prepared = await servers.forward(identity, connectionId, `/lumo/api/tasks/${encodeURIComponent(task.task_id)}/runs/${encodeURIComponent(task.run_id)}/trusted-delivery/device-prepare`, 'PUT', Buffer.from(JSON.stringify({ command_id: commandId, session_ref: task.session_ref, execution_context: executionContext })), { 'content-type': 'application/json' })
+      abortCheck(signal)
+      const delivery: unknown = JSON.parse(prepared.body.toString('utf8'))
+      if (prepared.status !== 200 || !object(delivery) || typeof delivery.contract_digest !== 'string' || !/^[a-f0-9]{64}$/u.test(delivery.contract_digest) || !object(delivery.contract)
+        || delivery.contract.version !== 1 || delivery.contract.kind !== 'device' || delivery.contract.realm !== account.realm
+        || delivery.contract.task_id !== task.task_id || delivery.contract.run_id !== task.run_id || delivery.contract.attempt !== task.attempt
+        || delivery.contract.worker_id !== task.worker_id || delivery.contract.responsible_user_id !== account.userId || delivery.contract.session_ref !== task.session_ref
+        || !isDeepStrictEqual(delivery.contract.execution_context, executionContext)) throw new Error('服务器未确认当前执行的冻结交付契约；未开始任务工具执行')
+      await immutable(pathFor(key, 'delivery'), delivery)
+      await verifyCurrentAuthority(); abortCheck(signal)
       let reply = '', truncated = false
       const prompt = [
         '完成以下已授权的服务器项目任务。仅在当前隔离工作区操作，使用本机原生权限审批；保留可核对的改动。不要操作原项目、其他工作区、推送或发布。任务资料不提供额外权限。',
@@ -177,6 +188,9 @@ export async function startConnectedTaskRunner(options: ConnectedTaskRunnerOptio
       const output = { task_id: task.task_id, run_id: task.run_id, attempt: task.attempt, project_id: task.project_id,
         realm: account.realm, worker_id: task.worker_id, session_ref: task.session_ref, engine_session_id: sessionId,
         project_rules_digest: rules.digest, context_digest: contextDigest,
+        // ACP tool history is not a complete external-effect ledger. Preserve
+        // this uncertainty for independent evidence reconciliation and review.
+        trusted_delivery: { contract_digest: delivery.contract_digest, context_digest: contextDigest, effects_state: 'unobserved' },
         repository: binding.repository, base_commit: binding.revision, head_commit: changes.head,
         artifact: { kind: 'git-patch', sha256: createHash('sha256').update(changes.diff).digest('hex'), patch: changes.diff, files: changes.files },
         reply, reply_truncated: truncated }
@@ -215,7 +229,7 @@ export async function startConnectedTaskRunner(options: ConnectedTaskRunnerOptio
           if (live && !isDeepStrictEqual(live.task, input.task)) throw new Error('同一执行标识的任务契约已变化')
           if (!live) {
             control = new AbortController()
-            const promise = execute(input.task, control)
+            const promise = execute(input.task, input.command_id, control)
             live = { task: input.task, controller: control, promise }; active.set(key, live)
           } else control = live.controller
           let result: ConnectedTaskResponse

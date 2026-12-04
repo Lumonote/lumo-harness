@@ -3,7 +3,14 @@ import { readFileSync } from 'node:fs'
 import pg from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ExecutionConflictError, PgGovernedDispatch } from '../src/governed-dispatch.ts'
-import { config, execution, resultFor } from './governed-fixtures.ts'
+import { GovernedCleanupError, startGovernedDispatch } from '../src/governed-run.ts'
+import { config, execution, resultFor, trustedPreparation } from './governed-fixtures.ts'
+import { Context } from '@deepseek-ai/cordis'
+import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import AgentLoop from '@deepseek-ai/dsh-agent-loop'
+import { LlmAdapter, ToolCallId, type StreamChunk } from '@deepseek-ai/dsh-llm'
+import { SessionMeterRegistry, type MeterDelegationRef } from '../../../shared/seam-contracts/meter-attribution.ts'
+import { PgMeterDelegations } from '../../metering/src/delegations.ts'
 
 const dsn = process.env['LUMO_TEST_PG_DSN']
 describe.skipIf(!dsn)('governed dispatch PostgreSQL transactions', () => {
@@ -24,6 +31,7 @@ describe.skipIf(!dsn)('governed dispatch PostgreSQL transactions', () => {
     }
     await store.init()
     await store.init()
+    await pool.query(readFileSync(new URL('../../../control-plane/metering-schema/settlement.sql', import.meta.url), 'utf8'))
   })
   afterEach(() => { vi.unstubAllGlobals() })
   afterAll(async () => {
@@ -32,7 +40,7 @@ describe.skipIf(!dsn)('governed dispatch PostgreSQL transactions', () => {
     await admin.end()
   })
   beforeEach(async () => {
-    await pool.query(`TRUNCATE lumo_governed_executions,scheduler_tasks,scheduler_task_attempts,
+    await pool.query(`TRUNCATE llm_meter_delegations,lumo_governed_executions,scheduler_tasks,scheduler_task_attempts,
       scheduler_dispatch_outbox,scheduler_control_commands,governance_task_runs,
       governance_delegation_tasks,governance_worker_heartbeats,governance_agent_presets,governance_users CASCADE`)
     await pool.query(`INSERT INTO governance_users(realm,id,display_name) VALUES('realm','owner','Owner')`)
@@ -65,7 +73,7 @@ describe.skipIf(!dsn)('governed dispatch PostgreSQL transactions', () => {
   async function state(id = 'run-1') {
     return (await pool.query(`SELECT s.state AS scheduler,r.state AS run,t.state AS task,
       r.session_ref,o.delivered_at,e.result,e.delivery_token,e.last_error,e.delivery_attempts,
-      e.delivered_at AS result_delivered_at
+      e.delivered_at AS result_delivered_at,e.metering_cleanup_pending
       FROM scheduler_tasks s JOIN governance_task_runs r ON r.id=s.task_id
       JOIN governance_delegation_tasks t ON t.id=r.task_id
       JOIN scheduler_dispatch_outbox o ON o.task_id=s.task_id AND o.attempt=s.attempt
@@ -201,6 +209,29 @@ describe.skipIf(!dsn)('governed dispatch PostgreSQL transactions', () => {
     expect(await state()).toMatchObject({ scheduler: 'RUNNING', delivery_token: 'new-owner', result_delivered_at: null })
   })
 
+  it.each(['COMPLETED', 'FAILED', 'CANCELLED'] as const)('persists and retries the exact trusted %s envelope across a process restart', async status => {
+    await seed()
+    const item = (await store.take())!
+    const result = { ...resultFor(item), state: status, output: [{ type: 'text', text: 'Full tool evidence and final answer' }],
+      trusted_delivery: { contract_digest: 'a'.repeat(64), effects_complete: status === 'COMPLETED', execution_stopped: true } }
+    await store.save(item, result)
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) => new Response('{}', { status: 503 }))
+    vi.stubGlobal('fetch', fetch)
+    await store.deliver()
+    const first = fetch.mock.calls[0]!
+    expect(first[0]).toBe(config.governanceUrl + '/v1/runtime/task-runs/run-1/trusted-delivery/result')
+    const body = JSON.parse(String(first[1].body))
+    expect(body).toMatchObject({ contract_digest: 'a'.repeat(64), effects_complete: status === 'COMPLETED', execution_stopped: true, result: { state: status, output: result.output } })
+    expect(body.result).not.toHaveProperty('trusted_delivery')
+    expect((await state()).scheduler).toBe('RUNNING')
+    await pool.query("UPDATE lumo_governed_executions SET next_delivery_at=now()-interval '1 second'")
+    fetch.mockResolvedValue(new Response('{}'))
+    await new PgGovernedDispatch(pool, config, 'restarted').deliver()
+    expect(fetch.mock.calls[1]![1].body).toBe(first[1].body)
+    expect((await state()).scheduler).toBe(status === 'CANCELLED' ? 'ABORTED' : status)
+    expect(await store.take()).toBeUndefined()
+  })
+
   it('never lets a stale receipt overwrite a newer Scheduler attempt', async () => {
     await seed()
     const item = (await store.take())!
@@ -212,5 +243,141 @@ describe.skipIf(!dsn)('governed dispatch PostgreSQL transactions', () => {
     expect(row).toEqual({ state: 'RUNNING', attempt: 2 })
     expect((await pool.query('SELECT delivered_at,last_error FROM lumo_governed_executions')).rows[0])
       .toMatchObject({ delivered_at: null, last_error: 'scheduler attempt changed before result settlement' })
+  })
+
+  it.each(['transient', 'restart'] as const)('preserves real Agent/tool evidence through %s budget cleanup failure', async mode => {
+    await seed()
+    await pool.query(`UPDATE governance_agent_presets SET connector_ids='["crm"]'`)
+    const item = (await store.take())!
+    const ctx = new Context()
+    await mountAgentLoopTestDependencies(ctx)
+    await ctx.plugin(AgentLoop, { agents: [] })
+    let revocations = 0, modelCalls = 0, toolCalls = 0, child: MeterDelegationRef | undefined
+    const delegation = new (class extends PgMeterDelegations {
+      override async revokeParent(sessionRef: string) {
+        if (++revocations === 1 || mode === 'restart') throw new Error('temporary PostgreSQL revoke failure')
+        await super.revokeParent(sessionRef)
+      }
+    })(pool)
+    const scope = new SessionMeterRegistry(delegation)
+    ctx.provide('meteringScope', scope)
+    ctx.provide('connectorScope', { bind: async () => undefined, clear() {}, allowedFor: () => ['crm'] })
+    for (const name of ['connector_list', 'connector_invoke']) ctx.tools.register({
+      name, description: 'scoped connector', parameters: { type: 'object', properties: {} },
+      output: { schema: { type: 'object' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
+      execute: async () => { toolCalls++; return { ok: true, body: { receipt: 'complete external response' }, execution: { id: 'operation-1', state: 'completed' } } },
+    })
+    ctx.llm.registerAdapter(['mock'], new (class extends LlmAdapter {
+      override async *stream(): AsyncIterable<StreamChunk> {
+        if (++modelCalls === 1) {
+          child = await scope.delegate('realm', item.sessionRef, 'remote-child')
+          await delegation.adopt(child!, 'realm', item.sessionRef, 'remote-child')
+          const id = ToolCallId('write-once'), args = JSON.stringify({ connectorId: 'crm', operation: 'write' })
+          yield { type: 'tool-call-delta', index: 0, id, name: 'connector_invoke', argumentsDelta: args }
+          yield { type: 'block-end', index: 0, block: { type: 'tool-call', id, name: 'connector_invoke', arguments: args } }
+          yield { type: 'finish', reason: { kind: 'tool-calls' } }
+        } else {
+          yield { type: 'text-delta', index: 0, text: 'Completed immutable deliverable' }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+        }
+      }
+    })())
+    const delivered: string[] = [], cleanupStates: boolean[] = [], authorityStates: unknown[] = []
+    let deliveryUnavailable = mode === 'restart'
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
+      if (String(url).endsWith('/prepare')) return Response.json(trustedPreparation(item))
+      if (String(url).endsWith('/trusted-delivery/result')) {
+        delivered.push(String(init?.body))
+        cleanupStates.push((await state()).metering_cleanup_pending)
+        authorityStates.push((await pool.query('SELECT revoked_at FROM llm_meter_delegations WHERE id=$1', [child!.id])).rows[0].revoked_at)
+        if (deliveryUnavailable) return new Response('{}', { status: 503 })
+      }
+      return Response.json({ recorded: true })
+    }))
+    let offered = false
+    const errors: unknown[] = []
+    const worker = startGovernedDispatch(ctx, {
+      config, take: async () => { if (offered) return; offered = true; return item },
+      recover: () => store.recover(), shouldStop: execution => store.shouldStop(execution),
+      save: (execution, result, pending) => store.save(execution, result, pending),
+      deliver: revoke => store.deliver(revoke),
+    }, error => errors.push(error))
+    try {
+      await vi.waitFor(async () => {
+        expect((await state()).result?.state).toBe('COMPLETED')
+        expect(errors.some(error => error instanceof GovernedCleanupError)).toBe(true)
+      }, { timeout: 4000 })
+      const snapshot = structuredClone((await state()).result)
+      expect(JSON.stringify(snapshot.output)).toContain('complete external response')
+      expect(snapshot.trusted_delivery).toMatchObject({ effects_complete: true, execution_stopped: true })
+      expect(scope.resolve(item.sessionRef)).toBeUndefined()
+      expect(toolCalls).toBe(1)
+      expect(modelCalls).toBe(2)
+      // Re-saving an identical receipt must never bypass its pending cleanup.
+      await store.save(item, snapshot)
+      if (mode === 'transient') {
+        await vi.waitFor(async () => expect((await state()).result_delivered_at).not.toBeNull(), { timeout: 5000 })
+        expect(revocations).toBe(2)
+      } else {
+        expect((await state()).metering_cleanup_pending).toBe(true)
+        await store.deliver() // A missing authority cannot release the result.
+        for (let attempt = 0; attempt < 2; attempt++) {
+          await pool.query('UPDATE lumo_governed_executions SET next_delivery_at=now()')
+          await store.deliver(session => scope.revoke(session))
+        }
+        expect(delivered).toEqual([])
+        await delegation.assertActive(child!)
+        expect(await state()).toMatchObject({ scheduler: 'RUNNING', metering_cleanup_pending: true, result: snapshot })
+        await worker.close()
+        await ctx.fiber.dispose()
+        await pool.query(`UPDATE governance_worker_heartbeats SET instance_id='replacement'`)
+        const replacement = new PgGovernedDispatch(pool, config, 'replacement')
+        const restored = new SessionMeterRegistry(new PgMeterDelegations(pool))
+        expect(await replacement.recover()).toBe(0)
+        expect(await replacement.take()).toBeUndefined()
+        expect((await state()).result).toEqual(snapshot)
+        await pool.query('UPDATE lumo_governed_executions SET next_delivery_at=now()')
+        await replacement.deliver(session => restored.revoke(session))
+        expect(await state()).toMatchObject({ scheduler: 'RUNNING', metering_cleanup_pending: false, result_delivered_at: null })
+        await replacement.deliver(session => restored.revoke(session))
+        await expect(new PgMeterDelegations(pool).assertActive(child!)).rejects.toThrow('revoked')
+        // A second restart retries the same bytes without reopening cleanup.
+        deliveryUnavailable = false
+        await pool.query('UPDATE lumo_governed_executions SET next_delivery_at=now()')
+        await new PgGovernedDispatch(pool, config, 'next-replacement').deliver()
+        expect(delivered[1]).toBe(delivered[0])
+      }
+      expect(delivered).toHaveLength(mode === 'restart' ? 2 : 1)
+      expect(cleanupStates.every(pending => !pending)).toBe(true)
+      expect(authorityStates.every(revoked => revoked != null)).toBe(true)
+      expect(await state()).toMatchObject({ scheduler: 'COMPLETED', metering_cleanup_pending: false, result: snapshot })
+      expect(JSON.parse(delivered[0]!)).toMatchObject({ effects_complete: true, execution_stopped: true,
+        result: { output: snapshot.output, summary: snapshot.summary } })
+      expect(toolCalls).toBe(1)
+      expect(modelCalls).toBe(2)
+    } finally { await worker.close(); await ctx.fiber.dispose() }
+  })
+
+  it('fences stale cleanup completion before sending a saved result', async () => {
+    await seed()
+    const item = (await store.take())!
+    await store.save(item, resultFor(item), true)
+    let finish!: () => void, begin!: () => void
+    const started = new Promise<void>(resolve => { begin = resolve })
+    const cleanup = vi.fn(() => new Promise<void>(resolve => { finish = resolve; begin() }))
+    const fetch = vi.fn(async () => new Response('{}'))
+    vi.stubGlobal('fetch', fetch)
+    const pending = store.deliver(cleanup)
+    await started
+    await pool.query(`UPDATE lumo_governed_executions SET delivery_token='replacement'`)
+    finish()
+    await pending
+    expect(fetch).not.toHaveBeenCalled()
+    expect(await state()).toMatchObject({ scheduler: 'RUNNING', metering_cleanup_pending: true, delivery_token: 'replacement' })
+    await pool.query('UPDATE lumo_governed_executions SET next_delivery_at=now()')
+    cleanup.mockResolvedValue(undefined)
+    await store.deliver(cleanup)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect((await state()).metering_cleanup_pending).toBe(false)
   })
 })

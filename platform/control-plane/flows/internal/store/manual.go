@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS flow_manual_node_attempts (
 var ErrManualInputConflict = errors.New("idempotency key already used with different input")
 
 type ManualRun struct {
+	Generation  int64               `json:"generation"`
 	ID          int64               `json:"id"`
 	TriggerID   uint64              `json:"-"`
 	FlowVersion int                 `json:"flowVersion"`
@@ -36,28 +37,46 @@ type ManualRun struct {
 }
 
 type ManualNodeAttempt struct {
-	NodeID     string          `json:"nodeId"`
-	Attempt    int             `json:"attempt"`
-	Operator   string          `json:"operator"`
-	Status     string          `json:"status"`
-	Output     json.RawMessage `json:"output,omitempty"`
-	Error      string          `json:"error,omitempty"`
-	StartedAt  time.Time       `json:"startedAt"`
-	FinishedAt *time.Time      `json:"finishedAt,omitempty"`
+	RenewableApproval bool            `json:"renewableApproval"`
+	RecoveryReason    string          `json:"recoveryReason,omitempty"`
+	ExecutionRef      string          `json:"executionRef,omitempty"`
+	Decision          json.RawMessage `json:"decision,omitempty"`
+	NodeID            string          `json:"nodeId"`
+	Attempt           int             `json:"attempt"`
+	Operator          string          `json:"operator"`
+	Status            string          `json:"status"`
+	Output            json.RawMessage `json:"output,omitempty"`
+	Error             string          `json:"error,omitempty"`
+	StartedAt         time.Time       `json:"startedAt"`
+	FinishedAt        *time.Time      `json:"finishedAt,omitempty"`
 }
 
 // One statement provides a consistent snapshot of the run and its node receipts.
-const manualRunColumns = `r.id,r.trigger_id,r.flow_version,r.status,r.output,COALESCE(r.error,''),
+const manualRunColumns = `r.generation,r.id,r.trigger_id,r.flow_version,r.status,r.output,COALESCE(r.error,''),
  COALESCE((SELECT jsonb_agg(jsonb_build_object('nodeId',n.node_id,'attempt',n.attempt,'operator',n.operator,
-  'status',n.status,'output',n.output,'error',COALESCE(n.error,''),'startedAt',n.started_at,'finishedAt',n.finished_at)
+  'decision',n.decision,'status',n.status,'output',n.output,'error',COALESCE(n.error,''),'startedAt',n.started_at,'finishedAt',n.finished_at)
   ORDER BY n.started_at,n.node_id) FROM flow_manual_node_attempts n WHERE n.run_id=r.id),'[]'::jsonb)`
 
 func scanManualRun(row pgx.Row) (ManualRun, error) {
 	var run ManualRun
 	var nodes []byte
-	err := row.Scan(&run.ID, &run.TriggerID, &run.FlowVersion, &run.Status, &run.Output, &run.Error, &nodes)
+	err := row.Scan(&run.Generation, &run.ID, &run.TriggerID, &run.FlowVersion, &run.Status, &run.Output, &run.Error, &nodes)
 	if err == nil {
 		err = json.Unmarshal(nodes, &run.Nodes)
+		for i := range run.Nodes {
+			n := &run.Nodes[i]
+			var receipt struct {
+				Recovery struct {
+					Reason       string `json:"reason"`
+					ExecutionRef string `json:"executionRef"`
+					Renewable    bool   `json:"renewableApproval"`
+				} `json:"recovery"`
+			}
+			if json.Unmarshal(n.Output, &receipt) == nil {
+				n.RecoveryReason, n.ExecutionRef = receipt.Recovery.Reason, receipt.Recovery.ExecutionRef
+				n.RenewableApproval = n.Status == "waiting" && receipt.Recovery.Reason == "approval_expired" && receipt.Recovery.Renewable
+			}
+		}
 	}
 	return run, err
 }
@@ -116,8 +135,8 @@ func (s *Store) StartManualRun(ctx context.Context, realm, user, flow, key strin
 	if _, err := tx.Exec(ctx, `INSERT INTO flow_manual_requests(realm,user_id,flow_id,request_key,trigger_id) VALUES($1,$2,$3,$4,$5)`, realm, user, flow, key, run.TriggerID); err != nil {
 		return run, false, err
 	}
-	err = tx.QueryRow(ctx, `INSERT INTO flow_runs(trigger_id,automation_id,flow_id,flow_version,status,claimed_at,output)
-  VALUES($1,'manual',$2,$3,'running',(EXTRACT(EPOCH FROM now())*1000)::bigint,'{"outputs":{},"order":[]}') RETURNING id,flow_version,status`, run.TriggerID, flow, version).Scan(&run.ID, &run.FlowVersion, &run.Status)
+	err = tx.QueryRow(ctx, `INSERT INTO flow_runs(trigger_id,automation_id,flow_id,flow_version,status,claimed_at,output,execution_user_id,ledger_version)
+  VALUES($1,'manual',$2,$3,'running',(EXTRACT(EPOCH FROM now())*1000)::bigint,'{"outputs":{},"order":[]}',$4,$5) RETURNING id,flow_version,status,generation`, run.TriggerID, flow, version, user, durableLedgerVersion).Scan(&run.ID, &run.FlowVersion, &run.Status, &run.Generation)
 	if err != nil {
 		return run, false, err
 	}
@@ -127,8 +146,8 @@ func (s *Store) StartManualRun(ctx context.Context, realm, user, flow, key strin
 // A crashed manual process is never automatically retried: effects may already exist.
 func (s *Store) expireManualRuns(ctx context.Context, flow string) error {
 	_, err := s.pool.Exec(ctx, `WITH expired AS (UPDATE flow_runs r SET status='failed',finished_at=now(),
-  error='manual execution interrupted; outcome may be unknown; inspect effects before retry'
-  FROM flow_manual_requests m WHERE m.trigger_id=r.trigger_id AND r.flow_id=$1 AND r.status='running'
+  error='execution interrupted; outcome may be unknown; inspect effects before retry'
+  WHERE r.flow_id=$1 AND r.status='running'
   AND r.claimed_at<=(EXTRACT(EPOCH FROM now())*1000)::bigint-$2 RETURNING r.id)
   UPDATE flow_manual_node_attempts SET status='unknown',finished_at=now(),
   error='execution interrupted before a durable node receipt; inspect effects before retry'

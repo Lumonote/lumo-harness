@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LumoOverlay } from '../src/client/index.tsx'
 import { availableSurfaces, surfaceMeta } from '../src/client/surface-navigation.ts'
@@ -8,17 +8,19 @@ import { acceptanceSurfaces, customSurfaces } from '../../../tools/ui-acceptance
 import { fixtureResponse } from '../../../tools/fixtures/ui-acceptance-data.mjs'
 import type { Surface } from '../src/client/surface-types.ts'
 
-let mode: 'local' | 'cluster'
+let mode: 'local' | 'standalone' | 'cluster'
 let failReads: boolean
 let requests: string[]
+let fixtureReadFailures: string[]
 beforeEach(() => {
-  mode = 'cluster'; failReads = false; requests = []
+  mode = 'cluster'; failReads = false; requests = []; fixtureReadFailures = []
   localStorage.clear()
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
   vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input), 'http://localhost')
     requests.push(`${init?.method ?? 'GET'} ${url.pathname}`)
     const result = failReads ? { status: 503, body: { error: 'CUSTOM_MENU_READ_UNAVAILABLE' } } : fixtureResponse(url, mode)
+    if (result.status === 501) fixtureReadFailures.push(url.pathname)
     return Response.json(result.body, { status: result.status })
   }))
 })
@@ -41,7 +43,10 @@ describe('complete custom menu route coverage', () => {
     open(surface)
     const dialog = await screen.findByRole('dialog', { name: `${surfaceMeta[surface].label}工作台` })
     await waitFor(() => expect(dialog.querySelector('[aria-busy="true"]')).toBeNull())
+    await act(async () => {})
     expect(dialog.querySelector('.lumo-workbench-main > main')?.textContent?.trim()).toBeTruthy()
+    expect(fixtureReadFailures).toEqual([])
+    expect(within(dialog).queryAllByRole('alert').map(element => element.textContent)).toEqual([])
     fireEvent.keyDown(window, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog', { name: `${surfaceMeta[surface].label}工作台` })).toBeNull())
     expect(requests.every(request => request.startsWith('GET '))).toBe(true)
@@ -77,17 +82,21 @@ describe('complete custom menu route coverage', () => {
   })
 })
 
-for (const local of [false, true]) {
-  const entries = managementEntries({ local, clusterReady: !local, organization: !local, platformAdmin: !local })
-  describe(`${local ? 'local' : 'cluster'} management menu pages`, () => {
+for (const deploymentMode of ['local', 'standalone', 'cluster'] as const) {
+  const local = deploymentMode === 'local'
+  const entries = managementEntries({ local, clusterReady: deploymentMode === 'cluster', organization: deploymentMode === 'cluster', platformAdmin: !local })
+  describe(`${deploymentMode} management menu pages`, () => {
     it.each(entries)('opens $title without issuing a write', async entry => {
-      mode = local ? 'local' : 'cluster'
+      mode = deploymentMode
       open('market')
       const select = await screen.findByRole('combobox', { name: '选择管理功能' })
       fireEvent.change(select, { target: { value: entry.id } })
       const content = await screen.findByRole('region', { name: entry.title, exact: true })
       await waitFor(() => expect(content.textContent?.trim()).toBeTruthy())
       await waitFor(() => expect(content.querySelector('[aria-busy="true"]')).toBeNull())
+      await act(async () => {})
+      expect(fixtureReadFailures).toEqual([])
+      expect(within(content).queryAllByRole('alert').map(element => element.textContent)).toEqual([])
       expect(select.getAttribute('value') ?? (select as HTMLSelectElement).value).toBe(entry.id)
       expect(requests.every(request => request.startsWith('GET '))).toBe(true)
     })

@@ -3,13 +3,16 @@ WORKDIR /src
 COPY registry/go.mod registry/go.sum ./
 COPY observability /observability
 COPY heartbeat /heartbeat
+COPY connector-gateway/contract /connector-gateway/contract
 RUN go mod download
 COPY registry .
 RUN CGO_ENABLED=0 go build -o /out/provisioner ./cmd/provisioner
 RUN CGO_ENABLED=0 go build -o /out/artifact-runtime ./cmd/artifact-runtime
+RUN CGO_ENABLED=0 go build -o /out/component-contract ./cmd/component-contract
 
 FROM alpine:3.20
 RUN apk add --no-cache ca-certificates
 COPY --from=build /out/provisioner /usr/local/bin/provisioner
 COPY --from=build /out/artifact-runtime /usr/local/bin/artifact-runtime
+COPY --from=build /out/component-contract /usr/local/bin/component-contract
 ENTRYPOINT ["provisioner"]

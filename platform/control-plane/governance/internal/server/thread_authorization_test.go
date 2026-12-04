@@ -144,7 +144,7 @@ func TestThreadAuthorizationHTTPUsesCurrentDatabaseFacts(t *testing.T) {
 		{name: "preset revision changed", mutation: `UPDATE governance_agent_presets SET revision=2 WHERE id='helper'`, want: 403},
 		{name: "preset provider changed", mutation: `UPDATE governance_agent_presets SET provider='other' WHERE id='helper'`, want: 403},
 		{name: "preset model changed", mutation: `UPDATE governance_agent_presets SET model_ref='other' WHERE id='helper'`, want: 403},
-		{name: "connector unsupported", mutation: `UPDATE governance_agent_presets SET connector_ids='["private"]' WHERE id='helper'`, want: 422},
+		{name: "connector scoped by node contract", mutation: `UPDATE governance_agent_presets SET connector_ids='["private"]' WHERE id='helper'`, want: 200},
 		{name: "knowledge unsupported", mutation: `UPDATE governance_agent_presets SET knowledge_space_ids='["private"]' WHERE id='helper'`, want: 422},
 		{name: "protected prompt unsupported", mutation: `UPDATE governance_agent_presets SET system_prompt_ref='protected:prompt' WHERE id='helper'`, want: 422},
 		{name: "monetary cap unsupported", mutation: `UPDATE governance_agent_presets SET max_budget_cents=1 WHERE id='helper'`, want: 422},

@@ -1,3 +1,4 @@
+import { validateHandoff, renderHandoff } from '../../../shared/seam-contracts/context-handoff.ts'
 /**
  * 承载侧一个远端子代理的完整生命周期(行 5 切片 1:one-shot spawn)。
  *
@@ -38,6 +39,7 @@ import {
 } from '../../../shared/seam-contracts/subagent-host.ts'
 import type { JobControlRuntime, JobRef, LocalJobRegistration } from '../../../shared/seam-contracts/job-virtualization.ts'
 import { readChildResult } from './tturn.ts'
+import type { SessionMeterScope } from '../../../shared/seam-contracts/meter-attribution.ts'
 
 /** 运行表条目:一个承载 child 的取消面。 */
 export interface RunCanceller {
@@ -80,7 +82,21 @@ export async function runChild(ctx: Context, req: StartChildRequest, runs?: RunR
   const jobRuntime = (ctx as Context & { jobControlRuntime?: JobControlRuntime }).jobControlRuntime
   let jobRef: JobRef | undefined
   let body: ChildResultBody
+  let releaseMeter: (() => Promise<void>) | undefined
+  const checkHandoff = () => {
+    if (!req.handoff) return
+    const scopes = ctx.get('meteringScope') as SessionMeterScope | undefined
+    const authority = scopes?.resolve(req.childId)
+    if (!authority || !req.meteringDelegation) throw new Error('Handoff lacks adopted owner authority')
+    validateHandoff(req.handoff, { ...req.handoff.permissions, realm: req.realm, ownerUserId: authority.context.userId, tools: [] }, Date.now())
+  }
   try {
+    if (req.meteringDelegation) {
+      const scopes = ctx.get('meteringScope') as SessionMeterScope | undefined
+      if (!scopes?.adopt) throw new Error('metering: remote child authority cannot be adopted')
+      releaseMeter = await scopes.adopt(req.meteringDelegation, req.realm, req.parent.sessionId, req.childId)
+    }
+    checkHandoff()
     if (jobRuntime) {
       jobRef = await jobRuntime.register(
         { sessionRef: req.parent.sessionId, jobId: req.childId },
@@ -112,6 +128,7 @@ export async function runChild(ctx: Context, req: StartChildRequest, runs?: RunR
         subagentDepth: depth,
       },
       setup(childCtx, child) {
+        if(req.handoff){childCtx.tools.restrict({allow: []});childCtx.tools.guard(()=>'Handoff grants no tool permissions');childCtx.on('llm/stream',async function*(stream,next){checkHandoff();const authority=(ctx.get('meteringScope') as SessionMeterScope|undefined)?.capture?.(req.childId);await authority?.assertCurrent();yield* next()})}
         appendDelegatedPolicyOverrides(child.session, {
           permissionPreset: undefined,
           sandboxMode: req.parent.sandboxMode as SandboxMode | undefined,
@@ -129,8 +146,9 @@ export async function runChild(ctx: Context, req: StartChildRequest, runs?: RunR
     await beforeRun?.()
     if (cancelRequested) throw new CancelledBeforeRun()
 
+    checkHandoff()
     // 驱动单 turn(与 in-process driver 同公开模式:followup + whenIdle)。
-    child.followup(createUserMessage({ content: req.prompt as ContentBlock[], source: { kind: 'user' } }))
+    child.followup(createUserMessage({ content: req.handoff ? [{ type: 'text', text: renderHandoff(req.handoff) }] : req.prompt as ContentBlock[], source: { kind: 'user' } }))
     await child.whenIdle()
 
     body = readChildResult(child, req.childId)
@@ -158,6 +176,7 @@ export async function runChild(ctx: Context, req: StartChildRequest, runs?: RunR
       ctx.logger.warn('subagent-host: job settlement failed for %s', req.childId)
     }
     runs?.delete(key)
+    await releaseMeter?.()
   }
 }
 

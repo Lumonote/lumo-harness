@@ -125,6 +125,7 @@ func setup(t *testing.T, upstreamURL string, opts ...server.Option) (*httptest.S
 		   kind TEXT NOT NULL, id TEXT NOT NULL, budget BIGINT NOT NULL,
 		   budget_total BIGINT, soft_limit BIGINT, overdraft BIGINT,
 		   PRIMARY KEY (kind, id))`,
+		`CREATE TABLE IF NOT EXISTS budget_scope_caps (scope TEXT NOT NULL,id TEXT NOT NULL,cap_cents BIGINT NOT NULL,spent_cents NUMERIC NOT NULL DEFAULT 0,PRIMARY KEY(scope,id))`,
 		`CREATE TABLE IF NOT EXISTS usage_event_outbox (
 		   seq BIGSERIAL PRIMARY KEY, event_key TEXT NOT NULL UNIQUE,
 		   payload JSONB NOT NULL, ts TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -343,8 +344,8 @@ func seedBudgetsUpdate(t *testing.T, pool *pgxpool.Pool, kind, id string, budget
 	}
 }
 
-// 判据 4：上游缺 usage → 事件计 0（仍恰好 1 条——完整性优先于数值）。
-func TestUpstreamNoUsageMetersZero(t *testing.T) {
+// Missing usage leaves a durable pending liability rather than a zero-cost event.
+func TestUpstreamNoUsageRemainsPending(t *testing.T) {
 	up := newFakeUpstream(t, false)
 	ts, pool := setup(t, up.ts.URL)
 	seedBudgets(t, pool, 1000, 1000, 1000, 1000)
@@ -353,8 +354,12 @@ func TestUpstreamNoUsageMetersZero(t *testing.T) {
 		t.Fatalf("无 usage 上游不应失败: %d", resp.StatusCode)
 	}
 	events := readOutbox(t, pool)
-	if len(events) != 1 || events[0].Qty != 0 {
-		t.Fatalf("缺 usage 应计 0 且仍 1 条事件: %+v", events)
+	if len(events) != 0 {
+		t.Fatalf("缺 usage 不能伪造零成本事件: %+v", events)
+	}
+	var pending int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM llm_meter_intents WHERE phase='pending' AND usage_state='unknown'`).Scan(&pending); err != nil || pending != 1 {
+		t.Fatalf("pending intent missing: %d %v", pending, err)
 	}
 	if bu := treeBudget(t, pool, "user", "u1"); bu != 1000 {
 		t.Fatalf("计 0 不扣减: %d", bu)
@@ -465,5 +470,18 @@ func TestDisabledBatchCoalescingDoesNotDelay(t *testing.T) {
 	}
 	if waiting, released := co.Stats(); waiting != 0 || released != 0 {
 		t.Fatalf("窗口关闭时不该排队或成批: waiting=%d released=%d", waiting, released)
+	}
+}
+
+func TestGovernedRunCapParity(t *testing.T) {
+	up := newFakeUpstream(t, true)
+	ts, pool := setup(t, up.ts.URL)
+	seedBudgets(t, pool, 1000, 1000, 1000, 1000)
+	if _, err := pool.Exec(context.Background(), `INSERT INTO budget_scope_caps(scope,id,cap_cents,spent_cents) VALUES('governed-run','run-capped',1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	resp, body := call(t, ts, false, map[string]string{"X-Lumo-Session": "run-capped"})
+	if resp.StatusCode != 402 || !strings.Contains(body, "denied-scope-budget") {
+		t.Fatalf("cap must deny: %d %s", resp.StatusCode, body)
 	}
 }

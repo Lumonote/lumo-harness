@@ -3,6 +3,7 @@ export interface CliRecipe {
   engineId: string
   method: 'npm' | 'trae'
   packageName?: string
+  legacyPackageNames?: string[]
   binary: string
   binaryAliases?: string[]
   companions?: string[]
@@ -15,7 +16,7 @@ const npm = (engineId: string, packageName: string, binary: string, companions?:
 export const CLI_RECIPES: readonly CliRecipe[] = [
   npm('codex', '@openai/codex', 'codex'),
   npm('claude-code', '@agentclientprotocol/claude-agent-acp', 'claude-agent-acp', ['@anthropic-ai/claude-code']),
-  npm('codex-acp', '@zed-industries/codex-acp', 'codex-acp'),
+  { ...npm('codex-acp', '@agentclientprotocol/codex-acp', 'codex-acp'), legacyPackageNames: ['@zed-industries/codex-acp'] },
   npm('gemini', '@google/gemini-cli', 'gemini'),
   npm('codebuddy', '@tencent-ai/codebuddy-code', 'codebuddy'),
   npm('github-copilot', '@github/copilot', 'copilot'),

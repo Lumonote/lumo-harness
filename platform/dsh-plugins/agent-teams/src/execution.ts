@@ -1,4 +1,6 @@
-import { TeamError, completeTask, failTask, taskById, type TeamState, type TeamTask } from './model.ts'
+import { assertCurrentHandoff, validateHandoff } from './handoff.ts'
+import type { ContextHandoff } from '../../../shared/seam-contracts/context-handoff.ts'
+import { TeamError, completeTask, failTask, taskById, memberByName, type TeamState, type TeamTask } from './model.ts'
 import type { MemberOutcome } from './roster.ts'
 
 /** Persisted before dispatch; an unknown execution must never be blindly replayed. */
@@ -10,6 +12,8 @@ export interface TaskExecution {
   runId?: string
   stop?: { state: 'requested' | 'confirmed' | 'unknown'; requestedAt: number }
   result?: TaskResultEnvelope
+  handoff?: ContextHandoff
+  finalizedAt?: number
 }
 
 export interface TaskResultEnvelope {
@@ -57,6 +61,8 @@ export function parseExecution(value: unknown): TaskExecution | undefined {
       || !Number.isFinite(e.stop.requestedAt)))
     || (e.result !== undefined && (!parseResultEnvelope(e.result) || e.result.attempt !== e.attempt
       || e.result.dispatchId !== e.dispatchId || e.result.runId !== e.runId))) throw new Error('execution 字段非法')
+  if (e.finalizedAt !== undefined && (!Number.isFinite(e.finalizedAt) || !e.result || e.state !== 'finished')) throw new Error('execution finalization 字段非法')
+  if (e.handoff) validateHandoff(e.handoff, e.handoff.permissions, e.handoff.createdAt)
   return e
 }
 
@@ -81,11 +87,12 @@ export function finalizeResult(team: TeamState, result: TaskResultEnvelope, now:
     || (task.execution.runId !== undefined && task.execution.runId !== result.runId)) {
     throw new TeamError('结果信封与当前执行不匹配', 'CONFLICT')
   }
+  if (!isFinalizedResult(team, result)) assertResultHandoff(team, result, now)
   if (task.execution.result && ['teamId', 'taskId', 'attempt', 'dispatchId', 'member', 'runId', 'ok', 'text', 'stopReason', 'diagnostic'].some(key => task.execution!.result![key as keyof TaskResultEnvelope] !== result[key as keyof TaskResultEnvelope])) {
     throw new TeamError('同一执行收到不同结果', 'CONFLICT')
   }
   let next = updateExecution(team, task.id, result.dispatchId, execution => ({ ...execution,
-    runId: result.runId, state: 'finished', result,
+    runId: result.runId, state: 'finished', result, finalizedAt: execution.finalizedAt ?? now,
     ...(execution.stop ? { stop: { ...execution.stop, state: 'confirmed' } } : {}) }))
   // Cancellation stays cancelled; the result only proves that this execution ended.
   if (task.execution.stop || task.status === 'cancelled' || task.status === 'completed' || task.status === 'failed') return next
@@ -93,4 +100,21 @@ export function finalizeResult(team: TeamState, result: TaskResultEnvelope, now:
     ? completeTask(next, task.id, result.member, result.text, now, result.attempt, result.evidence)
     : failTask(next, task.id, result.member, result.text, now, result.attempt)
   return next
+}
+
+/** New dispatches persist their original source binding for replay and recovery. */
+export function assertResultHandoff(team: TeamState, result: TaskResultEnvelope, now: number): void {
+  const task = taskById(team, result.taskId)
+  if (task.execution?.handoff && result.ok) {
+    assertCurrentHandoff(task.execution.handoff, team, memberByName(team, result.member), now)
+  }
+}
+
+/** Only the exact receipt atomically accepted by the board is historical. */
+export function isFinalizedResult(team: TeamState, result: TaskResultEnvelope): boolean {
+  const task = taskById(team, result.taskId), execution = task.execution
+  return team.id === result.teamId && task.attempt === result.attempt && task.assignee === result.member
+    && execution?.dispatchId === result.dispatchId && execution.runId === result.runId
+    && execution.finalizedAt !== undefined && execution.state === 'finished'
+    && JSON.stringify(execution.result) === JSON.stringify(result)
 }

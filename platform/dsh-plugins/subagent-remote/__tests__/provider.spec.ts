@@ -18,6 +18,7 @@ import { registerSubagentRemote } from '../src/index.ts'
 import { assembleRemote } from '../src/provider.ts'
 import type { RemoteSubagentProvider } from '../src/provider.ts'
 import { RemoteSubagentError } from '../src/error.ts'
+import { SessionMeterRegistry, type SessionMeterScope } from '../../../shared/seam-contracts/meter-attribution.ts'
 
 /**
  * 三 mock server 全真 HTTP(不 mock fetch):
@@ -42,6 +43,7 @@ interface Harness {
 }
 
 interface SetupOptions {
+  meteringScope?: SessionMeterScope
   /** 放置应答;缺省 201 { node_id: 'N1', attempt: 1 }(与 domain.Placement 的 JSON 契约一致 —— 两个字段都非 omitempty)。 */
   poll?: () => Record<string, unknown>
   schedule?: () => { status: number; body: Record<string, unknown> }
@@ -144,6 +146,7 @@ async function setup(opts: SetupOptions = {}): Promise<Harness> {
     callbackPort: 0,
     callbackHost: '127.0.0.1',
     jobControl: opts.jobControl,
+    meteringScope: opts.meteringScope,
     projectBindings: [{ realm: 'dev', projectId: 'test-project', repository: 'test/project', revision: 'a'.repeat(40), workspaceRoot: '/tmp' }],
   }
   const assembly = assembleRemote(config)
@@ -276,6 +279,21 @@ function startRequest(): ResolvedSubagentStartRequest {
 }
 
 describe('subagent-remote —— 父侧跨节点 provider', () => {
+  it('transports only an opaque trusted metering grant and rejects authority revoked during placement', async () => {
+    const issued: unknown[] = []
+    const id = '12345678-1234-1234-1234-123456789abc'
+    const scope = new SessionMeterRegistry({ issue: async (...args) => { issued.push(args); return { id } }, adopt: async () => { throw new Error('unused') }, assertActive: async () => {}, release: async () => {} })
+    const release = scope.bind('parent-sess', { context: { userId: 'alice', projectId: 'project', agentId: 'a', componentId: 'c', feature: 'f' }, traceId: 'trace' })
+    const h = await setup({ meteringScope: scope })
+    await h.provider.start(startRequest())
+    expect(h.hostCalls.starts[0]?.body.meteringDelegation).toEqual({ id })
+    expect(issued).toHaveLength(1)
+    expect(JSON.stringify(h.hostCalls.starts[0]?.body)).not.toContain('budgetScopeRef')
+    const revoked = await setup({ meteringScope: scope, schedule: () => { void release(); return { status: 201, body: { node_id: 'N1', attempt: 1 } } } })
+    await expect(revoked.provider.start(startRequest())).rejects.toThrow('revoked')
+    expect(revoked.hostCalls.starts).toHaveLength(0)
+  })
+
   it('FlowEngine agent() 经 ctx.subagents 扇出到 lumo-remote，而非默认 spawn', async () => {
     const h = await setup()
     const ctx = new Context()

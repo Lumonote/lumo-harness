@@ -78,6 +78,9 @@ func (r *RuleSet) Evaluate(_ context.Context, req Request) (Decision, error) {
 		return Decision{Reason: fmt.Sprintf("角色 %s 不在连接器允许列表 %s 内",
 			strings.Join(req.Caller.Roles, ","), strings.Join(req.Connector.Roles, ","))}, nil
 	}
+	if len(req.Operation.Roles) > 0 && !intersects(req.Caller.Roles, req.Operation.Roles) {
+		return Decision{Reason: "caller lacks declared operation role"}, nil
+	}
 
 	// 3) 全局黑名单（不可被 manifest 覆盖）
 	host := strings.ToLower(hostOnly(req.Host))

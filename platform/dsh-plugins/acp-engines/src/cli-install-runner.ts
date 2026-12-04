@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, join, relative, resolve } from 'node:path'
 import { findExecutable } from './registry.ts'
 import { CLI_VERSION, NPM_REGISTRY, TRAE_INSTALLER, type CliRecipe } from './cli-install-catalog.ts'
@@ -65,7 +65,8 @@ export function installedCommand(recipe: CliRecipe, directory: string): CliComma
     if (!bin) throw new Error('安装未产生可执行的 CLI 入口')
     return { bin, args: [], pathDir: join(directory, 'bin') }
   }
-  const root = packageRoot(directory, recipe.packageName!)
+  const root = [recipe.packageName!, ...(recipe.legacyPackageNames ?? [])].map(name => packageRoot(directory, name)).find(path => existsSync(join(path, 'package.json')))
+  if (!root) throw new Error('受管安装缺少 CLI 包')
   const info = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
   const entry = typeof info.bin === 'string' ? info.bin : binaries.map(name => info.bin?.[name]).find(value => typeof value === 'string')
   if (typeof entry !== 'string') throw new Error('CLI 包未声明执行入口')
@@ -106,7 +107,7 @@ export const installCli: CliInstaller = async ({ recipe, directory, version, sig
       pinned.push(`${name}@${info.version}`)
     }
     progress('下载与安装', `安装 ${pinned.join('、')}\n`)
-    await run(process.execPath, [npmCli, 'install', '--global', '--prefix', directory, '--registry', NPM_REGISTRY, '--no-audit', '--no-fund', '--no-update-notifier', ...pinned])
+    await run(process.execPath, [npmCli, 'install', '--global', '--prefix', directory, '--registry', NPM_REGISTRY, '--no-audit', '--no-fund', '--no-update-notifier', '--loglevel=info', '--foreground-scripts', ...pinned])
     const info = JSON.parse(readFileSync(join(packageRoot(directory, recipe.packageName!), 'package.json'), 'utf8'))
     if (`${info.name}@${info.version}` !== pinned[0]) throw new Error('实际安装版本与锁定版本不一致')
     installedVersion = info.version

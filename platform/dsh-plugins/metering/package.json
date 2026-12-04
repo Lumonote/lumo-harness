@@ -21,5 +21,10 @@
     "@deepseek-ai/dsh-tools": "link:../../../deepseek-harness/packages/core/tools",
     "pg": "^8.13.0",
     "tsx": "4.22.4"
+  },
+  "devDependencies": {
+    "@deepseek-ai/dsh-agent-loop": "link:../../../deepseek-harness/packages/core/agent-loop",
+    "@deepseek-ai/dsh-agent-loop-testkit": "link:../../../deepseek-harness/packages/test-support/agent-loop-testkit",
+    "@deepseek-ai/dsh-session": "link:../../../deepseek-harness/packages/core/session"
   }
 }

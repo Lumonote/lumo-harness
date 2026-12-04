@@ -1,10 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { ConnectorClient } from '../src/client.ts'
+import { ConnectorClient, GatewayError } from '../src/client.ts'
 
 afterEach(() => vi.unstubAllGlobals())
 
 describe('ConnectorClient', () => {
+  it('keeps idempotency and compensation distinct from audit correlation and scopes receipt access', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => new Response(JSON.stringify({ status: 200, durationMs: 1, redacted: false, id: 'effect-1' }), { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+    const client = new ConnectorClient({ gatewayUrl: 'http://connector-gateway', realm: 'r', userId: 'u', roles: [] })
+    await client.invoke({ connectorId: 'c', operation: 'refund', idempotencyKey: 'new-key', compensates: 'original', correlationId: 'trace', sessionRef: 's' })
+    expect(JSON.parse(String(fetch.mock.calls[0]![1]!.body))).toMatchObject({ idempotencyKey: 'new-key', compensates: 'original', correlationId: 'trace' })
+    await client.execution('effect-1', 's')
+    await client.investigate('effect-1', { outcome: 'effect_confirmed', evidence: 'provider:123', note: 'Verified upstream record' }, 's')
+    for (const [, init] of fetch.mock.calls) expect(init!.headers).toMatchObject({ 'X-Lumo-Session': 's' })
+    for (const code of ['connector_outcome_unknown', 'execution_pending', 'idempotency_conflict'] as const) expect(new GatewayError(code, 409, code).retryable).toBe(false)
+  })
   it('binds the control-plane token and server-side identity to every request', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response(JSON.stringify({ connectors: [] }), { status: 200 }))
     vi.stubGlobal('fetch', fetch)

@@ -26,13 +26,14 @@ function fixture(native?:Context){
   if(action==='prepare')return new Response(JSON.stringify({receipt}))
   if(action==='decide')return new Response(JSON.stringify({receipt:{...receipt,status:body.approve?'approved':'rejected',revision:2}}))
   if(action==='execute')return new Response('{"result":{"status":200,"body":{"created":true}},"outcome":"succeeded"}')
+  if(action==='inspect'||action==='query'||action==='investigate')return new Response(JSON.stringify({receipt:{...receipt,payload:null,status:'unknown'},execution:{id:'d'.repeat(40),connectorId:'issues',connectorVersion:3,operation:'create',state:'unknown',investigations:[]}}))
   throw new Error('invalid action')
  })
  const manager=new SessionConnectorTools(config,'service-secret','p',()=>({principal,credential:()=> 'login-secret',execution,signal:abort.signal}),fetcher as typeof fetch)
  manager.install(agent)
  const run=(args:unknown)=>tools.get('user_connector_invoke')!.execute!(args,{agent,signal:new AbortController().signal} as ToolRunContext)
  const wait=async()=>{for(let i=0;i<30;i++){if((await manager.list(agent)).questions.length)return;await Promise.resolve()};throw new Error('no question')}
- return {manager,agent,run,fetcher,receipt,service,principal,execution,abort,wait,revoke:()=>{revoked=true}}
+ return {manager,agent,run,tools,fetcher,receipt,service,principal,execution,abort,wait,revoke:()=>{revoked=true}}
 }
 describe('owned connector consent and native interaction bridge',()=>{
  it('uses the real native service scoped waterfall without granting the browser carrier interactions',async()=>{
@@ -102,7 +103,51 @@ describe('owned connector consent and native interaction bridge',()=>{
   await f.wait();const q=(await f.manager.list(f.agent)).questions[0]!
   await f.manager.answer(f.agent,{questionId:q.questionId,receiptId:q.receiptId,digest:q.digest,revision:q.revision,decision:'approve'})
   const failure=await pending;expect(failure).toMatchObject({code:'connector_outcome_unknown',status:502,retryable:false,retryAfter:0});expect(failure.message).not.toContain('login-secret')
+  expect(failure.receiptId).toBe(f.receipt.id);expect(failure.message).toContain(f.receipt.id)
   expect(f.fetcher.mock.calls.filter(([url])=>String(url).endsWith('/execute'))).toHaveLength(1)
   expect((await f.manager.list(f.agent)).questions).toEqual([])
+ })
+ it('inspects an expired receipt through current host authority without dispatch or consent',async()=>{
+  const f=fixture(),tool=f.tools.get('user_connector_inspect')!
+  expect(tool).toBeDefined()
+  await expect(tool.execute!({receiptId:f.receipt.id},{agent:f.agent,signal:f.abort.signal} as ToolRunContext)).resolves.toMatchObject({receipt:{payload:null,status:'unknown'},execution:{state:'unknown'}})
+  expect(f.fetcher.mock.calls.map(([url])=>String(url).split('/').at(-1))).toEqual(['inspect'])
+  expect(f.service.ask).not.toHaveBeenCalled()
+  await expect(tool.execute!({receiptId:f.receipt.id,execution:{node_id:'forged'}},{agent:f.agent,signal:f.abort.signal} as ToolRunContext)).rejects.toThrow()
+  f.revoke();await expect(tool.execute!({receiptId:f.receipt.id},{agent:f.agent,signal:f.abort.signal} as ToolRunContext)).rejects.toThrow('revoked')
+  expect(f.fetcher).toHaveBeenCalledOnce()
+ })
+ it('suppresses an inspection after authority changes or receipt binding disagrees',async()=>{
+  const f=fixture(),tool=f.tools.get('user_connector_inspect')!
+  expect(tool).toBeDefined()
+  const run=()=>tool.execute!({receiptId:f.receipt.id},{agent:f.agent,signal:f.abort.signal} as ToolRunContext)
+  f.fetcher.mockResolvedValueOnce(new Response(JSON.stringify({receipt:{...f.receipt,connector_id:'other'},execution:{id:'d'.repeat(40),connectorId:'other',connectorVersion:3,operation:'create',state:'unknown'}})))
+  await expect(run()).rejects.toThrow()
+  f.fetcher.mockResolvedValueOnce(new Response(JSON.stringify({receipt:{...f.receipt,id:'e'.repeat(48)},execution:{id:'d'.repeat(40),connectorId:'issues',connectorVersion:3,operation:'create',state:'unknown'}})))
+  await expect(run()).rejects.toThrow()
+  const original=f.fetcher.getMockImplementation()!
+  f.fetcher.mockImplementation(async(url,init)=>{const result=await original(url,init);f.revoke();return result})
+  await expect(run()).rejects.toThrow('revoked')
+ })
+ it('binds compensation to a fresh exact human approval and keeps investigation off the model tool list',async()=>{
+  const f=fixture(),compensates='d'.repeat(40)
+  f.receipt.payload={...f.receipt.payload,compensates} as typeof f.receipt.payload
+  const pending=Promise.resolve(f.run({connectorId:'issues',operation:'create',compensates}))
+  await f.wait();const q=(await f.manager.list(f.agent)).questions[0]!
+  expect(q.questions[0]?.detail).toContain(compensates)
+  expect(JSON.parse(String(f.fetcher.mock.calls[0]?.[1]?.body)).invocation.compensates).toBe(compensates)
+  await f.manager.answer(f.agent,{questionId:q.questionId,receiptId:q.receiptId,digest:q.digest,revision:q.revision,decision:'approve'})
+  await expect(pending).resolves.toMatchObject({outcome:'succeeded',receiptId:f.receipt.id})
+  expect([...f.tools.keys()]).toEqual(['user_connector_list','user_connector_invoke','user_connector_inspect'])
+ })
+ it('records human evidence and queries only through current host authority, never through a model tool',async()=>{
+  const f=fixture(),investigation={outcome:'effect_confirmed',evidence:'audit:one',note:'resource checked',resourceId:'issue-1'}
+  await expect(f.manager.investigate(f.agent,{receiptId:f.receipt.id,investigation},f.abort.signal)).resolves.toMatchObject({execution:{state:'unknown'}})
+  expect(f.fetcher.mock.calls.map(([url])=>String(url).split('/').at(-1))).toEqual(['inspect','investigate','inspect'])
+  expect(JSON.parse(String(f.fetcher.mock.calls[1]?.[1]?.body))).toMatchObject({receipt_id:f.receipt.id,investigation,execution:{node_id:'n',fencing_token:1}})
+  await expect(f.manager.investigate(f.agent,{receiptId:f.receipt.id,investigation:{...investigation,actor:'admin'}},f.abort.signal)).rejects.toThrow()
+  await expect(f.manager.query(f.agent,{receiptId:f.receipt.id},f.abort.signal)).resolves.toMatchObject({execution:{state:'unknown'}})
+  expect(f.fetcher.mock.calls.map(([url])=>String(url).split('/').at(-1))).toEqual(['inspect','investigate','inspect','inspect','query','inspect'])
+  expect(f.service.ask).not.toHaveBeenCalled()
  })
 })

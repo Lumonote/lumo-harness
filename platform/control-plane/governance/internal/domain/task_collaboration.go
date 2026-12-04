@@ -6,12 +6,29 @@ import "time"
 // department grant can include its active descendants; task access is resolved
 // against the user's current primary department at read time.
 type TaskCollaborator struct {
-	SubjectType     string    `json:"subject_type"`
-	SubjectID       string    `json:"subject_id"`
-	Access          string    `json:"access"`
-	IncludeChildren bool      `json:"include_children,omitempty"`
-	CreatedBy       string    `json:"created_by,omitempty"`
-	CreatedAt       time.Time `json:"created_at,omitempty"`
+	SubjectType     string     `json:"subject_type"`
+	SubjectID       string     `json:"subject_id"`
+	Access          string     `json:"access"`
+	IncludeChildren bool       `json:"include_children,omitempty"`
+	CreatedBy       string     `json:"created_by,omitempty"`
+	CreatedAt       time.Time  `json:"created_at,omitempty"`
+	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
+	Source          string     `json:"source,omitempty"`
+	Reason          string     `json:"reason,omitempty"`
+	Actions         []string   `json:"actions"`
+}
+
+// TaskAuthoritySource explains current effective task grants without copying credentials.
+type TaskAuthoritySource struct {
+	TaskID      string     `json:"task_id"`
+	SubjectType string     `json:"subject_type"`
+	SubjectID   string     `json:"subject_id"`
+	Access      string     `json:"access"`
+	Actions     []string   `json:"actions"`
+	Source      string     `json:"source"`
+	Reason      string     `json:"reason"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	Inherited   bool       `json:"inherited"`
 }
 
 // TaskArtifact is durable metadata for one immutable run deliverable. The

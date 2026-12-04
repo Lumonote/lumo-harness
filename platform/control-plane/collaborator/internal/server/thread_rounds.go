@@ -86,9 +86,11 @@ func (s *Server) handleFinishThreadRound(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var body struct {
-		Token   string `json:"token"`
-		State   string `json:"state"`
-		Summary string `json:"summary"`
+		Token       string `json:"token"`
+		Phase       string `json:"phase,omitempty"`
+		RequestHash string `json:"request_hash,omitempty"`
+		State       string `json:"state"`
+		Summary     string `json:"summary"`
 	}
 	if !decodeThreadRound(w, r, &body) {
 		return
@@ -104,7 +106,17 @@ func (s *Server) handleFinishThreadRound(w http.ResponseWriter, r *http.Request)
 		http.NotFound(w, r)
 		return
 	}
-	receipt, err = s.store.FinishThreadRound(r.Context(), string(ident.Realm), r.PathValue("threadID"), r.PathValue("runID"), body.Token, body.State, body.Summary)
+	switch body.Phase {
+	case "checkpoint":
+		receipt, err = s.store.CheckpointThreadRound(r.Context(), string(ident.Realm), r.PathValue("threadID"), r.PathValue("runID"), body.Token, body.State, body.Summary)
+	case "recover":
+		receipt, err = s.store.RecoverThreadRound(r.Context(), string(ident.Realm), r.PathValue("threadID"), r.PathValue("runID"), body.RequestHash)
+	case "":
+		receipt, err = s.store.FinishThreadRound(r.Context(), string(ident.Realm), r.PathValue("threadID"), r.PathValue("runID"), body.Token, body.State, body.Summary)
+	default:
+		http.Error(w, "invalid round phase", http.StatusBadRequest)
+		return
+	}
 	if err != nil {
 		writeThreadRoundErr(w, err)
 		return

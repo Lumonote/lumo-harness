@@ -1,6 +1,6 @@
 import { agentProfile, ownsAgent, scopedAgents, type AgentProfile } from './agent-directory.ts'
 import { sameScope, type SessionScope } from './session-scope.ts'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { ROOM_LIMITS, RoomError, roomConfig, turnInput, planRoomTurn, type RoleRoom, type RoomSummary, type StepState } from './role-room-model.ts'
@@ -116,6 +116,24 @@ export class RoleRoomStore {
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
   }
   listAgents(scope: SessionScope): AgentProfile[] { return structuredClone(scopedAgents(this.agents, scope)) }
+  /** The skill root is shared: invisible references still block removal, with redacted labels. */
+  skillDependencies(id: string, commands: string[], scope: SessionScope): Array<{ kind: 'role' | 'agent'; id: string; label: string }> {
+    const names = new Set([id, ...commands].map(value => value.replace(/^\//u, '')))
+    const matches = (skills?: string[]) => skills?.some(skill => names.has(skill.replace(/^\//u, ''))) === true
+    const result: Array<{ kind: 'role' | 'agent'; id: string; label: string }> = []
+    const add = (kind: 'role' | 'agent', key: string, owner: SessionScope, label: string, visible: boolean) => {
+      const opaque = createHash('sha256').update(JSON.stringify([kind, owner.realm, owner.userId, owner.projectId, key])).digest('hex')
+      result.push({ kind, id: opaque, label: visible ? label : `其他身份或项目的${kind === 'role' ? '角色' : '专家'}引用` })
+    }
+    for (const room of this.list()) {
+      for (const role of room.roles) if (matches(role.skills)) add('role', `${room.id}/${role.id}`, room, `${room.name} · ${role.name}`, sameScope(room, scope))
+      for (const workflow of room.workflows ?? []) if (matches(workflow.skills)) add('role', `${room.id}/workflow/${workflow.id}`, room, `${room.name} · 项目任务`, sameScope(room, scope))
+      for (const turn of room.turns) if (['pending', 'running'].includes(turn.state) && matches(turn.skills)) add('role', `${room.id}/turn/${turn.id}`, room, `${room.name} · 进行中的回合`, sameScope(room, scope))
+    }
+    const visibleAgents = new Set(scopedAgents(this.agents, scope).map(agent => agent.id))
+    for (const agent of this.agents) if (matches(agent.skills)) add('agent', agent.id, agent, agent.name, visibleAgents.has(agent.id))
+    return result
+  }
   saveAgent(value: unknown, scope: SessionScope): AgentProfile {
     const agent = agentProfile(value, scope), previous = this.agents.find(p => p.id === agent.id)
     if (previous && !ownsAgent(previous, scope)) throw new RoomError('Agent 标识冲突')

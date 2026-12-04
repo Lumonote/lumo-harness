@@ -183,7 +183,7 @@ func (s *Server) handleAskEvents(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			raw, _ := json.Marshal(ev)
-			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, raw)
+			_, _ = fmt.Fprintf(w, "id: %s\nevent: %s\ndata: %s\n\n", ev.ID, ev.Type, raw)
 			flusher.Flush()
 		}
 	}

@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { expect, it } from 'vitest'
 import bundles from '../tsdown.config.ts'
@@ -14,7 +14,9 @@ it('runs the emitted relay artifact through initialize, list, call and session r
   if (!plugin || !('generateBundle' in plugin)) throw new Error('Host bundle does not emit the MCP relay')
   let artifact = ''
   plugin.generateBundle.call({ emitFile(asset) {
-    artifact = join(root, asset.fileName); writeFileSync(artifact, asset.source); return asset.fileName
+    const emitted = join(root, asset.fileName); mkdirSync(dirname(emitted), { recursive: true }); writeFileSync(emitted, asset.source)
+    if (asset.fileName === 'mcp-relay.mjs') artifact = emitted
+    return asset.fileName
   } })
   const gateway = new DualPluginGateway({ decider: new LocalDecider() }), bridge = new McpBridge(gateway)
   gateway.register({ manifestVersion: 1, id: 'fixture', title: 'Fixture', pages: [], tools: [{

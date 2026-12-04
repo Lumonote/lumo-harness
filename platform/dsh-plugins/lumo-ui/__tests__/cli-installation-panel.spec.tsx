@@ -9,7 +9,7 @@ const tool = { engineId: 'trae', supported: true, source: 'TRAE 官方安装器'
 const result = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status })
 const button = (text: string) => [...container.querySelectorAll('button')].find(b => b.textContent === text)!
 beforeEach(() => { vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); container = document.createElement('div'); document.body.append(container); root = createRoot(container) })
-afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals() })
+afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); vi.useRealTimers() })
 const open = async () => act(async () => { const details = container.querySelector('details')!; details.open = true; details.dispatchEvent(new Event('toggle')) })
 
 it('loads on demand, starts online installation and retains progress after reopening', async () => {
@@ -50,4 +50,30 @@ it('shows disk failure, offers retry and discards a late response after switchin
   await act(async () => root.render(<CliInstallationPanel key="trae" engineId="trae" available={false} onChanged={vi.fn()} />)); await open()
   await act(async () => finish(result({ tool: { ...tool, engineId: 'codex', installation: { version: 'wrong' } } })))
   expect(container.textContent).toContain('磁盘空间不足'); expect(button('重试安装')).toBeTruthy(); expect(container.textContent).not.toContain('wrong')
+})
+
+it('keeps checking a running installation after a transient status failure', async () => {
+  vi.useFakeTimers()
+  const changed = vi.fn(), running = { ...tool, job: { id: 'same-job', status: 'running', stage: '下载与安装', log: '', action: 'install', startedAt: new Date().toISOString() } }
+  const fetch = vi.fn().mockResolvedValueOnce(result({ tool: running })).mockRejectedValueOnce(new TypeError('temporary network interruption')).mockResolvedValue(result({ tool: { ...running, job: { ...running.job, status: 'succeeded', stage: '安装完成' }, installation: { version: '1.2.3' } } }))
+  vi.stubGlobal('fetch', fetch)
+  await act(async () => root.render(<CliInstallationPanel engineId="trae" available={false} onChanged={changed} />)); await open()
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+  expect(container.textContent).toContain('temporary network interruption')
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+  expect(changed).toHaveBeenCalledOnce()
+  expect(container.textContent).toContain('安装完成')
+  expect(container.querySelector('progress')).toBeNull()
+})
+
+it('bounds a stalled status request and recovers without leaving an endless spinner', async () => {
+  vi.useFakeTimers()
+  const fetch = vi.fn().mockImplementationOnce((_path: string, init: RequestInit) => new Promise((_resolve, reject) => { init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true }) })).mockResolvedValue(result({ tool }))
+  vi.stubGlobal('fetch', fetch)
+  await act(async () => root.render(<CliInstallationPanel engineId="trae" available={false} onChanged={vi.fn()} />)); await open()
+  await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
+  expect(container.textContent).toContain('状态请求超时')
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+  expect(button('在线安装').disabled).toBe(false)
+  expect(container.textContent).not.toContain('正在读取安装状态')
 })

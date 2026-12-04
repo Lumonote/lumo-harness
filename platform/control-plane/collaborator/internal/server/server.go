@@ -67,6 +67,7 @@ func (s *Server) Routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	s.registerThreadCommandRoutes(mux)
 	mux.Handle("GET /v1/runtime/spaces/{spaceID}/permissions", observability.RequireControlPlaneToken(s.spaceAuthorizationToken)(http.HandlerFunc(s.handleSpacePermissions)))
+	mux.Handle("POST /v1/runtime/spaces/permissions", observability.RequireControlPlaneToken(s.spaceAuthorizationToken)(http.HandlerFunc(s.handleSpacePermissionsBatch)))
 	mux.Handle("GET /v1/projects/{projectID}/spaces/{spaceID}/grants", observability.RequireControlPlaneToken(s.spaceAuthorizationToken)(http.HandlerFunc(s.handleSpaceGrants)))
 	mux.Handle("PUT /v1/projects/{projectID}/spaces/{spaceID}/grants/{userID}", observability.RequireControlPlaneToken(s.spaceAuthorizationToken)(http.HandlerFunc(s.handleSpaceGrants)))
 	mux.HandleFunc("GET /healthz", s.handleHealth)

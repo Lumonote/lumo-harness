@@ -1,3 +1,7 @@
+import { createThreadHandoff } from './thread-handoff.ts'
+import { installThreadTools, validateThreadToolActions, type ThreadToolAction } from './thread-tools.ts'
+import type { ConnectorSessionScope } from '../../../shared/seam-contracts/connector-scope.ts'
+import type { ConnectorTools } from '../../connector/src/tools.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { foldConsumedWork, type AgentHandle } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -12,6 +16,7 @@ import { parseThreadRow, resolveThreadWorkspacePath, type ThreadRound, type Thre
 import type { ThreadRoundRunner } from './threads.ts'
 
 export interface ThreadRoundAuthorization {
+  taskContract?: { objective: string; acceptance: string; constraints: string[] }
   userId: string
   projectId: string
   agentId: string
@@ -20,6 +25,8 @@ export interface ThreadRoundAuthorization {
   model: string
   maxConcurrency: number
   systemPrompt?: string
+  toolActions?: ThreadToolAction[]
+  budgetScopeRef?: string
 }
 
 /** The durable control plane must pin this identity for the entire Thread.
@@ -42,9 +49,14 @@ export interface ThreadRoundReceipt {
   runId: string
   state: 'completed' | 'failed' | 'cancelled' | 'uncertain'
   summary: string
+  cleanupPending?: boolean
 }
 
 export interface ThreadRoundStore {
+  /** Save the immutable result after the Agent writer is closed, before revocation. */
+  checkpoint?(request: ThreadRoundAdmissionRequest, token: string, receipt: ThreadRoundReceipt): Promise<void>
+  /** Complete only the saved result after durable metering revocation. Never authorizes a turn. */
+  recover?(request: ThreadRoundAdmissionRequest): Promise<ThreadRoundReceipt>
   /** Atomically and durably admit once, or return the immutable existing
    * receipt. A still-running admission is uncertain, never a new admission.
    * A changed request hash, owner, preset, or concurrent round must reject.
@@ -70,6 +82,7 @@ export interface LocalThreadRunnerOptions {
    * project authorization. Called before admission, again before first input,
    * and during execution; a failure stops the active turn. */
   authorize(input: Parameters<ThreadRoundRunner['start']>[0]): Promise<ThreadRoundAuthorization>
+  recoverCleanup?(input: Parameters<ThreadRoundRunner['start']>[0]): Promise<void>
   roundStore: ThreadRoundStore
   persistence: SessionPersistence
   meterScope: SessionMeterScope
@@ -101,12 +114,13 @@ function assertAuthorization(value: ThreadRoundAuthorization, thread: ThreadRow)
     || value.projectId !== thread.project_id || (value.systemPrompt !== undefined && typeof value.systemPrompt !== 'string')) {
     throw new Error('Thread execution requires complete current trusted owner/project/Agent authorization')
   }
+  validateThreadToolActions(value.toolActions ?? [])
   return structuredClone(value)
 }
 
 function identity(value: ThreadRoundAuthorization): string {
   return JSON.stringify([value.userId, value.projectId, value.agentId, value.presetRevision,
-    value.provider, value.model, value.maxConcurrency, value.systemPrompt ?? ''])
+    value.provider, value.model, value.maxConcurrency, value.systemPrompt ?? '', value.toolActions ?? [], value.budgetScopeRef ?? '', value.taskContract ?? null])
 }
 
 async function checkedWorkspace(options: LocalThreadRunnerOptions, thread: ThreadRow): Promise<string> {
@@ -134,14 +148,14 @@ async function checkedWorkspace(options: LocalThreadRunnerOptions, thread: Threa
 function replay(receipt: ThreadRoundReceipt, runId: string): { runId: string; summary: string } {
   if (receipt.runId !== runId || !['completed', 'failed', 'cancelled', 'uncertain'].includes(receipt.state)
     || typeof receipt.summary !== 'string') throw new Error('Invalid durable Thread round receipt')
-  if (receipt.state !== 'completed') throw new ThreadRoundExecutionError(receipt)
+  if (receipt.cleanupPending || receipt.state !== 'completed') throw new ThreadRoundExecutionError(receipt)
   return { runId, summary: receipt.summary }
 }
 
 /** A node-local stable-session executor. Worker one-shot providers are not
  * involved. Each round owns and disposes one public AgentHandle, then the next
  * round resumes the exact same persisted session with fresh scoped policy.
- * Tools are deliberately denied until per-tool authorization is implemented. */
+ * Only fixed, version-bound connector operations are installed in the scope. */
 export function createLocalThreadRunner(options: LocalThreadRunnerOptions): ThreadRoundRunner & { canStart(nodeId: string): boolean } {
   if (!options.nodeId?.trim() || !options.realm?.trim() || !options.persistence || !options.meterScope
     || !options.roundStore || typeof options.authorize !== 'function' || typeof options.workspace !== 'function') {
@@ -171,6 +185,7 @@ export function createLocalThreadRunner(options: LocalThreadRunnerOptions): Thre
       if (!mountedPersistence || mountedPersistence.identity !== options.persistence.identity) {
         throw new Error('Thread runner persistence must be the durable backend mounted on its Agent runtime')
       }
+      await options.recoverCleanup?.(input)
       const authorization = assertAuthorization(await options.authorize(input), thread)
       const runId = threadRoundRunId(thread.id, input.round, thread.realm)
       const request: ThreadRoundAdmissionRequest = {
@@ -186,10 +201,19 @@ export function createLocalThreadRunner(options: LocalThreadRunnerOptions): Thre
       // No model input is sent before the durable control-plane response.
       // Immutable receipt replay does not require opening a live workspace.
       const admitted = await options.roundStore.admit(request)
-      if (admitted.kind === 'replay') return replay(admitted.receipt, runId)
+      if (admitted.kind === 'replay') {
+        if (admitted.receipt.cleanupPending) {
+          if (!options.roundStore.recover || !options.meterScope.revoke) throw new ThreadRoundExecutionError(admitted.receipt)
+          await options.meterScope.revoke(thread.session_ref)
+          return replay(await options.roundStore.recover(request), runId)
+        }
+        return replay(admitted.receipt, runId)
+      }
       if (!admitted.token?.trim() || !['create', 'resume'].includes(admitted.sessionMode)) throw new Error('Invalid durable Thread admission')
       let handle: AgentHandle | undefined
-      let releaseMeter: (() => void) | undefined
+      let releaseMeter: (() => void | Promise<void>) | undefined
+      const connectorScope = options.ctx.get('connectorScope') as ConnectorSessionScope | undefined
+      let connectorBound = false
       let poll: ReturnType<typeof setInterval> | undefined
       let checking: Promise<void> | undefined
       let detach: (() => void) | undefined
@@ -214,16 +238,20 @@ export function createLocalThreadRunner(options: LocalThreadRunnerOptions): Thre
         if (stored && (stored.header.id !== thread.session_ref || stored.header.cwd !== workspace)) {
           throw new Error('Thread persisted session workspace or identity does not match its registered node')
         }
+        if (authorization.toolActions?.length) {
+          if (!options.roundStore.checkpoint || !options.roundStore.recover || !options.meterScope.revoke) throw new Error('Thread tools require durable result and cleanup recovery')
+          if (!connectorScope) throw new Error('Thread connectors require scoped credentials')
+          await connectorScope.bind(thread.session_ref, [...new Set(authorization.toolActions.map(a => a.connectorId))], { realm: thread.realm, userId: authorization.userId, projectId: authorization.projectId, agentId: authorization.agentId })
+          connectorBound = true
+        }
         releaseMeter = options.meterScope.bind(thread.session_ref, {
           context: { userId: authorization.userId, projectId: authorization.projectId, agentId: authorization.agentId,
-            componentId: 'agent-teams', feature: `thread:${thread.id}` }, traceId: `run:${runId}`,
+            componentId: 'agent-teams', feature: `thread:${thread.id}` }, traceId: `run:${runId}`, ...(authorization.budgetScopeRef ? { budgetScopeRef: authorization.budgetScopeRef } : {}),
         })
         const setup = (childCtx: Context, agent: AgentHandle['agent']) => {
           if (agent.inbox.nextTurn.length || agent.inbox.nextStep.length) throw new Error('Thread has unaccounted durable pending input; refusing to replay side effects')
-          childCtx.tools.restrict({ allow: [] })
-          // Restrictions hide global tools. A guard also denies tools that
-          // unrelated lifecycle listeners register in the fresh Agent scope.
-          childCtx.tools.guard(() => 'Thread execution does not grant tool access')
+          childCtx.on('llm/stream',async function*(stream,next){await checkAuthority();yield* next()})
+          installThreadTools(childCtx, agent, authorization.toolActions ?? [], options.ctx.get('connectorTools') as ConnectorTools | undefined, runId, signal, checkAuthority)
           childCtx.systemPrompt.context({ name: 'lumo:thread-identity', order: 120,
             text: `Thread execution identity: ${JSON.stringify({ realm: thread.realm, thread: thread.id,
               task: thread.task_id, run: runId, attempt: input.round.attempt, owner: authorization.userId,
@@ -248,7 +276,7 @@ export function createLocalThreadRunner(options: LocalThreadRunnerOptions): Thre
         }, authorityPollMs)
         poll.unref()
         signal.throwIfAborted()
-        agent.followup(createUserMessage({ content: [{ type: 'text', text: input.prompt }], source: { kind: 'user' } }))
+        agent.followup(createUserMessage({ content: [{ type: 'text', text: authorization.taskContract ? createThreadHandoff(thread, input.round, input.prompt, authorization, Date.now()) : input.prompt }], source: { kind: 'user' } }))
         await agent.whenIdle()
         clearInterval(poll)
         await checking
@@ -268,14 +296,23 @@ export function createLocalThreadRunner(options: LocalThreadRunnerOptions): Thre
         clearInterval(poll)
         await checking
         detach?.()
+        if (connectorBound) connectorScope?.clear(thread.session_ref)
         // Only dispose() owns the public loop + scope + durable writer teardown.
         // Keep attribution while any late stream commits are still draining.
         try {
           await handle?.dispose()
-          releaseMeter?.()
         } catch (error) {
           receipt = { runId, state: 'uncertain', summary: 'Thread Agent teardown or durable session flush failed; execution was not replayed' }
           options.ctx.logger.warn('Thread %s disposal failed: %s', thread.id, error)
+        }
+      }
+      if (receipt.state === 'uncertain') {try{await releaseMeter?.()}catch(error){options.ctx.logger.warn('Thread uncertain teardown revocation pending: %s',error)}}
+      if (receipt.state !== 'uncertain') {
+        try { await options.roundStore.checkpoint?.(request, admitted.token, receipt) }
+        catch (error) { await releaseMeter?.(); throw error }
+        try { await releaseMeter?.() } catch (error) {
+          options.ctx.logger.warn('Thread %s metering cleanup pending: %s', thread.id, error)
+          throw new ThreadRoundExecutionError({ ...receipt, cleanupPending: true })
         }
       }
       // Do not retry execution or manufacture a result if this response is

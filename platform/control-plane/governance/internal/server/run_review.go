@@ -13,6 +13,7 @@ import (
 )
 
 func (s *Server) registerRunReviewRoutes(mux *http.ServeMux) {
+	s.registerTrustedDeliveryRoutes(mux)
 	observability.RegisterBusinessOperations(observability.BusinessReviewFileRead)
 	mux.Handle("PUT /v1/runtime/task-runs/{runID}/prepare", observability.RequireControlPlaneToken(s.cfg.ControlPlaneToken)(http.HandlerFunc(s.prepareRunExecution)))
 	mux.Handle("GET /v1/runtime/task-runs/{runID}/review-files/{entryID}", observability.RequireControlPlaneToken(s.cfg.ControlPlaneToken)(http.HandlerFunc(s.readRunReviewFile)))

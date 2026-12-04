@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -38,11 +39,11 @@ WITH RECURSIVE ancestors AS (
   JOIN ancestors a ON parent.realm=$1 AND parent.id=a.parent_task_id
   WHERE NOT parent.id=ANY(a.visited)
 )
-SELECT COALESCE(MAX(CASE
+SELECT CASE WHEN EXISTS(SELECT 1 FROM governance_users WHERE realm=$1 AND id=$3 AND status='active') THEN COALESCE(MAX(CASE
   WHEN a.requester_user_id=$3 OR a.assignee_user_id=$3 THEN 2
   WHEN EXISTS (
     SELECT 1 FROM governance_task_collaborators g
-    WHERE g.realm=$1 AND g.task_id=a.id AND g.access='contributor' AND (
+    WHERE g.realm=$1 AND g.task_id=a.id AND g.access='contributor' AND (g.expires_at IS NULL OR g.expires_at>clock_timestamp()) AND (
       (g.subject_type='user' AND g.subject_id=$3)
       OR (g.subject_type='department' AND EXISTS (
         SELECT 1 FROM governance_users u
@@ -55,7 +56,7 @@ SELECT COALESCE(MAX(CASE
   ) THEN 2
   WHEN EXISTS (
     SELECT 1 FROM governance_task_collaborators g
-    WHERE g.realm=$1 AND g.task_id=a.id AND g.access='viewer' AND (
+    WHERE g.realm=$1 AND g.task_id=a.id AND g.access='viewer' AND (g.expires_at IS NULL OR g.expires_at>clock_timestamp()) AND (
       (g.subject_type='user' AND g.subject_id=$3)
       OR (g.subject_type='department' AND EXISTS (
         SELECT 1 FROM governance_users u
@@ -69,7 +70,8 @@ SELECT COALESCE(MAX(CASE
   WHEN EXISTS (
     SELECT 1
     FROM governance_departments managed
-    JOIN governance_user_roles ur ON ur.realm=$1 AND ur.user_id=$3 AND ur.role_id='dept_manager' AND (ur.expires_at IS NULL OR ur.expires_at>now())
+    JOIN governance_user_roles ur ON ur.realm=$1 AND ur.user_id=$3 AND ur.role_id='dept_manager' AND (ur.expires_at IS NULL OR ur.expires_at>clock_timestamp())
+    JOIN governance_roles role ON role.realm=ur.realm AND role.id=ur.role_id AND role.status='active'
     LEFT JOIN governance_users requester ON requester.realm=$1 AND requester.id=a.requester_user_id
     LEFT JOIN governance_departments requester_dept ON requester_dept.realm=$1 AND requester_dept.id=requester.primary_dept_id AND requester_dept.status='active'
     LEFT JOIN governance_users assignee ON assignee.realm=$1 AND assignee.id=a.assignee_user_id
@@ -79,7 +81,7 @@ SELECT COALESCE(MAX(CASE
         (requester_dept.id IS NOT NULL AND (requester_dept.id=managed.id OR left(requester_dept.path, length(managed.path)) = managed.path))
         OR (assignee_dept.id IS NOT NULL AND (assignee_dept.id=managed.id OR left(assignee_dept.path, length(managed.path)) = managed.path))
       )
-  ) THEN 1 ELSE 0 END),0), COUNT(*)>0
+  ) THEN 1 ELSE 0 END),0) ELSE 0 END, COUNT(*)>0
 FROM ancestors a`, realm, taskID, userID).Scan(&score, &exists)
 	if err != nil {
 		return "", err
@@ -109,7 +111,7 @@ func (s *Store) ListTaskCollaborators(ctx context.Context, realm, taskID string)
 	} else if err != nil {
 		return out, err
 	}
-	rows, err := tx.Query(ctx, `SELECT subject_type,subject_id,access,include_children,created_by,created_at
+	rows, err := tx.Query(ctx, `SELECT subject_type,subject_id,access,include_children,created_by,created_at,expires_at,source,reason,actions
 FROM governance_task_collaborators WHERE realm=$1 AND task_id=$2
 ORDER BY subject_type,subject_id`, realm, taskID)
 	if err != nil {
@@ -118,7 +120,7 @@ ORDER BY subject_type,subject_id`, realm, taskID)
 	defer rows.Close()
 	for rows.Next() {
 		var item domain.TaskCollaborator
-		if err := rows.Scan(&item.SubjectType, &item.SubjectID, &item.Access, &item.IncludeChildren, &item.CreatedBy, &item.CreatedAt); err != nil {
+		if err := rows.Scan(&item.SubjectType, &item.SubjectID, &item.Access, &item.IncludeChildren, &item.CreatedBy, &item.CreatedAt, &item.ExpiresAt, &item.Source, &item.Reason, &item.Actions); err != nil {
 			return out, err
 		}
 		out.Collaborators = append(out.Collaborators, item)
@@ -142,6 +144,30 @@ func (s *Store) ReplaceTaskCollaborators(ctx context.Context, realm, taskID, act
 		item.SubjectType = strings.ToLower(strings.TrimSpace(item.SubjectType))
 		item.SubjectID = strings.TrimSpace(item.SubjectID)
 		item.Access = strings.ToLower(strings.TrimSpace(item.Access))
+		item.Source = strings.TrimSpace(item.Source)
+		item.Reason = strings.TrimSpace(item.Reason)
+		item.CreatedBy = actor
+		if item.Source == "" {
+			item.Source = "task-owner"
+		}
+		if len(item.Source) > 160 || strings.ContainsAny(item.Source, "\x00\r\n") || len(item.Reason) > 2000 {
+			return fmt.Errorf("%w: invalid collaborator expiry or provenance", ErrBadRequest)
+		}
+		actions := map[string]bool{}
+		for _, action := range item.Actions {
+			if (action != "review" && action != "publish") || actions[action] {
+				return fmt.Errorf("%w: invalid collaborator action", ErrBadRequest)
+			}
+			actions[action] = true
+		}
+		item.Actions = make([]string, 0, len(actions))
+		for action := range actions {
+			item.Actions = append(item.Actions, action)
+		}
+		sort.Strings(item.Actions)
+		if (item.ExpiresAt != nil || len(item.Actions) > 0) && item.Reason == "" {
+			return fmt.Errorf("%w: delegated actions and temporary grants require a reason", ErrBadRequest)
+		}
 		if item.SubjectID == "" || len(item.SubjectID) > 160 || (item.SubjectType != "user" && item.SubjectType != "department") || (item.Access != "viewer" && item.Access != "contributor") || (item.SubjectType == "user" && item.IncludeChildren) {
 			return fmt.Errorf("%w: invalid task collaborator", ErrBadRequest)
 		}
@@ -152,7 +178,7 @@ func (s *Store) ReplaceTaskCollaborators(ctx context.Context, realm, taskID, act
 		seen[key] = true
 		normalized = append(normalized, item)
 	}
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.beginOrganizationChange(ctx, realm)
 	if err != nil {
 		return err
 	}
@@ -166,7 +192,35 @@ func (s *Store) ReplaceTaskCollaborators(ctx context.Context, realm, taskID, act
 	if revision != expectedRevision {
 		return fmt.Errorf("%w: collaborators changed; reload before saving", ErrConflict)
 	}
+	var requester string
+	if err = tx.QueryRow(ctx, `SELECT requester_user_id FROM governance_delegation_tasks WHERE realm=$1 AND id=$2`, realm, taskID).Scan(&requester); err != nil {
+		return err
+	}
+	if err = authorizeCollaborationTx(ctx, tx, realm, taskID, actor, actor != requester, false); err != nil {
+		return err
+	}
 	for _, item := range normalized {
+		if item.ExpiresAt != nil {
+			var future bool
+			if err = tx.QueryRow(ctx, `SELECT $1::timestamptz>clock_timestamp()`, item.ExpiresAt).Scan(&future); err != nil {
+				return err
+			}
+			if !future {
+				// Retaining an unchanged expired grant preserves audit context and
+				// must not block editing another collaborator. Changes require renewal.
+				var unchanged bool
+				if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM governance_task_collaborators
+ WHERE realm=$1 AND task_id=$2 AND subject_type=$3 AND subject_id=$4 AND access=$5
+ AND include_children=$6 AND expires_at=$7 AND source=$8 AND reason=$9
+ AND actions @> $10::text[] AND actions <@ $10::text[])`, realm, taskID, item.SubjectType, item.SubjectID, item.Access, item.IncludeChildren, item.ExpiresAt, item.Source, item.Reason, item.Actions).Scan(&unchanged); err != nil {
+					return err
+				}
+				if !unchanged {
+					return fmt.Errorf("%w: expired collaborator changes require a future expiry or removal", ErrBadRequest)
+				}
+				continue
+			}
+		}
 		table, label := "governance_users", "user"
 		if item.SubjectType == "department" {
 			table, label = "governance_departments", "department"
@@ -183,16 +237,16 @@ func (s *Store) ReplaceTaskCollaborators(ctx context.Context, realm, taskID, act
 	if _, err := tx.Exec(ctx, `DELETE FROM governance_task_collaborators WHERE realm=$1 AND task_id=$2`, realm, taskID); err != nil {
 		return err
 	}
-	for _, item := range normalized {
-		if _, err := tx.Exec(ctx, `INSERT INTO governance_task_collaborators(realm,task_id,subject_type,subject_id,access,include_children,created_by)
-VALUES($1,$2,$3,$4,$5,$6,$7)`, realm, taskID, item.SubjectType, item.SubjectID, item.Access, item.IncludeChildren, actor); err != nil {
+	for i, item := range normalized {
+		if err := tx.QueryRow(ctx, `INSERT INTO governance_task_collaborators(realm,task_id,subject_type,subject_id,access,include_children,created_by,expires_at,source,reason,actions)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING created_at`, realm, taskID, item.SubjectType, item.SubjectID, item.Access, item.IncludeChildren, actor, item.ExpiresAt, item.Source, item.Reason, item.Actions).Scan(&normalized[i].CreatedAt); err != nil {
 			return err
 		}
 	}
 	if _, err := tx.Exec(ctx, `UPDATE governance_delegation_tasks SET collaborators_revision=collaborators_revision+1 WHERE realm=$1 AND id=$2`, realm, taskID); err != nil {
 		return err
 	}
-	detail, _ := json.Marshal(map[string]any{"collaborator_count": len(normalized), "revision": revision + 1})
+	detail, _ := json.Marshal(map[string]any{"collaborator_count": len(normalized), "revision": revision + 1, "grants": normalized})
 	if err := insertTaskAudit(ctx, tx, taskID, "collaborators_replaced", actor, detail); err != nil {
 		return err
 	}

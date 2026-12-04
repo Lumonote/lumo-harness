@@ -409,9 +409,29 @@ export function createSessionTransport(ctx: Context, config: SessionTransportCon
         const page = await owners.list(principal.realm, principal.user_id, config.nodeId, request.after as string | undefined)
         return { ...page, owners: page.owners.filter(owner => owner.project_id === config.projectId) }
       }
-      if (!unary.has(action) && !['models', 'selectModel', 'interactionList', 'interactionAnswer', 'attachmentList', 'attachmentInventory', 'retireAttachment'].includes(action)) throw new Error('Session action is not available in the authenticated text profile')
+      if (!unary.has(action) && !['models', 'selectModel', 'interactionList', 'interactionAnswer', 'connectorInspect', 'connectorQuery', 'connectorInvestigate', 'attachmentList', 'attachmentInventory', 'retireAttachment'].includes(action)) throw new Error('Session action is not available in the authenticated text profile')
       const ref = target(request)
       await own(principal, ref)
+      if (action === 'connectorInspect' || action === 'connectorQuery' || action === 'connectorInvestigate') {
+        if (!authority?.credential || !connectors || !runtime) throw new SessionRequestError('session_connector_denied')
+        if (Object.keys(request).some(key => !['sessionId', 'receiptId', ...(action === 'connectorInvestigate' ? ['investigation'] : [])].includes(key))) throw new SessionRequestError('session_connector_denied')
+        await authority()
+        const agent = await activeAgent(ref, signal)
+        const access = {
+          async principal() {
+            signal.throwIfAborted()
+            const current = await authority()
+            if (!current || current.realm !== principal.realm || current.user_id !== principal.user_id || !prepared.has(agent) || ctx.agents.get(SessionId(ref)) !== agent) throw new SessionRequestError('session_connector_denied')
+            await authorizeProject(current); await own(current, ref)
+            return current
+          },
+          credential: () => authority.credential,
+          execution: () => runtime.identity(ref),
+          signal: AbortSignal.any([signal, runtime.signal]),
+        }
+        const input = { receiptId: request.receiptId, ...(action === 'connectorInvestigate' ? { investigation: request.investigation } : {}) }
+        return action === 'connectorInspect' ? connectors.inspect(agent, input, signal, access) : action === 'connectorQuery' ? connectors.query(agent, input, signal, access) : connectors.investigate(agent, input, signal, access)
+      }
       if (action === 'attachmentList' || action === 'attachmentInventory' || action === 'retireAttachment') {
         if (!attachments || !authority) throw new SessionRequestError('session_attachment_denied')
         if (Object.keys(request).some(key => key !== 'sessionId' && !(action === 'retireAttachment' && key === 'receipt_id') && !(action === 'attachmentInventory' && ['after','status','limit'].includes(key)))) throw new SessionRequestError('session_attachment_invalid')

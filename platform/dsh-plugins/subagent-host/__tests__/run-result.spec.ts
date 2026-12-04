@@ -111,3 +111,23 @@ describe('child execution result persistence', () => {
     expect(runs.size).toBe(0)
   })
 })
+
+it('reauthorizes handoff owner and expiry before model input and excludes ambient prompt content',async()=>{
+  const {createTeamHandoff}=await import('../../agent-teams/src/handoff.ts')
+  const {createTeam,addMember,addTasks}=await import('../../agent-teams/src/model.ts')
+  const {SessionMeterRegistry}=await import('../../../shared/seam-contracts/meter-attribution.ts')
+  const team={...addTasks(addMember(createTeam({id:'team',name:'team',topology:'pipeline',captainSessionId:'parent',now:Date.now()}),{name:'worker',provider:'lumo-remote'},Date.now()),[{subject:'Finish',acceptance:'Verified output'}],Date.now()).team,realm:'realm',ownerUserId:'owner'}
+  team.tasks[0]!.attempt=1
+  const handoff=createTeamHandoff(team,'t1',team.members[0]!,Date.now())
+  const ctx=await context(),scopes=new SessionMeterRegistry(),seen:unknown[]=[]
+  ctx.provide('meteringScope' as never,{resolve:scopes.resolve.bind(scopes),adopt:async()=>scopes.bind('child',{context:{userId:'owner',projectId:'project',agentId:'preset',componentId:'test',feature:'test'},traceId:'run'})} as never)
+  ctx.llm.registerAdapter(['handoff-mock'],new(class extends LlmAdapter{override async *stream(options:unknown):AsyncIterable<StreamChunk>{seen.push(options);yield{type:'text-delta',index:0,text:'done'};yield{type:'finish',reason:{kind:'stop'}}}})())
+  const delivery=vi.fn<ResultDelivery>().mockResolvedValue(undefined)
+  await runChild(ctx,{...request,parent:{...request.parent,provider:'handoff-mock'},handoff,meteringDelegation:{id:'opaque'},prompt:[{type:'text',text:'AMBIENT_CREDENTIAL_DATA'}]},new Map(),delivery)
+  expect(seen).toHaveLength(1);expect(JSON.stringify(seen)).not.toContain('AMBIENT_CREDENTIAL_DATA')
+  expect(JSON.stringify(seen)).toContain('Verified output')
+  expect(delivery.mock.calls[0]?.[1]).toMatchObject({ok:true,stopReason:'completed'})
+  const expired={...handoff,expiresAt:Date.now()-1};const invalid=vi.fn<ResultDelivery>().mockResolvedValue(undefined)
+  await runChild(ctx,{...request,childId:'expired',handoff:expired,meteringDelegation:{id:'bad'}},new Map(),invalid)
+  expect(seen).toHaveLength(1);expect(invalid.mock.calls[0]?.[1]).toMatchObject({ok:false})
+})

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/lumo-harness/platform/connector-gateway/contract"
 	"github.com/lumo-harness/platform/flows/internal/domain"
 	"github.com/lumo-harness/platform/flows/internal/engine"
 	"github.com/lumo-harness/platform/flows/internal/store"
@@ -127,6 +128,9 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/projects/{pid}/flows", s.create)
 	mux.HandleFunc("GET /v1/projects/{pid}/flows", s.listProject)
 	mux.HandleFunc("GET /v1/projects/{pid}/flows/management", s.listManaged)
+	mux.HandleFunc("GET /v1/projects/{pid}/flow-templates", s.listFlowTemplates)
+	mux.HandleFunc("POST /v1/projects/{pid}/flows/from-template", s.flowFromTemplate)
+	mux.HandleFunc("POST /v1/projects/{pid}/flows/generate", s.generateFlow)
 	mux.HandleFunc("GET /v1/flows/{id}/management", s.managedFlow)
 	mux.HandleFunc("PATCH /v1/flows/{id}/management", s.managedFlow)
 	mux.HandleFunc("POST /v1/flows/{id}/management/change", s.changeFlow)
@@ -138,6 +142,11 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/flows/{id}/runs/{run}/result", s.manualRunResult)
 	mux.HandleFunc("GET /v1/projects/{pid}/cron/cursors", s.listCronCursors)
 	mux.HandleFunc("POST /v1/flows/{id}/runs/{runID}/replay", s.replayRun)
+	mux.HandleFunc("POST /v1/flows/{id}/runs/{run}/resume", s.resumeRun)
+	mux.HandleFunc("POST /v1/flows/{id}/runs/{run}/retry", s.retryNode)
+	mux.HandleFunc("POST /v1/flows/{id}/runs/{run}/nodes/{node}/decision", s.decideNode)
+	mux.HandleFunc("POST /v1/flows/{id}/runs/{run}/nodes/{node}/renew-approval", s.renewApproval)
+	mux.HandleFunc("GET /v1/flows/{id}/runs/{run}/waiting", s.waitingNodes)
 	mux.HandleFunc("PUT /v1/flows/{id}/definition", s.updateDefinition)
 	mux.HandleFunc("POST /v1/flows/{id}/submit", s.submit)
 	mux.HandleFunc("POST /v1/flows/{id}/review", s.review)
@@ -145,6 +154,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/flows/{id}/deprecate", s.deprecate)
 	mux.HandleFunc("POST /v1/flows/{id}/rollback", s.rollback)
 	mux.HandleFunc("POST /v1/flows/{id}/run", s.run)
+	mux.HandleFunc("POST /v1/flows/{id}/preview", s.previewFlow)
 	mux.HandleFunc("POST /v1/events/{name}", s.event)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -229,8 +239,13 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request) {
 
 // parseDefinition 入库护栏（防环在两处跑：TS 前端提示 + Go 入库强制——Go 是执法位）。
 func (s *Server) parseDefinition(body []byte) (json.RawMessage, *domain.Definition, error) {
+	if _, err := contract.Canonical(body); err != nil {
+		return nil, nil, err
+	}
 	var def domain.Definition
-	if err := json.Unmarshal(body, &def); err != nil {
+	decoder := json.NewDecoder(strings.NewReader(string(body)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&def); err != nil {
 		return nil, nil, err
 	}
 	if err := s.engine.Validate(&def); err != nil {

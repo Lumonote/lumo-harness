@@ -28,13 +28,6 @@ export const ADDITIONAL_ENGINES: readonly EngineDefinition[] = [
     authHint: '请先安装 Grok Build 并执行 grok login；使用 grok agent stdio 的 ACP 入口。',
   },
   {
-    id: 'cursor', label: 'Cursor', provider: 'cursor', protocol: 'acp', integration: 'native',
-    authMethod: 'cursor_login',
-    commands: [{ bin: 'cursor-agent', args: ['acp'] }, { bin: 'agent', args: ['acp'] }],
-    homepage: 'https://cursor.com/docs/cli/acp',
-    authHint: '需要安装支持 ACP 的 Cursor CLI，并先执行 agent login（或 cursor-agent login）。',
-  },
-  {
     id: 'minimax-code', label: 'MiniMax Code', provider: 'minimax', protocol: 'acp', integration: 'native',
     commands: [{ bin: 'mcode', args: ['acp'] }],
     homepage: 'https://github.com/MiniMax-AI/minimax-code',

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Input } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { CliToolView } from '../../../acp-engines/src/cli-install-catalog.ts'
-import { acpCall } from './acp-session-state.ts'
+import { acpTimedCall } from './acp-timed-request.ts'
 import { ChatButton } from './chat-button.tsx'
 import './cli-installation-panel.css'
 
@@ -16,7 +16,7 @@ export function CliInstallationPanel({ engineId, available, onChanged }: { engin
 function InstallationControls({ engineId, available, onChanged }: { engineId: string; available: boolean; onChanged(): void }) {
   const [tool, setTool] = useState<CliToolView>(), [error, setError] = useState(''), [busy, setBusy] = useState(false)
   const [version, setVersion] = useState(''), [revision, setRevision] = useState(0)
-  const request = useRef<AbortController>(), notified = useRef(''), changed = useRef(onChanged)
+  const request = useRef<AbortController>(), poll = useRef<AbortController>(), notified = useRef(''), changed = useRef(onChanged), mounted = useRef(true)
   const pending = useRef<{ signature: string; id: string }>()
   changed.current = onChanged
   const base = `/lumo/api/acp/engines/${encodeURIComponent(engineId)}/installation`
@@ -25,34 +25,44 @@ function InstallationControls({ engineId, available, onChanged }: { engineId: st
     setTool(value)
     if (value.job?.status === 'succeeded' && notified.current !== value.job.id) { notified.current = value.job.id; changed.current() }
   }
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; request.current?.abort() } }, [])
   useEffect(() => {
-    const controller = new AbortController(); let timer: ReturnType<typeof setTimeout> | undefined
+    const controller = new AbortController(); poll.current = controller
+    let timer: ReturnType<typeof setTimeout> | undefined, failures = 0
     const load = async () => {
       try {
-        const result = await acpCall<{ tool: CliToolView }>(base, { signal: controller.signal })
+        const result = await acpTimedCall<{ tool: CliToolView }>(base, { signal: controller.signal }, 10_000, '安装状态请求超时，正在重新连接；可稍后刷新核对。')
         if (controller.signal.aborted) return
-        accept(result.tool); setError('')
+        accept(result.tool); setError(''); failures = 0
         if (result.tool.job?.status === 'running') timer = setTimeout(() => void load(), 1000)
-      } catch (failure) { if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure)) }
+      } catch (failure) {
+        if (controller.signal.aborted) return
+        setError(failure instanceof Error ? failure.message : String(failure))
+        // A lost polling response says nothing about the installer's outcome.
+        // Retry reads only, retaining the original installation request ID.
+        const status = (failure as { status?: number })?.status
+        if (!status || status >= 500 || status === 408 || status === 429) timer = setTimeout(() => void load(), Math.min(1000 * 2 ** ++failures, 10_000))
+      }
     }
     void load()
-    return () => { controller.abort(); clearTimeout(timer); request.current?.abort() }
+    return () => { controller.abort(); clearTimeout(timer); if (poll.current === controller) poll.current = undefined }
   }, [base, revision])
   const mutate = async (action: 'install' | 'reinstall' | 'cancel', retryVersion?: string) => {
     if (request.current || !tool) return
+    poll.current?.abort()
     const controller = new AbortController(); request.current = controller; setBusy(true); setError('')
     const selectedVersion = retryVersion || version.trim() || (action === 'reinstall' ? tool.installation?.version ?? 'latest' : 'latest')
     const signature = `${action}:${selectedVersion}`
     if (pending.current?.signature !== signature) pending.current = { signature, id: crypto.randomUUID() }
     try {
-      const result = await acpCall<{ tool: CliToolView }>(`${base}/${action === 'cancel' ? 'cancel' : 'install'}`, {
+      const result = await acpTimedCall<{ tool: CliToolView }>(`${base}/${action === 'cancel' ? 'cancel' : 'install'}`, {
         method: 'POST', signal: controller.signal,
         body: JSON.stringify(action === 'cancel' ? { jobId: tool.job?.id } : { requestId: pending.current.id, action, version: selectedVersion }),
-      })
+      }, 10_000, '安装请求响应超时，正在查询原任务状态；尚未重新提交安装。')
       if (controller.signal.aborted) return
-      accept(result.tool); pending.current = undefined; setRevision(n => n + 1)
+      accept(result.tool); pending.current = undefined
     } catch (failure) { if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure)) }
-    finally { if (request.current === controller) { request.current = undefined; if (!controller.signal.aborted) setBusy(false) } }
+    finally { if (request.current === controller) { request.current = undefined; if (mounted.current) { setBusy(false); setRevision(n => n + 1) } } }
   }
   const running = tool?.job?.status === 'running'
   return <div className="lumo-cli-controls">
@@ -71,7 +81,8 @@ function InstallationControls({ engineId, available, onChanged }: { engineId: st
       <details className="lumo-cli-path"><summary>安装位置</summary><code>{tool.executable ?? tool.directory}</code></details>
       {tool.job ? <div className="lumo-cli-job" aria-label="CLI 安装进度" aria-busy={running}>
         <p role="status">{tool.job.stage}{tool.job.status === 'succeeded' ? ' · 后续连接使用此版本' : ''}</p>
-        {running ? <progress aria-label="CLI 安装进行中" /> : null}
+        {running && !error ? <progress aria-label="CLI 安装进行中" /> : null}
+        {running && error ? <small role="status">安装结果尚未确认，正在恢复状态查询。可刷新状态或取消原任务。</small> : null}
         {tool.job.error ? <p role="alert">{tool.job.error}</p> : null}
         {tool.job.log ? <details open={running}><summary>安装日志</summary><pre aria-label="CLI 安装日志">{tool.job.log}</pre></details> : null}
         {['failed', 'cancelled', 'interrupted'].includes(tool.job.status) ? <ChatButton type="button" disabled={busy} onClick={() => void mutate(tool.job!.action, tool.job!.requestedVersion)}>重试安装</ChatButton> : null}

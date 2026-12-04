@@ -26,6 +26,15 @@ function fixture(migrationEnabled=false){
   return {node,owner,migration,fetcher,local,authorize,authority,transport,runtimeAbort,setResponse:(fn:typeof response)=>{response=fn}}
 }
 describe('pinned current-node Session routing',()=>{
+  it.each(['connectorInspect','connectorQuery','connectorInvestigate'])('routes human recovery %s with the current owner credential and process fence',async action=>{
+    const f=fixture(),request={sessionId:ref,receiptId:'c'.repeat(48),...(action==='connectorInvestigate'?{investigation:{evidence:'provider ledger',outcome:'inconclusive',note:'Checked',resourceId:'ticket:42'}}:{})}
+    await expect(f.transport.execute(alice,action,request,new AbortController().signal,f.authority)).resolves.toEqual({accepted:true})
+    const remote=f.fetcher.mock.calls.find(([url])=>String(url).startsWith('https://b.example'))!
+    expect(JSON.parse(String(remote[1]?.body))).toMatchObject({action,request,credential:'login-secret',destination:f.node})
+    f.owner.owner_user_id='revoked'
+    await expect(f.transport.execute(alice,action,request,new AbortController().signal,f.authority)).rejects.toThrow()
+    expect(f.fetcher.mock.calls.filter(([url])=>String(url).startsWith('https://b.example'))).toHaveLength(1)
+  })
   it('routes an owned request to the current pinned process and revalidates both sides',async()=>{
     const f=fixture()
     await expect(f.transport.execute(alice,'prompt',{sessionId:ref,content:[{type:'text',text:'hi'}]},new AbortController().signal,f.authority)).resolves.toEqual({accepted:true})

@@ -1,3 +1,6 @@
+import type { KnowledgeLibraryManagerService, ObjectStoreService, ManagedContentReference } from './library-services.ts'
+import { handleLibraryContentRoutes } from './library-content-routes.ts'
+import { handleCapabilityProgressRoutes } from './capability-progress-routes.ts'
 import type { SkillRegistryService } from './acp-skills.ts'
 /** Host half: keep DSH's native Web shell and add a same-origin Lumo control API. */
 import { readFileSync } from 'node:fs'
@@ -11,24 +14,23 @@ import type {} from '@deepseek-ai/dsh-host-webserver'
 import { LIBRARY_UPLOAD_LIMIT, safeUploadFilename, libraryMimeType, extractLibraryText, documentChunks, publicLibraryFile, type LibraryFileInfo } from './library-document.ts'
 import { assertIdentityConfiguration, IdentityAssertionError, resolveRequestIdentity, type RequestIdentity } from './identity.ts'
 import { connectedServerRoute } from './connected-server-api.ts'
-import { collaborationRoute } from './collaboration-api.ts'
+import type { AuthenticatedKnowledgeQuery } from '../../../shared/seam-contracts/knowledge.ts'
 import { installWorkbenchRuntime, type ConnectedServers, type ConnectedProjects, type ConnectedRunners } from './workbench-runtime.ts'
 import { collaborationThreads, type AgentThreadReader, type FleetControl } from './collaboration-threads.ts'
 import { lumoBootThemeInjection } from './boot-theme.ts'
 import { registerDesktopHandoff } from './desktop-handoff.ts'
-import { registerComputerUseRoutes } from './computer-use-api.ts'
-import { registerRemoteComputerRoutes } from './remote-computer-api.ts'
+import { registerHostFeatureRoutes } from './host-feature-routes.ts'
+import type { TeamQualityService } from './team-quality-routes.ts'
 import { handleAsksRoute } from './asks-api.ts'
 import { handleDeviceRoutes, installDeviceActions } from './device-wiring.ts'
 import { createRemoteHosts, handleRemoteHostsRoute, type RemoteHostsService } from './remote-hosts-api.ts'
 import { handleRunTreeRoute, type RunTreeStore } from './run-tree-api.ts'
 import { handleMemorySyncRoute } from './memory-sync-proxy.ts'
-import { flowRunHeaders, flowRunTarget } from './flow-run-api.ts'
+import { flowRunHeaders } from './flow-run-api.ts'
 import { writeUpstreamResult, type UpstreamResult } from './upstream-result.ts'
 import { handleAcpRoute, type AcpEngines } from '../../acp-engines/src/embed.ts'
 import { sharedToolsFor } from './dual-plugins-api.ts'
 import { handleDualRoute, type DualHost } from '../../dual-plugins/src/index.ts'
-import { registerDesktopPetReceiptRoutes } from './desktop-pet-receipts.ts'
 import { discoverSkillDemos, resolveSkillDemoAsset, type SkillDemo } from './skill-demos.ts'
 import { allowedAssetUrl, createUpstreamDemoService, type GallerySkill, type UpstreamDemoService } from './upstream-demos.ts'
 import { handleSkillHubRoute } from './skillhub-routes.ts'
@@ -56,43 +58,6 @@ interface KnowledgeQueryService {
   query(request: { realm: string; roles: string[]; userId?: string; libraryAdmin?: boolean; text: string; topK: number; scope: 'published' | 'draft'; spaces?: readonly string[] }): Promise<Array<{ docId: string; sourceVersion: number; score: number; text: string }>>
 }
 
-interface KnowledgeLibraryManagerService {
-  readonly managedContentTransactions?: true
-  listLibraryFolders(realm: string, userId: string, roles: string[], isAdmin: boolean): Promise<LibraryFolderInfo[]>
-  canAccessLibraryFolder(input: { realm: string; folderId: string; userId: string; roles: string[]; isAdmin: boolean; access?: 'viewer' | 'editor' }): Promise<boolean>
-  createLibraryFolder(input: { realm: string; parentId: string | null; name: string; ownerUserId: string; roles: string[]; isAdmin: boolean }): Promise<LibraryFolderInfo>
-  updateLibraryFolder?(input: { realm: string; folderId: string; actorUserId: string; roles: string[]; isAdmin: boolean; expectedRevision: number; name?: string; parentId?: string | null }): Promise<LibraryFolderInfo>
-  deleteLibraryFolder(input: { realm: string; folderId: string; actorUserId: string; roles: string[]; isAdmin: boolean; expectedRevision?: number }): Promise<void>
-  listLibraryFiles(realm: string, userId: string, roles: string[], isAdmin: boolean): Promise<LibraryFileInfo[]>
-  getLibraryFile(docId: string, realm: string): Promise<LibraryFileInfo | undefined>
-  createLibraryFile(file: LibraryFileInfo, actorContext?: { roles: string[]; isAdmin: boolean }): Promise<void>
-  updateLibraryFile?(input: { realm: string; docId: string; actorUserId: string; roles: string[]; isAdmin: boolean; expectedRevision: number; filename?: string; folderId?: string | null }): Promise<LibraryFileInfo>
-  removeLibraryFile(docId: string, realm: string): Promise<void>
-  deleteLibraryFile?(input: { realm: string; docId: string; actorUserId: string; roles: string[]; isAdmin: boolean; expectedSha256: string; expectedRevision?: number }): Promise<void>
-  canAccessLibraryFile(input: { docId: string; realm: string; userId: string; roles: string[]; isAdmin: boolean; access?: 'viewer' | 'editor' }): Promise<boolean>
-  setLibraryGrants(input: { realm: string; resourceType: 'folder' | 'file'; resourceId: string; actorUserId: string; roles: string[]; isAdmin: boolean; grants: Array<{ type: 'user' | 'role'; id: string; access: 'viewer' | 'editor' }> }): Promise<void>
-  listLibraryGrants(realm: string, resourceType: 'folder' | 'file', resourceId: string): Promise<Array<{ type: 'user' | 'role'; id: string; access: 'viewer' | 'editor' }>>
-  getSource(docId: string, realm: string): Promise<{ chunks: Array<{ text: string; metadata: Record<string, unknown> }> } | undefined>
-  upsertSource(entry: { docId: string; realm: string; space: string; title: string; chunks: Array<{ text: string; metadata: Record<string, unknown> }> }): Promise<unknown>
-}
-
-interface LibraryFolderInfo {
-  folderId: string; realm: string; parentId: string | null; name: string; ownerUserId: string; createdAt: string
-  revision?: number; canEdit?: boolean
-}
-
-/** Host-side structural projection: the UI only reserves or compensates an
- * upload. Pin/release and collection remain outside this package boundary. */
-interface ManagedContentReference { realm: string; kind: 'knowledge-file' | 'task-artifact'; referenceId: string }
-interface ManagedContentUploadService {
-  put(reference: ManagedContentReference, body: Buffer | string, contentType?: string): Promise<{ objectKey: string }>
-  abandon(reference: ManagedContentReference): Promise<boolean>
-}
-interface ObjectStoreService {
-  readonly managedContent?: ManagedContentUploadService
-  putContent(realm: string, body: Buffer | string, contentType?: string): Promise<string>
-  get(realm: string, key: string): Promise<{ body: Buffer; contentType?: string } | undefined>
-}
 
 interface OfficeToPdfService {
   convert(request: {
@@ -257,6 +222,7 @@ function identityHeaders(config: Config, identity: RequestIdentity): Record<stri
 async function upstream(config: Config, identity: RequestIdentity, service: ServiceName, path: string, req: IncomingMessage, method = 'GET', body?: Buffer, contentType?: string): Promise<UpstreamResult> {
   const headers: Record<string, string> = {
     ...identityHeaders(config, identity),
+    ...(service === 'llm-gateway' && isPlatformAdmin(identity) ? { 'X-Lumo-Role': 'admin' } : {}),
     ...(body === undefined ? {} : { 'content-type': contentType ?? req.headers['content-type']?.toString() ?? 'application/json' }),
   }
   if (method === 'POST' && ((service === 'governance' && (path === '/v1/delegations' || /^\/v1\/tasks\/[^/]+\/runs\/[^/]+\/review-tasks$/u.test(path))) || (service === 'flows' && /^\/v1\/flows\/[^/]+\/run$/u.test(path)))) {
@@ -694,7 +660,7 @@ interface AgentTeamsService {
   }>
 }
 
-export async function api(config: Config, knowledge: KnowledgeQueryService | undefined, skills: SkillRegistryService | undefined, sessionLogQuery: SessionLogQuerySeam | undefined, vault: VaultService | undefined, req: IncomingMessage, res: ServerResponse, skillhubRuntime?: SkillHubRuntime, agentTeams?: AgentTeamsService, objectStore?: ObjectStoreService, officeToPdf?: OfficeToPdfService, agentThreads?: AgentThreadReader, projectBudgets?: ProjectBudgetService): Promise<void> {
+export async function api(config: Config, knowledge: KnowledgeQueryService | undefined, skills: SkillRegistryService | undefined, sessionLogQuery: SessionLogQuerySeam | undefined, vault: VaultService | undefined, req: IncomingMessage, res: ServerResponse, skillhubRuntime?: SkillHubRuntime, agentTeams?: AgentTeamsService, objectStore?: ObjectStoreService, officeToPdf?: OfficeToPdfService, agentThreads?: AgentThreadReader, projectBudgets?: ProjectBudgetService, authenticatedKnowledge?: AuthenticatedKnowledgeQuery, quality?: TeamQualityService): Promise<void> {
   const pathname = new URL(req.url ?? '/', 'http://lumo.local').pathname
   // 单机版（Local Desktop）：vault 知识源 + fallback 身份,知识管理路由不套 realm 管理员角色门。
   const singleMachine = config.deploymentMode === 'local'
@@ -710,7 +676,6 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
     ? new LocalAssetStore(join(dirname(resolve(config.skillhubInstallFile ?? '.lumo/skillhub-installs.json')), 'local-assets.json'), resolve(config.skillhubRoot ?? '.lumo/skills'))
     : undefined
   if (await connectedServerRoute(req, res, identity, { servers: connectedServers, projects: connectedProjects, runners: connectedRunners, readJson, readBody, engines: () => acpEngines?.host.probeStatic() ?? [] })) return
-  if (await collaborationRoute(req, res, { readBody, reject: (status, error) => writeJson(res, status, { error }), forward: async (path, method, body) => { writeUpstream(res, await upstream(config, identity, 'governance', path, req, method, body)) } })) return
   if (req.method === 'GET' && pathname === '/lumo/api/overview') { writeJson(res, 200, await overview(config, identity, req)); return }
 
   if (req.method === 'GET' && pathname === '/lumo/api/capabilities') {
@@ -721,6 +686,8 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
     })
     return
   }
+
+  if (await handleCapabilityProgressRoutes(req, res, pathname, { config, identity, upstream, writeJson, writeUpstream, readBody, safeID, safeRunID, requireClusterReady, isPlatformAdmin, authenticatedKnowledge, quality })) return
 
   if (req.method === 'GET' && pathname === '/lumo/api/scheduler/clusters') {
     if (!isPlatformAdmin(identity)) { writeJson(res, 403, { error: '仅平台管理员可查看全局调度集群注册表' }); return }
@@ -950,6 +917,7 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
     writeJson(res, 405, { error: 'method not allowed' }); return
   }
 
+  if (await handleLibraryContentRoutes(req, res, { identity, knowledge, objects: objectStore, readBody, writeJson, isAdmin: isRealmAdmin(identity) })) return
   const libraryFilesPath = '/lumo/api/knowledge/library/files'
   if (req.method === 'GET' && libraryFilesPath === pathname) {
     const manager = requireKnowledgeLibrary(res, knowledge)
@@ -2186,14 +2154,7 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
     writeJson(res, 405, { error: 'method not allowed' }); return
   }
 
-  const runTarget = flowRunTarget(pathname, req.method ?? 'GET')
-  if (runTarget) {
-    if ('error' in runTarget) writeJson(res, runTarget.status, { error: runTarget.error })
-    else writeUpstream(res, await upstream(config, identity, 'flows', runTarget.path, req, runTarget.method))
-    return
-  }
-
-  const flow = pathname.match(/^\/lumo\/api\/flows\/([^/]+)(?:\/(submit|run|runs|review|target|deprecate|rollback|definition))?$/u)
+  const flow = pathname.match(/^\/lumo\/api\/flows\/([^/]+)(?:\/(submit|run|runs|review|target|deprecate|rollback|definition|preview))?$/u)
   if (flow !== null) {
     const flowID = safeID(flow[1])
     if (flowID === undefined) { writeJson(res, 400, { error: 'invalid flow id' }); return }
@@ -2324,14 +2285,6 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
     return
   }
 
-  const connectorInvoke = pathname.match(/^\/lumo\/api\/connectors\/([^/]+)\/invoke$/u)
-  if (req.method === 'POST' && connectorInvoke !== null) {
-    const connectorID = safeID(connectorInvoke[1])
-    if (connectorID === undefined) { writeJson(res, 400, { error: 'invalid connector id' }); return }
-    try { writeUpstream(res, await upstream(config, identity, 'connector', `/connectors/${encodeURIComponent(connectorID)}/invoke`, req, 'POST', await readBody(req))) } catch (error) { writeJson(res, 413, { error: error instanceof Error ? error.message : 'invalid request body' }) }
-    return
-  }
-
   // 单机版 vault 知识源：构建状态与手动同步（仅 Local Desktop 装配该服务）。
   if (req.method === 'GET' && pathname === '/lumo/api/knowledge/vault/status') {
     if (vault === undefined) { writeJson(res, 501, { error: 'vault 知识源未装配（集群版不适用）' }); return }
@@ -2415,7 +2368,12 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
     try { writeUpstream(res, await upstream(config, identity, 'connector', '/web/fetch', req, 'POST', await readBody(req))) } catch (error) { writeJson(res, 413, { error: error instanceof Error ? error.message : 'invalid request body' }) }
     return
   }
-  if (await handleSkillHubRoute(req, res, pathname, { config, identity, skillhubRuntime, isRealmAdmin, readJson, writeJson })) return
+  if (await handleSkillHubRoute(req, res, pathname, { config, identity, skillhubRuntime, isRealmAdmin, readJson, writeJson,
+    resolveSkillDependencies: async (id, commands) => {
+      if (!acpEngines) throw new Error('角色与专家目录尚未就绪，无法核验技能依赖')
+      return acpEngines.rooms.skillDependencies(id, commands, identity)
+    },
+  })) return
 
   res.setHeader('allow', 'GET, POST, PUT, PATCH, DELETE')
   if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method ?? '')) { res.writeHead(405); res.end(); return }
@@ -2438,12 +2396,10 @@ let connectedRunners: ConnectedRunners | undefined
 export function apply(ctx: Context, config: Config): void {
   assertIdentityConfiguration(config)
   ;({ runTreeStore, acpEngines, dualHost, conversationAsks, connectedServers, connectedProjects, connectedRunners } = installWorkbenchRuntime(ctx, config))
-  registerComputerUseRoutes(ctx, config.deploymentMode === 'local')
-  registerRemoteComputerRoutes(ctx, config.deploymentMode === 'local')
+  registerHostFeatureRoutes(ctx, config.deploymentMode === 'local')
   installDeviceActions(ctx, config.deploymentMode === 'local', runTreeStore)
   remoteHosts = createRemoteHosts({ local: config.deploymentMode === 'local', stateDir: dirname(resolve(config.skillhubInstallFile ?? '.lumo/skillhub-installs.json')), runTree: runTreeStore, identity: { userId: config.userId, realm: config.realm } })
   if (remoteHosts) { const rh = remoteHosts; ctx.effect(() => () => rh.closeAll(), 'lumo-ui: close remote SSH tunnels') }
-  registerDesktopPetReceiptRoutes(ctx, config.deploymentMode === 'local')
   let skillhubRuntime: SkillHubRuntime | undefined
   if (config.deploymentMode === 'local') {
     ctx.inject(['skills'], (skillsCtx) => {
@@ -2451,7 +2407,9 @@ export function apply(ctx: Context, config: Config): void {
       // callback before the concrete registry is attached. The API remains
       // usable; the runtime bridge will be installed once Cordis supplies it.
       if (skillsCtx.get('skills') === undefined) return
-      const runtime = registerSkillHubRuntime(skillsCtx, resolve(config.skillhubRoot ?? '.lumo/skills'))
+      const root = resolve(config.skillhubRoot ?? '.lumo/skills')
+      const localAssets = new LocalAssetStore(join(dirname(resolve(config.skillhubInstallFile ?? '.lumo/skillhub-installs.json')), 'local-assets.json'), root)
+      const runtime = registerSkillHubRuntime(skillsCtx, root, { authorizeLocalSkill: path => localAssets.runtimeSkillAuthorization(path) })
       skillsCtx.effect(() => {
         skillhubRuntime = runtime
         return () => { if (skillhubRuntime === runtime) skillhubRuntime = undefined }
@@ -2483,6 +2441,8 @@ export function apply(ctx: Context, config: Config): void {
           runtimeCtx.get('officeToPdf') as OfficeToPdfService | undefined,
           runtimeCtx.get('agentThreads') as AgentThreadReader | undefined,
           runtimeCtx.get('projectBudgets') as ProjectBudgetService | undefined,
+          runtimeCtx.get('knowledgeAuthenticatedQuery') as AuthenticatedKnowledgeQuery | undefined,
+          runtimeCtx.get('agentTeamsQuality') as TeamQualityService | undefined,
         ).catch((error: unknown) => {
           runtimeCtx.logger?.error?.('lumo-api unhandled error: %s', error)
           if (!res.headersSent) writeJson(res, 500, { error: 'internal_error' })

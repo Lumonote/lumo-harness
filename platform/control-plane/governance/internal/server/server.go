@@ -54,6 +54,7 @@ type Config struct {
 	// passkeys are unavailable; partial configuration is rejected at startup.
 	WebAuthn          authcrypto.WebAuthnConfig
 	OIDC              authcrypto.OIDCConfig
+	IdentityProviders []authcrypto.IdentityProvider
 	DeviceGateway     *device.Gateway
 	RemoteComputerUse bool
 }
@@ -71,6 +72,9 @@ type Server struct {
 }
 
 func New(st *store.Store, cfg Config, log *slog.Logger) (*Server, error) {
+	if err := authcrypto.ValidateIdentityProviders(cfg.IdentityProviders, cfg.OIDC); err != nil {
+		return nil, err
+	}
 	if err := cfg.RecoveryProvider.Validate(); err != nil {
 		return nil, err
 	}
@@ -110,6 +114,11 @@ func New(st *store.Store, cfg Config, log *slog.Logger) (*Server, error) {
 		if cfg.OIDC.Enabled() && cfg.OIDC.Validate() == nil && domain.IntentIsCluster(cfg.DeploymentMode, cfg.ClusterStatus) {
 			st.SetOIDCProvider(cfg.OIDC.Issuer, cfg.OIDC.Realm)
 		}
+		if domain.IntentIsCluster(cfg.DeploymentMode, cfg.ClusterStatus) {
+			for _, provider := range cfg.IdentityProviders {
+				st.SetOIDCProvider(provider.OIDC.Issuer, provider.OIDC.Realm)
+			}
+		}
 	}
 	server := &Server{store: st, cfg: cfg, log: log}
 	if cfg.RemoteComputerUse && cfg.DeviceGateway != nil {
@@ -119,6 +128,7 @@ func New(st *store.Store, cfg Config, log *slog.Logger) (*Server, error) {
 }
 
 func (s *Server) Register(mux *http.ServeMux) {
+	s.registerEnterpriseIdentityRoutes(mux)
 	s.registerCollaborationRecords(mux)
 	s.registerRemoteComputerRoutes(mux)
 	s.registerUserSecurityRoutes(mux)
@@ -166,7 +176,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/agent-presets/{presetID}", s.getAgentPreset)
 	mux.HandleFunc("PATCH /v1/agent-presets/{presetID}", s.updateAgentPreset)
 	mux.HandleFunc("GET /v1/workers", s.listWorkers)
-	mux.HandleFunc("GET /v1/workforce/progress", s.workforceProgress)
+	s.registerWorkforceProgressRoutes(mux)
 	mux.HandleFunc("GET /v1/workers/{workerID}/profile", s.workerProfile)
 	mux.Handle("PUT /v1/workers/{workerID}/runtime", observability.RequireControlPlaneToken(s.cfg.ControlPlaneToken)(http.HandlerFunc(s.reportWorkerRuntime)))
 	mux.Handle("GET /v1/runtime/agent-presets/{presetID}", observability.RequireControlPlaneToken(s.cfg.ControlPlaneToken)(http.HandlerFunc(s.runtimeAgentPreset)))
@@ -1422,89 +1432,6 @@ func (s *Server) updateAgentPreset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, updated)
-}
-
-func (s *Server) taskAccess(w http.ResponseWriter, r *http.Request, c caller, required string) (domain.DelegatedTask, bool) {
-	task, err := s.store.GetDelegationTask(r.Context(), c.realm, r.PathValue("taskID"))
-	if err != nil {
-		s.respondStoreError(w, err)
-		return domain.DelegatedTask{}, false
-	}
-	access := ""
-	if isRealmAdmin(c) {
-		access = "contributor"
-	} else {
-		access, err = s.store.TaskAccess(r.Context(), c.realm, task.ID, c.userID)
-		if err != nil {
-			s.respondStoreError(w, err)
-			return domain.DelegatedTask{}, false
-		}
-	}
-	if access == "" || (required == "contributor" && access != "contributor") {
-		writeError(w, http.StatusForbidden, "forbidden", "task collaborator access required")
-		return domain.DelegatedTask{}, false
-	}
-	if !s.requirePermission(r.Context(), w, c, actionDelegate, domain.PermissionResource{
-		Kind: "task", ID: task.ID, ProjectID: task.ProjectID,
-	}) {
-		return domain.DelegatedTask{}, false
-	}
-	return task, true
-}
-
-func (s *Server) taskParticipant(w http.ResponseWriter, r *http.Request, c caller) (domain.DelegatedTask, bool) {
-	return s.taskAccess(w, r, c, "contributor")
-}
-
-func (s *Server) taskViewer(w http.ResponseWriter, r *http.Request, c caller) (domain.DelegatedTask, bool) {
-	return s.taskAccess(w, r, c, "viewer")
-}
-
-type taskTransitionRequest struct {
-	Event string `json:"event"`
-	// §24.7 组合验证闸门的事实（P6c，判据在 domain/coordinator.go）。
-	//
-	// 两个字段都是普通 bool，**缺省即 false 即整批打回**：不设三态、不设 omitempty。
-	// 「没跑验证」与「验证没过」在判定上必须同归打回，否则漏填一个字段就等于静默放行；
-	// 而三态会让这两种情形在日志里长得一样，运维分不出是漏填还是真没过。
-	// 只有 `event == "complete"` 这条边读它们（IN_REVIEW → DONE）。
-	ContractTestsPass bool `json:"contract_tests_pass"`
-	SmokePass         bool `json:"smoke_pass"`
-}
-
-func (s *Server) transitionTask(w http.ResponseWriter, r *http.Request) {
-	if !s.requireCluster(w) {
-		return
-	}
-	c, ok := s.caller(w, r)
-	if !ok || !s.requireDelegationAuthority(w, r, c) {
-		return
-	}
-	task, ok := s.taskParticipant(w, r, c)
-	if !ok {
-		return
-	}
-	var req taskTransitionRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	if requiresRequesterReview(strings.TrimSpace(req.Event)) && task.RequesterUserID != c.userID && !isRealmAdmin(c) {
-		writeError(w, http.StatusForbidden, "forbidden", "requester review is required")
-		return
-	}
-	// 闸门事实随请求进来，而不是在 store 里回查：本切片不新增 PG 表，批级的验证结论
-	// 没有落脚点可存，只能由发起验收的协调者当场给出（缺省即打回，见请求结构体注释）。
-	task, err := s.store.TransitionBusinessTask(r.Context(), c.realm, r.PathValue("taskID"), strings.TrimSpace(req.Event), c.userID,
-		domain.IntegrationGateFacts{ContractTestsPass: req.ContractTestsPass, SmokePass: req.SmokePass})
-	if err != nil {
-		if errors.Is(err, store.ErrLegacyTask) {
-			writeError(w, http.StatusConflict, "legacy_task", err.Error())
-			return
-		}
-		s.respondStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, task)
 }
 
 func (s *Server) listTaskRuns(w http.ResponseWriter, r *http.Request) {

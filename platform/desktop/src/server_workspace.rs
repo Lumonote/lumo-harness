@@ -8,6 +8,8 @@ use tauri::{
 
 const PREFIX: &str = "server-workspace-";
 const RETURN: &str = "workspace-local";
+const LOGIN: &str = "workspace-login";
+const LOGOUT: &str = "workspace-logout";
 
 #[derive(Debug, PartialEq)]
 enum Request {
@@ -101,7 +103,15 @@ fn open_server(app: &AppHandle, server: &crate::server_book::Server) -> Result<(
             .accelerator("CmdOrCtrl+Shift+L")
             .build(app)
             .map_err(|e| e.to_string())?;
+        let signin = MenuItemBuilder::with_id(LOGIN, "使用系统浏览器企业登录")
+            .build(app)
+            .map_err(|e| e.to_string())?;
+        let signout = MenuItemBuilder::with_id(LOGOUT, "退出此服务器账号")
+            .build(app)
+            .map_err(|e| e.to_string())?;
         let modes = SubmenuBuilder::new(app, "工作模式")
+            .item(&signin)
+            .item(&signout)
             .item(&back)
             .build()
             .map_err(|e| e.to_string())?;
@@ -109,6 +119,9 @@ fn open_server(app: &AppHandle, server: &crate::server_book::Server) -> Result<(
         menu.append(&modes).map_err(|e| e.to_string())?;
         let nav_app = app.clone();
         let popup_app = app.clone();
+        let menu_origin = origin.clone();
+        let login_origin = origin.clone();
+        let login_label = label.clone();
         WebviewWindowBuilder::new(app, &label, WebviewUrl::External(login))
             .title(format!("服务器模式 · {} · Lumo", server.name))
             .inner_size(1440.0, 920.0).min_inner_size(980.0, 680.0)
@@ -120,14 +133,23 @@ fn open_server(app: &AppHandle, server: &crate::server_book::Server) -> Result<(
             .initialization_script("delete window.__LUMO_DESKTOP__; delete window.__lumoDesktopPet; window.__LUMO_SERVER_DESKTOP__ = true;")
             .initialization_script(super::pet::EXTERNAL_LINKS_SCRIPT)
             .menu(menu)
-            .on_menu_event(|window, event| { if event.id().as_ref() == RETURN { return_local(window.app_handle()); } })
+            .on_menu_event(move |window, event| { match event.id().as_ref() {
+                RETURN => return_local(window.app_handle()),
+                LOGIN => crate::server_login::start(window.app_handle(), &menu_origin, window.label(), true),
+                LOGOUT => crate::server_login::logout(window.app_handle(), &menu_origin, window.label()),
+                _ => ()
+            } })
             .on_navigation(move |url| {
                 if request(url) == Ok(Request::Local) {
                     let handle = nav_app.clone();
                     let _ = nav_app.run_on_main_thread(move || return_local(&handle));
                     return false;
                 }
-                if same_server(&origin, url) { return true; }
+                if same_server(&origin, url) {
+                    if url.path() == "/auth/oidc/start" { crate::server_login::start(&nav_app, &login_origin, &login_label, true); return false; }
+                    if url.path() == "/auth/login" { crate::server_login::start(&nav_app, &login_origin, &login_label, false); }
+                    return true;
+                }
                 // Only an explicit external-link click may leave this origin.
                 if url.scheme() == "lumo-external" { let _ = super::pet::handle_external_link_request(url); }
                 false
@@ -135,6 +157,7 @@ fn open_server(app: &AppHandle, server: &crate::server_book::Server) -> Result<(
             .on_new_window(move |url, features| super::pet::open_workbench_popup(&popup_app, url, features))
             .build().map_err(|e| format!("无法打开服务器工作台：{e}"))?;
     }
+    crate::server_login::start(app, &server.origin, &label, false);
     let selected = app.get_webview_window(&label).ok_or("服务器窗口未创建")?;
     selected.show().map_err(|e| e.to_string())?;
     let _ = selected.unminimize();

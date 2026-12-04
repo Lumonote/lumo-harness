@@ -37,6 +37,10 @@ CREATE TABLE IF NOT EXISTS governance_task_collaborators (
 );
 CREATE INDEX IF NOT EXISTS governance_task_collaborators_subject_idx
   ON governance_task_collaborators(realm,subject_type,subject_id,task_id);
+ALTER TABLE governance_task_collaborators ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+ALTER TABLE governance_task_collaborators ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'task-owner';
+ALTER TABLE governance_task_collaborators ADD COLUMN IF NOT EXISTS reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE governance_task_collaborators ADD COLUMN IF NOT EXISTS actions TEXT[] NOT NULL DEFAULT '{}';
 
 CREATE TABLE IF NOT EXISTS governance_task_artifacts (
   id TEXT PRIMARY KEY,
@@ -220,7 +224,7 @@ func recordTaskResultTx(ctx context.Context, tx pgx.Tx, realm string, result *do
 // Accepting a result on a command that was never accepted would let a device
 // bypass the PLACED -> RUNNING transition that CompleteDeviceCommand performs.
 func (s *Store) RecordDeviceTaskResult(ctx context.Context, realm, nodeID, connection, commandID string, result domain.TaskResult) error {
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.beginOrganizationChange(ctx, realm)
 	if err != nil {
 		return err
 	}
@@ -265,9 +269,85 @@ func (s *Store) RecordDeviceTaskResult(ctx context.Context, realm, nodeID, conne
 	// reports a run assigned elsewhere, so "a device may only report its own
 	// run" needs no new rule here.
 	result.TaskID, result.RunID, result.SessionRef, result.NodeID = taskID, runID, sessionRef, nodeID
-	if err := recordTaskResultTx(ctx, tx, realm, &result, "device:"+nodeID); err != nil {
+	d, deliveryErr := trustedDeliveryTx(ctx, tx, realm, runID)
+	if deliveryErr == nil && result.State == domain.DelegationCompleted {
+		var envelope struct {
+			Delivery struct {
+				ContractDigest  string                  `json:"contract_digest"`
+				ContextDigest   string                  `json:"context_digest"`
+				EffectsComplete bool                    `json:"effects_complete"`
+				EffectsState    string                  `json:"effects_state"`
+				Effects         []domain.DeliveryEffect `json:"effects"`
+			} `json:"trusted_delivery"`
+		}
+		if json.Unmarshal(result.Output, &envelope) != nil || d.Contract.Kind != "device" || d.Contract.ExecutionContext == nil || envelope.Delivery.ContextDigest != d.Contract.ExecutionContext.ContextDigest || envelope.Delivery.ContractDigest != d.ContractDigest || (!envelope.Delivery.EffectsComplete && envelope.Delivery.EffectsState != "unobserved") {
+			return fmt.Errorf("%w: authenticated device delivery attestation required", ErrConflict)
+		}
+		seen := map[string]bool{}
+		independentlyObserved := false
+		if len(envelope.Delivery.Effects) > 256 {
+			return ErrBadRequest
+		}
+		for _, effect := range envelope.Delivery.Effects {
+			if seen[effect.ID] || !validCollaborationID(effect.ID, false) || effect.ContractDigest != d.ContractDigest || !taskArtifactHash.MatchString(effect.RequestDigest) || !taskArtifactHash.MatchString(effect.ReceiptDigest) || (effect.State != "completed" && effect.State != "failed") || effect.ExternalID == "" || len(effect.ExternalID) > 2000 {
+				return ErrBadRequest
+			}
+			seen[effect.ID] = true
+			allowed := false
+			for _, cap := range append(append([]string{}, d.Contract.Capabilities...), d.Contract.ExecutionContext.Capabilities...) {
+				if cap == effect.Capability {
+					allowed = true
+				}
+			}
+			if !allowed {
+				return ErrForbidden
+			}
+			raw, _ := json.Marshal(effect)
+			var prior []byte
+			e := tx.QueryRow(ctx, `SELECT payload FROM governance_delivery_effects WHERE realm=$1 AND run_id=$2 AND effect_id=$3`, realm, runID, effect.ID).Scan(&prior)
+			if e == nil {
+				if effect.Capability == "device:execution" && effect.State == "completed" && effect.RequestDigest == d.Contract.ExecutionContext.ContextDigest {
+					value, decodeErr := deliveryJSON(result.Output)
+					if decodeErr != nil {
+						return ErrBadRequest
+					}
+					obj, ok := value.(map[string]any)
+					if !ok {
+						return ErrBadRequest
+					}
+					delete(obj, "trusted_delivery")
+					independentlyObserved = effect.ReceiptDigest == deliveryDigest([]any{result.Summary, obj})
+				}
+				var old domain.DeliveryEffect
+				if json.Unmarshal(prior, &old) != nil || old != effect {
+					return ErrConflict
+				}
+			} else if errors.Is(e, pgx.ErrNoRows) {
+				if envelope.Delivery.EffectsState != "unobserved" {
+					return fmt.Errorf("%w: device effect requires independent mediator receipt", ErrConflict)
+				}
+				if d.Manifest != nil {
+					return ErrConflict
+				}
+				if _, e = tx.Exec(ctx, `INSERT INTO governance_delivery_effects(realm,run_id,effect_id,payload)VALUES($1,$2,$3,$4)`, realm, runID, effect.ID, raw); e != nil {
+					return e
+				}
+			} else {
+				return e
+			}
+		}
+		if envelope.Delivery.EffectsState != "unobserved" && !independentlyObserved {
+			return fmt.Errorf("%w: complete device execution requires independent observation", ErrConflict)
+		}
+		if _, err = submitTrustedDeliveryTx(ctx, tx, realm, taskID, runID, "device:"+nodeID, SubmitTrustedDeliveryRequest{ContractDigest: d.ContractDigest, Result: result, EffectsComplete: envelope.Delivery.EffectsComplete, EffectsState: envelope.Delivery.EffectsState}, true); err != nil {
+			return err
+		}
+	} else if deliveryErr != nil && !errors.Is(deliveryErr, pgx.ErrNoRows) {
+		return deliveryErr
+	} else if err := recordTaskResultTx(ctx, tx, realm, &result, "device:"+nodeID, deliveryErr == nil); err != nil {
 		return err
 	}
+
 	if err := finishDeviceSchedulingTx(ctx, tx, realm, nodeID, runID, attempt, result.State); err != nil {
 		return err
 	}
