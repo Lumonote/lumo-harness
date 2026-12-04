@@ -5,10 +5,28 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, write
 import { dirname, isAbsolute, join } from 'node:path'
 import { ROOM_LIMITS, RoomError, roomConfig, turnInput, planRoomTurn, type RoleRoom, type RoomSummary, type StepState } from './role-room-model.ts'
 import { decodeProjectWorkflow, workflowActive, workflowSessions } from './project-workflow-model.ts'
+import { ROOM_TOOL_LIMIT, type RoomTool } from './room-tools.ts'
 
 const MAX_BYTES = 32 * 1024 * 1024
 const states: StepState[] = ['pending', 'running', 'completed', 'failed', 'cancelled', 'interrupted', 'skipped']
 const validText = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max
+const validTime = (v: unknown): v is string => validText(v, 64) && Number.isFinite(Date.parse(v))
+const validCount = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0
+/** 落盘的工具摘要必须自洽：缺字段或类型不对宁可整份记录判无效，也不让界面渲染猜测值。 */
+const decodeTool = (raw: unknown): RoomTool => {
+  const t = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>
+  if (typeof t.id !== 'string' || !t.id || t.id.length > 120 || typeof t.title !== 'string' || t.title.length > 200
+    || typeof t.status !== 'string' || !t.status || t.status.length > 40 || !validTime(t.startedAt)
+    || (t.endedAt !== undefined && !validTime(t.endedAt)) || (t.kind !== undefined && !validText(t.kind, 40))
+    || (t.path !== undefined && !validText(t.path, 4096)) || (t.result !== undefined && !validText(t.result, 200))
+    || (t.added !== undefined && !validCount(t.added)) || (t.removed !== undefined && !validCount(t.removed))
+    || (t.exitCode !== undefined && !Number.isSafeInteger(t.exitCode))) throw new Error('工具调用记录无效')
+  return { id: t.id, title: t.title, status: t.status, startedAt: t.startedAt,
+    ...(t.kind !== undefined ? { kind: t.kind as string } : {}), ...(t.path !== undefined ? { path: t.path as string } : {}),
+    ...(t.result !== undefined ? { result: t.result as string } : {}), ...(t.added !== undefined ? { added: t.added as number } : {}),
+    ...(t.removed !== undefined ? { removed: t.removed as number } : {}), ...(t.exitCode !== undefined ? { exitCode: t.exitCode as number } : {}),
+    ...(t.endedAt !== undefined ? { endedAt: t.endedAt as string } : {}) }
+}
 const roomMetadata = (raw: RoleRoom) => {
   if ((raw.archived !== undefined && typeof raw.archived !== 'boolean') || (raw.pinned !== undefined && typeof raw.pinned !== 'boolean')
     || (raw.revision !== undefined && (!Number.isSafeInteger(raw.revision) || raw.revision < 0))
@@ -44,7 +62,10 @@ export const decodeRoom = (raw: RoleRoom): RoleRoom => {
     const steps = t.steps.map((s, i) => {
       if (s.roleId !== planned[i]!.roleId || s.purpose !== planned[i]!.purpose || !states.includes(s.state)
         || !validText(s.text, ROOM_LIMITS.output) || (s.error !== undefined && !validText(s.error, 2000))) throw new Error('角色回复记录无效')
-      return { ...planned[i]!, state: s.state, text: s.text, ...(s.truncated ? { truncated: true } : {}), ...(s.error ? { error: s.error } : {}) }
+      if ((s.startedAt !== undefined && !validTime(s.startedAt)) || (s.endedAt !== undefined && !validTime(s.endedAt))
+        || (s.tools !== undefined && (!Array.isArray(s.tools) || s.tools.length > ROOM_TOOL_LIMIT))) throw new Error('角色回复记录无效')
+      return { ...planned[i]!, state: s.state, text: s.text, ...(s.truncated ? { truncated: true } : {}), ...(s.error ? { error: s.error } : {}),
+        ...(s.tools?.length ? { tools: s.tools.map(decodeTool) } : {}), ...(s.startedAt ? { startedAt: s.startedAt } : {}), ...(s.endedAt ? { endedAt: s.endedAt } : {}) }
     })
     return { ...input, state: t.state, createdAt: t.createdAt, steps, ...(t.error ? { error: t.error } : {}) }
   })

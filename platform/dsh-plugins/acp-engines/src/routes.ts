@@ -26,6 +26,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { EngineHost, SessionReplayInfo, SessionSummary } from './engine-host.ts'
 import type { SessionAskBroker } from './permission-asks.ts'
 import { validModelId } from './session-models.ts'
+import { toolConfigModel } from './tool-config-model.ts'
 import { ENGINE_ID } from './registry.ts'
 import { handleRoleRoomRoute } from './role-room-routes.ts'
 import type { RoleRooms } from './role-rooms.ts'
@@ -172,7 +173,7 @@ export async function handleAcpRoute(req: IncomingMessage, res: ServerResponse, 
       const session = await whileConnected(res, signal => host.createSession({ ...identity, engineId, cwd, title: '读取模型目录' }, signal))
       try { host.delete(session.id, identity) }
       catch (error) { throw new Error(`模型已读取，但临时会话未能关闭。请在独立会话中结束「读取模型目录」后重试：${error instanceof Error ? error.message : String(error)}`) }
-      json(res, 200, { models: session.models ?? null, identity })
+      json(res, 200, { models: session.models ?? null, identity, ...(toolConfigModel(engineId) ? { configModel: toolConfigModel(engineId) } : {}) })
     } catch (error) { json(res, 422, { error: error instanceof Error ? error.message : String(error) }) }
     return true
   }

@@ -3,13 +3,17 @@ import { attachmentRefs, type ChatAttachment } from './chat-attachments.ts'
 import { validModelId, type SessionModels } from './session-models.ts'
 import type { SessionScope } from './session-scope.ts'
 import { capabilityList, type ProjectCapability, type ProjectWorkflow } from './project-workflow-model.ts'
+import type { RoomTool } from './room-tools.ts'
 
 export const ROOM_LIMITS = { roles: 6, rooms: 16, turns: 24, message: 6000, output: 8000, summary: 12000 } as const
 export type RoomMode = 'direct' | 'relay' | 'discuss'
 export type StepState = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'skipped'
 export interface RoomRole { id: string; name: string; engineId: string; instruction: string; sessionId?: string; modelId?: string; agentId?: string; capabilities?: ProjectCapability[]; skills?: string[] }
-export interface RoomStep { roleId: string; purpose: 'reply' | 'summary'; state: StepState; text: string; truncated?: boolean; error?: string }
-export interface RoomTurn extends PromptContext { attachments?: ChatAttachment[]; id: string; text: string; mode: RoomMode; targetRoleId?: string; state: StepState; createdAt: string; steps: RoomStep[]; error?: string }
+export interface RoomStep { roleId: string; purpose: 'reply' | 'summary'; state: StepState; text: string; truncated?: boolean; error?: string
+  /** 本步真实发生的工具调用摘要，供群组对话直接展示；细节仍看成员会话 */
+  tools?: RoomTool[]
+  startedAt?: string; endedAt?: string }
+export interface RoomTurn extends PromptContext { attachments?: ChatAttachment[]; id: string; text: string; mode: RoomMode; targetRoleId?: string; state: StepState; createdAt: string; steps: RoomStep[]; error?: string; notices?: string[] }
 export interface RoomAppearance { logo: string; color: string }
 export interface RoomHandoff { roomId: string; summary: string; createdAt: string }
 export interface RoleRoom extends SessionScope { appearance?: RoomAppearance; id: string; name: string; cwd: string; coordinatorId: string; roles: RoomRole[]; turns: RoomTurn[]; createdAt: string; archived?: boolean; pinned?: boolean; revision?: number; updatedAt?: string; handoff?: RoomHandoff; workflows?: ProjectWorkflow[] }
@@ -51,6 +55,17 @@ export const roomConfig = (value: unknown): RoomConfig => {
   if (new Set(roles.map(r => r.id)).size !== roles.length || new Set(roles.map(r => r.name)).size !== roles.length
     || !roles.some(r => r.id === v.coordinatorId)) throw new RoomError('角色名称和标识必须唯一，并选择一名协调助理', 400)
   return { id: v.id, name: v.name.trim(), cwd: v.cwd.trim(), coordinatorId: v.coordinatorId, roles, ...(v.appearance !== undefined ? { appearance: roomAppearance(v.appearance) } : {}) }
+}
+/**
+ * 发言顺序与主导者：order 是全部成员的一次排列（决定接力/讨论里谁先回答），
+ * coordinatorId 指定谁做协调助理（讨论模式下最后汇总、默认单人回复对象）。
+ */
+export const roomOrder = (value: unknown, room: RoleRoom): { order: string[]; coordinatorId: string } => {
+  const v = record(value)
+  if (!Array.isArray(v.order) || v.order.length !== room.roles.length || v.order.some(id => typeof id !== 'string' || !room.roles.some(r => r.id === id))
+    || new Set(v.order).size !== room.roles.length) throw new RoomError('成员顺序无效', 400)
+  if (!text(v.coordinatorId, 80) || !room.roles.some(r => r.id === v.coordinatorId)) throw new RoomError('协调助理无效', 400)
+  return { order: v.order as string[], coordinatorId: v.coordinatorId as string }
 }
 export const turnInput = (value: unknown): TurnInput => {
   const v = record(value)

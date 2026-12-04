@@ -91,7 +91,7 @@ const AgentWorkbench = ({ state, onClose, initialArea, embedded }: { embedded: b
         : state.room ? <RoleRoomConversation key={`${state.identity}:${state.room.id}`} room={state.room} recentProjects={state.rooms.map(r => r.cwd)} switchProject={switchProject} asks={state.asks} busy={state.busy}
           metadata={value => state.mutate(`${base}/metadata`, value)} continueTopic={value => state.mutate(`${base}/continue`, value)}
           workflowAction={value => state.mutate(`${base}/workflow`, value)}
-          engines={state.engines} configureRole={value => state.mutate(`${base}/configuration`, value)}
+          engines={state.engines} configureRole={value => state.mutate(`${base}/configuration`, value)} reorder={value => state.mutate(`${base}/order`, value)}
           send={input => state.mutate(`${base}/turns`, input)} action={name => state.mutate(`${base}/${name}`)} connectRole={roleId => state.mutate(`${base}/connect`, { roleId })} setModel={(roleId, modelId) => state.mutate(`${base}/model`, { roleId, modelId })} setAppearance={value => state.mutate(`${base}/appearance`, value)} answer={(id, value) => state.mutate(`/asks/${encodeURIComponent(id)}/answer`, { value })} />
         : state.ready && !state.rooms.length ? <div className="lumo-chat-empty"><RoomLogo /><h2>你的 Agent 对话空间</h2><p>让不同角色、不同 AI 工具在同一条记录里协作。</p><button type="button" onClick={newGroup}>创建第一个群组</button><button type="button" onClick={() => go('sessions')}>开始独立对话</button></div>
         : <p role="status">{state.error ? '连接恢复后可刷新重试。' : '正在读取协作房间…'}</p> : null}

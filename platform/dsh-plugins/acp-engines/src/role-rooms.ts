@@ -6,9 +6,10 @@ import { AttachmentStore } from './attachment-store.ts'
 import { realpathSync, statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { sameScope, type SessionScope } from './session-scope.ts'
-import { ROOM_LIMITS, RoomError, roomConfig, roomRole, roomAppearance, turnInput, planRoomTurn, roomPrompt, type RoleRoom, type RoomView, type RoomTurn, type RoomStep, type RoomSummary } from './role-room-model.ts'
+import { ROOM_LIMITS, RoomError, roomConfig, roomRole, roomAppearance, roomOrder, turnInput, planRoomTurn, roomPrompt, type RoleRoom, type RoomView, type RoomTurn, type RoomStep, type RoomSummary } from './role-room-model.ts'
 import { RoleRoomStore } from './role-room-store.ts'
 import { runRoleTurn, type RoomEngine } from './role-room-turn.ts'
+import { mergeRoomTool } from './room-tools.ts'
 import { ProjectWorkflowRunner } from './project-workflow-runner.ts'
 import { capabilityList, workflowSessions } from './project-workflow-model.ts'
 import { loadProjectRules, projectRulesPrompt } from './project-practice-rules.ts'
@@ -70,6 +71,20 @@ export class RoleRooms {
   setAppearance(id: string, value: unknown, scope: SessionScope): RoomView {
     const room = this.owned(id, scope); this.assertIdle(room)
     const next = { ...room, appearance: roomAppearance(value) }
+    this.save(next, true)
+    return this.view(id, scope)
+  }
+  /**
+   * 调整发言顺序与主导者。只改房间元数据，不动任何已建立的会话：
+   * 接力按新顺序依次发言，讨论由新的协调助理最后汇总。
+   */
+  reorder(id: string, value: unknown, scope: SessionScope): RoomView {
+    const room = this.owned(id, scope); this.assertIdle(room)
+    const { order, coordinatorId } = roomOrder(value, room)
+    if (order.every((roleId, index) => room.roles[index]?.id === roleId) && room.coordinatorId === coordinatorId) return this.view(id, scope)
+    const next = structuredClone(room)
+    next.roles = order.map(roleId => next.roles.find(role => role.id === roleId)!)
+    next.coordinatorId = coordinatorId
     this.save(next, true)
     return this.view(id, scope)
   }
@@ -172,11 +187,11 @@ export class RoleRooms {
         if (this.host.get(role.sessionId, scope)?.state === 'detached') await this.host.resume(role.sessionId, scope, live.controller.signal)
         else if (!this.host.get(role.sessionId, scope)) throw new RoomError('会话已失效，请结束角色会话后重连')
       } else {
-        const session = await this.host.createSession({ realm: room.realm, userId: room.userId, ...(room.projectId ? { projectId: room.projectId } : {}), cwd: room.cwd, engineId: role.engineId, ...(role.modelId ? { modelId: role.modelId } : {}), title: `${room.name} · ${role.name}` }, live.controller.signal)
+        const session = await this.host.createSession({ realm: room.realm, userId: room.userId, ...(room.projectId ? { projectId: room.projectId } : {}), cwd: room.cwd, engineId: role.engineId, title: `${room.name} · ${role.name}` }, live.controller.signal)
         role.sessionId = session.id
         this.persist(live)
       }
-      if (role.modelId) await this.host.setModel(role.sessionId!, scope, role.modelId)
+      await this.applyRoleModel(role, scope)
     } finally { this.finishActivity(live) }
     return this.view(id, scope)
   }
@@ -273,7 +288,7 @@ export class RoleRooms {
         if (live.controller.signal.aborted) throw new RoomError('恢复已停止')
         if (role.sessionId && this.host.get(role.sessionId, scope)?.state === 'detached') {
           await this.host.resume(role.sessionId, scope, live.controller.signal)
-          if (role.modelId) await this.host.setModel(role.sessionId, scope, role.modelId)
+          await this.applyRoleModel(role, scope)
         }
       }
     } finally { this.finishActivity(live) }
@@ -312,6 +327,19 @@ export class RoleRooms {
     this.host.ensureCapacity?.(count, scope, roles.flatMap(r => r.sessionId ? [r.sessionId] : []))
   }
   private bump(room: RoleRoom): void { room.revision = (room.revision ?? 0) + 1; room.updatedAt = new Date().toISOString() }
+  /**
+   * 把角色保存的模型应用到会话。工具当前列表里已经没有这个模型时（切换工具换过模型或供应商），
+   * 不让整轮协作失败：沿用工具自己的当前模型，并把差异交给调用方提示出来。
+   */
+  private async applyRoleModel(role: RoleRoom['roles'][number], scope: SessionScope, notice?: (text: string) => void): Promise<void> {
+    if (!role.sessionId || !role.modelId) return
+    const models = this.host.get(role.sessionId, scope)?.models
+    if (models?.availableModels.length && !models.availableModels.some(model => model.id === role.modelId)) {
+      notice?.(`「${role.name}」已保存的模型 ${role.modelId} 不在工具当前提供的列表中，本轮沿用工具当前模型${models.currentModelId ? `（${models.currentModelId}）` : ''}。`)
+      return
+    }
+    await this.host.setModel(role.sessionId, scope, role.modelId)
+  }
   private notify(room: RoleRoom, refresh = false): void {
     const live = this.active.get(room.id), last = room.turns.at(-1)
     this.events.publish({ ...room, turns: last ? [structuredClone(last)] : [], ...this.sessionState(room), busy: live?.busy ?? false,
@@ -347,6 +375,8 @@ export class RoleRooms {
   }
   private async execute(live: ActiveRoom, turn: RoomTurn): Promise<void> {
     const { room, controller } = live
+    // 流式文本与工具调用共用一个节流窗口：既让界面跟得上，也不把每次事件都写盘。
+    const touch = () => { if (!live.progressTimer) live.progressTimer = setTimeout(() => { delete live.progressTimer; this.bump(room); this.notify(room) }, 50) }
     let activeStep: RoomStep | undefined
     try {
       const skillText = turn.skills?.length ? await this.skills!.load(turn.skills, room.cwd, controller.signal) : ''
@@ -364,30 +394,31 @@ export class RoleRooms {
         activeStep = step
         const role = room.roles.find(r => r.id === step.roleId)!
         if (!role.sessionId) {
-          const session = await this.host.createSession({ realm: room.realm, userId: room.userId, ...(room.projectId ? { projectId: room.projectId } : {}), cwd: room.cwd, engineId: role.engineId, ...(role.modelId ? { modelId: role.modelId } : {}), title: `${room.name} · ${role.name}` }, controller.signal)
+          const session = await this.host.createSession({ realm: room.realm, userId: room.userId, ...(room.projectId ? { projectId: room.projectId } : {}), cwd: room.cwd, engineId: role.engineId, title: `${room.name} · ${role.name}` }, controller.signal)
           role.sessionId = session.id
           this.persist(live)
         }
         if (this.host.get(role.sessionId, room)?.state === 'detached') await this.host.resume(role.sessionId, room, controller.signal)
         if (controller.signal.aborted) throw new RoomError('协作已停止')
-        if (role.modelId) await this.host.setModel(role.sessionId, room, role.modelId)
+        await this.applyRoleModel(role, room, text => { (turn.notices ??= []).push(text) })
       }
       activeStep = undefined
       for (const step of turn.steps) {
         activeStep = step
         const role = room.roles.find(r => r.id === step.roleId)!
         if (controller.signal.aborted) throw new RoomError('协作已停止')
-        step.state = 'running'; this.save(room)
+        step.state = 'running'; step.startedAt = new Date().toISOString(); this.save(room)
         let prompt = this.attachments.prompt(roomPrompt(room, turn, step), turn.attachments ?? [], room, this.host.get(role.sessionId!, room)?.capabilities)
         const roleSkillText = roleSkillTexts.get(role.id) ?? ''
         if (rulesText || skillText || roleSkillText || fileBlocks.length) prompt = [...(typeof prompt === 'string' ? [{ type: 'text' as const, text: prompt }] : prompt), ...(rulesText ? [{ type: 'text' as const, text: rulesText }] : []), ...(skillText ? [{ type: 'text' as const, text: skillText }] : []), ...(roleSkillText ? [{ type: 'text' as const, text: roleSkillText }] : []), ...fileBlocks]
         this.attachments.retain(`session:${role.sessionId!}`, turn.attachments ?? [], room)
         await runRoleTurn(this.host, role.sessionId!, room, prompt, controller.signal, (text, truncated) => {
           step.text = text; step.truncated = truncated
-          if (!live.progressTimer) live.progressTimer = setTimeout(() => { delete live.progressTimer; this.bump(room); this.notify(room) }, 50)
+          touch()
         }, undefined,
-          turn.attachments?.length || skillText || fileBlocks.length ? { text: turn.text, attachments: turn.attachments ?? [], ...(turn.skills ? { skills: turn.skills } : {}), ...(turn.files ? { files: turn.files } : {}) } : undefined, `room:${room.id}`)
-        step.state = 'completed'; this.save(room)
+          turn.attachments?.length || skillText || fileBlocks.length ? { text: turn.text, attachments: turn.attachments ?? [], ...(turn.skills ? { skills: turn.skills } : {}), ...(turn.files ? { files: turn.files } : {}) } : undefined, `room:${room.id}`,
+          patch => { step.tools = mergeRoomTool(step.tools, patch); touch() })
+        step.state = 'completed'; step.endedAt = new Date().toISOString(); this.save(room)
       }
       turn.state = 'completed'
     } catch (error) {
@@ -395,7 +426,7 @@ export class RoleRooms {
       const role = room.roles.find(role => role.id === activeStep?.roleId)
       turn.error = message(!controller.signal.aborted && role ? `「${role.name}」${activeStep?.state === 'running' ? '执行' : '连接'}失败：${message(error)}` : error)
       for (const step of turn.steps) {
-        if (step.state === 'running' || step === activeStep) { step.state = turn.state; step.error = turn.error }
+        if (step.state === 'running' || step === activeStep) { step.state = turn.state; step.error = turn.error; step.endedAt ??= new Date().toISOString() }
         else if (step.state === 'pending') step.state = controller.signal.aborted ? 'cancelled' : 'skipped'
       }
     } finally {

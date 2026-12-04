@@ -20,7 +20,7 @@ export function RoomEngineSettings({ role, identity, cwd, engines, disabled, sav
   }
   return <details className="lumo-room-engine-settings" onToggle={event => { if (event.target === event.currentTarget) setOpen(event.currentTarget.open) }}><summary>切换模型</summary>
     <p>当前执行工具：{engines.find(engine => engine.id === engineId)?.label ?? engineId}</p>
-    {open ? <EngineModelPicker key={engineId} identity={identity} engineId={engineId} available={engines.some(engine => engine.id === engineId && engine.available)} cwd={cwd} setCwd={() => {}} hideWorkspace autoLoad label={`${role.name} 新模型`} modelId={modelId} setModelId={setModel} disabled={disabled || pending} /> : null}
+    {open ? <EngineModelPicker key={engineId} identity={identity} engineId={engineId} available={engines.some(engine => engine.id === engineId && engine.available)} configModel={engines.find(engine => engine.id === engineId)?.configModel} cwd={cwd} setCwd={() => {}} hideWorkspace autoLoad label={`${role.name} 新模型`} modelId={modelId} setModelId={setModel} disabled={disabled || pending} /> : null}
     <details><summary>更换执行工具</summary><label>执行工具<select aria-label={`${role.name} 执行工具`} disabled={disabled || pending} value={engineId} onChange={event => { setEngine(event.target.value); setModel('') }}>
       {!engines.some(engine => engine.id === engineId && engine.available) ? <option value={engineId} disabled>{engineId}（当前工具未就绪）</option> : null}
       {engines.filter(engine => engine.available).map(engine => <option key={engine.id} value={engine.id}>{engine.label}</option>)}

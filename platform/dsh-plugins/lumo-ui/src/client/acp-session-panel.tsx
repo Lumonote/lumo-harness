@@ -43,7 +43,9 @@ export function acpPanelEnabled(): boolean {
   return true
 }
 
-export interface EngineProbeView { id: string; label: string; protocol: string; available: boolean; reason?: string; authHint?: string; launchKind?: 'installed' | 'on-demand'; homepage?: string; integration?: 'native' | 'community-adapter' }
+export interface EngineProbeView { id: string; label: string; protocol: string; available: boolean; reason?: string; authHint?: string; launchKind?: 'installed' | 'on-demand'; homepage?: string; integration?: 'native' | 'community-adapter'
+  /** 工具自身配置（cc-switch 等切换工具写入）声明的当前模型；只读，用于解释工具实际会用哪个模型 */
+  configModel?: { modelId: string; field: string; path: string; updatedAt?: string } }
 export function AcpEngineSelect({ engines, value, onChange, disabled }: { engines: EngineProbeView[]; value: string; onChange: (id: string) => void; disabled?: boolean }) {
   return <label className="lumo-acp-engine-select">
     <span className="lumo-engine-heading"><EngineLogo engineId={value} small /><span>执行工具</span></span>

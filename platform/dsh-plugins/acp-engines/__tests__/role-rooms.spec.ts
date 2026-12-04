@@ -24,7 +24,7 @@ const config = (cwd: string, id = 'room') => ({ id, name: '我的团队', cwd, c
   { id: 'engineer', name: '工程师', engineId: 'codex', instruction: '实现并测试' },
   { id: 'reviewer', name: '评审', engineId: 'claude-code', instruction: '审查正确性' },
 ] })
-function fixture(options: { skills?: AgentSkills; permission?: boolean; hold?: boolean; fail?: boolean; long?: boolean; store?: (file: string) => RoleRoomStore } = {}) {
+function fixture(options: { skills?: AgentSkills; permission?: boolean; hold?: boolean; fail?: boolean; long?: boolean; tools?: boolean; store?: (file: string) => RoleRoomStore } = {}) {
   const cwd = mkdtempSync(join(tmpdir(), 'lumo-roles-')); cleanups.push(() => rmSync(cwd, { recursive: true, force: true }))
   const asks = new SessionAskBroker(0), prompts: Array<{ engine: string; prompt: string; session: string; blocks: ContentBlock[] }> = []
   let connections = 0
@@ -39,6 +39,11 @@ function fixture(options: { skills?: AgentSkills; permission?: boolean; hold?: b
       const p = raw as { sessionId: string; prompt: Array<{ text: string }> }
       prompts.push({ engine: engine.definition.id, prompt: p.prompt[0]!.text, session: p.sessionId, blocks: p.prompt as ContentBlock[] })
       const update = (sessionUpdate: string, text: string) => rpc.notify(ACP_METHODS.sessionUpdate, { sessionId: p.sessionId, update: { sessionUpdate, content: { type: 'text', text } } })
+      if (options.tools) {
+        const path = join(cwd, 'src/export/orders.ts')
+        rpc.notify(ACP_METHODS.sessionUpdate, { sessionId: p.sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 't1', title: '编辑 src/export/orders.ts', kind: 'edit', status: 'in_progress', locations: [{ path }] } })
+        rpc.notify(ACP_METHODS.sessionUpdate, { sessionId: p.sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed', content: [{ type: 'diff', path, oldText: 'a\nb\nc', newText: 'a\nb\nc\nd\ne' }], rawOutput: { exitCode: 0, stdout: '24 passed' } } })
+      }
       update('agent_thought_chunk', 'private-thought-must-not-leak')
       update('agent_message_chunk', options.long ? 'a'.repeat(ROOM_LIMITS.output + 100) : `answer-${engine.definition.id}-${prompts.length}`)
       if (options.permission) await rpc.request(ACP_METHODS.requestPermission, { sessionId: p.sessionId, toolCall: { toolCallId: 't', title: '编辑文件' }, options: [{ optionId: 'yes', name: '允许一次', kind: 'allow_once' }] }, 0)
@@ -281,6 +286,16 @@ describe('roles coordinate existing engine sessions', () => {
     close.mockRestore(); rooms.release('room', scope)
     expect(host.list(scope)).toEqual([expect.objectContaining({ state: 'detached' })])
     expect(rooms.view('room', scope).turns[0]!.state).toBe('completed')
+  })
+  it('records each role step tool activity and timing so the group conversation can show what really ran', async () => {
+    const { rooms, file } = fixture({ tools: true })
+    rooms.send('room', { id: 'tools', text: '执行', mode: 'direct', targetRoleId: 'engineer' }, scope)
+    await until(() => !rooms.view('room', scope).busy)
+    const step = rooms.view('room', scope).turns[0]!.steps[0]!
+    expect(step.tools).toEqual([expect.objectContaining({ id: 't1', kind: 'edit', status: 'completed', path: expect.stringContaining('orders.ts'), added: 2, removed: 0, exitCode: 0, result: '24 passed' })])
+    expect(step.startedAt).toBeTruthy()
+    expect(step.endedAt).toBeTruthy()
+    expect(new RoleRoomStore(file).get('room')?.turns[0]?.steps[0]?.tools).toHaveLength(1)
   })
   it('times out a role and detaches the event subscriber even when cancellation throws', async () => {
     const cancel = vi.fn(() => { throw new Error('gone') }), unsubscribe = vi.fn()

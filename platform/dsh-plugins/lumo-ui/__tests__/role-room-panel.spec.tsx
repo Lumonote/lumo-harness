@@ -63,6 +63,18 @@ describe('role creation and multi-engine conversation', () => {
     await act(async () => button('保存群组外观').click())
     expect(setAppearance).toHaveBeenCalledWith({ logo: 'bolt', color: '#ab1234' })
   })
+  it('reorders speakers, switches the lead and shows model notices from the member panel', async () => {
+    const reorder = vi.fn(async () => true)
+    const noticed = { ...room, turns: [{ id: 't', text: '开始', mode: 'relay' as const, state: 'completed' as const, createdAt: room.createdAt, notices: ['「工程师」已保存的模型 gone 不在工具当前提供的列表中，本轮沿用工具当前模型（small）。'], steps: [] }] }
+    await act(async () => root.render(<RoleRoomConversation room={noticed} asks={[]} busy={false} send={vi.fn()} action={vi.fn()} answer={vi.fn()} reorder={reorder} engines={engines} />))
+    expect(container.querySelector('[role="log"]')!.textContent).toContain('本轮沿用工具当前模型')
+    await act(async () => button('群组成员').click())
+    expect(button('助理 上移').disabled).toBe(true); expect(button('工程师 下移').disabled).toBe(true)
+    await act(async () => button('助理 下移').click())
+    expect(reorder).toHaveBeenLastCalledWith({ order: ['engineer', 'assistant'], coordinatorId: 'assistant' })
+    await act(async () => button('设为主导').click())
+    expect(reorder).toHaveBeenLastCalledWith({ order: ['assistant', 'engineer'], coordinatorId: 'engineer' })
+  })
   it('attributes actual replies and approvals to their role, and exposes cancellation while executing', async () => {
     const action = vi.fn(async () => true), answer = vi.fn(async () => true)
     const active = { ...room, busy: true, turns: [{ id: 't', text: '修复', mode: 'direct' as const, state: 'running' as const, createdAt: room.createdAt, targetRoleId: 'engineer', steps: [{ roleId: 'engineer', purpose: 'reply' as const, state: 'running' as const, text: '定位到缺陷' }] }] }
@@ -103,6 +115,24 @@ describe('role creation and multi-engine conversation', () => {
     await change('协作消息输入', 'private draft')
     changed = true; await act(async () => window.dispatchEvent(new Event('focus')))
     expect(container.textContent).not.toContain('个人团队'); expect(container.querySelector('[aria-label="协作消息输入"]')).toBeNull()
+  })
+  it('shows each member reply with its model, real tool calls, timing and the delegation overview', async () => {
+    const steps = [
+      { roleId: 'engineer', purpose: 'reply' as const, state: 'completed' as const, text: '导出已改成后台任务。', startedAt: '2026-12-04T07:33:00.000Z', endedAt: '2026-12-04T07:35:12.000Z',
+        tools: [{ id: 't1', title: '编辑 src/export/orders.ts', kind: 'edit', status: 'completed', path: '/workspace/src/export/orders.ts', added: 38, removed: 21, startedAt: '2026-12-04T07:33:00.000Z', endedAt: '2026-12-04T07:33:02.000Z' },
+          { id: 't2', title: '运行 pnpm test export', kind: 'execute', status: 'completed', result: '24 passed', startedAt: '2026-12-04T07:33:02.000Z', endedAt: '2026-12-04T07:33:31.800Z' }] },
+      { roleId: 'assistant', purpose: 'summary' as const, state: 'completed' as const, text: '汇总：可以合并。', startedAt: '2026-12-04T07:35:12.000Z', endedAt: '2026-12-04T07:35:20.000Z' },
+    ]
+    const withTurn = { ...room, sessionModels: { engineer: { source: 'config' as const, configId: 'model', currentModelId: 'claude-sonnet-4-6', availableModels: [] } },
+      turns: [{ id: 'turn', text: '订单导出改成异步任务', mode: 'relay' as const, state: 'completed' as const, createdAt: '2026-12-04T07:33:00.000Z', steps }] }
+    await act(async () => root.render(<RoleRoomConversation room={withTurn} asks={[]} busy={false} send={vi.fn()} action={vi.fn()} answer={vi.fn()} />))
+    const reply = container.querySelector('.lumo-role-reply')!
+    expect(reply.textContent).toContain('工程师'); expect(reply.textContent).toContain('claude-sonnet-4-6')
+    expect(reply.querySelectorAll('.lumo-room-tool')).toHaveLength(2)
+    expect(reply.textContent).toContain('src/export/orders.ts'); expect(reply.textContent).toContain('+38'); expect(reply.textContent).toContain('-21'); expect(reply.textContent).toContain('24 passed')
+    expect(reply.querySelector('.lumo-role-reply-meta')!.textContent).toMatch(/完成 · 2 分 12 秒$/u)
+    expect(container.querySelectorAll('.lumo-room-delegation-card')).toHaveLength(2)
+    expect(container.querySelector('.lumo-room-delegation')!.textContent).toContain('委派智能体')
   })
   it('exposes the role room entry only in local deployment', () => {
     expect(availableSurfaces(true)).toContain('agents'); expect(availableSurfaces(false)).not.toContain('agents')
