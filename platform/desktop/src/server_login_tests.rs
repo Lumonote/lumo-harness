@@ -73,6 +73,41 @@ fn loopback_listener_rejects_unbound_request_then_accepts_valid_callback() {
     finish(origin, generation);
 }
 #[test]
+fn loopback_listener_waits_for_complete_callback_headers() {
+    use std::net::TcpStream;
+    let origin = "https://fragmented-callback-test.example";
+    let generation = reserve(origin, false).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let state = opaque();
+    let code = opaque();
+    let mut stream = TcpStream::connect(address).unwrap();
+    stream
+        .write_all(format!("GET /lumo-native/callback?code={code}&state={state} HTTP/1.1\r\n").as_bytes())
+        .unwrap();
+    let worker = std::thread::spawn(move || receive(listener, state, origin.into(), generation));
+    stream
+        .set_read_timeout(Some(Duration::from_millis(150)))
+        .unwrap();
+    let mut first = [0u8; 1];
+    let pending = stream.read(&mut first).unwrap_err();
+    assert!(matches!(
+        pending.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    ));
+    stream
+        .write_all(format!("Host: {address}\r\n\r\n").as_bytes())
+        .unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 200 OK"));
+    assert_eq!(worker.join().unwrap(), Ok(code));
+    finish(origin, generation);
+}
+#[test]
 fn per_origin_operations_serialize_refresh_and_logout_without_blocking_other_servers() {
     tauri::async_runtime::block_on(async {
         let first = operation("https://lock-a.example").unwrap();

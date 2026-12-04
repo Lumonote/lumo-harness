@@ -5,7 +5,7 @@ import {expect,it} from 'vitest'
 import {PgManagedContentStore} from '../../object-store/src/managed-content.ts'
 import {PgKnowledgeProvider} from '../src/pg-provider.ts'
 import {schemaDsn} from './pg-schema.ts'
-import {handleLibraryContentRoutes,libraryEditorIdentity} from '/Users/palmer/IdeaProjects/projectSync/AI/project/lumo-harness/platform/dsh-plugins/lumo-ui/src/library-content-routes.ts'
+import {handleLibraryContentRoutes,libraryEditorIdentity} from '../../lumo-ui/src/library-content-routes.ts'
 const DSN=process.env['KNOWLEDGE_TEST_DSN'] ?? process.env['LUMO_TEST_PG_DSN']
 const test=DSN?it:it.skip
 test('known CAS conflict should release the uncommitted managed reservation for collection',async()=>{

@@ -201,6 +201,11 @@ fn receive(
                 if !peer.ip().is_loopback() {
                     continue;
                 };
+                // macOS inherits the listener's nonblocking mode on accept.
+                // Wait for the full callback request, bounded by the read timeout.
+                stream
+                    .set_nonblocking(false)
+                    .map_err(|_| "无法读取登录回调")?;
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                 let mut bytes = Vec::new();
                 let mut buf = [0u8; 2048];
