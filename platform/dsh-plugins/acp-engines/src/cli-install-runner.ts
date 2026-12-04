@@ -18,6 +18,7 @@ export function runInstallerCommand(command: CliCommand, cwd: string, env: NodeJ
   return new Promise((done, reject) => {
     const child = spawn(command.bin, command.args, { cwd, env, shell: false, detached: process.platform !== 'win32', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
     let killTimer: ReturnType<typeof setTimeout> | undefined, timedOut = false
+    let settled = false, staleStdioTimer: ReturnType<typeof setTimeout> | undefined
     const kill = (kind: NodeJS.Signals) => {
       try { if (child.pid && process.platform !== 'win32') process.kill(-child.pid, kind); else child.kill(kind) } catch { /* already exited */ }
     }
@@ -29,14 +30,27 @@ export function runInstallerCommand(command: CliCommand, cwd: string, env: NodeJ
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8')
     child.stdout.on('data', consume); child.stderr.on('data', consume)
     child.once('error', reject)
-    child.once('close', (code, reason) => {
-      clearTimeout(timeout); if (killTimer) clearTimeout(killTimer)
+    const finish = (code: number | null, reason: NodeJS.Signals | null) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timeout); if (killTimer) clearTimeout(killTimer); if (staleStdioTimer) clearTimeout(staleStdioTimer)
       signal.removeEventListener('abort', abort)
       if (signal.aborted) reject(signal.reason)
       else if (timedOut) reject(new Error('安装超时（15 分钟），请查看日志后重试'))
       else if (outputError) reject(outputError)
       else if (code !== 0) reject(new Error(`安装命令退出 ${code ?? reason ?? 'unknown'}`))
       else done()
+    }
+    child.once('close', (code, reason) => finish(code, reason))
+    // A grandchild (e.g. an npm lifecycle script) can inherit these stdio pipes and keep them
+    // open after the installer itself already exited, so 'close' may then never fire even
+    // though installation already finished \u2014 the job stays "running" forever while its log
+    // already shows full output. Once the process we actually spawned has exited, give any
+    // lingering stdio a short grace period to flush, then finish from the known exit code
+    // instead of waiting indefinitely for 'close'.
+    child.once('exit', (code, reason) => {
+      staleStdioTimer = setTimeout(() => finish(code, reason), 5000)
+      staleStdioTimer.unref()
     })
     if (signal.aborted) abort()
   })
