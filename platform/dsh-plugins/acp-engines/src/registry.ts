@@ -10,6 +10,7 @@
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { ADDITIONAL_ENGINES } from './additional-engines.ts'
+import { toolConfigModel, type ToolConfigModel } from './tool-config-model.ts'
 
 export type EngineProtocol = 'acp' | 'codex-app-server'
 
@@ -49,6 +50,14 @@ export const BUILTIN_ENGINES: readonly EngineDefinition[] = [
       { bin: 'npx', args: ['-y', '@agentclientprotocol/claude-agent-acp@0.113.0'] },
     ],
     authHint: '需要先在终端执行 claude 完成登录，或设置 ANTHROPIC_API_KEY',
+    // cc-switch 等切换工具把当前选择写进 ~/.claude/settings.json；但宿主（dsh-node 常驻进程）
+    // 若在某次终端会话里残留过 ANTHROPIC_MODEL / ANTHROPIC_DEFAULT_*_MODEL 这类环境变量导出
+    // （cc-switch 官方文档点名的"环境变量覆盖配置文件"陷阱），这些变量会被 engineEnv 原样继承
+    // 并下发给每一个新建的 claude 子进程，导致新会话里显示/实际使用的模型始终是旧值，跟
+    // cc-switch 当前切换的模型不一致——且重启宿主前永远复现。只清掉"选模型"相关变量，不碰
+    // ANTHROPIC_API_KEY / ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN，避免影响 authHint 里
+    // 文档化的纯环境变量登录方式。
+    envRemove: ['ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_DEFAULT_FABLE_MODEL'],
   },
   {
     id: 'codex', label: 'Codex', protocol: 'codex-app-server', provider: 'codex',
@@ -100,6 +109,8 @@ export interface EngineProbe {
   authHint?: string
   homepage?: string
   integration?: 'native' | 'community-adapter'
+  /** 工具自身配置（cc-switch 等切换工具写入）声明的当前模型；只读，用于解释实际会用哪个模型 */
+  configModel?: ToolConfigModel
 }
 
 export interface LookupOptions {
@@ -209,7 +220,8 @@ export class EngineRegistry {
   probeStatic(): EngineProbe[] {
     return this.list().map(d => {
       const r = this.resolve(d.id)
-      return { id: d.id, label: d.label, protocol: d.protocol, available: !('error' in r), ...(!('error' in r) ? { launchKind: r.args.includes('-y') ? 'on-demand' as const : 'installed' as const } : {}), ...('error' in r ? { reason: r.error } : {}), ...(d.authHint ? { authHint: d.authHint } : {}), ...(d.homepage ? { homepage: d.homepage } : {}), ...(d.integration ? { integration: d.integration } : {}) }
+      const configModel = toolConfigModel(d.id, this.lookup.home ?? process.env.HOME)
+      return { id: d.id, label: d.label, protocol: d.protocol, available: !('error' in r), ...(!('error' in r) ? { launchKind: r.args.includes('-y') ? 'on-demand' as const : 'installed' as const } : {}), ...('error' in r ? { reason: r.error } : {}), ...(d.authHint ? { authHint: d.authHint } : {}), ...(d.homepage ? { homepage: d.homepage } : {}), ...(d.integration ? { integration: d.integration } : {}), ...(configModel ? { configModel } : {}) }
     })
   }
 }

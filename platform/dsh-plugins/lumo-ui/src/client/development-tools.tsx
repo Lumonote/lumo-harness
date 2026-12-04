@@ -27,7 +27,7 @@ export const DevelopmentTools = ({ engines, identity, refresh, createAgent, open
       <CliInstallationPanel key={`${identity}:${current.id}`} engineId={current.id} available={current.available} onChanged={() => { setInstallationRevision(n => n + 1); setModelId(''); refresh() }} />
       <p>{current.authHint || '沿用此工具的本机登录与配置。请先在终端完成该工具的首次登录。'}</p>
       {!current.available ? <p role="status">{current.reason}</p> : null}
-      <EngineModelPicker key={`${current.id}:${installationRevision}`} engineId={current.id} identity={identity} available={current.available} cwd={cwd} setCwd={value => { setCwd(value); setModelId('') }} modelId={modelId} setModelId={setModelId} />
+      <EngineModelPicker key={`${current.id}:${installationRevision}`} engineId={current.id} identity={identity} available={current.available} configModel={current.configModel} cwd={cwd} setCwd={value => { setCwd(value); setModelId('') }} modelId={modelId} setModelId={setModelId} />
       <div className="lumo-role-toolbar"><button type="button" disabled={!current.available} onClick={() => createAgent({ engineId: current.id, ...(modelId ? { modelId } : {}) })}>用此工具创建 Agent</button>
         <button type="button" disabled={!current.available || !cwd.trim()} onClick={() => openSession(current.id, cwd.trim(), modelId || undefined)}>打开独立会话</button></div>
     </section> : <p>正在读取开发工具目录…</p>}</div>

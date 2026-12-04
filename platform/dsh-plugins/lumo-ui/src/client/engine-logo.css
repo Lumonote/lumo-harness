@@ -2,5 +2,7 @@
 .lumo-engine-logo > img, .lumo-engine-logo > svg, .lumo-engine-logo-mask { display: block; width: 100%; height: 100%; object-fit: contain; }
 .lumo-engine-logo-mask { background: currentColor; mask-position: center; mask-repeat: no-repeat; mask-size: contain; -webkit-mask-position: center; -webkit-mask-repeat: no-repeat; -webkit-mask-size: contain; }
 .lumo-engine-logo-small { width: 30px; height: 30px; padding: 5px; border-radius: 8px; }
+.lumo-engine-logo-tile { display: grid; place-items: center; width: 100%; height: 100%; border-radius: 5px; color: #fff; font-size: 13px; font-weight: 700; line-height: 1; letter-spacing: .02em; }
+.lumo-engine-logo-small .lumo-engine-logo-tile { border-radius: 4px; font-size: 10px; }
 .lumo-engine-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .lumo-engine-heading > :last-child { min-width: 0; overflow-wrap: anywhere; }
