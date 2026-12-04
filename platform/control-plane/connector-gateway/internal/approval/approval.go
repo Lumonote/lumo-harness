@@ -70,6 +70,7 @@ CREATE INDEX IF NOT EXISTS idx_connector_approvals_requester
 var (
 	ErrNotApprovable = errors.New("connector approval is not pending or has expired")
 	ErrNotUsable     = errors.New("connector approval is invalid, expired, already used, or does not match this request")
+	ErrNotFound      = errors.New("connector approval not found")
 )
 
 // Request is the audit-safe projection of a manual approval. RequestHash never
@@ -104,6 +105,9 @@ func (s *Store) Init(ctx context.Context) error {
 // the requester asked for approval. CorrelationID is audit-only and is
 // intentionally excluded so a one-shot retry can receive a fresh trace ID.
 func InvocationHash(inv domain.Invocation, connectorVersion int) (string, error) {
+	if inv.ExpectedConnectorVersion < 0 || inv.ExpectedConnectorVersion > 0 && inv.ExpectedConnectorVersion != connectorVersion {
+		return "", domain.ErrOperation
+	}
 	canonical := struct {
 		ConnectorID      string            `json:"connectorId"`
 		ConnectorVersion int               `json:"connectorVersion"`
@@ -112,9 +116,12 @@ func InvocationHash(inv domain.Invocation, connectorVersion int) (string, error)
 		Query            map[string]string `json:"query,omitempty"`
 		Headers          map[string]string `json:"headers,omitempty"`
 		Body             json.RawMessage   `json:"body,omitempty"`
+		IdempotencyKey   string            `json:"idempotencyKey,omitempty"`
+		Compensates      string            `json:"compensates,omitempty"`
 	}{
 		ConnectorID: inv.ConnectorID, ConnectorVersion: connectorVersion, Operation: inv.Operation,
 		PathParams: inv.PathParams, Query: inv.Query, Headers: inv.Headers, Body: inv.Body,
+		IdempotencyKey: inv.IdempotencyKey, Compensates: inv.Compensates,
 	}
 	raw, err := json.Marshal(canonical)
 	if err != nil {
@@ -268,6 +275,21 @@ func (s *Store) List(ctx context.Context, realm, requester string, all bool) ([]
 		return nil, fmt.Errorf("connector approval: list rows: %w", err)
 	}
 	return requests, nil
+}
+
+// Get applies the same visibility as List without its recent-record limit, so
+// durable workflow recovery can distinguish expired from missing approvals.
+func (s *Store) Get(ctx context.Context, id, realm, requester string, all bool) (Request, error) {
+	r, err := scan(s.pool.QueryRow(ctx, `SELECT id,realm,requester_user_id,COALESCE(project_id,''),connector_id,connector_version,operation,status,COALESCE(approver_user_id,''),created_at,expires_at,request_hash
+ FROM connector_approvals WHERE id=$1 AND realm=$2 AND ($4 OR requester_user_id=$3)`, id, realm, requester, all))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Request{}, ErrNotFound
+	}
+	if err != nil {
+		return Request{}, fmt.Errorf("connector approval: get: %w", err)
+	}
+	r.Status = effectiveStatus(r.Status, r.ExpiresAt, time.Now())
+	return r, nil
 }
 
 func effectiveStatus(status string, expiresAt, now time.Time) string {

@@ -62,7 +62,10 @@ export function connectedMemoryHandlers(deps: { servers: ConnectedServers; proje
       const params = new URLSearchParams({ state: 'published', limit: '20' })
       if (typeof args.query === 'string') params.set('q', args.query)
       if (typeof args.cursor === 'string' && args.cursor) params.set('cursor', args.cursor)
-      const result = await response(id, `/lumo/api/projects/${encodeURIComponent(project)}/memories?${params}`, context)
+      const query = typeof args.query === 'string' ? args.query.trim() : ''
+      const search = new URLSearchParams({ q: query, limit: '20' })
+      if (typeof args.task_id === 'string') search.set('task_id', args.task_id)
+      const result = await response(id, `/lumo/api/projects/${encodeURIComponent(project)}/memories${query ? `/search?${search}` : `?${params}`}`, context)
       const current = await authority(args, context)
       if (JSON.stringify(current.binding) !== JSON.stringify(binding)) throw Error('本机项目绑定已变化')
       return result
@@ -90,7 +93,7 @@ export function installConnectedMemoryTools(ctx: Context, host: DualHost | undef
   const off = registerDualPlugin(tools, { manifestVersion: 1, id: 'project-memory', title: '项目协作记忆', pages: [], tools: [
     { name: 'project_collaboration_context', description: '读取当前开发会话已经绑定且仍获授权的服务器项目、仓库版本与共享记忆入口。其他账号和无关工作区不会返回。', parameters: { type: 'object', properties: {}, additionalProperties: false }, action: 'knowledge:query', risk: 'low', approval: 'never', channels: ['acp'] },
     { name: 'project_memory_query', description: '按当前服务器账号、项目和知识空间授权检索已审核项目记忆；返回来源任务、运行、产物和版本。每次读取重新校验权限。',
-      parameters: { type: 'object', properties: { ...properties, query: { type: 'string', maxLength: 500 }, cursor: { type: 'string', maxLength: 4096 } }, required: ['connection_id', 'project_id'], additionalProperties: false }, action: 'knowledge:query', risk: 'low', approval: 'never', channels: ['acp'] },
+      parameters: { type: 'object', properties: { ...properties, query: { type: 'string', maxLength: 500 }, task_id: { type: 'string', maxLength: 160 }, cursor: { type: 'string', maxLength: 4096, description: '无查询词的列表游标；混合检索明确返回扫描截断状态。' } }, required: ['connection_id', 'project_id'], additionalProperties: false }, action: 'knowledge:query', risk: 'low', approval: 'never', channels: ['acp'] },
     { name: 'project_memory_propose', description: '将已完成任务的产物整理为项目记忆候选；保留任务和运行证据，须由有权限的人独立审核后发布。',
       parameters: { type: 'object', properties: { ...properties, request_key: { type: 'string', maxLength: 200, description: '可选的候选草稿键；响应未知时沿用同一键，重新核查后创建新候选时才换键。省略时按连接与候选正文稳定生成。' }, task_id: { type: 'string', maxLength: 160 }, run_id: { type: 'string', maxLength: 160 }, artifact_id: { type: 'string', maxLength: 160 }, space_id: { type: 'string', maxLength: 200 }, title: { type: 'string', maxLength: 240 }, text: { type: 'string', maxLength: 16384 }, expires_at: { type: 'string', maxLength: 60 }, supersedes_id: { type: 'string', maxLength: 160 } }, required: ['connection_id', 'project_id', 'task_id', 'run_id', 'space_id', 'title', 'text'], additionalProperties: false }, action: 'knowledge:write', risk: 'medium', approval: 'always', channels: ['acp'] },
   ] }, connectedMemoryHandlers(deps))

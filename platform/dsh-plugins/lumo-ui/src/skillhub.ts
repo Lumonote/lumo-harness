@@ -8,7 +8,7 @@
  * install their constituent skills behind one native expert entry skill.
  * DSH plugins are installed through the separate plugin market.
  */
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, join, relative, resolve } from 'node:path'
@@ -16,6 +16,10 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { execa } from 'execa'
 import { isSkillName } from '@deepseek-ai/dsh-skill'
 import type { InstalledSkill, SkillHubRuntime } from './skillhub-runtime.ts'
+import { scanSkillDirectory } from './skillhub-runtime.ts'
+import { approveSkillEntry, bundleDigest, readSkillLock, skillEntryState } from './skillhub-lock.ts'
+import { commitSkillStage, createSkillStage, discardSkillStage, recoverSkillTransaction, serializeSkillOperation } from './skillhub-transaction.ts'
+import type { SkillDependency } from './skillhub-lifecycle.ts'
 import {
   PACK_CATEGORIES,
   PLUGIN_CATEGORIES,
@@ -131,6 +135,8 @@ export interface SkillHubConfig {
    * so the market does not show a misleading 「安装」button for a bundled plugin.
    */
   preinstalledRepositories?: string[]
+  /** Trusted persisted references, resolved by the server in the authenticated scope. */
+  resolveSkillDependencies?: ((id: string, commands: string[]) => Promise<SkillDependency[]>) | undefined
 }
 
 const EMPTY_INSTALLS: SkillHubInstalls = { skills: [], packs: [], plugins: [] }
@@ -190,6 +196,20 @@ function normalizeInstalls(installs: unknown): SkillHubInstalls {
     commands,
     files,
   }
+}
+
+function approvedInstalls(config: SkillHubConfig): SkillHubInstalls {
+  const installed = normalizeInstalls(readJson(config.installFile, EMPTY_INSTALLS))
+  try {
+    const lock = readSkillLock(config.root)
+    const allowed = (kind: 'skill' | 'pack', id: string): boolean => {
+      const entry = lock.entries[`${kind}:${id}`]
+      return entry !== undefined && skillEntryState(config.root, lock, entry) === 'installed'
+    }
+    installed.skills = installed.skills.filter(id => allowed('skill', id))
+    installed.packs = installed.packs.filter(id => allowed('pack', id))
+  } catch { installed.skills = []; installed.packs = [] }
+  return installed
 }
 
 interface SkillHubAPISkill {
@@ -421,7 +441,7 @@ export async function refreshCatalog(config: SkillHubConfig): Promise<SkillHubCa
       skills,
       packs,
       plugins,
-      installed: normalizeInstalls(readJson(config.installFile, EMPTY_INSTALLS)),
+      installed: approvedInstalls(config),
     }
     try { writeJson(config.catalogFile, catalog) } catch { /* cache is best effort */ }
     return applyPreinstalledCatalog(catalog, config)
@@ -436,7 +456,7 @@ export async function refreshCatalog(config: SkillHubConfig): Promise<SkillHubCa
  * `source` field tells the UI what it is looking at.
  */
 export function buildCatalog(config: SkillHubConfig): SkillHubCatalog {
-  const installed = normalizeInstalls(readJson(config.installFile, EMPTY_INSTALLS))
+  const installed = approvedInstalls(config)
   const external = readJson<Partial<SkillHubCatalog> | null>(config.catalogFile, null)
   if (external === null || external.source !== 'skillhub') return seedCatalog(installed, config)
   const skills = Array.isArray(external.skills) && external.skills.length ? external.skills : SEED_SKILLS
@@ -559,14 +579,13 @@ export async function searchCatalog(config: SkillHubConfig, query: SkillHubSearc
   }
 }
 
-const installing = new Map<string, Promise<SkillHubCatalog>>()
-
-function isInstallId(id: unknown): id is string {
+export function isInstallId(id: unknown): id is string {
   return typeof id === 'string' && /^[\w@][\w.@/-]{0,127}$/.test(id)
     && id.split('/').every(part => part !== '' && part !== '..' && part !== '.')
 }
 
 function recordInstall(config: SkillHubConfig, kind: 'skill' | 'pack', id: string, skills: InstalledSkill[], commands = skills.filter(skill => skill.userInvocable).map(skill => skill.name)): void {
+  approveSkillEntry(config.root, kind, id, skills.map(skill => skill.path), commands, skills.map(skill => skill.name))
   const installs = normalizeInstalls(readJson(config.installFile, EMPTY_INSTALLS))
   const previous = JSON.stringify(installs)
   const bucket = kind === 'skill' ? 'skills' : 'packs'
@@ -578,15 +597,30 @@ function recordInstall(config: SkillHubConfig, kind: 'skill' | 'pack', id: strin
 }
 
 /** Serialize installs per root so concurrent requests cannot lose receipts. */
-export async function installItem(config: SkillHubConfig, kind: SkillHubKind, id: string): Promise<SkillHubCatalog> {
-  return serializeInstall(config, () => install(config, kind, id))
-}
-
-async function serializeInstall(config: SkillHubConfig, operation: () => Promise<SkillHubCatalog>): Promise<SkillHubCatalog> {
-  const previous = installing.get(config.root)
-  const pending = (previous ?? Promise.resolve()).catch(() => {}).then(operation)
-  installing.set(config.root, pending)
-  try { return await pending } finally { if (installing.get(config.root) === pending) installing.delete(config.root) }
+export async function installItem(config: SkillHubConfig, kind: SkillHubKind, id: string, expectedDigest?: string): Promise<SkillHubCatalog> {
+  return serializeSkillOperation(config.root, async () => {
+    if (!config.runtime) throw new Error('当前运行时未启用本地技能安装。')
+    const stage = createSkillStage(config)
+    try {
+      const staged = { ...config, root: stage.root, installFile: stage.installFile, runtime: { refresh: () => scanSkillDirectory(stage.root) } }
+      const result = await install(staged, kind, id)
+      // A CLI may not silently alter another installed bundle as a side effect.
+      const before = readSkillLock(config.root)
+      const after = readSkillLock(stage.root)
+      if (expectedDigest !== undefined && after.entries[`${kind}:${id}`]?.digest !== expectedDigest) throw new TypeError('SkillHub installed digest does not match the requested lock')
+      const priorFiles = Object.values(normalizeInstalls(readJson(config.installFile, EMPTY_INSTALLS)).files ?? {}).flat()
+      const ownedDirectories = new Set([...Object.values(before.entries).flatMap(entry => entry.directories), ...priorFiles.map(file => relative(physicalPath(config.root), file).split('/')[0]!)])
+      for (const name of existsSync(config.root) ? readdirSync(config.root) : []) {
+        if (name !== '.lumo-skillhub-lock.json' && !ownedDirectories.has(name)
+          && bundleDigest(config.root, [name]) !== bundleDigest(stage.root, [name])) throw new Error('SkillHub installation modified a local publication or unmanaged bundle')
+      }
+      for (const [key, entry] of Object.entries(before.entries)) {
+        if (skillEntryState(stage.root, after, entry) !== skillEntryState(config.root, before, entry)) throw new Error(`existing skill changed during installation: ${key}`)
+      }
+      await commitSkillStage(config, stage)
+      return { ...buildCatalog(config), ...(result.notice ? { notice: result.notice } : {}) }
+    } catch (error) { discardSkillStage(stage); throw error }
+  })
 }
 
 /**
@@ -679,33 +713,36 @@ async function installPackEntry(config: SkillHubConfig, pack: SkillHubPack, skil
 }
 
 export async function loadCatalog(config: SkillHubConfig, cachedOnly = false): Promise<SkillHubCatalog> {
-  return serializeInstall(config, async () => {
+  return serializeSkillOperation(config.root, async () => {
+    recoverSkillTransaction(config.root)
     const catalog = cachedOnly ? buildCatalog(config) : await refreshCatalog(config)
-    if (config.runtime === undefined || catalog.installed.packs.length === 0) return catalog
-    const available = await config.runtime.refresh()
-    const unavailable = new Set<string>()
+    const receipts = normalizeInstalls(readJson(config.installFile, EMPTY_INSTALLS))
+    const lock = readSkillLock(config.root)
+    const legacy = receipts.packs.filter(id => !lock.entries[`pack:${id}`])
+    if (config.runtime === undefined || legacy.length === 0) return catalog
+    const stage = createSkillStage(config)
+    const staged = { ...config, root: stage.root, installFile: stage.installFile, runtime: { refresh: () => scanSkillDirectory(stage.root) } }
+    const available = await scanSkillDirectory(stage.root)
     const notices: string[] = []
-    for (const id of catalog.installed.packs) {
+    let repaired = false
+    for (const id of legacy) {
       const key = `pack:${id}`
-      const commands = catalog.installed.commands?.[key] ?? []
-      const files = catalog.installed.files?.[key]
-      const loaded = available.filter(skill => files ? files.includes(skill.path) : commands.includes(skill.name))
+      const files = normalizeInstalls(readJson(stage.installFile, EMPTY_INSTALLS)).files?.[key] ?? []
+      const loaded = available.filter(skill => files.includes(skill.path) && Object.values(lock.entries).some(entry => entry.kind === 'skill'
+        && entry.files.includes(relative(physicalPath(stage.root), skill.path)) && skillEntryState(config.root, lock, entry) === 'installed'))
       const pack = catalog.packs.find(item => item.id === id) ?? { id, name: id, role: '', category: '', description: '', skills: loaded.length, source: 'cache' }
       try {
-        await installPackEntry(config, pack, loaded)
+        await installPackEntry(staged, pack, loaded)
+        repaired = true
       } catch (error) {
-        unavailable.add(id)
         notices.push(`「${pack.name}」专家入口暂不可用，请重新安装：${error instanceof Error ? error.message : String(error)}`)
       }
     }
+    try { if (repaired) await commitSkillStage(config, stage) } finally { discardSkillStage(stage) }
     const installed = buildCatalog(config).installed
     return {
       ...catalog,
-      installed: {
-        ...installed,
-        packs: installed.packs.filter(id => !unavailable.has(id)),
-        commands: Object.fromEntries(Object.entries(installed.commands ?? {}).filter(([key]) => !key.startsWith('pack:') || !unavailable.has(key.slice(5)))),
-      },
+      installed,
       ...(notices.length ? { notice: notices.join('；') } : {}),
     }
   })
@@ -743,22 +780,18 @@ async function install(config: SkillHubConfig, kind: SkillHubKind, id: string): 
   const skipped: string[] = []
   mkdirSync(config.root, { recursive: true })
   for (const slug of new Set(slugs)) {
-    const shortName = slug.split('/').pop()!.replace(/@[^@]+$/, '')
     const receipts = normalizeInstalls(readJson(config.installFile, EMPTY_INSTALLS))
     const recordedFiles = new Set(receipts.files?.[`skill:${slug}`] ?? [])
-    const matches = (skill: InstalledSkill): boolean => skill.name === shortName
-      || basename(dirname(skill.path)) === shortName || recordedFiles.has(skill.path)
+    const lock = readSkillLock(config.root)
+    const locked = lock.entries[`skill:${slug}`]
+    if (locked && skillEntryState(config.root, lock, locked) !== 'installed') throw new Error(`SkillHub version drifted or revoked: ${slug}; preview an upgrade before replacing it`)
+    const matches = (skill: InstalledSkill): boolean => locked !== undefined && recordedFiles.has(skill.path)
     const available = await config.runtime.refresh()
     let installed = available.filter(matches)
     if (!installed.length) {
       const before = new Set(available.map(skill => skill.path))
       try {
-        const args = ['install', slug, '--dir', config.root]
-        const nodeScript = /\.[cm]?js$/i.test(config.command)
-        await execa(nodeScript ? process.execPath : config.command, nodeScript ? [config.command, ...args] : args, {
-          timeout: 120_000, maxBuffer: 1024 * 1024, windowsHide: true,
-          env: { PATH: [dirname(process.execPath), join(homedir(), '.local', 'bin'), process.env.PATH ?? ''].join(delimiter) },
-        })
+        await downloadSkill(config, slug)
       } catch (error) {
         const failure = error as Error & { code?: string; stderr?: string }
         if (failure.code === 'ENOENT') throw new Error('未找到 SkillHub CLI。请按 https://skillhub.cn/install/skillhub.md 安装 CLI，或配置 LUMO_SKILLHUB_COMMAND。')
@@ -770,7 +803,7 @@ async function install(config: SkillHubConfig, kind: SkillHubKind, id: string): 
       // 一小段重试窗口，避免把刚落盘的 SKILL.md 误判成缺失。
       for (let attempt = 0; attempt < 8 && installed.length === 0; attempt += 1) {
         if (attempt > 0) await delay(250)
-        installed = (await config.runtime.refresh()).filter(skill => matches(skill) || !before.has(skill.path))
+        installed = (await config.runtime.refresh()).filter(skill => matches(skill) || recordedFiles.has(skill.path) || !before.has(skill.path))
       }
     }
     if (installed.length === 0) {
@@ -792,4 +825,16 @@ async function install(config: SkillHubConfig, kind: SkillHubKind, id: string): 
     ...result,
     notice: `「${name}」已安装（${loaded.size} 个技能），${skipped.length} 个构成技能不可用：${skipped.join('、')}。`,
   }
+}
+
+/** Only the configured official CLI is delegated to; source URLs are never executable inputs. */
+export async function downloadSkill(config: SkillHubConfig, slug: string): Promise<void> {
+  if (!isInstallId(slug)) throw new TypeError('invalid SkillHub id')
+  if (!config.command) throw new Error('SkillHub CLI unavailable')
+  const args = ['install', slug, '--dir', config.root]
+  const nodeScript = /\.[cm]?js$/i.test(config.command)
+  await execa(nodeScript ? process.execPath : config.command, nodeScript ? [config.command, ...args] : args, {
+    timeout: 120_000, maxBuffer: 1024 * 1024, windowsHide: true,
+    env: { PATH: [dirname(process.execPath), join(homedir(), '.local', 'bin'), process.env.PATH ?? ''].join(delimiter) },
+  })
 }

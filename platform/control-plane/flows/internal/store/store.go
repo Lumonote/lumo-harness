@@ -290,8 +290,14 @@ func (s *Store) Init(ctx context.Context) error {
 	if _, err := s.pool.Exec(ctx, manualDDL); err != nil {
 		return fmt.Errorf("initialize manual flow runs: %w", err)
 	}
+	if _, err := s.pool.Exec(ctx, durableDDL); err != nil {
+		return fmt.Errorf("initialize durable flow runs: %w", err)
+	}
 	if _, err := s.pool.Exec(ctx, managementDDL); err != nil {
 		return fmt.Errorf("initialize flow change drafts: %w", err)
+	}
+	if _, err := s.pool.Exec(ctx, draftSourcesDDL); err != nil {
+		return err
 	}
 	if _, err := s.pool.Exec(ctx, botDDL); err != nil {
 		return fmt.Errorf("initialize bot receipts: %w", err)
@@ -395,6 +401,13 @@ func (s *Store) EnqueueReplay(ctx context.Context, flowID, realm string, runID i
 		return ReplayEnqueue{}, ErrRunNotReplayable
 	}
 
+	var hasReceipts bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM flow_manual_node_attempts WHERE run_id=$1)`, runID).Scan(&hasReceipts); err != nil {
+		return ReplayEnqueue{}, err
+	}
+	if hasReceipts {
+		return ReplayEnqueue{}, ErrRunNotReplayable
+	}
 	var queued ReplayEnqueue
 	err = tx.QueryRow(ctx, `
 		INSERT INTO flow_trigger_outbox
@@ -482,20 +495,16 @@ func (s *Store) StartTriggerRun(ctx context.Context, triggerID uint64, automatio
 		return false, fmt.Errorf("非法 flow run 标识")
 	}
 	tag, err := s.pool.Exec(ctx, `
-		INSERT INTO flow_runs (trigger_id, automation_id, flow_id, flow_version, status, claimed_at)
-		VALUES ($1,$2,$3,$4,'running',(EXTRACT(EPOCH FROM now()) * 1000)::bigint)
-		ON CONFLICT (trigger_id, automation_id) DO NOTHING`, triggerID, automationID, flowID, version)
+		INSERT INTO flow_runs (trigger_id, automation_id, flow_id, flow_version, status, claimed_at, execution_user_id, output,ledger_version)
+		VALUES ($1,$2,$3,$4,'running',(EXTRACT(EPOCH FROM now()) * 1000)::bigint,(SELECT author FROM flows WHERE id=$3),'{"outputs":{},"order":[]}',$5)
+		ON CONFLICT (trigger_id, automation_id) DO NOTHING`, triggerID, automationID, flowID, version, durableLedgerVersion)
 	if err != nil {
 		return false, err
 	}
 	if tag.RowsAffected() == 1 {
 		return true, nil
 	}
-	_, err = s.pool.Exec(ctx, `UPDATE flow_runs
-	  SET status = 'failed', error = 'execution interrupted; explicit replay required', finished_at = now()
-	  WHERE trigger_id = $1 AND automation_id = $2 AND status = 'running'
-	    AND COALESCE(claimed_at, (EXTRACT(EPOCH FROM started_at) * 1000)::bigint)
-	      <= (EXTRACT(EPOCH FROM now()) * 1000)::bigint - $3`, triggerID, automationID, RunExpiry.Milliseconds())
+	err = s.expireManualRuns(ctx, flowID)
 	if err != nil {
 		return false, err
 	}
@@ -521,7 +530,7 @@ func (s *Store) FinishTriggerRun(ctx context.Context, triggerID uint64, automati
 	}
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE flow_runs SET status = $3, output = $4, error = $5, finished_at = now()
-		WHERE trigger_id = $1 AND automation_id = $2 AND status = 'running'
+		WHERE trigger_id = $1 AND automation_id = $2 AND status = 'running' AND generation=1
 		  AND claimed_at > (EXTRACT(EPOCH FROM now()) * 1000)::bigint - $6`,
 		triggerID, automationID, status, output, errText, RunExpiry.Milliseconds())
 	if err == nil && tag.RowsAffected() != 1 {

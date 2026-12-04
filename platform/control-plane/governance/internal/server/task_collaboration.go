@@ -20,12 +20,7 @@ func (s *Server) taskCollaborators(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		items, err := s.store.ListTaskCollaborators(r.Context(), c.realm, task.ID)
-		if err != nil {
-			s.respondStoreError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"collaborators": items.Collaborators, "revision": items.Revision, "can_manage": isRealmAdmin(c) || task.RequesterUserID == c.userID})
+		s.writeTaskCollaboratorSet(w, r, c, task)
 		return
 	}
 	if r.Method != http.MethodPut {
@@ -51,12 +46,31 @@ func (s *Server) taskCollaborators(w http.ResponseWriter, r *http.Request) {
 		s.respondStoreError(w, err)
 		return
 	}
+	s.writeTaskCollaboratorSet(w, r, c, task)
+}
+
+func (s *Server) writeTaskCollaboratorSet(w http.ResponseWriter, r *http.Request, c caller, task domain.DelegatedTask) {
 	items, err := s.store.ListTaskCollaborators(r.Context(), c.realm, task.ID)
 	if err != nil {
 		s.respondStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"collaborators": items.Collaborators, "revision": items.Revision, "can_manage": true})
+	sources, err := s.store.TaskAuthoritySources(r.Context(), c.realm, task.ID, c.userID)
+	if err != nil {
+		s.respondStoreError(w, err)
+		return
+	}
+	review, err := s.store.TaskActionAllowed(r.Context(), c.realm, task.ID, c.userID, "review", isRealmAdmin(c))
+	if err != nil {
+		s.respondStoreError(w, err)
+		return
+	}
+	publish, err := s.store.TaskActionAllowed(r.Context(), c.realm, task.ID, c.userID, "publish", isRealmAdmin(c))
+	if err != nil {
+		s.respondStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"collaborators": items.Collaborators, "revision": items.Revision, "can_manage": isRealmAdmin(c) || task.RequesterUserID == c.userID, "authority_sources": sources, "actions": map[string]bool{"review": review, "publish": publish}})
 }
 
 func (s *Server) taskArtifacts(w http.ResponseWriter, r *http.Request) {

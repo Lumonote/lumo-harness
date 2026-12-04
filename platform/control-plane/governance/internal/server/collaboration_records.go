@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/lumo-harness/platform/governance/internal/domain"
+	"github.com/lumo-harness/platform/governance/internal/store"
 )
 
 func (s *Server) registerCollaborationRecords(mux *http.ServeMux) {
@@ -15,6 +16,7 @@ func (s *Server) registerCollaborationRecords(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/collaboration/links", s.collaborationLinks)
 	mux.HandleFunc("GET /v1/projects/{projectID}/memories", s.projectMemories)
 	mux.HandleFunc("POST /v1/projects/{projectID}/memories", s.projectMemories)
+	mux.HandleFunc("POST /v1/projects/{projectID}/memories/resolve", s.resolveProjectMemories)
 	mux.HandleFunc("POST /v1/projects/{projectID}/memories/{memoryID}/publish", s.publishProjectMemory)
 	mux.HandleFunc("POST /v1/projects/{projectID}/memories/{memoryID}/withdraw", s.withdrawProjectMemory)
 }
@@ -267,10 +269,20 @@ func (s *Server) projectMemories(w http.ResponseWriter, r *http.Request) {
 		s.respondStoreError(w, err)
 		return
 	}
-	permissions := []string{"read"}
-	if filter.State != "published" {
-		permissions = append(permissions, "edit")
+	if filter.State == "published" {
+		refs := make([]store.PublishedMemoryRef, 0, len(items))
+		for _, m := range items {
+			refs = append(refs, store.PublishedMemoryRef{ID: m.ID, Revision: m.Revision})
+		}
+		visible, err := s.readablePublishedMemories(r.Context(), c, project, refs)
+		if err != nil {
+			s.respondStoreError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"memories": visible, "next_cursor": next})
+		return
 	}
+	permissions := []string{"read", "edit"}
 	visible := []domain.ProjectMemory{}
 	for _, m := range items {
 		allowed, err := s.collaborationTaskVisible(r.Context(), c, m.TaskID, project)

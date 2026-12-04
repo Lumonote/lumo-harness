@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { EngineHost } from '../src/engine-host.ts'
-import { EngineRegistry, BUILTIN_ENGINES } from '../src/registry.ts'
+import { EngineRegistry } from '../src/registry.ts'
 import { SessionAskBroker } from '../src/permission-asks.ts'
 import { JsonRpcConnection, memoryTransportPair } from '../src/jsonrpc.ts'
 import { ACP_METHODS } from '../src/acp-protocol.ts'
@@ -106,15 +106,15 @@ it('does not replay native interactions during session initialization or recover
   expect(f.asks.list(scope)).toHaveLength(0)
 })
 
-it('completes the advertised Cursor authentication handshake before creating a session', async () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'lumo-cursor-auth-')), calls: string[] = []
+it('completes a registered authentication handshake before creating a session', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'lumo-native-auth-')), calls: string[] = []
   const [client, peer] = memoryTransportPair(), rpc = new JsonRpcConnection(peer, 0)
-  rpc.onRequest(ACP_METHODS.initialize, () => ({ protocolVersion: 1, authMethods: [{ id: 'cursor_login', name: 'Cursor' }] }))
-  rpc.onRequest(ACP_METHODS.authenticate, params => { calls.push('authenticate'); expect(params).toEqual({ methodId: 'cursor_login' }); return {} })
-  rpc.onRequest(ACP_METHODS.sessionNew, () => { calls.push('new'); return { sessionId: 'cursor' } })
-  const registry = new EngineRegistry(BUILTIN_ENGINES, new Set(), { isExecutable: () => true })
+  rpc.onRequest(ACP_METHODS.initialize, () => ({ protocolVersion: 1, authMethods: [{ id: 'native_login', name: 'Native' }] }))
+  rpc.onRequest(ACP_METHODS.authenticate, params => { calls.push('authenticate'); expect(params).toEqual({ methodId: 'native_login' }); return {} })
+  rpc.onRequest(ACP_METHODS.sessionNew, () => { calls.push('new'); return { sessionId: 'native' } })
+  const registry = new EngineRegistry([{ id: 'custom-auth', label: 'Native', provider: 'native', protocol: 'acp', authMethod: 'native_login', commands: [{ bin: '/bin/sh', args: [] }] }], new Set(), { isExecutable: () => true })
   const host = new EngineHost({ registry, asks: new SessionAskBroker(0), connect: () => client })
   cleanups.push(() => { host.closeAll(); rmSync(cwd, { recursive: true, force: true }) })
-  await host.createSession({ ...scope, engineId: 'cursor', cwd })
+  await host.createSession({ ...scope, engineId: 'custom-auth', cwd })
   expect(calls).toEqual(['authenticate', 'new'])
 })

@@ -30,9 +30,13 @@ CREATE TABLE IF NOT EXISTS thread_commands (
  PRIMARY KEY(realm,id), UNIQUE(realm,thread_id,attempt)
 );
 CREATE INDEX IF NOT EXISTS thread_commands_pending ON thread_commands(realm,node_id,owner_user_id,created_at,id) WHERE state='pending';
-CREATE UNIQUE INDEX IF NOT EXISTS thread_commands_active ON thread_commands(realm,thread_id) WHERE state IN ('waiting','pending','claimed');`
+CREATE UNIQUE INDEX IF NOT EXISTS thread_commands_active ON thread_commands(realm,thread_id) WHERE state IN ('waiting','pending','claimed');
+ALTER TABLE thread_commands ADD COLUMN IF NOT EXISTS metering_delegation TEXT NOT NULL DEFAULT '';
+ALTER TABLE thread_commands ADD COLUMN IF NOT EXISTS meter_session_ref TEXT NOT NULL DEFAULT '';`
 
 type ThreadCommand struct {
+	MeteringDelegation    string     `json:"metering_delegation,omitempty"`
+	MeterSessionRef       string     `json:"meter_session_ref,omitempty"`
 	ID                    string     `json:"id"`
 	Realm                 string     `json:"realm"`
 	ThreadID              string     `json:"thread_id"`
@@ -51,15 +55,15 @@ type ThreadCommand struct {
 	ClaimToken            string     `json:"claim_token,omitempty"`
 }
 
-const commandColumns = `id,realm,thread_id,owner_user_id,node_id,coordinator_session_ref,task_id,attempt,prompt,state,wake_key,wake_deadline,event_id,run_id,summary`
+const commandColumns = `id,realm,thread_id,owner_user_id,node_id,coordinator_session_ref,task_id,attempt,prompt,state,wake_key,wake_deadline,event_id,run_id,summary,metering_delegation,meter_session_ref`
 
 func scanCommand(row pgx.Row) (ThreadCommand, error) {
 	var c ThreadCommand
-	err := row.Scan(&c.ID, &c.Realm, &c.ThreadID, &c.OwnerUserID, &c.NodeID, &c.CoordinatorSessionRef, &c.TaskID, &c.Attempt, &c.Prompt, &c.State, &c.WakeKey, &c.WakeDeadline, &c.EventID, &c.RunID, &c.Summary)
+	err := row.Scan(&c.ID, &c.Realm, &c.ThreadID, &c.OwnerUserID, &c.NodeID, &c.CoordinatorSessionRef, &c.TaskID, &c.Attempt, &c.Prompt, &c.State, &c.WakeKey, &c.WakeDeadline, &c.EventID, &c.RunID, &c.Summary, &c.MeteringDelegation, &c.MeterSessionRef)
 	return c, err
 }
 func commandDigest(c ThreadCommand) string {
-	b, _ := json.Marshal([]any{c.Realm, c.ID, c.ThreadID, c.OwnerUserID, c.NodeID, c.CoordinatorSessionRef, c.TaskID, c.Attempt, c.Prompt, c.WakeKey, c.WakeDeadline})
+	b, _ := json.Marshal([]any{c.Realm, c.ID, c.ThreadID, c.OwnerUserID, c.NodeID, c.CoordinatorSessionRef, c.TaskID, c.Attempt, c.Prompt, c.WakeKey, c.WakeDeadline, c.MeteringDelegation, c.MeterSessionRef})
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }
@@ -74,6 +78,9 @@ func (s *Store) EnqueueThreadCommand(ctx context.Context, c ThreadCommand) (Thre
 	}
 	if err := validateThreadRoundIdentity(ThreadRoundIdentity{OwnerUserID: c.OwnerUserID, AgentID: "command", PresetRevision: 1, MaxConcurrency: 1, Provider: "command", Model: "command"}); err != nil {
 		return c, false, err
+	}
+	if (c.MeteringDelegation == "") != (c.MeterSessionRef == "") || len(c.MeteringDelegation) > 128 || len(c.MeterSessionRef) > 200 {
+		return c, false, domain.ErrInvalidThread
 	}
 	if c.Attempt < 1 || c.Attempt > 2147483647 || strings.TrimSpace(c.Prompt) == "" || len(c.Prompt) > 256000 || !validRoundText(c.Prompt) {
 		return c, false, fmt.Errorf("%w: invalid command", domain.ErrInvalidThread)
@@ -134,7 +141,7 @@ func (s *Store) EnqueueThreadCommand(ctx context.Context, c ThreadCommand) (Thre
 		}
 		c.State = "waiting"
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO thread_commands(realm,id,thread_id,owner_user_id,node_id,coordinator_session_ref,task_id,attempt,prompt,request_hash,state,wake_key,wake_deadline) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`, c.Realm, c.ID, c.ThreadID, c.OwnerUserID, c.NodeID, c.CoordinatorSessionRef, c.TaskID, c.Attempt, c.Prompt, commandDigest(c), c.State, c.WakeKey, c.WakeDeadline)
+	_, err = tx.Exec(ctx, `INSERT INTO thread_commands(realm,id,thread_id,owner_user_id,node_id,coordinator_session_ref,task_id,attempt,prompt,request_hash,state,wake_key,wake_deadline,metering_delegation,meter_session_ref) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`, c.Realm, c.ID, c.ThreadID, c.OwnerUserID, c.NodeID, c.CoordinatorSessionRef, c.TaskID, c.Attempt, c.Prompt, commandDigest(c), c.State, c.WakeKey, c.WakeDeadline, c.MeteringDelegation, c.MeterSessionRef)
 	if threadUniqueViolation(err) != "" {
 		return c, false, ErrThreadRoundConflict
 	}
@@ -150,6 +157,15 @@ func (s *Store) EnqueueThreadCommand(ctx context.Context, c ThreadCommand) (Thre
 	return c, true, tx.Commit(ctx)
 }
 func (s *Store) GetThreadCommand(ctx context.Context, realm, id, owner string) (ThreadCommand, error) {
+	// Reconcile the mailbox from an already-finished authoritative round. This
+	// only projects a saved result; it never claims or starts Agent execution.
+	if _, err := s.pg.Exec(ctx, `UPDATE thread_commands c SET state=CASE WHEN r.state='completed' THEN 'completed' ELSE 'failed' END,run_id=r.run_id,summary=r.summary,finished_at=now()
+	 FROM thread_rounds r WHERE c.realm=$1 AND c.id=$2 AND c.owner_user_id=$3 AND c.state='claimed'
+	 AND r.realm=c.realm AND r.thread_id=c.thread_id AND r.task_id=c.task_id AND r.attempt=c.attempt AND r.node_id=c.node_id
+	 AND r.owner_user_id=c.owner_user_id AND r.coordinator_session_ref=c.coordinator_session_ref AND r.run_id=c.id
+	 AND r.state IN ('completed','failed','cancelled') AND NOT r.cleanup_pending`, realm, id, owner); err != nil {
+		return ThreadCommand{}, err
+	}
 	c, err := scanCommand(s.pg.QueryRow(ctx, `SELECT `+commandColumns+` FROM thread_commands WHERE realm=$1 AND id=$2 AND owner_user_id=$3`, realm, id, owner))
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrThreadRoundNotFound

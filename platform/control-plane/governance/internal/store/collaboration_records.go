@@ -327,6 +327,11 @@ WHERE t.realm=$1 AND t.id=$2 AND r.id=$3 AND r.state='COMPLETED' AND e.payload->
 	if project != m.ProjectID || !current || (requireAccepted && state != domain.BusinessDone) {
 		return fmt.Errorf("%w: source must be current and accepted before publication", ErrConflict)
 	}
+	if requireAccepted {
+		if err = requireCurrentTrustedMemorySourceTx(ctx, tx, m.Realm, m.TaskID); err != nil {
+			return err
+		}
+	}
 	if err = requireMemorySpaceIncarnationTx(ctx, tx, *m); err != nil {
 		return err
 	}
@@ -358,7 +363,7 @@ func authorizeSupersededMemoryTx(ctx context.Context, tx pgx.Tx, m domain.Projec
 	if err != nil {
 		return err
 	}
-	return authorizeCollaborationTx(ctx, tx, m.Realm, priorTask, actor, admin, false)
+	return authorizeTaskActionTx(ctx, tx, m.Realm, priorTask, actor, "publish", admin)
 }
 
 func (s *Store) CreateProjectMemory(ctx context.Context, m domain.ProjectMemory, admin bool) (domain.ProjectMemory, error) {
@@ -456,7 +461,7 @@ func (s *Store) TransitionProjectMemory(ctx context.Context, realm, project, id,
 	if err = scanProjectMemory(tx.QueryRow(ctx, `SELECT `+projectMemoryColumns+` FROM governance_project_memories m WHERE realm=$1 AND project_id=$2 AND id=$3 FOR UPDATE`, realm, project, id), &m); err != nil {
 		return m, err
 	}
-	if err = authorizeCollaborationTx(ctx, tx, realm, task, actor, admin, false); err != nil {
+	if err = authorizeTaskActionTx(ctx, tx, realm, task, actor, "publish", admin); err != nil {
 		return m, err
 	}
 	if m.Revision != expected {

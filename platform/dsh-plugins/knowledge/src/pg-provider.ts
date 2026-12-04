@@ -1,3 +1,5 @@
+import { LibraryContentStore, LIBRARY_CONTENT_DDL, releaseLibraryVersions } from './library-content-store.ts'
+import type { LibraryContentWrite, LibraryContentActor } from '../../../shared/seam-contracts/library-content.ts'
 /**
  * KnowledgeSeam 的 pgvector Provider（Local-lite / 低规模 Standalone 用）。
  * 接口契约：platform/shared/seam-contracts/knowledge.ts —— Provider 必须通过契约断言。
@@ -26,9 +28,11 @@ import { spaceAllowed } from '../../../shared/seam-contracts/knowledge.ts'
 import { withInitializationClient } from './pg-initialization.ts'
 import { forbidden } from '../../../shared/seam-contracts/errors.ts'
 import type { EmbeddingClient } from './embedding.ts'
+import { MEMORY_VECTOR_DDL, rankMemoryCandidates } from './memory-ranker.ts'
+import { assertMemoryRankRequest, type MemoryRankRequest, type MemoryRankHit } from '../../../shared/seam-contracts/knowledge-memory.ts'
 import { OUTBOX_DDL, collectProjection } from './graph-projector.ts'
-import { pinManagedContent, releaseManagedContent } from '../../../shared/managed-content.ts'
-import { STORAGE_LEDGER_DDL, registerKnowledgeStorage, releaseKnowledgeStorage, backfillKnowledgeStorage } from '../../../shared/storage-ledger.ts'
+import { pinManagedContent } from '../../../shared/managed-content.ts'
+import { STORAGE_LEDGER_DDL, registerKnowledgeStorage, backfillKnowledgeStorage } from '../../../shared/storage-ledger.ts'
 
 /** 幂等初始化：建表 + 建索引（含动态维度 vector(n)） */
 export function ddl(dimension: number): string {
@@ -141,7 +145,8 @@ CREATE TABLE IF NOT EXISTS knowledge_vector_outbox (
   revision BIGINT NOT NULL DEFAULT 1,
   PRIMARY KEY (realm, doc_id)
 );
-${OUTBOX_DDL}`
+${OUTBOX_DDL}
+${MEMORY_VECTOR_DDL}`
 }
 
 export interface PgProviderConfig {
@@ -260,6 +265,7 @@ export class PgKnowledgeProvider implements KnowledgeSeam, KnowledgeSourceManage
       await client.query('BEGIN')
       await client.query('SELECT pg_advisory_xact_lock(823054)')
       await client.query(ddl(this.embedding.dimension))
+      await client.query(LIBRARY_CONTENT_DDL)
       await client.query('COMMIT')
       // Ledger index DDL can itself wait for a live charge INSERT. Keep it
       // outside the metadata ALTER transaction so that writer can finish.
@@ -280,6 +286,14 @@ export class PgKnowledgeProvider implements KnowledgeSeam, KnowledgeSourceManage
     signal?.throwIfAborted()
     await this.vectorProjection?.init?.()
   }
+
+  private contentStore() { return new LibraryContentStore({ pool: this.pool, embeddingModel: this.embeddingModel,
+    embed: texts => this.embedding.embed([...texts]), lockAcl: (tx, realm) => this.lockLibraryAcl(tx, realm),
+    lockSource: (tx, id) => this.lockSource(tx, id), access: (input, tx) => this.fileAccess(input, tx),
+    writeSource: (tx, entry, vectors) => this.writeSource(tx, entry, vectors) }) }
+  saveLibraryContent(input: LibraryContentWrite) { return this.contentStore().save(input) }
+  listLibraryVersions(input: LibraryContentActor) { return this.contentStore().versions(input) }
+  async getLibraryVersion(input: LibraryContentActor & { revision: number }) { return (await this.contentStore().versions(input, input.revision))[0] }
 
   private embed(text: string): Promise<number[]> {
     return this.embedding.embed([text]).then(([v]) => v!)
@@ -394,6 +408,16 @@ export class PgKnowledgeProvider implements KnowledgeSeam, KnowledgeSourceManage
     } finally {
       client.release()
     }
+  }
+
+  async rankMemoryCandidates(request: MemoryRankRequest): Promise<MemoryRankHit[]> {
+    assertMemoryRankRequest(request)
+    if (!request.roles.some(role => this.allowedRoles.has(role))) throw forbidden('knowledge: memory ranking requires a permitted role')
+    const scope = await this.projectQueryScope({ ...request, scope: 'published', topK: 25 })
+    const candidates = request.candidates.filter(c => spaceAllowed(c.spaceId, scope.spaces))
+    const hits = await rankMemoryCandidates(this.pool, this.embedding, this.embeddingModel, { ...request, candidates })
+    const current = await this.projectQueryScope({ ...request, scope: 'published', topK: 25 })
+    return hits.filter(hit => { const c = candidates.find(c => c.id === hit.id); return c && spaceAllowed(c.spaceId, current.spaces) })
   }
 
   async query(request: KnowledgeQuery): Promise<KnowledgeHit[]> {
@@ -910,8 +934,7 @@ export class PgKnowledgeProvider implements KnowledgeSeam, KnowledgeSourceManage
   /** Caller holds the source lock; authoritative state and replayable cleanup intents commit together. */
   private async removeSourceState(client: pg.PoolClient, docId: string, realm: string): Promise<void> {
     const file=(await client.query<{object_key:string}>('SELECT object_key FROM knowledge_library_files WHERE doc_id=$1 AND realm=$2 FOR UPDATE',[docId,realm])).rows[0]
-    if(file)await releaseKnowledgeStorage(client,realm,docId)
-    if(file)await releaseManagedContent(client,{realm,kind:'knowledge-file',referenceId:docId,objectKey:file.object_key})
+    if(file)await releaseLibraryVersions(client,realm,docId,file.object_key)
     // Persist the former resource kind: an old upload cannot bypass deletion by dropping
     // metadata.libraryFile and retrying as a manually managed source with the same ID.
     await client.query(

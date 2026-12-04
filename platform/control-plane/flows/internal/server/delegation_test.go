@@ -41,7 +41,7 @@ func TestManualDelegationKeyAndAuthorization(t *testing.T) {
 		user, key string
 		want      int
 	}{
-		{"author", "", 422}, {"author", "bad key", 400}, {"author", strings.Repeat("a", 201), 400},
+		{"author", "", 200}, {"author", "bad key", 400}, {"author", strings.Repeat("a", 201), 400},
 		{"viewer", "key", 403}, {"author", "key", 200}, {"author", "key", 200}, {"other", "key", 200},
 	} {
 		res, body := do(t, http.MethodPost, ts.URL+"/v1/flows/"+f.ID+"/run", `{"input":{"user_id":"forged"}}`, auth(tc.user, "r1", map[string]string{"X-Lumo-Roles": "manager", "Idempotency-Key": tc.key}))
@@ -49,7 +49,7 @@ func TestManualDelegationKeyAndAuthorization(t *testing.T) {
 			t.Fatalf("%s key=%q: %d want %d: %s", tc.user, tc.key, res.StatusCode, tc.want, body)
 		}
 	}
-	if len(keys) != 2 || keys[0] == keys[1] {
+	if len(keys) != 3 || keys[0] == keys[1] || keys[1] == keys[2] {
 		t.Fatalf("manual scope: %v", keys)
 	}
 }

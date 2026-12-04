@@ -147,6 +147,7 @@ export function apply(ctx: Context, config: SeamProxyPluginConfig): void {
     ctx.provide('knowledge', createRemoteKnowledge(client))
     if (config.identityAssertionSecret) ctx.provide('knowledgeAuthenticatedQuery', {
       query: (principal, request, signal) => client.queryKnowledgeAs(principal, request, signal),
+      rankMemories: (principal, request, signal) => client.rankMemoriesAs(principal, request, signal),
     })
   }
   if (seams.includes('knowledgeGraph')) {

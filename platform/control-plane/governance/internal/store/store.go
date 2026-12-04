@@ -502,9 +502,10 @@ var (
 )
 
 type Store struct {
-	pool       *pgxpool.Pool
-	oidcIssuer string
-	oidcRealm  string
+	pool          *pgxpool.Pool
+	oidcIssuer    string
+	oidcRealm     string
+	oidcProviders map[string]string
 }
 
 const rolePolicyDDL = `
@@ -551,6 +552,9 @@ func (s *Store) Init(ctx context.Context) error {
 	if _, err := tx.Exec(ctx, DDL); err != nil {
 		return fmt.Errorf("initialize governance schema: %w", err)
 	}
+	if err := initTrustedDeliverySchema(ctx, tx); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, runReviewDDL); err != nil {
 		return fmt.Errorf("initialize run review: %w", err)
 	}
@@ -563,6 +567,9 @@ func (s *Store) Init(ctx context.Context) error {
 	if err := initTaskCollaborationSchema(ctx, tx); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(ctx, personalInboxDDL); err != nil {
+		return fmt.Errorf("initialize personal inbox: %w", err)
+	}
 	if _, err := tx.Exec(ctx, deviceDDL); err != nil {
 		return fmt.Errorf("initialize device schema: %w", err)
 	}
@@ -574,6 +581,9 @@ func (s *Store) Init(ctx context.Context) error {
 	}
 	if _, err := tx.Exec(ctx, rolePolicyDDL); err != nil {
 		return fmt.Errorf("initialize role policies: %w", err)
+	}
+	if err := initEnterpriseIdentitySchema(ctx, tx); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(ctx, recoveryDDL); err != nil {
 		return fmt.Errorf("initialize recovery workflow: %w", err)
@@ -2219,7 +2229,7 @@ func (s *Store) createNextTaskRun(ctx context.Context, realm, taskID string, run
 	if run.ID == "" || run.WorkerID == "" {
 		return domain.TaskRun{}, fmt.Errorf("%w: run id and worker id are required", ErrBadRequest)
 	}
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.beginOrganizationChange(ctx, realm)
 	if err != nil {
 		return domain.TaskRun{}, err
 	}
@@ -2235,6 +2245,9 @@ func (s *Store) createNextTaskRun(ctx context.Context, realm, taskID string, run
 	}
 	if task.BusinessState == domain.BusinessDone || task.BusinessState == domain.BusinessRejected || task.BusinessState == domain.BusinessArchived {
 		return domain.TaskRun{}, fmt.Errorf("%w: reroute the business task before creating another run", ErrConflict)
+	}
+	if err := requireSafeDeliveryRestartTx(ctx, tx, task); err != nil {
+		return domain.TaskRun{}, err
 	}
 	if err := parentAcceptsWork(ctx, tx, task); err != nil {
 		return domain.TaskRun{}, err
@@ -2400,101 +2413,6 @@ func (s *Store) RecordTaskAudit(ctx context.Context, realm, taskID, event, actor
 // 零值即「没有证据」，闸门按打回处理——见 `domain.IntegrationGateFacts` 的 fail-closed 说明。
 // 闸门判定为打回时，业务态回 `ROUTING` 而**不是**逐 Run 打回：§24.7 的失败主体是「组合」，
 // 逐 Run 打回会让协调者停在「A 改好、B 又坏」的循环里。
-func (s *Store) TransitionBusinessTask(ctx context.Context, realm, taskID, event, actor string, gate domain.IntegrationGateFacts) (domain.DelegatedTask, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.DelegatedTask{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var task domain.DelegatedTask
-	if err := scanDelegatedTask(tx.QueryRow(ctx, delegationSelect+` WHERE t.realm=$1 AND t.id=$2 FOR UPDATE OF t`, realm, taskID), &task); errors.Is(err, pgx.ErrNoRows) {
-		return domain.DelegatedTask{}, ErrNotFound
-	} else if err != nil {
-		return domain.DelegatedTask{}, err
-	}
-	current := task.BusinessState
-	if current == "" {
-		return domain.DelegatedTask{}, ErrLegacyTask
-	}
-	next, verdict, err := domain.TransitionBusinessTaskGated(current, event, gate)
-	if err != nil {
-		return domain.DelegatedTask{}, fmt.Errorf("%w: %v", ErrBadRequest, err)
-	}
-	if current == next {
-		return task, tx.Commit(ctx)
-	}
-	if event == "reject" || event == "archive" {
-		summary, err := collaborationSummary(ctx, tx, realm, taskID)
-		if err != nil {
-			return domain.DelegatedTask{}, err
-		}
-		if domain.DelegationStateActive(task.State) || summary.Active > 0 {
-			return domain.DelegatedTask{}, fmt.Errorf("%w: stop active executions before closing a task", ErrConflict)
-		}
-	}
-	// Child acceptance and independent execution review are separate facts.
-	var summary domain.CollaborationSummary
-	var enforcedReview map[string]any
-	if event == "complete" {
-		// 结构前置条件先于闸门：子任务未验收、当前 Run 没有完成结果，这些都是 ErrConflict
-		// （不改状态），与「本批组合验证没过」（改状态、回 ROUTING）是两件事，不能互相掩护。
-		summary, err = collaborationSummary(ctx, tx, realm, taskID)
-		if err != nil {
-			return domain.DelegatedTask{}, err
-		}
-		if summary.Unresolved > 0 {
-			return domain.DelegatedTask{}, fmt.Errorf("%w: %d child tasks still require acceptance", ErrConflict, summary.Unresolved)
-		}
-		var completed bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM governance_task_runs r
-		  JOIN governance_task_results e ON e.run_id=r.id AND e.realm=r.realm
-		  WHERE r.realm=$1 AND r.task_id=$2 AND r.state='COMPLETED' AND e.payload->>'state'='COMPLETED'
-		    AND r.attempt=(SELECT max(attempt) FROM governance_task_runs WHERE realm=$1 AND task_id=$2))`, realm, taskID).Scan(&completed); err != nil {
-			return domain.DelegatedTask{}, err
-		}
-		if !completed {
-			return domain.DelegatedTask{}, fmt.Errorf("%w: the current run has no completed execution result", ErrConflict)
-		}
-		// A completed receipt and another sign-off actor do not prove execution
-		// impact. All workers must present the same immutable review evidence.
-		enforcedReview, err = requireRunReviewTx(ctx, tx, realm, taskID)
-		if err != nil {
-			return domain.DelegatedTask{}, err
-		}
-	}
-	if event == "reroute" {
-		if domain.DelegationStateActive(task.State) {
-			return domain.DelegatedTask{}, fmt.Errorf("%w: stop the active run before rerouting", ErrConflict)
-		}
-		if err := parentAcceptsWork(ctx, tx, task); err != nil {
-			return domain.DelegatedTask{}, err
-		}
-	}
-	if _, err := tx.Exec(ctx, `UPDATE governance_delegation_tasks SET business_state=$3,updated_at=now() WHERE realm=$1 AND id=$2`, realm, taskID, next); err != nil {
-		return domain.DelegatedTask{}, err
-	}
-	fields := map[string]any{"from": current, "to": next, "event": event}
-	if event == "complete" {
-		// 闸门结论进审计链：一次「整批打回」必须能在事后被解释成「契约测试/冒烟没过」，
-		// 而不是一条没有理由的 ROUTING。
-		fields["integration_verdict"] = string(verdict)
-		fields["independent_review"] = enforcedReview
-
-		fields["batch_tasks"] = summary.Total + 1
-
-	}
-	detail, _ := json.Marshal(fields)
-	if err := insertTaskAudit(ctx, tx, taskID, event, actor, detail); err != nil {
-		return domain.DelegatedTask{}, err
-	}
-	if err := notifyParentTask(ctx, tx, task, "child_transition", actor, detail); err != nil {
-		return domain.DelegatedTask{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return domain.DelegatedTask{}, err
-	}
-	return s.GetDelegationTask(ctx, realm, taskID)
-}
 
 func (s *Store) RecordDispatchOutcome(ctx context.Context, outcome domain.DispatchOutcome) error {
 	if outcome.ID == "" || outcome.Realm == "" || outcome.TaskID == "" || outcome.RunID == "" || outcome.WorkerID == "" || !domain.ValidDispatchOutcome(outcome.Outcome) || (outcome.Reason != "" && !domain.ValidReassignReason(outcome.Reason)) || (outcome.Outcome == domain.OutcomeReassigned && outcome.Reason == "") {

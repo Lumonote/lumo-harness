@@ -15,12 +15,23 @@ import { CLOSED_FILES_PROFILE,CONTROLLED_FILE_TOOL,ControlledFiles } from './con
 import { GovernedProgressReporter } from './task-progress.ts'
 import { CLOSED_REPOSITORY_PROFILE,ControlledRepository,REPOSITORY_TOOLS } from './controlled-repository.ts'
 import { bindToolCaller } from '../../../shared/seam-contracts/tool-caller.ts'
+import { externalCapabilities, type TrustedDeliveryJournal } from './trusted-delivery.ts'
+
+/** A direct caller can retain the finalized receipt and retry only cleanup. */
+export class GovernedCleanupError extends Error {
+  readonly result: GovernedResult
+  constructor(result: GovernedResult, readonly retry: () => void | Promise<void>, cause: unknown) {
+    super('Governed result is complete but durable metering cleanup remains pending', { cause })
+    this.result = structuredClone(result)
+  }
+}
 
 /** One explicitly scoped text turn. No host tools or parent cwd/model/policy
  * are inherited from the dispatch payload. The existing process plugins retain
  * the exact owner/project/Agent identity checked at admission. */
 export async function runGovernedTask(ctx: Context, execution: GovernedExecution, binding: WorkerBinding,
-  nodeId: string, stop: AbortSignal, promptSource?: PromptSource, prepare?: (signal: AbortSignal) => Promise<PreparedRun>, progress?: GovernedProgressReporter): Promise<GovernedResult> {
+  nodeId: string, stop: AbortSignal, promptSource?: PromptSource, prepare?: (signal: AbortSignal) => Promise<PreparedRun>, progress?: GovernedProgressReporter,
+  checkpoint?: (result: GovernedResult, meteringCleanupPending: boolean) => Promise<void>): Promise<GovernedResult> {
   const result: GovernedResult = { run_id: execution.runId, task_id: execution.task.id,
     session_ref: execution.sessionRef, node_id: nodeId, state: 'FAILED', summary: '' }
   let dispose: (() => Promise<void>) | undefined
@@ -28,27 +39,23 @@ export async function runGovernedTask(ctx: Context, execution: GovernedExecution
   let signal = stop
   let knowledgeBound = false
   let connectorBound = false
-  let releaseMeter: (() => void) | undefined
+  let releaseMeter: (() => void | Promise<void>) | undefined
   let releaseCaller: (() => void) | undefined
   let files:ControlledFiles|undefined
   let repository:ControlledRepository|undefined
+  let journal:TrustedDeliveryJournal|undefined
+  let agentCreationStarted = false
   try {
-    if (execution.cancelled) return { ...result, state: 'CANCELLED', summary: 'Task cancelled before execution' }
+    if (execution.cancelled) return Object.assign(result, { state: 'CANCELLED' as const, summary: 'Task cancelled before execution' })
     assertExecutionPreset(binding, execution.task.realm, execution.preset)
     if (execution.task.project_id !== binding.projectId) throw new Error('task project does not match the installed runtime')
     const depth = execution.task.intent_contract?.depth ?? 0
     if (!Number.isSafeInteger(depth) || depth < 0 || depth > execution.preset.max_delegation_depth) throw new Error('invalid task delegation depth')
     const remaining = execution.deadlineMS > 0 ? execution.deadlineMS - Date.now() : Infinity
-    if (remaining <= 0) return { ...result, state: 'CANCELLED', summary: 'Task deadline elapsed before execution' }
+    if (remaining <= 0) return Object.assign(result, { state: 'CANCELLED' as const, summary: 'Task deadline elapsed before execution' })
     signal = AbortSignal.any([stop, AbortSignal.timeout(Math.min(remaining, execution.preset.timeout_seconds * 1000))])
     signal.throwIfAborted()
     let referencedPrompt: string | undefined
-    try {
-      referencedPrompt = await loadPromptReference(execution.preset.system_prompt_ref, promptSource)
-    } catch (error) {
-      ctx.logger.warn('governed task %s prompt unavailable: %s', execution.runId, error)
-      return { ...result, summary: 'Execution refused before start: the preset prompt reference is unavailable or invalid on this node' }
-    }
     // 给这一次执行封顶（`max_budget_cents`，单位**分**）。
     //
     // **拿不到执法面就拒绝开跑，而不是照跑**：一个「设了上限但没人执法」的执行与一个
@@ -62,10 +69,10 @@ export async function runGovernedTask(ctx: Context, execution: GovernedExecution
         // **不是 throw**：throw 会被下面的 catch 吞成一句笼统的「inspect its session log」，
         // 而那会把一次**开跑前的拒绝**报成一次执行失败——排查的人会去翻会话日志，而真相
         // 是「这个节点没装执法面」。与上面 `cancelled` 那条早退同形：拒绝是说清原因的结果。
-        return { ...result, state: 'FAILED',
+        return Object.assign(result, { state: 'FAILED' as const,
           summary: 'Execution refused before start: the preset sets a monetary cap '
             + 'but this node has no metering cap enforcement (@lumo/metering not mounted). '
-            + 'Refusing to run without the enforcement the preset assumes.' }
+            + 'Refusing to run without the enforcement the preset assumes.' })
       }
       // id 取会话 ref：一次受治理执行的全部花费都记在它自己的会话上，计量截面按同一个
       // 键扣减（见 pg-meter 的 commit）。
@@ -84,10 +91,10 @@ export async function runGovernedTask(ctx: Context, execution: GovernedExecution
     if (spaces.length > 0) {
       const knowledgeScope = (ctx as { knowledgeScope?: KnowledgeSessionScope }).knowledgeScope
       if (!knowledgeScope) {
-        return { ...result, state: 'FAILED',
+        return Object.assign(result, { state: 'FAILED' as const,
           summary: 'Execution refused before start: the preset scopes knowledge spaces '
             + 'but this node has no knowledge scope registry (@lumo/knowledge not mounted). '
-            + 'Refusing to run without the enforcement the preset assumes.' }
+            + 'Refusing to run without the enforcement the preset assumes.' })
       }
       knowledgeScope.set(execution.sessionRef, spaces)
       knowledgeBound = true
@@ -97,7 +104,7 @@ export async function runGovernedTask(ctx: Context, execution: GovernedExecution
     if (connectorIds.length > 0) {
       const connectorScope = (ctx as { connectorScope?: ConnectorSessionScope }).connectorScope
       if (!connectorScope) {
-        return { ...result, state: 'FAILED', summary: 'Execution refused before start: connector scope enforcement is unavailable on this node' }
+        return Object.assign(result, { state: 'FAILED' as const, summary: 'Execution refused before start: connector scope enforcement is unavailable on this node' })
       }
       try {
         await connectorScope.bind(execution.sessionRef, connectorIds, {
@@ -107,7 +114,7 @@ export async function runGovernedTask(ctx: Context, execution: GovernedExecution
         connectorBound = true
       } catch (error) {
         ctx.logger.warn('governed task %s connector scope unavailable: %s', execution.runId, error)
-        return { ...result, summary: 'Execution refused before start: the preset connectors are unavailable for this node identity' }
+        return Object.assign(result, { summary: 'Execution refused before start: the preset connectors are unavailable for this node identity' })
       }
     }
     releaseMeter = (ctx as unknown as { meteringScope?: SessionMeterScope }).meteringScope?.bind(execution.sessionRef, {
@@ -116,6 +123,11 @@ export async function runGovernedTask(ctx: Context, execution: GovernedExecution
       traceId: `run:${execution.runId}`,
     })
     const prepared = await prepare?.(signal)
+    journal = prepared?.trustedDelivery
+    if (externalCapabilities(execution).length && !journal) throw new Error('External capabilities require trusted delivery preparation before Agent creation')
+    if (journal) signal = AbortSignal.any([signal, journal.signal])
+    if (execution.preset.system_prompt_ref) referencedPrompt = await journal!.prompt(execution.preset.system_prompt_ref, signal,
+      () => loadPromptReference(execution.preset.system_prompt_ref, promptSource))
     signal.throwIfAborted()
     const closedText = prepared?.snapshot.output_profile === 'platform-closed-text-v1'
     const closedFiles=prepared?.snapshot.output_profile===CLOSED_FILES_PROFILE
@@ -130,11 +142,13 @@ export async function runGovernedTask(ctx: Context, execution: GovernedExecution
       ...(execution.deadlineMS > 0 ? { due_at: new Date(execution.deadlineMS).toISOString() } : {}),
     }, signal, true).catch(error => ctx.logger.warn('governed task %s initial progress unavailable: %s', execution.runId, error))
     signal.throwIfAborted()
+    agentCreationStarted = true
     const handle = await ctx.agents.create({
       sessionId: SessionId(execution.sessionRef), signal,
       meta: { delegationDepth: depth },
       agentOptions: { provider: binding.provider, model: binding.model },
       setup(childCtx, agent) {
+        journal?.install(childCtx, agent)
         releaseCaller = bindToolCaller(agent, () => {
           signal.throwIfAborted()
           assertExecutionPreset(binding, execution.task.realm, execution.preset)
@@ -174,7 +188,7 @@ export async function runGovernedTask(ctx: Context, execution: GovernedExecution
     const cancel = () => handle.agent.cancel({ kind: 'parent' })
     signal.addEventListener('abort', cancel, { once: true })
     detach = () => signal.removeEventListener('abort', cancel)
-    if (signal.aborted) return { ...result, state: 'CANCELLED', summary: 'Task cancelled before its first turn' }
+    signal.throwIfAborted()
     handle.agent.followup(createUserMessage({ content: [{ type: 'text', text: execution.task.intent }], source: { kind: 'user' } }))
     await handle.agent.whenIdle()
     const body = readChildResult(handle.agent, execution.runId)
@@ -195,6 +209,7 @@ export async function runGovernedTask(ctx: Context, execution: GovernedExecution
       result.state = 'FAILED'
       result.summary = 'Agent completed without a deliverable'
     }
+    journal?.seal(result)
     if (Buffer.byteLength(JSON.stringify(result), 'utf8') > (closedFiles?3_000_000:900_000)) {
       result.state = 'FAILED'; result.summary = 'Agent result exceeds the supported receipt size'; delete result.output
     }
@@ -205,18 +220,22 @@ export async function runGovernedTask(ctx: Context, execution: GovernedExecution
     return result
   } catch (error) {
     ctx.logger.warn('governed task %s stopped: %s', execution.runId, error)
-    return { ...result, state: signal.aborted ? 'CANCELLED' : 'FAILED', summary: signal.aborted ? 'Execution cancelled or timed out' : 'Agent execution failed; inspect its session log' }
+    result.state = signal.aborted ? 'CANCELLED' : 'FAILED'
+    result.summary = signal.aborted ? 'Execution cancelled or timed out' : 'Agent execution failed; inspect its session log'
+    journal?.seal(result)
+    return result
   } finally {
     releaseCaller?.()
     files?.seal()
     repository?.seal()
     // Keep tool scopes until the child has stopped. Clearing first would turn an
     // in-flight connector call into an ordinary, unrestricted session call.
-    let disposed = true
+    let disposed = !agentCreationStarted || !!dispose
     try { await dispose?.() } catch (error) {
       disposed = false
       ctx.logger.warn('governed session disposal failed: %s', error)
     }
+    if (result.trusted_delivery) result.trusted_delivery.execution_stopped = disposed
     detach?.()
     // 清掉这一次的收窄条件。**必须清**：受治理执行的会话 id 是从 run_id 确定性派生的，
     // 同一个 run 重试会算出同一个 sessionRef——不清就会读到上一次执行留下的空间清单。
@@ -227,7 +246,12 @@ export async function runGovernedTask(ctx: Context, execution: GovernedExecution
     if (disposed && connectorBound) {
       (ctx as { connectorScope?: ConnectorSessionScope }).connectorScope?.clear(execution.sessionRef)
     }
-    if (disposed) releaseMeter?.()
+    // Persist the exact receipt and unfinished cleanup before a fallible revoke
+    // can reject this call. The delivery worker resumes that stage after restart.
+    await checkpoint?.(result, disposed && !!releaseMeter)
+    if (disposed && releaseMeter) {
+      try { await releaseMeter() } catch (error) { throw new GovernedCleanupError(result, releaseMeter, error) }
+    }
   }
 }
 
@@ -240,9 +264,9 @@ export function startGovernedDispatch(ctx: Context, store: GovernedStore, onErro
   let delivering: Promise<void> | undefined
   let closed = false
   let paused = false
-  const persist = async (execution: GovernedExecution, result: GovernedResult) => {
+  const persist = async (execution: GovernedExecution, result: GovernedResult, cleanupPending: boolean) => {
     for (;;) {
-      try { await store.save(execution, result); return } catch (error) {
+      try { await store.save(execution, result, cleanupPending); return } catch (error) {
         if (closing.signal.aborted || error instanceof ExecutionConflictError) throw error
         onError(error)
         await delay(1000, undefined, { signal: closing.signal }).catch(() => {})
@@ -260,8 +284,9 @@ export function startGovernedDispatch(ctx: Context, store: GovernedStore, onErro
         const stop = new AbortController()
         if (closed) stop.abort()
         const done = runGovernedTask(ctx, execution, store.config.binding, store.config.nodeId,
-          stop.signal, store.config.promptSource, signal => prepareGovernedRun(store.config, execution, undefined, signal), new GovernedProgressReporter(store.config, execution))
-          .then(result => persist(execution, result)).catch(onError).finally(() => active.delete(execution.runId))
+          stop.signal, store.config.promptSource, signal => prepareGovernedRun(store.config, execution, undefined, signal), new GovernedProgressReporter(store.config, execution),
+          (result, cleanupPending) => persist(execution, result, cleanupPending))
+          .then(() => {}).catch(onError).finally(() => active.delete(execution.runId))
         active.set(execution.runId, { execution, stop, done })
       }
     })().catch(error => {
@@ -270,9 +295,14 @@ export function startGovernedDispatch(ctx: Context, store: GovernedStore, onErro
       onError(error)
     }).finally(() => { running = undefined })
   }
+  const revokeMetering = async (sessionRef: string) => {
+    const scope = (ctx as { meteringScope?: SessionMeterScope }).meteringScope
+    if (!scope?.revoke) throw new Error('governed result cleanup requires the metering authority')
+    await scope.revoke(sessionRef)
+  }
   const deliver = () => {
     if (closed || delivering) return
-    delivering = store.deliver().catch(onError).finally(() => { delivering = undefined })
+    delivering = store.deliver(revokeMetering).catch(onError).finally(() => { delivering = undefined })
   }
   const timer = setInterval(() => { tick(); deliver() }, 1000)
   timer.unref()
@@ -293,7 +323,7 @@ export function startGovernedDispatch(ctx: Context, store: GovernedStore, onErro
       for (const item of active.values()) item.stop.abort()
       await Promise.allSettled([...active.values()].map(item => item.done))
       await delivering
-      await store.deliver().catch(onError)
+      await store.deliver(revokeMetering).catch(onError)
     },
   }
 }

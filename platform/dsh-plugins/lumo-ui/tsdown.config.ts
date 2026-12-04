@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
+import { createRequire } from 'node:module'
+import { DOCUMENT_ASSET_FILES, DOCUMENT_ASSET_PREFIX, documentAssetDirectory } from './src/document-editor-assets.ts'
 
 const id = '@lumo/dsh-platform-ui'
 const cssPrefix = '\0lumo-css:'
@@ -8,7 +10,7 @@ const cssPlugin = {
   name: 'lumo-css-inline',
   resolveId(source: string, importer?: string) {
     if (!source.endsWith('.css') || importer === undefined) return null
-    return cssPrefix + resolve(dirname(importer), source) + '.mjs'
+    return cssPrefix + (source.startsWith('.') ? resolve(dirname(importer), source) : createRequire(importer).resolve(source)) + '.mjs'
   },
   load(source: string) {
     if (!source.startsWith(cssPrefix)) return null
@@ -21,10 +23,21 @@ const browser = {
   name: `${id}/client`,
   entry: { client: 'src/client/index.tsx' },
   outDir: 'lib', format: 'cjs', platform: 'browser', dts: false, sourcemap: true, clean: false, minify: true,
-  external: [/^react-dom(?:\/|$)/u, /^@deepseek-ai\/dsh-client-ui-primitives$/u, /^@deepseek-ai\/dsh-client-ui-renderer(\/|$)/u, /^@deepseek-ai\/dsh-client-ui-theme(\/|$)/u,
+  alias: { exceljs: createRequire(import.meta.url).resolve('exceljs/dist/exceljs.min.js'), fflate: createRequire(import.meta.url).resolve('fflate/browser') },
+  noExternal: [/^@docx-editor\.dev\//u, /^(?:exceljs|dompurify|marked|fflate)(?:\/|$)/u],
+  external: [/^react(?:\/|$)/u, /^react-dom(?:\/|$)/u, /^@deepseek-ai\/dsh-client-ui-primitives$/u, /^@deepseek-ai\/dsh-client-ui-renderer(\/|$)/u, /^@deepseek-ai\/dsh-client-ui-theme(\/|$)/u,
     /^@deepseek-ai\/dsh-client-ui-sidebar-documentpreview\/client$/u],
-  plugins: [cssPlugin],
+  plugins: [cssPlugin, {
+    name: 'lumo-word-shaper',
+    resolveDynamicImport(source: string, importer: string) {
+      // The upstream font shaper is an async ESM module. Keep its native import
+      // outside the shell's synchronous CommonJS factory and serve it locally.
+      if (source === './dist-M3Q5JCPD.js' && importer.includes('@docx-editor.dev/core/')) return { id: DOCUMENT_ASSET_PREFIX + DOCUMENT_ASSET_FILES[0], external: 'absolute' }
+      return null
+    },
+  }],
   outputOptions: {
+    inlineDynamicImports: true,
     entryFileNames: 'client.js',
     banner: `window.__ModuleLoader__.load({ id: ${JSON.stringify(id)}, factory: (require) => {`,
     footer: 'return module.exports; } });',
@@ -47,6 +60,7 @@ const node = {
       // McpBridge is bundled into lib/index.js, so its import.meta.url now
       // resolves here. Ship the executable alongside it in previews/releases.
       this.emitFile({ type: 'asset', fileName: 'mcp-relay.mjs', source: readFileSync(new URL('../dual-plugins/src/mcp-relay.mjs', import.meta.url), 'utf8') })
+      for (const name of DOCUMENT_ASSET_FILES) this.emitFile({ type: 'asset', fileName: `document-assets/${name}`, source: readFileSync(resolve(documentAssetDirectory(), name)) as never })
     },
   }],
   outputOptions: { entryFileNames: 'index.js' },

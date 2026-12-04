@@ -22,7 +22,7 @@ async function fixture(chunks?: () => AsyncIterable<StreamChunk>) {
   closers.push(() => meter.close())
   await meter.init()
   await meter.raw(`CREATE TABLE llm_providers(model TEXT PRIMARY KEY, price_in_per_mtok NUMERIC,
-    price_out_per_mtok NUMERIC); INSERT INTO llm_providers VALUES('mock',100,200)`)
+    price_out_per_mtok NUMERIC, enabled BOOLEAN DEFAULT true); INSERT INTO llm_providers VALUES('mock',100,200,true)`)
   await meter.setBudget('user', binding.userId, 1_000_000)
   await meter.setBudget('project', binding.projectId, 1_000_000)
   const ctx = new Context()
@@ -70,7 +70,7 @@ pgTest('真实 Agent 的 sessionId/usage 进入 PG，归因到绑定 owner/proje
   expect(requests).toHaveLength(1)
 })
 
-pgTest('重复 usage 是累计快照，消费者提前结束仍同步扣账，不能用下一次请求抢过预算', async () => {
+pgTest('重复 usage 是累计快照，消费者提前结束保存估算消耗待对账', async () => {
   const { ctx, meter, caps } = await fixture(async function* () {
     yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 1 } }
     yield { type: 'usage', usage: { inputTokens: 1000, outputTokens: 100 } }
@@ -81,11 +81,12 @@ pgTest('重复 usage 是累计快照，消费者提前结束仍同步扣账，�
   for await (const chunk of ctx.llm.stream({ provider: 'mock', model: 'mock', messages: [], sessionId: SessionId('partial-session') })) {
     if (chunk.type === 'text-delta') break
   }
-  expect(await caps.spentCents('governed-run', 'partial-session')).toBeCloseTo(12)
-  expect((await meter.raw<{ payload: { qty: number } }>('SELECT payload FROM usage_event_outbox'))[0]!.payload.qty).toBe(1100)
+  expect(await caps.spentCents('governed-run', 'partial-session')).toBe(0)
+  expect(await meter.raw('SELECT payload FROM usage_event_outbox')).toEqual([])
+  expect(await meter.raw('SELECT phase,usage_state,observed FROM llm_meter_intents')).toMatchObject([{ phase: 'pending', usage_state: 'estimated', observed: { inputTokens: 1000, outputTokens: 100 } }])
 })
 
-pgTest('模型在报告 usage 后失败仍记录已知消耗；无 usage 的失败不编造账单', async () => {
+pgTest('模型失败保留已报告的估算消耗与未知消耗等待对账', async () => {
   let report = true
   const { ctx, meter } = await fixture(async function* () {
     if (report) yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 2 } }
@@ -94,7 +95,8 @@ pgTest('模型在报告 usage 后失败仍记录已知消耗；无 usage 的失�
   await consume(ctx.llm.stream({ provider: 'mock', model: 'mock', messages: [], sessionId: SessionId('failed-session') }))
   report = false
   await consume(ctx.llm.stream({ provider: 'mock', model: 'mock', messages: [], sessionId: SessionId('no-usage-session') }))
-  expect((await meter.raw<{ payload: { qty: number } }>('SELECT payload FROM usage_event_outbox')).map(row => row.payload.qty)).toEqual([12])
+  expect(await meter.raw('SELECT payload FROM usage_event_outbox')).toEqual([])
+  expect(await meter.raw('SELECT phase,usage_state FROM llm_meter_intents ORDER BY created_at')).toEqual([{ phase: 'pending', usage_state: 'estimated' }, { phase: 'pending', usage_state: 'unknown' }])
 })
 
 it('会话计量绑定拒绝覆盖、复制入参和读回值，旧释放器不能撤销新绑定', () => {

@@ -67,12 +67,17 @@ func main() {
 		// 与单机形态的最优解不同，代码不替用户拍板。
 		batchWindowMs = flag.Int64("batch-window-ms", envOrInt64("LUMO_LLM_BATCH_WINDOW_MS", 0),
 			"批处理汇聚窗口（毫秒）：0 = 关闭（请求直通）；>0 时每个请求最多被延迟这么久以对齐上游批")
-		batchMax = flag.Int("batch-max", envOrInt("LUMO_LLM_BATCH_MAX", batch.DefaultMaxBatch),
+		strictMaxTokens = flag.Int64("strict-max-tokens", envOrInt64("LUMO_LLM_STRICT_MAX_TOKENS", 0), "strict reservation token bound; 0 keeps legacy preflight")
+		batchMax        = flag.Int("batch-max", envOrInt("LUMO_LLM_BATCH_MAX", batch.DefaultMaxBatch),
 			"单批请求数上限：达到即放行，不必等窗口走完（窗口开启时必为正）")
 	)
 	flag.Parse()
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	if *strictMaxTokens < 0 || *strictMaxTokens > 1_000_000_000 {
+		log.Error("strict-max-tokens must be between 0 and 1000000000")
+		os.Exit(2)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if _, err := observability.ConfigureOTelFromEnv(ctx, "lumo-llm-gateway"); err != nil {
@@ -105,11 +110,27 @@ func main() {
 		os.Exit(1)
 	}
 
+	go func() {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				retryCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+				if err := st.RetrySettlements(retryCtx); err != nil {
+					log.Warn("计量结算重试失败", "err", err)
+				}
+				cancel()
+			}
+		}
+	}()
 	client := observability.ConfiguredHTTPClient(10 * time.Minute) // 流式长连接：总时长上限
 	gw := gateway.New(client, func(format string, args ...any) {
 		log.Warn("网关告警: "+format, args...)
 	})
-	srv := server.New(st, gw, log, server.WithCoalescer(coalescer))
+	srv := server.New(st, gw, log, server.WithCoalescer(coalescer), server.WithStrictReservation(*strictMaxTokens))
 	log.Info("批处理汇聚", "enabled", coalescer.Config().Enabled(),
 		"window_ms", *batchWindowMs, "max_batch", *batchMax)
 

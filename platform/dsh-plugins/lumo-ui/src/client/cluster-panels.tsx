@@ -3,6 +3,9 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { deriveThreadBoard, type ThreadFacts } from './thread-board.ts'
 import { downloadFile } from './download-file.ts'
 import { DirectoryUserPicker } from './directory-user-picker.tsx'
+import { TrustedDeliveryPanel } from './trusted-delivery-panel.tsx'
+import { FlowDraftEditor } from './flow-draft-editor.tsx'
+import { FlowCreatePanel } from './flow-create-panel.tsx'
 
 type Request = <T>(path: string, init?: RequestInit) => Promise<T>
 type Capability = { clusterReady: boolean; organization: boolean }
@@ -630,7 +633,7 @@ export interface TaskIntentFacts {
   score_weights?: Record<string, number>; schedule?: unknown
   scheduler_task_id?: string; assigned_node_id?: string; last_error?: string
 }
-export interface TaskRunFacts { id: string; attempt: number; state: string; worker_id?: string; assigned_node_id?: string; last_error?: string }
+export interface TaskRunFacts { id: string; attempt: number; state: string; worker_id?: string; assigned_node_id?: string; session_ref?: string; last_error?: string }
 export interface TaskResultFacts {
   task_id?: string; run_id: string; state: string; session_ref?: string; node_id?: string
   summary?: string; output?: unknown; created_at?: string
@@ -876,8 +879,10 @@ function EvidenceFile({ file }: { file: NonNullable<TaskResultFacts['files']>[nu
   </details>
 }
 
-export function TaskEvidencePanel({ taskID, request, runID, result, error, busy, label, close }: {
+export function TaskEvidencePanel({ taskID, request, runID, result, error, busy, label, close, actor, run }: {
   taskID: string; request: Request; runID: string; result: TaskResultFacts | null; error: string; busy: boolean; label: (state: string) => string; close: () => void
+  actor?: { realm: string; userId: string } | null
+  run?: TaskRunFacts | undefined
 }) {
   const { present: hasOutput, text: output } = readTaskOutput(result?.output)
   const[publicationBusy,setPublicationBusy]=useState(false),[publicationError,setPublicationError]=useState(''),[publicationURL,setPublicationURL]=useState('')
@@ -938,6 +943,7 @@ export function TaskEvidencePanel({ taskID, request, runID, result, error, busy,
       </section> : null}
       <small className="lumo-form-note">{`上报时间 ${result.created_at ? new Date(result.created_at).toLocaleString('zh-CN') : '未记录'} · 结果行不可变，重放不会覆盖`}</small>
     </> : null}
+    {actor ? <TrustedDeliveryPanel key={`${actor.realm}:${actor.userId}:${taskID}:${runID}`} request={request} actor={actor} taskID={taskID} runID={runID} run={run} /> : null}
     <TaskArtifactsPanel request={request} taskID={taskID} runID={runID} />
   </div>
 }
@@ -983,6 +989,7 @@ export function FlowManagementPanel({ request, projects, refresh }: { request: R
     <div className="lumo-section-title"><div><b>流程编辑与审核</b><span>{loading ? '正在同步' : `${flows.length} 条项目流程`}</span></div><Button disabled={loading} onClick={() => void load()}>刷新目录</Button></div>
     <Feedback error={error} />
     <div className="lumo-cluster-toolbar"><label>项目<select value={projectID} onChange={event => { setProjectID(event.target.value); setFlowID(''); setFlows([]) }}><option value="">选择项目</option>{projects.filter(project => project.id).map(project => <option key={project.id} value={project.id}>{project.name ?? project.id}</option>)}</select></label><label>流程<select value={flowID} disabled={loading} onChange={event => setFlowID(event.target.value)}><option value="">选择流程</option>{flows.map(flow => <option key={flow.id} value={flow.id}>{flow.name} · {flowStatus[flow.status] ?? flow.status}{changes[flow.id] ? ` · 修订${flowStatus[changes[flow.id]!] ?? changes[flow.id]}` : ''}</option>)}</select></label></div>
+    {projectID ? <FlowCreatePanel key={projectID} projectID={projectID} request={request} onCreated={async id => { const project = projectID; await reload(); if (project === currentProjectID.current) setFlowID(id) }} /> : null}
     {flowID ? <FlowManagementEditor key={flowID} request={request} flowID={flowID} refresh={reload} /> : <p className="lumo-inline-empty">{loading ? '正在读取项目流程。' : error ? '流程目录读取失败。' : '暂无可管理的项目流程。'}</p>}
   </section>
 }
@@ -1038,6 +1045,7 @@ function FlowManagementEditor({ request, flowID, refresh }: { request: Request; 
       <div className="lumo-section-title"><div><b>{data.flow.name}</b><span>{flowStatus[data.flow.status] ?? data.flow.status} · v{data.flow.version} · {data.flow.author}{data.change ? ` · 修订${flowStatus[data.change.status] ?? data.change.status} (${data.change.revision})` : ''}</span></div><div className="lumo-form-actions"><Button disabled={loading || action.busy} onClick={() => void load()}>重新读取</Button>{data.capabilities.createChange ? <Button disabled={loading || action.busy} onClick={() => void change('create', '修订草稿已创建，当前发布版本继续生效。')}>创建修订</Button> : null}{data.capabilities.discardChange ? <Button danger disabled={loading || action.busy} onClick={() => void change('discard', '修订草稿已撤回。')}>撤回修订</Button> : null}</div></div>
       {(data.change?.reviewComment || data.flow.reviewComment) ? <div className="lumo-cluster-feedback error">审核意见：{data.change?.reviewComment || data.flow.reviewComment}</div> : null}
       {baseChanged ? <div className="lumo-cluster-feedback error" role="alert">发布版本已变更，此修订基于 v{data.change?.baseVersion}，当前为 v{data.flow.version}。需撤回后基于当前版本重新修订。</div> : null}
+      <FlowDraftEditor request={request} flowID={flowID} source={source} onChange={setSource} editable={data.capabilities.edit && !loading && !action.busy} />
       <form className="lumo-governance-form lumo-cluster-form" onSubmit={save}>
         <label className="wide">流程名称<input required maxLength={160} value={name} disabled={loading || action.busy} readOnly={!data.capabilities.edit || Boolean(data.change)} onChange={event => setName(event.target.value)} /></label>
         <label className="wide">流程定义<textarea required rows={12} maxLength={900000} spellCheck={false} value={source} disabled={loading || action.busy} readOnly={!data.capabilities.edit} onChange={event => setSource(event.target.value)} /></label>

@@ -217,7 +217,7 @@ export function parseTeamState(value: unknown, teamId: string): TeamState {
       // 「没有验收条件」，于是验收全线 fail-closed —— 而写入侧一切正常。
       // `store.spec.ts` 的 acceptance 往返用例钉的就是这里。
       ...typeof task['acceptance'] === 'string' ? { acceptance: task['acceptance'] } : {},
-      ...typeof dependencyPolicy === 'string' ? { dependencyPolicy: dependencyPolicy as TeamState['tasks'][number]['dependencyPolicy'] } : {},
+      ...typeof dependencyPolicy === 'string' ? { dependencyPolicy: dependencyPolicy as NonNullable<TeamState['tasks'][number]['dependencyPolicy']> } : {},
       ...review === undefined ? {} : { review },
       ...execution === undefined ? {} : { execution },
       // 只认显式 `true`：旧行没有这个键，脏数据里的字符串 `"true"` / `1` 都不是它。

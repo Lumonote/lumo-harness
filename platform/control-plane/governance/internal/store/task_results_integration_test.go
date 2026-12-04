@@ -66,6 +66,7 @@ func taskTestStore(t *testing.T) *Store {
 
 func seedResultTask(t *testing.T, s *Store, id, parent string) domain.DelegatedTask {
 	t.Helper()
+	ensureTaskTransitionTestAuthority(t, s)
 	task := domain.DelegatedTask{ID: id, Realm: "realm", Title: id, Intent: "produce " + id,
 		RequesterUserID: "manager", AssigneeUserID: "employee", AssigneeWorkerID: "user:employee",
 		State: domain.DelegationRunning, BusinessState: domain.BusinessExecuting,
@@ -77,6 +78,22 @@ func seedResultTask(t *testing.T, s *Store, id, parent string) domain.DelegatedT
 		t.Fatal(err)
 	}
 	return task
+}
+
+// Production transitions recheck persisted role grants. Old task-only fixtures
+// must supply that authority without overriding custom policy fixtures.
+func ensureTaskTransitionTestAuthority(t *testing.T, s *Store) {
+	t.Helper()
+	if _, err := s.pool.Exec(context.Background(), `INSERT INTO governance_roles(realm,id,name,status)
+SELECT 'realm','task-test-manager','Task test manager','active'
+WHERE NOT EXISTS(SELECT 1 FROM governance_user_roles WHERE realm='realm' AND user_id='manager')
+ON CONFLICT DO NOTHING;
+INSERT INTO governance_role_permissions(realm,role_id,action,effect)
+SELECT 'realm','task-test-manager','task:delegate','allow' WHERE EXISTS(SELECT 1 FROM governance_roles WHERE realm='realm' AND id='task-test-manager') ON CONFLICT DO NOTHING;
+INSERT INTO governance_user_roles(realm,user_id,role_id,granted_by)
+SELECT 'realm','manager','task-test-manager','fixture' WHERE NOT EXISTS(SELECT 1 FROM governance_user_roles WHERE realm='realm' AND user_id='manager') ON CONFLICT DO NOTHING`); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func resultFor(id string) domain.TaskResult {

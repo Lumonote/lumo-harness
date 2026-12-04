@@ -22,6 +22,7 @@ import { PgPlacementRecovery } from './placement-recovery.ts'
 import type { SubagentRun } from '@deepseek-ai/dsh-subagent'
 import { RemoteSubagentError } from './error.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { SessionMeterScope } from '../../../shared/seam-contracts/meter-attribution.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -61,7 +62,7 @@ export async function registerSubagentRemote(ctx: Context, config: RemoteConfig)
   const receipts = pool ? new PgSubagentReceipts(pool) : undefined
   const recovery = pool ? new PgPlacementRecovery(pool, { base: config.schedulerUrl.replace(/\/+$/, ''), realm: config.realm, controlPlaneToken: config.controlPlaneToken }) : undefined
   try { await receipts?.init(); await recovery?.init() } catch (error) { await pool?.end(); throw error }
-  const assembly = assembleRemote({ ...config, jobControl: ctx.jobControl, placementRecovery: recovery }, receipts)
+  const assembly = assembleRemote({ ...config, jobControl: ctx.jobControl, getMeteringScope: () => ctx.get('meteringScope') as SessionMeterScope | undefined, placementRecovery: recovery }, receipts)
   const host = config.callbackBindHost ?? config.callbackHost ?? '127.0.0.1'
 
   // EADDRINUSE 等监听失败必须 fail-fast:apply 拒绝 = 节点装配失败。只 log 的形态

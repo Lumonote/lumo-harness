@@ -24,7 +24,7 @@ describe('project memory across managed tools', () => {
   it('binds lookup to the current local session/workspace and rechecks project authority', async () => {
     const f = fixture()
     expect(await f.handlers.project_memory_query!({ ...f.args, query: 'architecture' }, f.context)).toMatchObject({ memories: [{ id: 'm' }] })
-    expect(f.forward.mock.calls[0]).toEqual(expect.arrayContaining([expect.stringContaining('state=published')]))
+    expect(f.forward.mock.calls[0]).toEqual(expect.arrayContaining(['/lumo/api/projects/p/memories/search?q=architecture&limit=20']))
     f.authorize.mockRejectedValue(new Error('revoked'))
     await expect(f.handlers.project_memory_query!(f.args, f.context)).rejects.toThrow('revoked')
     expect(f.forward).toHaveBeenCalledTimes(1)

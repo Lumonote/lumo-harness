@@ -35,10 +35,17 @@ export function installSharedTools(ctx: Context, host: DualHost | undefined, con
     const tools = get('connectorTools') as ConnectorTools | undefined, client = get('connectors') as ConnectorClient | undefined
     if (!tools || !client) return
     scope.effect(() => {
+      const dispatch = new Map([
+        ['connector_list', (_args: Record<string, unknown>, context: Parameters<ConnectorTools['list']>[0]) => tools.list(context)],
+        ['connector_invoke', (args: Record<string, unknown>, context: Parameters<ConnectorTools['invoke']>[1]) => tools.invoke(args, context)],
+        ['connector_inspect', (args: Record<string, unknown>, context: Parameters<ConnectorTools['inspect']>[1]) => tools.inspect(args, context)],
+        ['connector_unresolved', (args: Record<string, unknown>, context: Parameters<ConnectorTools['unresolved']>[1]) => tools.unresolved(args, context)],
+      ])
+      for (const def of tools.definitions) if (!dispatch.has(def.name)) throw new Error(`未支持的连接器工具：${def.name}`)
       connector = client
       const off = gateway.register({ manifestVersion: 1, id: 'connectors-shared', title: '连接器', pages: [], tools: tools.definitions.map(def => ({
         name: def.name, description: def.description, parameters: def.parameters as JsonSchemaLike,
-        action: def.name === 'connector_list' ? 'connector:list' : 'connector:invoke', risk: def.name === 'connector_list' ? 'low' : 'medium',
+        action: def.name === 'connector_invoke' ? 'connector:invoke' : 'connector:list', risk: def.name === 'connector_invoke' ? 'medium' : 'low',
         // The connector gateway owns operation-specific risk, exact approval receipts and replay.
         approval: 'never', channels: ['acp'],
       })) }, Object.fromEntries(tools.definitions.map(def => [def.name, (args: Record<string, unknown>, context: HandlerContext) => {
@@ -48,7 +55,7 @@ export function installSharedTools(ctx: Context, host: DualHost | undefined, con
           onAsk: (ask: Ask) => { if (ownsToolAsk(ask, caller)) pending.set(ask.id, ask) },
           onSettled: (ask: Ask) => { pending.delete(ask.id) },
         }
-        return def.name === 'connector_list' ? tools.list(invocation) : tools.invoke(args, invocation)
+        return dispatch.get(def.name)!(args, invocation)
       }])))
       return () => { off(); pending.clear(); if (connector === client) connector = undefined }
     }, 'lumo: shared connector consumer')

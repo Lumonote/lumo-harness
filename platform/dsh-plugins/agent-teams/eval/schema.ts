@@ -53,7 +53,7 @@ export interface QualityRun {
   submissions: Submission[]
   /** Whole-trial ledger total, including coordinator, all members, reviews and
    * retries. null means unavailable/incomplete, never a measured zero. */
-  cost: { microusd: number | null; evidence_refs: string[] }
+  cost: { microusd: number | null; known_microusd?: number; evidence_refs: string[] }
 }
 export interface QualityResults {
   schema_version: 'lumo-team-quality-results/v1'
@@ -218,9 +218,13 @@ export function parseResults(value: unknown, suite: QualitySuite): QualityResult
       }
     }
     const cost = object(run.cost, path + '.cost')
-    keys(cost, ['microusd', 'evidence_refs'], path + '.cost')
+    keys(cost, ['microusd', 'evidence_refs', ...(Object.hasOwn(cost, 'known_microusd') ? ['known_microusd'] : [])], path + '.cost')
     if (cost.microusd !== null) integer(cost.microusd, path + '.cost.microusd')
-    refs(cost.evidence_refs, path + '.cost.evidence_refs', cost.microusd !== null)
+    if (cost.known_microusd !== undefined) {
+      integer(cost.known_microusd, path + '.cost.known_microusd')
+      if (cost.microusd !== null && cost.known_microusd !== cost.microusd) fail(path, 'complete cost must equal known cost')
+    }
+    refs(cost.evidence_refs, path + '.cost.evidence_refs', cost.microusd !== null || typeof cost.known_microusd === 'number' && cost.known_microusd > 0)
   }
   return structuredClone(results) as unknown as QualityResults
 }

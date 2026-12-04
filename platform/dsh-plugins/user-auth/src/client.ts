@@ -115,6 +115,14 @@ export class GovernanceAuthClient {
     return body.public_key
   }
 
+  async scim(realm: string, path: string, method: string, token: string, body: string | undefined, etag?: string): Promise<Response> {
+    return this.call(`/v1/scim/${encodeURIComponent(realm)}/${path}`, { method, headers: { 'Content-Type': 'application/scim+json', 'X-Lumo-SCIM-Token': token, ...(etag ? { 'If-Match': etag } : {}) }, ...(body === undefined ? {} : { body }) })
+  }
+
+  async nativeAuth<T = unknown>(action: string, input: Record<string, unknown>): Promise<T> {
+    return this.json<T>(`/v1/auth/native/${action}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) })
+  }
+
   async oidcStatus(realm: string): Promise<OIDCStatus> {
     return this.json<OIDCStatus>(`/v1/auth/oidc?realm=${encodeURIComponent(realm)}`, {})
   }

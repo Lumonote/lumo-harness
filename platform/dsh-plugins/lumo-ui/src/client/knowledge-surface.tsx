@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { ExcelDataPreview, PdfDataPreview } from '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/client'
 import { KnowledgeLibraryEditor, type LibraryEditorResource } from './knowledge-library-editor.tsx'
+import { LibraryContentEditor } from './library-content-editor.tsx'
+import { LibraryDocumentCreation } from './library-document-creation.tsx'
+import { editableFormat } from './library-document-formats.ts'
 import { ApiError, api, apiBytes, apiText, encodeHeaderJSON } from './api.ts'
 import { BusyButton, DomainTabs, Empty, Glyph, Notice, Section, SpotlightCard, WorkspaceHero, formatSync } from './surface-shell.tsx'
 import type { KnowledgeHit, KnowledgeLibraryFile, KnowledgeLibraryFolder, KnowledgeLibraryGrant, KnowledgeResult, KnowledgeSource, KnowledgeSourceSummary, KnowledgeSources, VaultStatusInfo } from './surface-types.ts'
@@ -87,6 +90,7 @@ export function KnowledgeSurface({ onClose }: { onClose: () => void }) {
   const [libraryBusy, setLibraryBusy] = useState(false)
   const [libraryRemoval, setLibraryRemoval] = useState<{ type: 'file'; file: KnowledgeLibraryFile } | { type: 'folder'; folder: KnowledgeLibraryFolder } | null>(null)
   const [libraryEditing, setLibraryEditing] = useState<LibraryEditorResource | null>(null)
+  const [contentEditing, setContentEditing] = useState<string | null>(null)
   const libraryPending = useRef(false)
   const librarySequence = useRef(0)
   const previewSequence = useRef(0)
@@ -442,6 +446,7 @@ export function KnowledgeSurface({ onClose }: { onClose: () => void }) {
     return path
   })()
   return <div className="lumo-surface lumo-knowledge-surface">
+    {contentEditing ? <LibraryContentEditor key={contentEditing} docId={contentEditing} onClose={() => setContentEditing(null)} onSaved={async () => { clearKnowledgeQuery(); closeLibraryPreview(); await Promise.all([loadLibrary(), loadSources()]) }} /> : null}
     <WorkspaceHero surface="knowledge" onClose={onClose} statement="按领域查找、维护和核对资料。" description="从已发布内容开始检索；来源版本与索引维护在各自的工作区处理。">
       <div className="lumo-workspace-status"><span>当前检索范围</span><b><i aria-hidden="true" />{activeSpace || '全部空间'}</b><dl><div><dt>来源</dt><dd>{sources?.length ?? '—'}</dd></div><div><dt>检索方式</dt><dd className="lumo-knowledge-mode">{vaultStatus?.mode === 'keyword' ? '关键词' : vaultStatus ? '本地嵌入' : sources === null ? '待确认' : '语义'}</dd></div></dl><small>查询只读，结果保留来源 ID 与版本。</small></div>
     </WorkspaceHero>
@@ -498,6 +503,7 @@ export function KnowledgeSurface({ onClose }: { onClose: () => void }) {
       /> : null}
       <Section title="文件资料" meta={`${libraryFiles.length} 个当前身份可访问的文件`} actions={<BusyButton className="lumo-secondary" busy={libraryLoading} onClick={() => void loadLibrary()}>刷新</BusyButton>}>
         <p className="lumo-section-note">支持目录继承权限，文件夹或文件可分享给平台内用户和角色。上传的可识别文本会进入现有向量索引；可填写实体标签建立知识图谱关系。扫描 PDF 和图片由同一 DSH API 容器执行中文/英文 OCR。</p>
+        {canWriteLibraryFolder ? <LibraryDocumentCreation folderId={libraryFolderId} disabled={libraryBusy} onCreated={async file => { setContentEditing(file.docId); await loadLibrary() }} /> : null}
         <div className="lumo-library-toolbar">
           <div className="lumo-library-breadcrumb"><button type="button" onClick={() => { setLibraryFolderId(null); closeLibraryPreview() }}>资料库根目录</button>{libraryFolderPath.map(folder => <span key={folder.folderId}><i>／</i><button type="button" onClick={() => { setLibraryFolderId(folder.folderId); closeLibraryPreview() }}>{folder.name}</button></span>)}</div>
           {canWriteLibraryFolder ? <>
@@ -513,7 +519,7 @@ export function KnowledgeSurface({ onClose }: { onClose: () => void }) {
               {activeLibraryChildren.map(folder => <div className="lumo-library-folder-row" key={folder.folderId}><button type="button" onClick={() => { setLibraryFolderId(folder.folderId); setLibraryRemoval(null); closeLibraryPreview() }}><b>▰　{folder.name}</b><small>文件夹 · {folder.canEdit ? '可编辑' : '只读'}{folder.parentId && !visibleFolderIDs.has(folder.parentId) ? ' · 共享入口' : ''}</small></button>{folder.canEdit ? <div className="lumo-row-actions">{Number.isSafeInteger(folder.revision) && (folder.revision ?? 0) >= 1 ? <button type="button" className="lumo-quiet" disabled={libraryBusy} onClick={() => openLibraryEditor({ type: 'folder', folder })}>整理</button> : null}<button type="button" className="lumo-quiet" disabled={libraryBusy} onClick={() => void openLibraryShares({ type: 'folder', id: folder.folderId, name: folder.name })}>分享</button><button type="button" className="lumo-quiet lumo-delete-action" disabled={libraryBusy} onClick={() => setLibraryRemoval({ type: 'folder', folder })}>删除</button></div> : null}</div>)}
               {activeLibraryFiles.map(file => <article className={`lumo-library-file ${previewFile?.docId === file.docId ? 'selected' : ''}`} key={file.docId}>
                 <div><b>{file.filename}</b><small>{file.mimeType.split(';', 1)[0]} · {(file.byteSize / 1024 / 1024).toFixed(file.byteSize >= 1024 * 1024 ? 1 : 2)} MB · {file.extractionState === 'ready' ? '文本已入索引' : file.ocrState === 'unavailable' ? 'OCR 不可用' : file.extractionState === 'unsupported' ? '暂不支持文本提取' : file.extractionState === 'failed' ? '文本提取失败' : file.extractionState}</small></div>
-                <div className="lumo-row-actions"><button type="button" className="lumo-quiet" disabled={libraryBusy} onClick={() => void openLibraryPreview(file)}>预览</button>{file.canEdit ? <>{Number.isSafeInteger(file.revision) && (file.revision ?? 0) >= 1 ? <button type="button" className="lumo-quiet" disabled={libraryBusy} onClick={() => openLibraryEditor({ type: 'file', file })}>整理</button> : null}<button type="button" className="lumo-quiet" disabled={libraryBusy} onClick={() => void openLibraryShares({ type: 'file', id: file.docId, name: file.filename })}>分享</button></> : null}<a className="lumo-quiet" href={`/lumo/api/knowledge/library/files/${encodeURIComponent(file.docId)}/content?download=1`}>下载</a>{file.canEdit && /^[a-f0-9]{64}$/u.test(file.sha256) ? <button type="button" className="lumo-quiet lumo-delete-action" disabled={libraryBusy} onClick={() => setLibraryRemoval({ type: 'file', file })}>删除</button> : null}</div>
+                <div className="lumo-row-actions"><button type="button" className="lumo-quiet" disabled={libraryBusy} onClick={() => void openLibraryPreview(file)}>预览</button>{editableFormat(file.filename) ? <button type="button" className="lumo-quiet" disabled={libraryBusy} onClick={() => setContentEditing(file.docId)}>{file.canEdit ? '编辑正文' : '查看正文'}</button> : null}{file.canEdit ? <>{Number.isSafeInteger(file.revision) && (file.revision ?? 0) >= 1 ? <button type="button" className="lumo-quiet" disabled={libraryBusy} onClick={() => openLibraryEditor({ type: 'file', file })}>整理</button> : null}<button type="button" className="lumo-quiet" disabled={libraryBusy} onClick={() => void openLibraryShares({ type: 'file', id: file.docId, name: file.filename })}>分享</button></> : null}<a className="lumo-quiet" href={`/lumo/api/knowledge/library/files/${encodeURIComponent(file.docId)}/content?download=1`}>下载</a>{file.canEdit && /^[a-f0-9]{64}$/u.test(file.sha256) ? <button type="button" className="lumo-quiet lumo-delete-action" disabled={libraryBusy} onClick={() => setLibraryRemoval({ type: 'file', file })}>删除</button> : null}</div>
               </article>)}
               {activeLibraryChildren.length === 0 && activeLibraryFiles.length === 0 ? <Empty>{libraryError ? '资料库请求未成功，请刷新后重试。' : '此文件夹还没有内容。' + (canWriteLibraryFolder ? '可新建子文件夹或上传文件。' : '')}</Empty> : null}
             </>}

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RoleResponsibilitiesEditor } from '../src/client/role-responsibilities.tsx'
 import { RoleLibraryControls } from '../src/client/role-library-controls.tsx'
@@ -71,9 +71,10 @@ describe('role library, expert definitions and tool switching', () => {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ identity, models: { currentModelId: 'fast', availableModels: [{ id: 'fast', name: '快速模型' }, { id: 'expert', name: '专家模型' }] } })))
     const save = vi.fn(async () => true)
     const view = render(<RoomEngineSettings role={role} identity={key} cwd="/workspace" engines={engines} disabled={false} save={save} />)
-    view.container.querySelector('details')!.open = true
+    const details = view.container.querySelector('details')!
+    await act(async () => { details.open = true; fireEvent(details, new Event('toggle')) })
+    view.container.querySelector('details details')!.open = true
     fireEvent.change(screen.getByLabelText('分析专家 执行工具'), { target: { value: 'claude-code' } })
-    fireEvent.click(screen.getByRole('button', { name: '选择分析专家 新模型' }))
     await screen.findByRole('option', { name: '专家模型 · expert' })
     fireEvent.change(screen.getByLabelText('分析专家 新模型'), { target: { value: 'expert' } })
     fireEvent.click(screen.getByRole('button', { name: '保存工具与模型' }))

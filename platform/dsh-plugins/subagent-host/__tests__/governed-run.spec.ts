@@ -3,12 +3,14 @@ import { Context } from '@deepseek-ai/cordis'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { LlmAdapter, ToolCallId, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import { runGovernedTask, startGovernedDispatch } from '../src/governed-run.ts'
+import { GovernedCleanupError, runGovernedTask, startGovernedDispatch } from '../src/governed-run.ts'
 import { ExecutionConflictError, type GovernedExecution, type GovernedResult } from '../src/governed-dispatch.ts'
-import { binding, config, execution } from './governed-fixtures.ts'
+import { binding, config, execution, trustedPreparation } from './governed-fixtures.ts'
+import { prepareGovernedRun } from '../src/run-review.ts'
 import { KNOWLEDGE_TOOL_NAMES } from '../../../shared/seam-contracts/knowledge.ts'
 import { resolveToolCaller } from '../../../shared/seam-contracts/tool-caller.ts'
 import { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionMeterRegistry } from '../../../shared/seam-contracts/meter-attribution.ts'
 
 const contexts: Context[] = []
 afterEach(async () => {
@@ -45,6 +47,45 @@ it('binds current governed identity without expanding its tool allowlist and rev
   expect(identity).toEqual({ realm: 'realm', userId: 'owner', projectId: 'project', agentId: 'writer', runId: 'run-1', depth: 1 })
   expect(requests.every(request => (request.tools ?? []).length === 0)).toBe(true)
   await expect(resolveToolCaller(active!)).rejects.toThrow('no longer active')
+})
+
+it('waits for durable child-budget revocation before returning a governed result', async () => {
+  const { ctx } = await context('Verified output')
+  let beginRevocation!: () => void, finishRevocation!: () => void
+  const started = new Promise<void>(resolve => { beginRevocation = resolve })
+  const revoked = new Promise<void>(resolve => { finishRevocation = resolve })
+  const scope = new SessionMeterRegistry({
+    issue: vi.fn(), adopt: vi.fn(), assertActive: vi.fn(), release: vi.fn(),
+    revokeParent: vi.fn(async () => { beginRevocation(); await revoked }),
+  })
+  ctx.provide('meteringScope', scope)
+  let completed = false
+  const pending = runGovernedTask(ctx, execution(), binding, config.nodeId, new AbortController().signal)
+    .then(result => { completed = true; return result })
+  try {
+    await started
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(scope.resolve('session-run-1')).toBeUndefined()
+    expect(completed).toBe(false)
+  } finally {
+    finishRevocation()
+    expect((await pending).state).toBe('COMPLETED')
+  }
+})
+
+it('retains a direct caller receipt and retries only failed cleanup', async () => {
+  const { ctx, requests } = await context('Completed immutable output')
+  const revokeParent = vi.fn().mockRejectedValueOnce(new Error('temporary revoke failure')).mockResolvedValue(undefined)
+  const scope = new SessionMeterRegistry({ issue: vi.fn(), adopt: vi.fn(), assertActive: vi.fn(), release: vi.fn(), revokeParent })
+  ctx.provide('meteringScope', scope)
+  const failure = await runGovernedTask(ctx, execution(), binding, config.nodeId, new AbortController().signal).catch(error => error)
+  expect(failure).toBeInstanceOf(GovernedCleanupError)
+  expect(failure.result).toMatchObject({ state: 'COMPLETED', output: [{ type: 'text', text: 'Completed immutable output' }] })
+  expect(scope.resolve('session-run-1')).toBeUndefined()
+  await failure.retry()
+  await failure.retry()
+  expect(revokeParent).toHaveBeenCalledTimes(2)
+  expect(requests).toHaveLength(1)
 })
 
 it('executes a governed turn through the public Agent API with its installed identity and inherited contract', async () => {
@@ -272,7 +313,8 @@ it('installs the knowledge scope from the preset and clears it afterwards', asyn
   })
   const item = execution()
   item.preset = { ...item.preset, knowledge_space_ids: ['space-a', 'space-b'] }
-  const result = await runGovernedTask(ctx, item, binding, config.nodeId, new AbortController().signal)
+  const result = await runGovernedTask(ctx, item, binding, config.nodeId, new AbortController().signal, undefined,
+    signal => prepareGovernedRun(config, item, async () => Response.json(trustedPreparation(item)), signal))
   expect(result.state).toBe('COMPLETED')
   expect(set).toEqual([['session-run-1', ['space-a', 'space-b']]])
   // **必须清**：受治理执行的会话 id 从 run_id 确定性派生，同一个 run 重试会算出同一个

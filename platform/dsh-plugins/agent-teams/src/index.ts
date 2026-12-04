@@ -1,3 +1,7 @@
+import { startLocalHandoff } from './local-handoff.ts'
+import { handoffFromPrompt } from '../../../shared/seam-contracts/context-handoff.ts'
+import { installQuality } from './quality-plugin.ts'
+import type { QualityExecutionConfig } from './quality-types.ts'
 /**
  * @lumo/agent-teams —— `docs/architecture.md` §7.3 的 `ctx.lumoAgentTeams`：
  * roster + 任务板(DAG) + 会合面，**一份代码同时成立在单机与集群两种部署形态上**。
@@ -69,6 +73,7 @@ const DEFAULT_REALM = 'agent-teams'
 
 /** 插件配置。 */
 export interface AgentTeamsConfig {
+  qualityExecution?: QualityExecutionConfig
   /** Storage hub 中承载团队名册的后端名：桌面 sqlite，服务器 pg。 */
   storageBackend?: 'sqlite' | 'pg'
   /**
@@ -102,6 +107,7 @@ export interface AgentTeamsConfig {
 
 /** Schemastery validation for {@link AgentTeamsConfig} */
 export const Config: z<AgentTeamsConfig> = z.object({
+  qualityExecution: z.union([z.object({ governanceUrl: z.string(),taskId: z.string(),projectId: z.string(), timeoutMs: z.number(), configurations: z.array(z.object({id: z.string(), topology: z.union(['planner-worker', 'pipeline', 'deliberation'] as const), members: z.array(z.object({role: z.string(),provider: z.string(),model: z.string(),presetId: z.string(),presetRevision: z.number(),systemPrompt: z.string(),skills: z.array(z.object({id: z.string(),version: z.string(),content: z.string()}))}))})) })]),
   storageBackend: z.union(['sqlite', 'pg'] as const),
   memberProvider: z.string(),
   maxMembers: z.number(),
@@ -118,6 +124,7 @@ export const Config: z<AgentTeamsConfig> = z.object({
   threadExecution: z.union([z.object({
     distributed: z.boolean(), sessionControlUrl: z.string(), governanceUrl: z.string(), projectId: z.string(), agentId: z.string(),
     presetRevision: z.number(), provider: z.string(), model: z.string(), timeoutMs: z.number(),
+    toolActions: z.array(z.object({ connectorId: z.string(), operation: z.string(), version: z.number() })),
   })]),
 })
 
@@ -150,10 +157,12 @@ interface SubagentsFacetLike {
 }
 
 /** 将上游托管 activation 接到团队内部的 one-shot 执行面。 */
-export function createMemberSeam(subagents: SubagentsFacetLike, configured?: string): MemberSeam {
+export function createMemberSeam(subagents: SubagentsFacetLike, configured?: string, runtime?: Context): MemberSeam {
   return {
     list: () => availableMemberProviders(subagents, configured),
     async start(provider, { label, signal, ...request }) {
+      const handoff=handoffFromPrompt(request.prompt)
+      if(handoff && runtime){if(provider==='spawn')return startLocalHandoff(runtime,{label,signal,...request},handoff);if(provider!=='lumo-remote')throw new Error('Structured handoff requires a receiver that enforces the handoff permission scope')}
       const activation = await subagents.startActivation({ provider, label, ...request, signal, delivery: 'caller' })
       return {
         id: activation.childId,
@@ -222,6 +231,8 @@ export function apply(ctx: Context, config: AgentTeamsConfig): void {
   //
   // 不能在这里快照一次：storage / mailbox / subagents 的挂载顺序不由本插件决定，
   // 快照会把「晚一步挂上」永久固化成内存兜底 —— 团队看起来一切正常，重启即丢。
+  let qualityStorage: StorageFacetLike | undefined
+  if (config.qualityExecution) installQuality(ctx, config.qualityExecution, realm, config.actingUserId ?? '', config.controlPlaneToken ?? '', () => qualityStorage)
   let store = createTeamStore(undefined)
   let courier: TeamCourier = createCourier(undefined, realm)
   let surface: MemberSurface | undefined
@@ -293,17 +304,27 @@ export function apply(ctx: Context, config: AgentTeamsConfig): void {
         const parent = input.parent as {id?: string} | undefined
         return !!parent?.id && parent.id === input.thread.coordinator_session_ref && runtimeCtx.agents.get(SessionId(parent.id)) === input.parent
       }
+      const meterScope = runtimeCtx.get('meteringScope') as SessionMeterScope
+      const resolveBudgetScope = async (input: Parameters<ThreadRoundRunner['start']>[0]) => {
+        const delegated = await dispatch?.budgetScope(input)
+        if (delegated) return delegated
+        const authority = meterScope.capture?.(input.thread.coordinator_session_ref)
+        await authority?.assertCurrent()
+        const attribution = authority?.attribution
+        if (!attribution || attribution.context.userId !== config.actingUserId || attribution.context.projectId !== input.thread.project_id || !attribution.budgetScopeRef) throw new Error('Thread requires current parent budget authority')
+        return attribution.budgetScopeRef
+      }
       const control = createThreadControl({ baseUrl: config.collaboratorUrl!, token: config.controlPlaneToken!,
-        realm, userId: config.actingUserId!, binding, registry, ...(ownerClient ? { owner: ownerClient } : {}), verifyParent: input => liveParent(input) || !!dispatch?.authorizeClaim(input) })
+        realm, userId: config.actingUserId!, binding, registry, resolveBudgetScope, ...(ownerClient ? { owner: ownerClient } : {}), verifyParent: input => liveParent(input) || !!dispatch?.authorizeClaim(input) })
       const runner = createLocalThreadRunner({ ctx: runtimeCtx, realm, nodeId: config.nodeId!, workspaceRoot: config.workspaceRoot!,
         workspace: async thread => (await threads.materializeWorkspace(thread)).path,
-        authorize: control.authorize, roundStore: control.store, persistence: runtimeCtx.sessionPersistence,
+        authorize: control.authorize, recoverCleanup: async input => {if(!meterScope.revoke)throw new Error('Thread requires durable revocation');await control.cleanup(input,session=>meterScope.revoke!(session))}, roundStore: control.store, persistence: runtimeCtx.sessionPersistence,
         meterScope: runtimeCtx.get('meteringScope') as SessionMeterScope, timeoutMs: binding.timeoutMs })
       if (config.threadExecution!.distributed) {
         const source = createThreadControl({baseUrl: config.collaboratorUrl!, token: config.controlPlaneToken!, realm,
-          userId: config.actingUserId!, binding, registry, ...(ownerClient ? { owner: ownerClient } : {}), verifyParent: liveParent})
+          userId: config.actingUserId!, binding, registry, resolveBudgetScope, ...(ownerClient ? { owner: ownerClient } : {}), verifyParent: liveParent})
         dispatch = createThreadDispatch({baseUrl: config.collaboratorUrl!, token: config.controlPlaneToken!, realm,
-          userId: config.actingUserId!, nodeId: config.nodeId!, registry, local: runner,
+          userId: config.actingUserId!, nodeId: config.nodeId!, registry, local: runner, meterScope,
           authorize: source.authorize, warn: error => ctx.logger.warn('Thread mailbox: %s', describe(error))})
         threadRunner = dispatch.runner
         threads.setDispatch(dispatch)
@@ -337,6 +358,7 @@ export function apply(ctx: Context, config: AgentTeamsConfig): void {
         ctx.logger.error('agent-teams: %s 存储后端缺少 kv 能力，团队持久存储不可用', backendName)
         return
       }
+      qualityStorage = facet
       const upgraded = createTeamStore(facet, { realm, requireAtomic: backendName === 'pg' })
       store = upgraded
       void upgraded.store.init().catch((error: unknown) => {
@@ -363,7 +385,7 @@ export function apply(ctx: Context, config: AgentTeamsConfig): void {
       })
       surface = {
         provider,
-        seam: createMemberSeam(subagents, config.memberProvider),
+        seam: createMemberSeam(subagents, config.memberProvider, ctx),
       }
       // 只报 provider：存储与会合面的形态由 `agent_teams_status` 的能力画像给出
       // （那是按需读的，不会因为这里的挂载顺序而报一个过时的值）。
@@ -435,3 +457,6 @@ export type { AgentThreadToolConfig } from './tools.ts'
 export { createLocalThreadRunner, ThreadRoundExecutionError, threadRoundRunId } from './thread-runner.ts'
 export { createThreadControl } from './thread-control.ts'
 export type { ThreadExecutionBinding } from './thread-control.ts'
+
+export { AgentTeamsQuality } from './quality.ts'
+export type * from './quality-types.ts'

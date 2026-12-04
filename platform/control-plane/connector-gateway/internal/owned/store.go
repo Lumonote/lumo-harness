@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lumo-harness/platform/connector-gateway/internal/approval"
 	"github.com/lumo-harness/platform/connector-gateway/internal/domain"
+	"github.com/lumo-harness/platform/connector-gateway/internal/effects"
 )
 
 const DDL = `
@@ -27,6 +28,7 @@ CREATE TABLE IF NOT EXISTS owned_connector_receipts (
  expires_at TIMESTAMPTZ NOT NULL,decided_at TIMESTAMPTZ,consumed_at TIMESTAMPTZ,
  completed_at TIMESTAMPTZ
 );
+ALTER TABLE owned_connector_receipts ADD COLUMN IF NOT EXISTS execution_id TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS owned_connector_receipts_session_idx ON owned_connector_receipts(realm,owner_user_id,project_id,session_ref,created_at DESC);
 CREATE INDEX IF NOT EXISTS owned_connector_receipts_expiry_idx ON owned_connector_receipts(expires_at) WHERE payload<>'null';
 `
@@ -55,22 +57,64 @@ type Receipt struct {
 	Revision         int64           `json:"revision"`
 	Status           string          `json:"status"`
 	ExpiresAt        time.Time       `json:"expires_at"`
+	ExecutionID      string          `json:"execution_id,omitempty"`
+	DispatchToken    string          `json:"-"`
 }
 type Store struct{ pool *pgxpool.Pool }
 
 func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 func (s *Store) Init(ctx context.Context) error {
+	if err := effects.New(s.pool).Init(ctx); err != nil {
+		return err
+	}
 	_, err := s.pool.Exec(ctx, DDL)
 	if err != nil {
+		return err
+	}
+	if err = s.recoverLegacy(ctx); err != nil {
 		return err
 	}
 	return s.Expire(ctx)
 }
 
+func (s *Store) recoverLegacy(ctx context.Context) error {
+	for {
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		var in Scope
+		var id, connectorID, operation, digest string
+		var version int
+		err = tx.QueryRow(ctx, `SELECT id,realm,owner_user_id,project_id,session_ref,connector_id,operation,connector_version,digest FROM owned_connector_receipts WHERE execution_id='' AND status IN ('consumed','unknown') ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&id, &in.Realm, &in.UserID, &in.ProjectID, &in.SessionRef, &connectorID, &operation, &version, &digest)
+		if errors.Is(err, pgx.ErrNoRows) {
+			_ = tx.Rollback(ctx)
+			return nil
+		}
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			return err
+		}
+		caller := domain.Caller{Realm: domain.RealmID(in.Realm), UserID: in.UserID, ProjectID: in.ProjectID, SessionID: in.SessionRef, AgentID: "lumo-user-session", ComponentID: "user-auth"}
+		r, err := effects.RecoverUnknownTx(ctx, tx, caller, domain.Connector{ID: connectorID, Version: version}, domain.Invocation{Operation: operation, IdempotencyKey: "owned:" + id}, digest)
+		if err == nil {
+			_, err = tx.Exec(ctx, `UPDATE owned_connector_receipts SET execution_id=$2 WHERE id=$1`, id, r.ID)
+		}
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			return err
+		}
+		if err = tx.Commit(ctx); err != nil {
+			return err
+		}
+	}
+}
+
 // Clear business payloads after their five-minute consent window. Consumed
 // calls with no durable completion remain unknown and can never be replayed.
 func (s *Store) Expire(ctx context.Context) error {
-	_, err := s.pool.Exec(ctx, `UPDATE owned_connector_receipts SET payload='null',status=CASE WHEN status='consumed' THEN 'unknown' WHEN status IN ('pending','approved') THEN 'rejected' ELSE status END,revision=revision+1 WHERE expires_at<=clock_timestamp() AND payload<>'null'`)
+	_, err := s.pool.Exec(ctx, `WITH expired AS (UPDATE owned_connector_receipts SET payload='null',status=CASE WHEN status='consumed' THEN 'unknown' WHEN status IN ('pending','approved') THEN 'rejected' ELSE status END,revision=revision+1 WHERE expires_at<=clock_timestamp() AND payload<>'null' RETURNING execution_id)
+ UPDATE connector_executions SET state='unknown',dispatch_token='' WHERE id IN (SELECT execution_id FROM expired) AND state='running' AND dispatch_token<>''`)
 	return err
 }
 
@@ -99,12 +143,12 @@ func authorize(ctx context.Context, q queryer, in Scope) error {
 	return nil
 }
 
-const columns = `id,connector_id,operation,connector_version,payload,digest,revision,status,expires_at`
+const columns = `id,connector_id,operation,connector_version,payload,digest,revision,status,expires_at,execution_id`
 
 func scan(row pgx.Row) (Receipt, error) {
 	var r Receipt
 	var payload string
-	err := row.Scan(&r.ID, &r.ConnectorID, &r.Operation, &r.ConnectorVersion, &payload, &r.Digest, &r.Revision, &r.Status, &r.ExpiresAt)
+	err := row.Scan(&r.ID, &r.ConnectorID, &r.Operation, &r.ConnectorVersion, &payload, &r.Digest, &r.Revision, &r.Status, &r.ExpiresAt, &r.ExecutionID)
 	r.Payload = json.RawMessage(payload)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrChanged
@@ -166,6 +210,9 @@ func (s *Store) Get(ctx context.Context, in Scope, id string) (Receipt, error) {
 	return scan(s.pool.QueryRow(ctx, `SELECT `+columns+` FROM owned_connector_receipts WHERE id=$1 AND realm=$2 AND owner_user_id=$3 AND project_id=$4 AND session_ref=$5`, id, in.Realm, in.UserID, in.ProjectID, in.SessionRef))
 }
 func (s *Store) mutate(ctx context.Context, in Scope, id, query string, args ...any) (Receipt, error) {
+	return s.mutateAtomic(ctx, in, id, nil, query, args...)
+}
+func (s *Store) mutateAtomic(ctx context.Context, in Scope, id string, after func(pgx.Tx, Receipt) (Receipt, error), query string, args ...any) (Receipt, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Receipt{}, err
@@ -186,6 +233,12 @@ func (s *Store) mutate(ctx context.Context, in Scope, id, query string, args ...
 	if err != nil {
 		return result, err
 	}
+	if after != nil {
+		result, err = after(tx, result)
+		if err != nil {
+			return Receipt{}, err
+		}
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return Receipt{}, err
 	}
@@ -203,7 +256,26 @@ func (s *Store) Decide(ctx context.Context, in Scope, id, digest string, revisio
 // Consume seals the exact reviewed payload before the first external dispatch.
 // Unknown outcomes are never made available for replay under the same receipt.
 func (s *Store) Consume(ctx context.Context, in Scope, id, digest string, revision int64) (Receipt, error) {
-	return s.mutate(ctx, in, id, `UPDATE owned_connector_receipts SET status='consumed',revision=revision+1,consumed_at=clock_timestamp()
+	reserve := func(tx pgx.Tx, r Receipt) (Receipt, error) {
+		var inv domain.Invocation
+		if err := json.Unmarshal(r.Payload, &inv); err != nil {
+			return Receipt{}, ErrChanged
+		}
+		inv.ConnectorID = r.ConnectorID
+		inv.IdempotencyKey = "owned:" + r.ID
+		caller := domain.Caller{Realm: domain.RealmID(in.Realm), UserID: in.UserID, ProjectID: in.ProjectID, SessionID: in.SessionRef, AgentID: "lumo-user-session", ComponentID: "user-auth"}
+		execution, token, err := effects.ReserveTx(ctx, tx, caller, domain.Connector{ID: r.ConnectorID, Version: r.ConnectorVersion}, inv, r.ExpiresAt)
+		if err != nil {
+			return Receipt{}, err
+		}
+		if _, err = tx.Exec(ctx, `UPDATE owned_connector_receipts SET execution_id=$2 WHERE id=$1`, r.ID, execution.ID); err != nil {
+			return Receipt{}, err
+		}
+		r.ExecutionID = execution.ID
+		r.DispatchToken = token
+		return r, nil
+	}
+	return s.mutateAtomic(ctx, in, id, reserve, `UPDATE owned_connector_receipts SET status='consumed',revision=revision+1,consumed_at=clock_timestamp()
  WHERE id=$1 AND realm=$2 AND owner_user_id=$3 AND project_id=$4 AND session_ref=$5 AND digest=$6 AND revision=$7 AND status='approved' AND expires_at>clock_timestamp() RETURNING `+columns, id, in.Realm, in.UserID, in.ProjectID, in.SessionRef, digest, revision)
 }
 func (s *Store) Complete(ctx context.Context, id, status string) error {

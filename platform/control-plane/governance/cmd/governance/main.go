@@ -100,6 +100,11 @@ func main() {
 		os.Exit(2)
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	identityProviders, err := authcrypto.ParseIdentityProviders(os.Getenv("LUMO_AUTH_IDENTITY_PROVIDERS"), os.Getenv)
+	if err != nil {
+		log.Error("invalid realm identity provider configuration", "err", err)
+		os.Exit(2)
+	}
 	oidcSignup, err := envBool("LUMO_AUTH_OIDC_ALLOW_SIGNUP", false)
 	if err != nil {
 		log.Error("invalid OIDC configuration", "err", err)
@@ -239,12 +244,19 @@ func main() {
 		AuthMFAKey:          os.Getenv("LUMO_AUTH_MFA_KEY"),
 		WebAuthn:            webauthnConfig,
 		OIDC:                oidcConfig,
+		IdentityProviders:   identityProviders,
 		DeviceGateway:       deviceGateway,
 		RemoteComputerUse:   os.Getenv("LUMO_REMOTE_COMPUTER_USE") == "true",
 	}, log)
 	if err != nil {
 		log.Error("initialize governance server", "err", err)
 		os.Exit(2)
+	}
+	for _, provider := range identityProviders {
+		if err := st.ReconcileDirectoryProvider(ctx, provider); err != nil {
+			log.Error("reconcile identity provider roles", "err", err)
+			os.Exit(2)
+		}
 	}
 	mux := http.NewServeMux()
 	srv.Register(mux)

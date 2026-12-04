@@ -37,12 +37,14 @@ it('requires exact authenticated native owner approval through real Gateway and 
   const path=new URL(String(url)).pathname,input=init?.body?JSON.parse(String(init.body)):{}
   if(path.includes('/v1/session-execution/'))return new Response(JSON.stringify(path.includes('/nodes/')?{node:{...input,fence:1,expires_at:'2099-01-01'}}:{lease:{...input,session_ref:ref,node_fence:1,fencing_token:1,expires_at:'2099-01-01'}}))
   if(path.startsWith('/owned/')){
-   expect((init?.headers as Record<string,string>)['X-Lumo-Login-Session']).toBe('login-secret')
+   expect(['login-secret','recovery-secret']).toContain((init?.headers as Record<string,string>)['X-Lumo-Login-Session'])
    expect(String(init?.body)).not.toContain('login-secret')
    const action=path.split('/').at(-1)!;calls.push({action,body:input})
    if(action==='prepare')return new Response(JSON.stringify({receipt}))
    if(action==='decide')return new Response(JSON.stringify({receipt:{...receipt,status:'approved',revision:2}}))
    if(action==='execute')return new Response(JSON.stringify({result:{status:201,body:{created:true}},outcome:'succeeded'}))
+   if(action==='inspect')return new Response(JSON.stringify({receipt:{...receipt,status:'succeeded',payload:null},execution:{id:'e'.repeat(40),connectorId:'issues',connectorVersion:2,operation:'create',state:'completed'}}))
+   if(action==='query'||action==='investigate')return new Response(JSON.stringify({outcome:'succeeded'}))
    throw Error('unexpected connector action')
   }
   if(path.endsWith('/activate'))fact.state='active'
@@ -80,6 +82,17 @@ it('requires exact authenticated native owner approval through real Gateway and 
  expect(calls[2]!.body).not.toHaveProperty('invocation')
  expect(calls[2]!.body).toMatchObject({receipt_id:receipt.id,digest:receipt.digest,revision:2,execution:{node_id:'n',node_fence:1,writer_holder:'writer',fencing_token:1}})
  await expect(transport.execute(alice,'interactionAnswer',{sessionId:ref,answer:{...pending,decision:'approve'}},signal,authority)).rejects.toThrow()
- expect(requests[0]!.tools?.map(tool=>tool.name).sort()).toEqual(['user_connector_invoke','user_connector_list'])
+ expect(requests[0]!.tools?.map(tool=>tool.name).sort()).toEqual(['user_connector_inspect','user_connector_invoke','user_connector_list'])
+ const recovery=Object.assign(async()=>alice,{credential:'recovery-secret'})
+ await expect(transport.execute(alice,'connectorInspect',{sessionId:ref,receiptId:receipt.id},signal,recovery)).resolves.toMatchObject({execution:{state:'completed'}})
+ await expect(transport.execute(alice,'connectorQuery',{sessionId:ref,receiptId:receipt.id},signal,recovery)).resolves.toMatchObject({execution:{state:'completed'}})
+ await expect(transport.execute(alice,'connectorInvestigate',{sessionId:ref,receiptId:receipt.id,investigation:{evidence:'Provider ledger entry',outcome:'effect_confirmed',note:'Created ticket 42',resourceId:'ticket:42'}},signal,recovery)).resolves.toMatchObject({execution:{state:'completed'}})
+ const recoveryCalls=calls.slice(3)
+ expect(recoveryCalls.map(call=>call.action)).toEqual(['inspect','inspect','query','inspect','inspect','investigate','inspect'])
+ for(const call of recoveryCalls)expect(call.body).toMatchObject({execution:{node_id:'n',node_fence:1,writer_holder:'writer',fencing_token:1}})
+ const before=calls.length
+ await expect(transport.execute(alice,'connectorInspect',{sessionId:ref,receiptId:receipt.id,execution:{node_id:'forged'}},signal,recovery)).rejects.toThrow()
+ await expect(transport.execute(alice,'connectorInspect',{sessionId:ref,receiptId:receipt.id},signal,Object.assign(async()=>({...alice,user_id:'bob'}),{credential:'recovery-secret'}))).rejects.toThrow()
+ expect(calls).toHaveLength(before)
  expect(JSON.stringify(ctx.agents.get(SessionId(ref))!.session.snapshotEvents())).not.toContain('login-secret')
 })

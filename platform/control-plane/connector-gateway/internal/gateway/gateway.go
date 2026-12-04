@@ -19,14 +19,17 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/lumo-harness/platform/connector-gateway/internal/audit"
 	"github.com/lumo-harness/platform/connector-gateway/internal/breaker"
+	"github.com/lumo-harness/platform/connector-gateway/internal/contract"
 	"github.com/lumo-harness/platform/connector-gateway/internal/credentials"
 	"github.com/lumo-harness/platform/connector-gateway/internal/domain"
+	"github.com/lumo-harness/platform/connector-gateway/internal/effects"
 	"github.com/lumo-harness/platform/connector-gateway/internal/policy"
 	"github.com/lumo-harness/platform/connector-gateway/internal/ratelimit"
 	"github.com/lumo-harness/platform/connector-gateway/internal/redact"
@@ -43,6 +46,7 @@ type Gateway struct {
 	breakers *breaker.Group
 	sink     audit.Sink
 	log      *slog.Logger
+	effects  effects.Repository
 
 	// 两套 client：是否允许内网是连接器级决策，而 Transport 的 Control 钩子
 	// 在建连时才生效，无法按请求切换，所以按策略各建一套。
@@ -73,6 +77,7 @@ type Options struct {
 	Audit     audit.Sink
 	Logger    *slog.Logger
 	WebEgress domain.WebEgress
+	Effects   effects.Repository
 }
 
 func New(o Options) *Gateway {
@@ -88,6 +93,7 @@ func New(o Options) *Gateway {
 		strict:     newClient(false),
 		permissive: newClient(true),
 		webEgress:  o.WebEgress,
+		effects:    o.Effects,
 	}
 }
 
@@ -163,13 +169,29 @@ func isInternal(ip net.IP) bool {
 // resolving credentials or issuing an external request. Owned write consent
 // uses it before persisting a request; Invoke repeats these gates at dispatch.
 func (g *Gateway) Validate(ctx context.Context, caller domain.Caller, inv domain.Invocation) (domain.Connector, domain.Operation, error) {
-	conn, err := g.reg.Lookup(ctx, caller.Realm, inv.ConnectorID)
+	return g.validate(ctx, caller, inv, true)
+}
+
+// ValidateOwned checks a proposed owner consent before its receipt exists.
+// Dispatch always requires the server-derived identity of the consumed receipt.
+func (g *Gateway) ValidateOwned(ctx context.Context, caller domain.Caller, inv domain.Invocation) (domain.Connector, domain.Operation, error) {
+	return g.validate(ctx, caller, inv, false)
+}
+
+func (g *Gateway) validate(ctx context.Context, caller domain.Caller, inv domain.Invocation, requireIdentity bool) (domain.Connector, domain.Operation, error) {
+	conn, err := g.lookupCurrent(ctx, caller.Realm, inv.ConnectorID)
 	if err != nil {
 		return conn, domain.Operation{}, err
+	}
+	if inv.ExpectedConnectorVersion < 0 || inv.ExpectedConnectorVersion > 0 && conn.Version != inv.ExpectedConnectorVersion {
+		return conn, domain.Operation{}, fmt.Errorf("%w: frozen connector version changed", domain.ErrOperation)
 	}
 	op, ok := conn.Operations[inv.Operation]
 	if !ok {
 		return conn, op, domain.ErrOperation
+	}
+	if op.ProviderHeaderConflictsWithAuth(conn.Auth) {
+		return conn, op, fmt.Errorf("%w: provider idempotency header conflicts with authentication header", domain.ErrOperation)
 	}
 	target, err := buildURL(conn, op, inv)
 	if err != nil {
@@ -184,6 +206,15 @@ func (g *Gateway) Validate(ctx context.Context, caller domain.Caller, inv domain
 	}
 	if len(inv.Headers) > 0 || conn.Limits.MaxRequestBytes > 0 && int64(len(inv.Body)) > conn.Limits.MaxRequestBytes {
 		return conn, op, domain.ErrOperation
+	}
+	if err := contract.Validate(op.InputSchema, inv.Body); err != nil {
+		return conn, op, fmt.Errorf("%w: %s", domain.ErrContract, err)
+	}
+	if requireIdentity && op.Idempotency != nil && inv.IdempotencyKey == "" {
+		return conn, op, fmt.Errorf("%w: declared provider idempotency requires a key", domain.ErrOperation)
+	}
+	if err := g.validateCompensation(ctx, caller, conn, op, inv, requireIdentity); err != nil {
+		return conn, op, err
 	}
 	return conn, op, nil
 }
@@ -210,11 +241,11 @@ func (g *Gateway) invoke(ctx context.Context, caller domain.Caller, inv domain.I
 	}
 
 	// ── 闸 1：路由 ──────────────────────────────────────────────
-	conn, err := g.reg.Lookup(ctx, caller.Realm, inv.ConnectorID)
+	conn, err := g.lookupCurrent(ctx, caller.Realm, inv.ConnectorID)
 	if err != nil {
 		return g.deny(ctx, rec, domain.ErrNotFound, err.Error())
 	}
-	if expectedVersion > 0 && conn.Version != expectedVersion {
+	if expectedVersion > 0 && conn.Version != expectedVersion || inv.ExpectedConnectorVersion < 0 || inv.ExpectedConnectorVersion > 0 && conn.Version != inv.ExpectedConnectorVersion {
 		return g.deny(ctx, rec, domain.ErrOperation, "reviewed connector version changed")
 	}
 	op, ok := conn.Operations[inv.Operation]
@@ -223,6 +254,11 @@ func (g *Gateway) invoke(ctx context.Context, caller domain.Caller, inv domain.I
 			fmt.Sprintf("操作 %q 不在连接器 %s 的工具面内", inv.Operation, conn.ID))
 	}
 	rec.Method = strings.ToUpper(op.Method)
+	// Recheck persisted manifests predating registry validation before any
+	// execution claim, credential resolution or external request can occur.
+	if op.ProviderHeaderConflictsWithAuth(conn.Auth) {
+		return g.deny(ctx, rec, domain.ErrOperation, "provider idempotency header conflicts with authentication header")
+	}
 
 	target, err := buildURL(conn, op, inv)
 	if err != nil {
@@ -240,7 +276,33 @@ func (g *Gateway) invoke(ctx context.Context, caller domain.Caller, inv domain.I
 	if !dec.Allow {
 		return g.deny(ctx, rec, domain.ErrForbidden, dec.Reason)
 	}
-	if dec.RequireApproval {
+	if conn.Limits.MaxRequestBytes > 0 && int64(len(inv.Body)) > conn.Limits.MaxRequestBytes {
+		return g.deny(ctx, rec, domain.ErrTooLarge, "request exceeds connector limit")
+	}
+	if err := contract.Validate(op.InputSchema, inv.Body); err != nil {
+		return g.deny(ctx, rec, domain.ErrContract, err.Error())
+	}
+	if op.Idempotency != nil && inv.IdempotencyKey == "" {
+		return g.deny(ctx, rec, domain.ErrOperation, "declared provider idempotency requires a key")
+	}
+	if inv.IdempotencyKey != "" {
+		if g.effects == nil {
+			return g.deny(ctx, rec, domain.ErrExecutionUnavailable, "durable execution is unavailable")
+		}
+		prior, lookupErr := g.effects.Lookup(ctx, caller, conn, inv)
+		if lookupErr == nil {
+			if inv.DispatchToken == "" {
+				return replayResult(prior)
+			}
+		}
+		if lookupErr != nil && !errors.Is(lookupErr, domain.ErrNotFound) {
+			return domain.Result{}, executionStoreError(lookupErr)
+		}
+	}
+	if err := g.validateCompensation(ctx, caller, conn, op, inv, true); err != nil {
+		return domain.Result{}, err
+	}
+	if dec.RequireApproval || inv.Compensates != "" && !caller.Approved {
 		// 不是失败，是「等人」：审计里与拒绝分开可查，前端据此弹审批
 		return g.deny(ctx, rec, domain.ErrApproval, dec.Reason)
 	}
@@ -273,9 +335,47 @@ func (g *Gateway) invoke(ctx context.Context, caller domain.Caller, inv domain.I
 		return g.deny(ctx, rec, domain.ErrCircuitOpen,
 			fmt.Sprintf("连接器 %s 熔断器处于 %s", conn.ID, state))
 	}
+	var execution *effects.Record
+	if inv.IdempotencyKey != "" {
+		claimed, owner, claimErr := g.effects.Claim(ctx, caller, conn, inv)
+		if claimErr != nil {
+			finish(true)
+			return domain.Result{}, executionStoreError(claimErr)
+		}
+		if !owner {
+			finish(true)
+			return replayResult(claimed)
+		}
+		execution = &claimed
+	}
 
 	// ── 出站调用 ───────────────────────────────────────────────
 	result, callErr := g.call(ctx, caller, conn, op, inv, target, &rec)
+	if callErr == nil {
+		effect := "read"
+		if op.Write {
+			effect = "write"
+		}
+		result.OperationContract = &domain.OperationContract{ConnectorID: conn.ID, Operation: inv.Operation, ConnectorVersion: conn.Version, Effect: effect}
+	}
+	if execution != nil {
+		state := effects.RecordCompleted
+		if callErr != nil {
+			state = effects.RecordUnknown
+		}
+		result.Execution = &domain.ExecutionRef{ID: execution.ID, State: state}
+		persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		var stored *domain.Result
+		if callErr == nil {
+			stored = &result
+		}
+		finishErr := g.effects.Finish(persist, execution.ID, state, stored)
+		cancel()
+		if callErr != nil || finishErr != nil {
+			result = domain.Result{Execution: &domain.ExecutionRef{ID: execution.ID, State: effects.RecordUnknown}}
+			callErr = domain.ErrOutcomeUnknown
+		}
+	}
 	// 4xx 是上游在正常表达「你请求得不对」，不该把熔断器推开；5xx 与传输错误才算故障。
 	finish(callErr == nil && result.Status < 500)
 
@@ -290,7 +390,7 @@ func (g *Gateway) invoke(ctx context.Context, caller domain.Caller, inv domain.I
 		// 「响应超限」都变成 502 upstream_error，前端与 agent 分不清该重试还是该改配置。
 		// 内层确实是这两个哨兵之一时（见 webCall/call 的缩小逻辑），classify 的
 		// 分支顺序会让更具体的那个胜出。
-		return domain.Result{}, fmt.Errorf("%w: %w", domain.ErrUpstream, callErr)
+		return result, fmt.Errorf("%w: %w", domain.ErrUpstream, callErr)
 	}
 
 	rec.Decision = audit.Allowed
@@ -330,7 +430,21 @@ func (g *Gateway) call(
 	if err != nil {
 		return domain.Result{}, err
 	}
+	if op.Write {
+		// net/http otherwise treats provider idempotency headers as permission
+		// to replay on a reused connection. Even an empty write keeps a non-nil,
+		// non-rewindable body: uncertain writes must be investigated, not retried.
+		req.Body = io.NopCloser(strings.NewReader(string(body)))
+		req.GetBody = nil
+	}
 	applyHeaders(req, conn, op, inv)
+	if op.Idempotency != nil {
+		key, _, err := effects.Binding(caller, conn, inv)
+		if err != nil {
+			return domain.Result{}, err
+		}
+		req.Header.Set(op.Idempotency.Header, key)
+	}
 	if conn.Auth.OAuth != nil && conn.Auth.OAuth.Managed {
 		if g.oauth == nil {
 			return domain.Result{}, domain.ErrCredential
@@ -386,6 +500,17 @@ func (g *Gateway) call(
 		mergeHits(redactions, "response", rep)
 	}
 	out.Body, out.Encoding = encodeBody(raw)
+	outputSchema := op.OutputSchema
+	if out.Status >= 400 && op.ErrorSchemas != nil {
+		var ok bool
+		outputSchema, ok = op.ErrorSchemas[strconv.Itoa(out.Status)]
+		if !ok {
+			return domain.Result{}, fmt.Errorf("%w: undeclared HTTP error %d", domain.ErrContract, out.Status)
+		}
+	}
+	if err := contract.Validate(outputSchema, out.Body); err != nil {
+		return domain.Result{}, fmt.Errorf("%w: output %s", domain.ErrContract, err)
+	}
 	rec.Redactions = redactions
 	return out, nil
 }

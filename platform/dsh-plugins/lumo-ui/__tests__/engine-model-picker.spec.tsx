@@ -66,3 +66,27 @@ it.each([
   expect(screen.queryByRole('combobox', { name: '模型' })).toBeNull()
   expect((screen.getByRole('button', { name: '选择模型' }) as HTMLButtonElement).disabled).toBe(false)
 })
+
+it.each([
+  { engineId: 'claude-code' }, { cwd: '/other-workspace' }, { identity: scopeKey({ realm: 'r', userId: 'other' }) },
+])('automatically reloads a completed catalog when its scope changes: %j', async change => {
+  const nextIdentity = change.identity ? { realm: 'r', userId: 'other' } : identity
+  const request = vi.fn().mockResolvedValueOnce(Response.json({ identity, models })).mockResolvedValueOnce(Response.json({ identity: nextIdentity, models }))
+  vi.stubGlobal('fetch', request)
+  const view = render(<EngineModelPicker {...props} autoLoad />)
+  await screen.findByRole('combobox', { name: '模型' })
+  view.rerender(<EngineModelPicker {...props} {...change} autoLoad />)
+  await screen.findByRole('combobox', { name: '模型' })
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('does not automatically repeat failed discovery on the same scope', async () => {
+  const request = vi.fn().mockRejectedValue(new Error('暂时无法连接'))
+  vi.stubGlobal('fetch', request)
+  const view = render(<EngineModelPicker {...props} autoLoad />)
+  await screen.findByRole('alert')
+  view.rerender(<EngineModelPicker {...props} autoLoad />)
+  await act(async () => {})
+  expect(request).toHaveBeenCalledTimes(1)
+  expect((screen.getByRole('button', { name: '选择模型' }) as HTMLButtonElement).disabled).toBe(false)
+})

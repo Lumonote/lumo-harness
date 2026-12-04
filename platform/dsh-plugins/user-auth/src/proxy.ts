@@ -1,3 +1,4 @@
+import { NATIVE_COOKIE, nativeBridgeCookie, handleNativeAuth, handleSCIM, completeNativeBridge } from './native-auth.ts'
 import { SESSION_ATTACHMENT_PATH, SESSION_ATTACHMENT_RUNTIME_PATH, SESSION_ATTACHMENT_MAX_BYTES } from '../../../shared/seam-contracts/session-attachments.ts'
 import { attachmentName, attachmentMediaType } from './session-attachments.ts'
 import { SessionRequestError } from './session-request-errors.ts'
@@ -79,7 +80,7 @@ function stripAuthCookies(value: string | undefined): string | undefined {
   const kept = value.split(';').map(item => item.trim()).filter(item => {
     const at = item.indexOf('=')
     const name = at < 0 ? item : item.slice(0, at)
-    return name !== SESSION_COOKIE && name !== CAPTCHA_COOKIE && name !== OIDC_COOKIE && name !== CONNECTOR_OAUTH_COOKIE
+    return name !== SESSION_COOKIE && name !== CAPTCHA_COOKIE && name !== OIDC_COOKIE && name !== NATIVE_COOKIE && name !== CONNECTOR_OAUTH_COOKIE
   })
   return kept.length === 0 ? undefined : kept.join('; ')
 }
@@ -513,7 +514,15 @@ export function createAuthProxy(options: AuthProxyOptions): Server {
         upstream.end()
         return
       }
+      if (req.method === 'GET' && url.pathname === '/auth/native/landing') {
+        // Reuse the configured app entry after verifying the native cookie.
+        // Returning 401 avoids reopening /auth/login and its native refresh hook.
+        if (await sessions.get(sessionToken) === undefined) { writeJson(res, 401, { error: 'authentication_required' }); return }
+        redirect(res, appHome)
+        return
+      }
 
+      if (await handleNativeAuth(req, res, url, options) || await handleSCIM(req, res, url, options)) return
 
       if (req.method === 'GET' && url.pathname === '/auth/connector-oauth/complete.js') {
         res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' })
@@ -591,13 +600,18 @@ export function createAuthProxy(options: AuthProxyOptions): Server {
             issuer: url.searchParams.get('iss') ?? '', error: url.searchParams.get('error') ?? '',
           }, sourceIp(req))
           if (result.principal.realm !== options.realm) throw new Error('OIDC realm mismatch')
+          const native = await completeNativeBridge(options, requestCookies.get(NATIVE_COOKIE), result)
+          if (native) {
+            redirect(res, native, { 'Set-Cookie': [clearOIDC, nativeBridgeCookie('', '', options.secureCookie, true)], 'Referrer-Policy': 'no-referrer' })
+            return
+          }
           sessions.set(result.token, result.principal)
           res.setHeader('Set-Cookie', [sessionCookie(result, options), clearOIDC])
           // Commit a same-origin document before navigating with the Strict session cookie.
           writeHtml(res, 200, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>登录中</title><script src="/auth/oidc/complete.js" defer></script></head><body><a href="${appHome}">进入 Lumo</a></body></html>`)
         } catch (error) {
           const state = error instanceof GovernanceApiError && error.status >= 500 ? 'unavailable' : 'oidc-failed'
-          redirect(res, `/auth/login?state=${state}`, { 'Set-Cookie': clearOIDC })
+          redirect(res, `/auth/login?state=${state}`, { 'Set-Cookie': [clearOIDC, nativeBridgeCookie('', '', options.secureCookie, true)] })
         }
         return
       }

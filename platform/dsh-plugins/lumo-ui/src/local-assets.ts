@@ -8,10 +8,11 @@
  * filesystem skill provider rediscovers it.
  */
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join, relative } from 'node:path'
 import { isSkillName } from '@deepseek-ai/dsh-skill'
 import type { RequestIdentity } from './identity.ts'
+import { beginSkillRootMutation } from './skillhub-transaction.ts'
 
 /** Governance-visible skill record returned by the local governance catalog. */
 export interface LocalGovernedSkill {
@@ -114,6 +115,29 @@ export class LocalAssetStore {
       .map(entry => entry.meta)
   }
 
+  /** Verify the actual current publication, independently of SkillHub approvals. */
+  runtimeSkillAuthorization(path: string): string | undefined {
+    try {
+      const local = relative(realpathSync(this.skillsRoot), realpathSync(path)).replaceAll('\\', '/')
+      const match = /^lumo-local-([a-f0-9-]{36})\/SKILL\.md$/u.exec(local)
+      if (!match || lstatSync(path).isSymbolicLink()) return undefined
+      const stored = this.readState().skills.find(entry => entry.meta.id === match[1])
+      const version = stored?.versions.find(entry => entry.version === stored.meta.current_version)
+      if (!stored || !version || version.digest !== digestOf(version.content)) return undefined
+      // LocalAssetStore publishes a single document; ungoverned extra resource files are not approved.
+      if (readdirSync(dirname(path)).some(name => name !== 'SKILL.md')) return undefined
+      const expected = materializeSkillDocument(stored.meta, version.content)
+      if (readFileSync(path, 'utf8') !== expected) return undefined
+      return `local:${stored.meta.id}:${version.version}:${digestOf(expected)}`
+    } catch { return undefined }
+  }
+
+  private beginSkillMutation(): () => void {
+    try { return beginSkillRootMutation(this.skillsRoot) } catch {
+      throw new LocalAssetError(409, '技能目录正在安装、升级或恢复，请完成后重试本地发布。')
+    }
+  }
+
   /**
    * Create a skill, its first version, and its runtime SKILL.md.
    *
@@ -122,29 +146,32 @@ export class LocalAssetStore {
    * @returns the created governance record.
    */
   createSkill(identity: RequestIdentity, body: Record<string, unknown>): LocalGovernedSkill {
-    const name = requiredString(body, 'name', MAX_NAME_BYTES)
-    const kind = body['kind'] === undefined ? 'prompt' : skillKind(body['kind'])
-    const content = requiredString(body, 'content', MAX_CONTENT_BYTES)
-    const version = optionalString(body, 'current_version', MAX_VERSION_BYTES) ?? '1.0.0'
-    const description = optionalString(body, 'description', MAX_DESCRIPTION_BYTES)
-    const visibility = optionalString(body, 'visibility', MAX_NAME_BYTES) ?? 'private'
-    const state = this.readState()
-    if (state.skills.some(entry => entry.meta.realm === identity.realm && entry.meta.name === name)) {
-      throw new LocalAssetError(409, `技能「${name}」已存在。`)
-    }
-    const id = randomUUID()
-    const meta: LocalGovernedSkill = {
-      id, realm: identity.realm, name, kind, visibility, current_version: version, created_by: identity.userId,
-      ...(description === undefined ? {} : { description }),
-    }
-    const record: LocalSkillVersion = {
-      realm: identity.realm, skill_id: id, version, content, digest: digestOf(content),
-      created_by: identity.userId, created_at: new Date().toISOString(),
-    }
-    state.skills.push({ meta, versions: [record] })
-    this.writeState(state)
-    this.writeSkillDocument(meta, content)
-    return meta
+    const release = this.beginSkillMutation()
+    try {
+      const name = requiredString(body, 'name', MAX_NAME_BYTES)
+      const kind = body['kind'] === undefined ? 'prompt' : skillKind(body['kind'])
+      const content = requiredString(body, 'content', MAX_CONTENT_BYTES)
+      const version = optionalString(body, 'current_version', MAX_VERSION_BYTES) ?? '1.0.0'
+      const description = optionalString(body, 'description', MAX_DESCRIPTION_BYTES)
+      const visibility = optionalString(body, 'visibility', MAX_NAME_BYTES) ?? 'private'
+      const state = this.readState()
+      if (state.skills.some(entry => entry.meta.realm === identity.realm && entry.meta.name === name)) {
+        throw new LocalAssetError(409, `技能「${name}」已存在。`)
+      }
+      const id = randomUUID()
+      const meta: LocalGovernedSkill = {
+        id, realm: identity.realm, name, kind, visibility, current_version: version, created_by: identity.userId,
+        ...(description === undefined ? {} : { description }),
+      }
+      const record: LocalSkillVersion = {
+        realm: identity.realm, skill_id: id, version, content, digest: digestOf(content),
+        created_by: identity.userId, created_at: new Date().toISOString(),
+      }
+      state.skills.push({ meta, versions: [record] })
+      this.writeState(state)
+      this.writeSkillDocument(meta, content)
+      return meta
+    } finally { release() }
   }
 
   /**
@@ -156,24 +183,28 @@ export class LocalAssetStore {
    * @returns the updated governance record.
    */
   updateSkill(identity: RequestIdentity, skillID: string, body: Record<string, unknown>): LocalGovernedSkill {
-    const state = this.readState()
-    const stored = findStoredSkill(state, identity, skillID)
-    if (stored === undefined) throw new LocalAssetError(404, '找不到该技能。')
-    if (body['description'] !== undefined) {
-      const description = optionalString(body, 'description', MAX_DESCRIPTION_BYTES)
-      if (description === undefined) delete stored.meta.description
-      else stored.meta.description = description
-    }
-    const content = optionalString(body, 'content', MAX_CONTENT_BYTES)
-    if (content !== undefined) {
-      const current = stored.versions.find(entry => entry.version === stored.meta.current_version)
-      if (current === undefined) throw new LocalAssetError(409, '当前版本缺失，无法修改。')
-      current.content = content
-      current.digest = digestOf(content)
-      this.writeSkillDocument(stored.meta, content)
-    }
-    this.writeState(state)
-    return stored.meta
+    const release = this.beginSkillMutation()
+    try {
+      const state = this.readState()
+      const stored = findStoredSkill(state, identity, skillID)
+      if (stored === undefined) throw new LocalAssetError(404, '找不到该技能。')
+      if (body['description'] !== undefined) {
+        const description = optionalString(body, 'description', MAX_DESCRIPTION_BYTES)
+        if (description === undefined) delete stored.meta.description
+        else stored.meta.description = description
+      }
+      const content = optionalString(body, 'content', MAX_CONTENT_BYTES)
+      if (content !== undefined) {
+        const current = stored.versions.find(entry => entry.version === stored.meta.current_version)
+        if (current === undefined) throw new LocalAssetError(409, '当前版本缺失，无法修改。')
+        current.content = content
+        current.digest = digestOf(content)
+      }
+      const published = stored.versions.find(entry => entry.version === stored.meta.current_version)
+      if (published) this.writeSkillDocument(stored.meta, published.content)
+      this.writeState(state)
+      return stored.meta
+    } finally { release() }
   }
 
   /**
@@ -183,12 +214,15 @@ export class LocalAssetStore {
    * @param skillID - skill id from the request path.
    */
   deleteSkill(identity: RequestIdentity, skillID: string): void {
-    const state = this.readState()
-    const index = state.skills.findIndex(entry => entry.meta.realm === identity.realm && entry.meta.id === skillID)
-    if (index < 0) throw new LocalAssetError(404, '找不到该技能。')
-    state.skills.splice(index, 1)
-    this.writeState(state)
-    rmSync(this.skillDirectory(skillID), { recursive: true, force: true })
+    const release = this.beginSkillMutation()
+    try {
+      const state = this.readState()
+      const index = state.skills.findIndex(entry => entry.meta.realm === identity.realm && entry.meta.id === skillID)
+      if (index < 0) throw new LocalAssetError(404, '找不到该技能。')
+      state.skills.splice(index, 1)
+      this.writeState(state)
+      rmSync(this.skillDirectory(skillID), { recursive: true, force: true })
+    } finally { release() }
   }
 
   /**
@@ -216,23 +250,26 @@ export class LocalAssetStore {
    * @returns the created version record.
    */
   createSkillVersion(identity: RequestIdentity, skillID: string, body: Record<string, unknown>): LocalSkillVersion {
-    const version = requiredString(body, 'version', MAX_VERSION_BYTES)
-    const content = requiredString(body, 'content', MAX_CONTENT_BYTES)
-    const state = this.readState()
-    const stored = findStoredSkill(state, identity, skillID)
-    if (stored === undefined) throw new LocalAssetError(404, '找不到该技能。')
-    if (stored.versions.some(entry => entry.version === version)) {
-      throw new LocalAssetError(409, `版本「${version}」已存在。`)
-    }
-    const record: LocalSkillVersion = {
-      realm: identity.realm, skill_id: skillID, version, content, digest: digestOf(content),
-      created_by: identity.userId, created_at: new Date().toISOString(),
-    }
-    stored.versions.push(record)
-    stored.meta.current_version = version
-    this.writeState(state)
-    this.writeSkillDocument(stored.meta, content)
-    return record
+    const release = this.beginSkillMutation()
+    try {
+      const version = requiredString(body, 'version', MAX_VERSION_BYTES)
+      const content = requiredString(body, 'content', MAX_CONTENT_BYTES)
+      const state = this.readState()
+      const stored = findStoredSkill(state, identity, skillID)
+      if (stored === undefined) throw new LocalAssetError(404, '找不到该技能。')
+      if (stored.versions.some(entry => entry.version === version)) {
+        throw new LocalAssetError(409, `版本「${version}」已存在。`)
+      }
+      const record: LocalSkillVersion = {
+        realm: identity.realm, skill_id: skillID, version, content, digest: digestOf(content),
+        created_by: identity.userId, created_at: new Date().toISOString(),
+      }
+      stored.versions.push(record)
+      stored.meta.current_version = version
+      this.writeState(state)
+      this.writeSkillDocument(stored.meta, content)
+      return record
+    } finally { release() }
   }
 
   /** Return the agent presets the identity may manage. */

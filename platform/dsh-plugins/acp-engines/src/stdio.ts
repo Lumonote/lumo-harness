@@ -19,8 +19,41 @@ const diagnostic = (text: string, env: Record<string, string>): string => {
 
 export interface StdioTransport extends MessageTransport { readonly pid: number | undefined; stderrTail(): string }
 
+export function stopWindowsProcessTree(child: ChildProcess, spawner: Spawner = spawn): void {
+  const fallback = () => { try { child.kill('SIGKILL') } catch { /* exited */ } }
+  let killer: ChildProcess
+  try { killer = spawner('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', shell: false }) } catch { fallback(); return }
+  let settled = false
+  const finish = (failed: boolean) => { if (settled) return; settled = true; clearTimeout(timer); if (failed) fallback() }
+  const timer = setTimeout(() => { finish(true); try { killer.kill('SIGKILL') } catch { /* exited */ } }, 3000)
+  timer.unref()
+  killer.once('error', () => finish(true))
+  killer.once('close', code => finish(code !== 0))
+  killer.unref()
+}
+
 export function spawnStdioTransport(spec: SpawnSpec, spawner: Spawner = spawn): StdioTransport {
-  const child = spawner(spec.bin, spec.args, { cwd: spec.cwd, env: spec.env, stdio: ['pipe', 'pipe', 'pipe'], detached: false, windowsHide: true })
+  const child = spawner(spec.bin, spec.args, { cwd: spec.cwd, env: spec.env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true })
+  // Only the native spawner owns an OS process group. Injected transports own
+  // their lifecycle via ChildProcess.kill (and must not target an arbitrary PID).
+  const ownedGroup = spawner === spawn && process.platform !== 'win32'
+  let stopping = false
+  const stopTree = () => {
+    if (stopping) return
+    stopping = true
+    try { child.stdin?.end() } catch { /* already closed */ }
+    if (spawner === spawn && process.platform === 'win32' && child.pid) {
+      stopWindowsProcessTree(child)
+      return
+    }
+    const kill = (signal: NodeJS.Signals) => {
+      try { if (ownedGroup && child.pid) process.kill(-child.pid, signal); else if (child.exitCode === null && child.signalCode === null) child.kill(signal) } catch { /* exited */ }
+    }
+    kill('SIGTERM')
+    // The launcher may exit first; its descendants can still own stdout and
+    // the group. Escalation therefore must not depend on the launcher's status.
+    const timer = setTimeout(() => kill('SIGKILL'), 3000); timer.unref()
+  }
   const listeners = new Set<(m: JsonRpcMessage) => void>()
   const closeListeners = new Set<(reason: string) => void>()
   let stderr = ''
@@ -41,6 +74,7 @@ export function spawnStdioTransport(spec: SpawnSpec, spawner: Spawner = spawn): 
   child.stderr?.setEncoding('utf8')
   child.stderr?.on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-STDERR_TAIL) })
   child.on('error', error => finish(`spawn 失败：${error.message}`))
+  child.on('exit', () => { if (spawner === spawn) stopTree() })
   // close follows exit and drains stderr first, including /usr/bin/env's missing-node error.
   child.on('close', (code, signal) => {
     const detail = code !== 0 ? diagnostic(stderr, spec.env) : ''
@@ -58,12 +92,7 @@ export function spawnStdioTransport(spec: SpawnSpec, spawner: Spawner = spawn): 
     onMessage(listener) { listeners.add(listener) },
     onClose(listener) { if (closed !== undefined) listener(closed); else closeListeners.add(listener) },
     close() {
-      if (closed) return
-      try { child.stdin?.end() } catch { /* 忽略 */ }
-      // 先礼后兵：SIGTERM，3 秒后仍在则 SIGKILL
-      try { child.kill('SIGTERM') } catch { /* 忽略 */ }
-      const timer = setTimeout(() => { if (child.exitCode === null && child.signalCode === null) { try { child.kill('SIGKILL') } catch { /* 忽略 */ } } }, 3000)
-      timer.unref?.()
+      stopTree()
     },
   }
 }

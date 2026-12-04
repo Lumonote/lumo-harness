@@ -126,6 +126,8 @@ export interface AuthenticatedKnowledgeRequest {
  * supplied current authenticated identity, never the shared deployment owner. */
 export interface AuthenticatedKnowledgeQuery {
   query(principal: KnowledgeQueryPrincipal, request: AuthenticatedKnowledgeRequest, signal: AbortSignal): Promise<KnowledgeHit[]>
+  /** Only ranks supplied authorized snapshots; final Governance resolution is mandatory. */
+  rankMemories?(principal: KnowledgeQueryPrincipal, request: import('./knowledge-memory.ts').AuthenticatedMemoryRankRequest, signal: AbortSignal): Promise<import('./knowledge-memory.ts').MemoryRankHit[]>
 }
 export function authenticatedKnowledgeRequest(principal: KnowledgeQueryPrincipal, request: AuthenticatedKnowledgeRequest): KnowledgeQuery {
   if (!principal.realm?.trim() || !principal.userId?.trim() || !Array.isArray(principal.roles)

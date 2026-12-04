@@ -90,3 +90,17 @@ describe('Thread control-plane boundary', () => {
     await expect(fixture(() => Response.json({ padding: 'x'.repeat(130 * 1024) })).authorize(input)).rejects.toThrow('bound')
   })
 })
+
+it('recovers only durable cleanup after authority revocation without authorizing or reading the old result',async()=>{
+  const calls:RequestInit[]=[]
+  const revoke=vi.fn(async()=>{})
+  const saved=wireReceipt({cleanup_pending:true,outcome_state:'completed',outcome_summary:'saved result'})
+  const control=createThreadControl({baseUrl:'http://collaborator',token:'service-token',realm:'r1',userId:'u1',binding,
+    registry:{get:async()=>({...thread,state:'stopped'})} as ThreadRegistryLike,
+    fetch:vi.fn(async(_url,init)=>{calls.push(init!);return Response.json(calls.length===1?saved:{...saved,cleanup_pending:false,state:'completed'})}) as typeof fetch})
+  await control.cleanup(input,revoke)
+  expect(revoke).toHaveBeenCalledExactlyOnceWith(thread.session_ref)
+  expect(calls).toHaveLength(2)
+  expect(JSON.parse(String(calls[1]?.body))).toEqual({phase:'recover',request_hash:request.requestHash})
+  await expect(control.authorize(input)).rejects.toThrow('terminal')
+})

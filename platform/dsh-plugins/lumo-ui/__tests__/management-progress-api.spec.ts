@@ -1,17 +1,119 @@
 import { Readable } from 'node:stream'
 import { afterEach, expect, it, vi } from 'vitest'
 import { api, type Config } from '../src/index.ts'
+import type { AuthenticatedKnowledgeQuery } from '../../../shared/seam-contracts/knowledge.ts'
 const config: Config = {
  schedulerUrl: '', projectsUrl: 'http://projects.test', flowsUrl: '', connectorUrl: '', governanceUrl: 'http://governance.test', registryUrl: '', realm: 'realm-a', userId: 'alice', roles: ['realm_admin'], projectId: '', deptId: '', controlPlaneToken: 'service-token', identityAssertionSecret: '', timeoutMs: 5000,
  deploymentMode: 'cluster', storageBackend: 'postgres', middleware: [], clusterStatus: 'ready', plugins: [], sessionControlUrl: '', desktopHandoffFile: '', skillhubCatalogFile: '', skillhubInstallFile: '', skillhubRoot: '', skillhubCommand: '', skillhubApiBase: '', skillhubSnapshotFile: '',
 }
-async function invoke(method: string, url: string, body?: unknown, settings = config) {
+async function invoke(method: string, url: string, body?: unknown, settings = config, knowledge?: AuthenticatedKnowledgeQuery) {
  const req = Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]), { method, url, headers: { 'x-lumo-realm': 'forged', 'x-lumo-user': 'forged', 'x-lumo-roles': 'platform_admin' } })
  const result = { status: 0, body: undefined as unknown }
- await api(settings, undefined, undefined, undefined, undefined, req as never, { setHeader() {}, writeHead(status: number) { result.status = status }, end(chunk?: string) { result.body = chunk === undefined ? undefined : JSON.parse(chunk) } } as never)
+ await api(settings, undefined, undefined, undefined, undefined, req as never, { setHeader() {}, writeHead(status: number) { result.status = status }, end(chunk?: string) { result.body = chunk === undefined ? undefined : JSON.parse(chunk) } } as never, undefined, undefined, undefined, undefined, undefined, undefined, knowledge)
  return result
 }
 afterEach(() => vi.unstubAllGlobals())
+it('reads only the current realm identity provider through the authenticated admin route', async () => {
+ const provider = { enabled: true, realm: 'realm-a', issuer: 'https://identity.test', client_id: 'lumo', scim_enabled: true }
+ const fetch = vi.fn().mockResolvedValue(Response.json(provider)); vi.stubGlobal('fetch', fetch)
+ expect(await invoke('GET', '/lumo/api/identity-provider?realm=forged')).toEqual({ status: 200, body: provider })
+ expect(fetch.mock.calls[0]).toMatchObject(['http://governance.test/v1/identity-provider', { headers: { 'X-Lumo-Realm': 'realm-a', 'X-Lumo-User': 'alice' } }])
+})
+it('rejects member and mutation requests for the identity provider before forwarding', async () => {
+ const fetch = vi.fn(); vi.stubGlobal('fetch', fetch)
+ expect((await invoke('GET', '/lumo/api/identity-provider', undefined, { ...config, roles: ['member'] })).status).toBe(403)
+ expect((await invoke('PUT', '/lumo/api/identity-provider', { client_secret: 'never-forward' })).status).toBe(405)
+ expect(fetch).not.toHaveBeenCalled()
+})
+it('searches current authorized memories through the real API and resolves evidence after ranking', async () => {
+ const memory = { id: 'memory', realm: 'realm-a', project_id: 'project-a', space_id: 'space', task_id: 'task', run_id: 'run', title: '可复用事实', text: '已经审核的结果', state: 'published', revision: 2, source_sha256: 'a'.repeat(64) }
+ const fetch = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ memories: [memory], next_cursor: '' }))).mockResolvedValueOnce(new Response(JSON.stringify({ memories: [memory] }))).mockResolvedValueOnce(new Response(JSON.stringify({ memories: [memory] }))).mockResolvedValueOnce(new Response(JSON.stringify({ memories: [memory] })))
+ vi.stubGlobal('fetch', fetch)
+ const rankMemories = vi.fn().mockResolvedValue([])
+ const response = await invoke('GET', '/lumo/api/projects/project-a/memories/search?q=事实&task_id=task&limit=20', undefined, config, { query: vi.fn(), rankMemories })
+ expect(response.status).toBe(200)
+ expect(rankMemories).toHaveBeenCalledWith(expect.objectContaining({ realm: 'realm-a', userId: 'alice', roles: ['realm_admin'] }), expect.objectContaining({ projectId: 'project-a', text: '事实' }), expect.any(AbortSignal))
+ for (const index of [1, 2, 3]) {
+   expect(fetch.mock.calls[index]![0]).toBe('http://governance.test/v1/projects/project-a/memories/resolve')
+   expect(fetch.mock.calls[index]![1]).toMatchObject({ method: 'POST', headers: { 'X-Lumo-Realm': 'realm-a', 'X-Lumo-User': 'alice' }, body: JSON.stringify({ candidates: [{ id: 'memory', revision: 2 }] }) })
+ }
+ expect(response.body).toMatchObject({ semantic_status: 'available', memories: [{ citation: { memory_id: 'memory', revision: 2, task_id: 'task', run_id: 'run' } }] })
+ expect((await invoke('GET', '/lumo/api/projects/project-a/memories/search?q=事实&realm=forged')).status).toBe(400)
+ expect(fetch).toHaveBeenCalledTimes(4)
+})
+it('proxies project template and generation routes with current trusted identity', async () => {
+ const fetch = vi.fn().mockImplementation(() => Promise.resolve(new Response('{}'))); vi.stubGlobal('fetch',fetch)
+ const settings = {...config,flowsUrl:'http://flows.test'}
+ await invoke('GET','/lumo/api/projects/project-a/flow-templates?realm=forged',undefined,settings)
+ expect(fetch.mock.calls[0]![0]).toBe('http://flows.test/v1/projects/project-a/flow-templates')
+ for (const suffix of ['generate','from-template']) {
+   const body={name:'Draft',instruction:'Review then write',model:'logical-model'}
+   expect((await invoke('POST',`/lumo/api/projects/project-a/flows/${suffix}`,body,settings)).status).toBe(200)
+   expect(fetch.mock.calls.at(-1)![1]).toMatchObject({method:'POST',body:JSON.stringify(body),headers:{'X-Lumo-User':'alice','X-Lumo-Realm':'realm-a'}})
+ }
+ expect((await invoke('GET','/lumo/api/projects/project-a/flows/generate',undefined,settings)).status).toBe(405)
+ expect((await invoke('POST','/lumo/api/projects/bad%2Fid/flows/generate',{},settings)).status).toBe(400)
+ expect(fetch).toHaveBeenCalledTimes(3)
+})
+it('routes connector recovery with exact trusted scope and only explicit recovery actions', async () => {
+ const fetch = vi.fn().mockImplementation(() => Promise.resolve(new Response('{"items":[]}'))); vi.stubGlobal('fetch', fetch)
+ const settings = { ...config, connectorUrl: 'http://connectors.test', projectId: 'project-a' }, id = 'a'.repeat(40)
+ expect((await invoke('GET', '/lumo/api/connector-executions/unresolved?limit=25&cursor=next&realm=forged&session_id=forged', undefined, settings)).status).toBe(200)
+ expect(fetch.mock.calls[0]![0]).toBe('http://connectors.test/executions?cursor=next&limit=25')
+ expect(fetch.mock.calls[0]![1].headers).toMatchObject({ 'X-Lumo-Realm': 'realm-a', 'X-Lumo-User': 'alice', 'X-Lumo-Project': 'project-a' })
+ await invoke('GET', `/lumo/api/connector-executions/${id}`, undefined, settings)
+ await invoke('POST', `/lumo/api/connector-executions/${id}/query`, {}, settings)
+ const body = { outcome: 'effect_confirmed', evidence: 'provider:audit', note: 'checked', resourceId: 'order-1' }
+ await invoke('POST', `/lumo/api/connector-executions/${id}/investigate`, body, settings)
+ expect(fetch.mock.calls[2]![0]).toBe(`http://connectors.test/executions/${id}/query`)
+ expect(fetch.mock.calls[3]![1].body).toBe(JSON.stringify(body))
+ expect((await invoke('POST', '/lumo/api/connector-executions/unresolved/query', {}, settings)).status).toBe(405)
+ expect((await invoke('GET', `/lumo/api/connector-executions/${id}/investigate`, undefined, settings)).status).toBe(405)
+ expect(fetch).toHaveBeenCalledTimes(4)
+})
+it('restricts global model administration and derives its singular admin claim from verified identity', async () => {
+ const fetch = vi.fn().mockResolvedValue(new Response('[]')); vi.stubGlobal('fetch', fetch)
+ const settings = { ...config, llmGatewayUrl: 'http://models.test', roles: ['platform_admin'] }
+ for (const roles of [['viewer'], ['realm_admin'], ['admin']]) expect((await invoke('GET', '/lumo/api/model-operations/deployments', undefined, { ...settings, roles })).status).toBe(403)
+ expect(fetch).not.toHaveBeenCalled()
+ expect((await invoke('GET', '/lumo/api/model-operations/deployments?realm=forged', undefined, settings)).status).toBe(200)
+ expect(fetch.mock.calls[0]![0]).toBe('http://models.test/v1/deployments')
+ expect(fetch.mock.calls[0]![1].headers).toMatchObject({ Authorization: 'Bearer service-token', 'X-Lumo-User': 'alice', 'X-Lumo-Role': 'admin' })
+ await invoke('PUT', '/lumo/api/model-operations/deployments/primary', { logicalModel: 'model', enabled: true }, settings)
+ expect(fetch.mock.calls[1]![1].body).toBe('{"logicalModel":"model","enabled":true}')
+ await invoke('GET', '/lumo/api/model-operations/metering/pending', undefined, settings)
+ expect(fetch.mock.calls[2]![0]).toBe('http://models.test/v1/metering/pending')
+ await invoke('POST', '/lumo/api/model-operations/metering/intent-1/reconcile', { usage: { state: 'known', inputTokens: 12, outputTokens: 3 }, evidence: 'provider invoice' }, settings)
+ expect(fetch.mock.calls[3]![0]).toBe('http://models.test/v1/metering/intent-1/reconcile')
+ expect((await invoke('POST', '/lumo/api/model-operations/deployments', {}, settings)).status).toBe(405)
+ expect((await invoke('PUT', '/lumo/api/model-operations/deployments/bad%2Fid', {}, settings)).status).toBe(400)
+ expect(fetch).toHaveBeenCalledTimes(4)
+})
+it('routes trusted delivery preparation and exact review through the signed task identity', async () => {
+ const fetch = vi.fn().mockImplementation(() => Promise.resolve(new Response('{"contract_digest":"digest"}'))); vi.stubGlobal('fetch', fetch)
+ const base = '/lumo/api/tasks/task-1/runs/run-1/trusted-delivery'
+ await invoke('PUT', `${base}/device-prepare`, { command_id: 'command', session_ref: 'session', execution_context: { engine: 'tool', context_digest: 'digest' } })
+ expect(fetch.mock.calls[0]![0]).toBe('http://governance.test/v1/tasks/task-1/runs/run-1/trusted-delivery/device-prepare')
+ expect(fetch.mock.calls[0]![1].headers).toMatchObject({ 'X-Lumo-Realm': 'realm-a', 'X-Lumo-User': 'alice' })
+ await invoke('POST', `${base}/review`, { contract_digest: 'contract', manifest_digest: 'manifest', verdict: 'approve' })
+ expect(fetch.mock.calls[1]![1].body).toBe('{"contract_digest":"contract","manifest_digest":"manifest","verdict":"approve"}')
+ expect((await invoke('GET', base)).status).toBe(200)
+ expect((await invoke('PUT', `${base}/review`, {})).status).toBe(405)
+ expect((await invoke('GET', '/lumo/api/tasks/bad%2Fid/runs/run-1/trusted-delivery')).status).toBe(400)
+ expect(fetch).toHaveBeenCalledTimes(3)
+ await invoke('POST', `${base}/resolution`, { contract_digest: 'contract', manifest_digest: 'manifest', observations: [] })
+ expect(fetch.mock.calls[3]![0]).toBe('http://governance.test/v1/tasks/task-1/runs/run-1/trusted-delivery/resolution')
+})
+it('routes persistent inbox reads with trusted identity and preserves stale revision conflicts', async () => {
+ const fetch = vi.fn().mockResolvedValueOnce(new Response('{"items":[],"total":0,"unread":0}')).mockResolvedValueOnce(new Response('{"error":"inbox_changed"}', { status: 409 })); vi.stubGlobal('fetch', fetch)
+ await invoke('GET', '/lumo/api/workforce/inbox?category=review&limit=20&cursor=next&user_id=forged&realm=other')
+ expect(fetch.mock.calls[0]![0]).toBe('http://governance.test/v1/workforce/inbox?category=review&limit=20&cursor=next')
+ expect(fetch.mock.calls[0]![1].headers).toMatchObject({ 'X-Lumo-Realm': 'realm-a', 'X-Lumo-User': 'alice' })
+ expect(await invoke('PUT', '/lumo/api/workforce/inbox/t-1/read', { revision: 'revision-1' })).toEqual({ status: 409, body: { error: 'inbox_changed' } })
+ expect(fetch.mock.calls[1]![1].body).toBe('{"revision":"revision-1"}')
+ expect((await invoke('PUT', '/lumo/api/workforce/inbox/bad%2Fid/read', {})).status).toBe(400)
+ expect((await invoke('POST', '/lumo/api/workforce/inbox/t-1/read', {})).status).toBe(405)
+})
 it('routes the project directory before dynamic project IDs with allowlisted filters', async () => {
  const fetch = vi.fn().mockResolvedValue(new Response('{"projects":[]}')); vi.stubGlobal('fetch', fetch)
  await invoke('GET', '/lumo/api/projects/directory?q=hello&q=second&status=active&role=owner&sort=name&limit=20&offset=5&realm=forged')

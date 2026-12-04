@@ -1,3 +1,4 @@
+import { handoffFromPrompt, validateHandoff } from '../../../shared/seam-contracts/context-handoff.ts'
 /**
  * subagent-remote 的 provider 本体:实现 dsh `SubagentProvider`(经 ctx.subagents
  * registerProvider 注册),把子代理**跨节点**运行 —— Scheduler 放置选节点 →
@@ -43,6 +44,7 @@ import {
 } from './client.ts'
 import type { ChildParentDescriptor, StartChildRequest } from '../../../shared/seam-contracts/subagent-host.ts'
 import type { JobControlSeam } from '../../../shared/seam-contracts/job-virtualization.ts'
+import type { SessionMeterScope } from '../../../shared/seam-contracts/meter-attribution.ts'
 import type { CallbackInbox } from '../../../shared/subagent-receipts.ts'
 import type { PlacementRecovery } from './placement-recovery.ts'
 import type { PlacementResult } from './client.ts'
@@ -52,6 +54,10 @@ import { confirmRemoteReceipt, schedulerOutcome } from './result-recovery.ts'
 import { parseProjectWorkspaceBindings, projectWorkspaceCapability, type ProjectWorkspaceBinding } from '../../../shared/seam-contracts/subagent-host.ts'
 
 export interface RemoteConfig {
+  /** Trusted process service, never accepted from model input or patch configuration. */
+  readonly meteringScope?: SessionMeterScope
+  /** Resolve the current process service at each start; service replacement is a fence. */
+  readonly getMeteringScope?: () => SessionMeterScope | undefined
   readonly connectionString?: string
   /** Scheduler base(经 X-Lumo-Realm 头信任注入;生产经边缘网关,§6.3 转 mTLS)。 */
 	readonly schedulerUrl: string
@@ -155,12 +161,27 @@ export class RemoteSubagentProvider implements SubagentProvider {
     // 父描述在第一个 await 前同步采集:父切换/策略变更属于父的未来,不属于这个 child
     // (child-agent.ts 同训;captureDelegatedPolicyOverrides 需活 parent,本处即父进程)。
     const parent = describeParent(request.parent)
+    const handoff = handoffFromPrompt(request.prompt)
+    const meterScope = this.config.getMeteringScope ? this.config.getMeteringScope() : this.config.meteringScope
+    if (this.config.getMeteringScope && !meterScope?.capture) throw new Error('metering: current Session authority service is unavailable')
+    const meterAuthority = meterScope?.capture?.(String(parent.sessionId))
+    const assertMeterAuthority = async () => {
+      if (this.config.getMeteringScope && this.config.getMeteringScope() !== meterScope) throw new Error('metering: Session authority service was replaced')
+      await meterAuthority?.assertCurrent()
+      if (this.config.getMeteringScope && this.config.getMeteringScope() !== meterScope) throw new Error('metering: Session authority service was replaced')
+    }
+    if (handoff) {
+      const owner = meterAuthority?.attribution?.context.userId
+      if (!owner) throw new Error('Handoff requires current inherited owner authority')
+      validateHandoff(handoff, { ...handoff.permissions, realm: this.realm, ownerUserId: owner, tools: [] }, Date.now())
+    }
     const cwd = request.parent.session.header.cwd === undefined && !this.projectBindings.length ? undefined : request.cwd
     const project = await describeProjectWorkspace(this.realm, cwd, this.projectBindings)
     request.signal.throwIfAborted()
     const body: StartChildRequest = {
       childId,
       realm: this.realm,
+      ...(handoff ? { handoff } : {}),
       ...(request.label !== undefined ? { label: request.label } : {}),
       prompt: request.prompt,
       descriptor: {
@@ -212,8 +233,13 @@ export class RemoteSubagentProvider implements SubagentProvider {
         secretHash: createHash('sha256').update(secret).digest('hex'), attempt: placement.attempt, nodeId: placement.nodeId,
         parentSessionId: String(parent.sessionId), ...(this.config.ownerUserId ? { ownerUserId: this.config.ownerUserId } : {}),
       })
+      await assertMeterAuthority()
+      const meteringDelegation = await meterScope?.delegate?.(this.realm, String(parent.sessionId), String(childId))
+      if (meterAuthority?.attribution && !meteringDelegation) throw new Error('metering: remote child requires inherited Session authority')
+      await assertMeterAuthority()
+      if (handoff) validateHandoff(handoff, { ...handoff.permissions, realm: this.realm, ownerUserId: meterAuthority!.attribution!.context.userId, tools: [] }, Date.now())
       await postChildStart({ base: nodeUrl.replace(/\/+$/, ''), realm: this.realm, token, signal: request.signal,
-        request: { ...body, schedulerAttempt: placement.attempt, schedulerNodeId: placement.nodeId } })
+        request: { ...body, ...(meteringDelegation ? { meteringDelegation } : {}), schedulerAttempt: placement.attempt, schedulerNodeId: placement.nodeId } })
       await this.config.placementRecovery?.finish(childId)
       // Disposal may overlap a successful response or its durable bookkeeping.
       // Let the catch path persist cancellation before the runtime closes its DB.

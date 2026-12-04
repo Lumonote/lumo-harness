@@ -67,6 +67,8 @@ describe('settings-owned management workbench', () => {
     expect(container.textContent).toContain('正在管理 projects')
     await click('协作执行')
     expect(container.textContent).toContain('正在管理 delivery')
+    await click('团队质量评测')
+    expect(container.textContent).toContain('正在管理 team-quality')
     await click('能力配置')
     expect(container.textContent).toContain('正在配置 skills')
     await click('全部管理')
@@ -114,7 +116,7 @@ describe('settings-owned management workbench', () => {
   })
   it('hides organization, recovery and platform usage from ordinary members', () => {
     const entries = managementEntries({ local: false, clusterReady: true, organization: false, platformAdmin: false }).map(entry => entry.id)
-    for (const id of ['users', 'departments', 'roles', 'recovery', 'storage', 'token-usage']) expect(entries).not.toContain(id)
+    for (const id of ['users', 'departments', 'roles', 'recovery', 'storage', 'token-usage', 'team-quality']) expect(entries).not.toContain(id)
     expect(entries).toContain('permissions'); expect(entries).toContain('projects')
   })
   it('does not show guessed management capabilities after overview fails and supports retry', async () => {

@@ -1,6 +1,6 @@
 module github.com/lumo-harness/platform/flows
 
-go 1.24.0
+go 1.25.0
 
 require github.com/lumo-harness/platform/observability v0.0.0
 
@@ -20,3 +20,7 @@ require (
 	golang.org/x/sync v0.10.0 // indirect
 	golang.org/x/text v0.21.0 // indirect
 )
+
+require github.com/lumo-harness/platform/connector-gateway/contract v0.0.0
+
+replace github.com/lumo-harness/platform/connector-gateway/contract => ../connector-gateway/contract

@@ -12,10 +12,11 @@ import type {} from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-token-meter'
 import { Context } from '@deepseek-ai/cordis'
 
+import { routeNative, type NativeModelRoute, type NativeDeployment } from './native-routing.ts'
 import { PgMeteringSeam } from './pg-meter.ts'
 import type { MeterContext, MeterRecord } from '../../../shared/seam-contracts/metering.ts'
 import { SessionMeterRegistry } from '../../../shared/seam-contracts/meter-attribution.ts'
-import { quotedModelCost, type SessionModelBillingRoute } from '../../../shared/seam-contracts/model-billing.ts'
+import { type SessionModelBillingRoute } from '../../../shared/seam-contracts/model-billing.ts'
 
 export interface MeteringConfig {
   connectionString: string
@@ -43,6 +44,11 @@ export interface MeteringConfig {
    * 因此互斥在装配层裁决，不靠运维自觉。
    */
   ledgerTransport?: 'local' | 'rmq'
+  /** Optional strict reservation bound. Request text and maxTokens must fit it. */
+  strictMaxTokens?: number
+  /** Trusted deployment realm; required when nativeRoutes is configured. */
+  tenantId?: string
+  nativeRoutes?: NativeModelRoute[]
 }
 
 /** 依赖注入：llm 服务须先 mount（计量挂在 llm/stream 瀑布） */
@@ -54,19 +60,22 @@ export function shouldRunLocalDrain(config: MeteringConfig): boolean {
 }
 
 export function apply(ctx: Context, config: MeteringConfig): void {
+  if (config.strictMaxTokens !== undefined && (!Number.isSafeInteger(config.strictMaxTokens) || config.strictMaxTokens < 0 || config.strictMaxTokens > 1_000_000_000)) throw new Error('metering: invalid strictMaxTokens')
+  if (config.nativeRoutes?.length && !config.tenantId?.trim()) throw new Error('metering: native routing requires tenantId')
   const meter = new PgMeteringSeam(config.connectionString)
 
   // 作用域金额上限的写入口（`ScopeCapSeam`）。**为什么要 provide**：设上限的是**调用方**
   // ——受治理执行在开跑前给它那一次执行封顶——而配额本身由这里执法。没有这个服务，调用方
   // 唯一的办法是直连 PG 写本插件的表，那就等于把 schema 复制一份出去（本仓明确反对：
   // 「各自直连 PG 写台账就会有 N 份 schema 副本，必然漂移」）。
-  const scopes = new SessionMeterRegistry()
-  ctx.provide('meteringScope', scopes)
   // Admission and accounting both await the same initialization, including failures.
   const ready = meter.init().then(async () => {
     await meter.seedDefaultBudget('user', config.userId, config.defaultBudget)
     await meter.seedDefaultBudget('project', config.projectId, config.defaultBudget)
   })
+  const scopes = new SessionMeterRegistry(meter.delegations, ready)
+  ctx.provide('meteringScope', scopes)
+  ctx.provide('qualityMeterEvidence', { read: async (...args: Parameters<typeof meter.qualityEvidence.read>) => { await ready; return meter.qualityEvidence.read(...args) } })
   ctx.provide('sessionModelBilling', { quote: async (route: SessionModelBillingRoute) => { await ready; return meter.quoteModel(route) } })
   ctx.provide('meteringCaps', {
     setCap: async (...args: Parameters<typeof meter.setCap>) => { await ready; return meter.setCap(...args) },
@@ -112,6 +121,12 @@ export function apply(ctx: Context, config: MeteringConfig): void {
     }
   })
 
+  ctx.effect(() => {
+    const retry = setInterval(() => { void ready.then(() => meter.durable.retry()).catch(e => ctx.logger.warn('metering: settlement retry failed: %s', e)) }, 5000)
+    retry.unref?.()
+    return () => clearInterval(retry)
+  })
+
   const context = {
     userId: config.userId, deptId: config.deptId, role: config.role,
     projectId: config.projectId, agentId: config.agentId,
@@ -119,11 +134,32 @@ export function apply(ctx: Context, config: MeteringConfig): void {
   }
 
   // 计量单截面：llm/stream 瀑布观察（必须 next() —— §8.3/事件瀑布规则；next 同步返回 AsyncIterable）
+  const routedCalls = new WeakMap<object, { deployment: NativeDeployment; logicalModel: string; authority: ReturnType<SessionMeterRegistry['capture']> }>()
   ctx.on('llm/stream', function (options, next) {
+    const runtime = this
     // 单截面计量：所有模型调用流经 ctx.llm.stream —— 此处为唯一计费截面（§6.4）
     const sessionRef = options.sessionId ?? (options as { session?: { id?: string } }).session?.id ?? 'system'
-    const attribution = scopes.resolve(sessionRef)
-    const sessCtx = { ...context, ...attribution?.context, sessionRef }
+    const selected = routedCalls.get(options)
+    const authority = selected?.authority ?? scopes.capture(sessionRef)
+    const attribution = authority.attribution
+    const sessCtx = { ...context, ...attribution?.context, sessionRef, ...attribution?.budgetScopeRef ? { budgetScopeRef: attribution.budgetScopeRef } : {} }
+    const routing = selected ? undefined : config.nativeRoutes?.find(route => route.provider === options.provider && route.model === options.model)
+    if (routing) {
+      return (async function* () {
+        await ready
+        await authority.assertCurrent()
+        if (!attribution) throw new Error('metering: native routing requires current trusted Session authority')
+        yield* routeNative(options, routing, config.tenantId ?? '', attribution?.modelRoutes,
+          id => meter.nativeAvailable(`${config.tenantId}:${id}`),
+          (id, failed, latencyMs) => meter.nativeOutcome(`${config.tenantId}:${id}`, failed, latencyMs),
+          (routed, deployment) => { routedCalls.set(routed, { deployment, logicalModel: options.model, authority }); return runtime.stream(routed) },
+          async (deployment, policy) => {
+            if (policy === 'latency') return meter.nativeLatency(`${config.tenantId}:${deployment.id}`)
+            const quote = await meter.quoteModel(deployment)
+            return Math.max(quote.inputPerMtok, quote.outputPerMtok)
+          })
+      })()
+    }
     // 输入 / 输出**分开累计**：费率表给的是两个价（每百万 token），合并成一个数就没法
     // 按各自的价格算。这里少记一个变量，下游就得拿「较高的那个价」去兜（见 pg-meter 的
     // costOf），而兜出来的数比真实成本高——账是 append-only 的，写进去就改不回来了。
@@ -132,32 +168,56 @@ export function apply(ctx: Context, config: MeteringConfig): void {
     const model = options.model
     const delegatingStream = (async function* () {
       await ready
-      const route = attribution?.modelRoutes?.find(route => route.provider === options.provider && route.model === options.model)
+      await authority.assertCurrent()
+      if (selected && !attribution) throw new Error('metering: selected deployment requires trusted Session authority')
+      const route = attribution?.modelRoutes?.find(route => route.provider === options.provider && route.model === options.model && (!selected || route.billingModel === selected.deployment.billingModel))
       if (attribution?.modelRoutes && !route) throw new Error('metering: native model route is not approved for this Session')
       const quote = route === undefined ? undefined : await meter.quoteModel(route)
-      // 前置拦截：首 token 发出前预检双树预算（§6.4 限流前置语义）
-      const approval = await meter.reserve(sessCtx)
-      if (!approval.approved) {
-        throw new Error(`metering: 预算拒绝 —— ${approval.reason}（feature=${config.feature}）`)
+      const rates = quote ? { rateIn: quote.inputPerMtok, rateOut: quote.outputPerMtok } : await meter.dispatchRates(model)
+      const strict = (config.strictMaxTokens ?? 0) > 0
+      if (strict) {
+        const encoded = JSON.stringify({ messages: options.messages, tools: options.tools, system: options.system })
+        if (!Number.isSafeInteger(options.maxTokens) || options.maxTokens! <= 0 ||
+          Buffer.byteLength(encoded) * 4 + 4096 + options.maxTokens! > config.strictMaxTokens! ||
+          /"type":"(?:image|audio|file)"/.test(encoded)) throw new Error('metering: strict mode requires a bounded text request and maxTokens')
       }
+      const approval = await meter.durable.begin({ context: sessCtx, traceId: attribution?.traceId ?? `session:${sessionRef}`,
+        logicalModel: selected?.logicalModel ?? route?.billingModel ?? model, actualModel: model, deploymentId: selected?.deployment.id ?? `${options.provider}:${model}`, ...rates,
+        strict, maxTokens: config.strictMaxTokens })
+      if (!approval.approved) throw new Error(`metering: 预算拒绝 —— ${approval.reason}（feature=${config.feature}）`)
+      let dispatched = false, complete = false, validUsage = false, upstreamRequestId: string | undefined
       try {
+        if (options.signal?.aborted) return
+        await authority.assertCurrent()
+        await meter.durable.dispatch(approval.ledgerRef)
+        dispatched = true
+        await authority.assertCurrent()
         for await (const chunk of next()) {
-          // Current DSH normalizes usage to camelCase; keep old adapter counters readable.
+          const metadata = chunk as unknown as { requestId?: string; providerRequestId?: string }
+          upstreamRequestId = metadata.providerRequestId ?? metadata.requestId ?? upstreamRequestId
           const usage = (chunk as { usage?: Record<string, unknown> }).usage
           if (usage) {
-            const u = usage as { inputTokens?: number; outputTokens?: number; input_tokens?: number; output_tokens?: number; prompt_tokens?: number; completion_tokens?: number }
-            inputTokens = u.inputTokens ?? u.input_tokens ?? u.prompt_tokens ?? inputTokens
-            outputTokens = u.outputTokens ?? u.output_tokens ?? u.completion_tokens ?? outputTokens
+            const input = usage.inputTokens ?? usage.input_tokens ?? usage.prompt_tokens
+            const output = usage.outputTokens ?? usage.output_tokens ?? usage.completion_tokens
+            validUsage = typeof input === 'number' && Number.isSafeInteger(input) && input >= 0 && typeof output === 'number' && Number.isSafeInteger(output) && output >= 0
+            if (validUsage) { inputTokens = input as number; outputTokens = output as number }
+          }
+          if (chunk.type === 'finish') {
+            complete = chunk.reason.kind !== 'error' && chunk.reason.kind !== 'aborted'
+            if ('failure' in chunk.reason) upstreamRequestId = chunk.reason.failure?.requestId ?? upstreamRequestId
           }
           yield chunk
         }
       } finally {
-        // Await accounting before another turn can reserve. Preserve reported usage
-        // on adapter errors and consumer cancellation; never invent missing usage.
-        if (inputTokens + outputTokens > 0) {
-          await meter.commit({ ...meterRecordOf(sessCtx, inputTokens, outputTokens, model),
-            ...(quote === undefined ? {} : { costUsd: quotedModelCost(quote, inputTokens, outputTokens) }),
-            ...attribution === undefined ? {} : { traceId: attribution.traceId } })
+        if (!dispatched) await meter.durable.release(approval.ledgerRef)
+        else {
+          try { await meter.durable.observe(approval.ledgerRef, {
+            state: validUsage && complete ? 'known' : validUsage ? 'estimated' : 'unknown',
+            inputTokens, outputTokens, actualModel: model, upstreamRequestId,
+          }) } catch (e) {
+            // The durable intent survives; provider evidence can settle it after recovery.
+            ctx.logger.error('metering: pending settlement %s: %s', approval.ledgerRef, e)
+          }
         }
       }
     })()

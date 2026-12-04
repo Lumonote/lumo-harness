@@ -36,6 +36,10 @@ async function fixture(options: { permission?: boolean; hold?: boolean; context?
   let delegation: Record<string, unknown> = { id: task.task_id, realm: account.realm, project_id: task.project_id, title: task.title, intent: task.intent, intent_contract: task.intent_contract, assignee_worker_id: task.worker_id, state: 'RUNNING' }
   let runs: Record<string, unknown>[] = [{ id: task.run_id, realm: account.realm, task_id: task.task_id, worker_id: task.worker_id, attempt: task.attempt, session_ref: task.session_ref, state: 'RUNNING' }]
   const servers = { verify: vi.fn(async () => ({ id: connectionId, name: 'server', origin: 'https://server.invalid', authenticated: true, account })), forward: vi.fn(async (_identity: unknown, _connection: string, path: string, method = 'GET', body?: Buffer, headers: Record<string, string> = {}) => {
+    if (path.endsWith('/trusted-delivery/device-prepare') && method === 'PUT') {
+      const input = JSON.parse(body!.toString())
+      return { status: 200, body: Buffer.from(JSON.stringify({ contract_digest: 'd'.repeat(64), contract: { version: 1, kind: 'device', realm: account.realm, task_id: task.task_id, run_id: task.run_id, attempt: task.attempt, worker_id: task.worker_id, responsible_user_id: account.userId, session_ref: task.session_ref, execution_context: input.execution_context } })), contentType: 'application/json' }
+    }
     if (path.endsWith('/artifacts') && method === 'POST') return { status: 201, body: Buffer.from(JSON.stringify({ id: 'artifact-one', realm: account.realm, task_id: task.task_id, run_id: task.run_id, created_by: account.userId, status: 'ready', name: decodeURIComponent(headers['x-lumo-file-name']!), content_type: headers['content-type'], sha256: createHash('sha256').update(body!).digest('hex'), size_bytes: body!.length })), contentType: 'application/json' }
     return { status: 200, body: Buffer.from(JSON.stringify(path.endsWith('/runs') ? { runs } : delegation)), contentType: 'application/json' }
   }) }
@@ -94,11 +98,29 @@ it('executes through native approval in a real isolated Git workspace and return
   const result = await request.result
   expect(result.state).toBe('COMPLETED')
   expect(result.output).toMatchObject({ task_id: task.task_id, run_id: task.run_id, project_id: task.project_id, repository: 'team/repo', base_commit: f.snapshot.baseCommit, artifact_id: 'artifact-one',
+    trusted_delivery: { contract_digest: 'd'.repeat(64), context_digest: expect.stringMatching(/^[a-f0-9]{64}$/u), effects_state: 'unobserved' },
     artifact: { kind: 'git-patch', files: ['result.txt'], patch: expect.stringContaining('+isolated output') } })
   expect(git(f.cwd, 'status', '--porcelain')).toBe(''); expect(git(f.cwd, 'rev-parse', 'HEAD')).toBe(f.snapshot.baseCommit)
   expect(f.prompts[0]!.cwd).not.toBe(f.cwd); expect(statSync(f.socketPath).mode & 0o777).toBe(0o600)
   expect(f.prompts[0]!.text).toContain('REQUIRE_FOCUSED_TESTS')
   expect(f.servers.verify.mock.calls.length).toBeGreaterThanOrEqual(3)
+})
+
+it('freezes delivery identity before tool execution and stops on an ambiguous or mismatched preparation', async () => {
+  const f = await fixture(), original = f.servers.forward.getMockImplementation()!
+  f.servers.forward.mockImplementation(async (...args) => {
+    if (args[2].endsWith('/trusted-delivery/device-prepare')) {
+      expect(f.prompts).toHaveLength(0)
+      expect(JSON.parse(args[4]!.toString())).toMatchObject({ command_id: expect.any(String), session_ref: task.session_ref, execution_context: { engine: 'local-tool', capabilities: ['workspace:read', 'workspace:write', 'native:tools'] } })
+      const response = await original(...args), data = JSON.parse(response.body.toString())
+      data.contract.attempt = 2
+      return { ...response, body: Buffer.from(JSON.stringify(data)) }
+    }
+    return original(...args)
+  })
+  expect((await f.send().result).state).toBe('FAILED')
+  expect(f.prompts).toHaveLength(0)
+  expect(f.servers.forward.mock.calls.filter(args => args[2].endsWith('/artifacts'))).toHaveLength(0)
 })
 
 it.each([

@@ -10,10 +10,24 @@ Lumo Harness 不 fork、不修改 dsh（第一铁律）。为了让发布可以�
 
 | Lumo Harness | dsh tag | dsh commit | 验证状态 | 已知问题 |
 |---|---|---|---|---|
-| 1.2.3（2026-11-19）/ 当前 dev | `dsh-v0.2.3-alpha.2` | `4b399c39a6d1479cd84ca591b4d7c88e24d38a96` | ⚠️ 部分验证：这是本地 checkout 的 HEAD，等于 2026-11-24 的 `origin/master`；本次只跑了 `platform/tools` 的发布契约测试，全量 tsc/vitest、overlay 锚点检查和 CI 都还没在这个 pin 上跑过 | 1.2.3 已经适配过 `webserver/entry-url`、`ctx.root` 注入和 `dsh-host-authentication-token` 的变化，但全量 tsc/vitest 当时没有全绿（见 CHANGELOG 1.2.3） |
+| 1.2.3（2026-11-19）/ 当前 dev | `dsh-v0.2.3-alpha.2` | `4b399c39a6d1479cd84ca591b4d7c88e24d38a96` | ⚠️ 部分验证：2026-12-03 只读 overlay 兼容检查通过；覆盖层 8 文件、71 项测试通过 | 本轮未重跑完整 CI、集群验收和桌面打包；1.2.3 的历史限制见 CHANGELOG |
+| 当前 dev（2026-12-03 兼容修复，未改 pin） | — | `841f76d3c51966375ebed9b25512ebce4ac02079` | ⚠️ 部分验证：对应源码归档的只读 overlay 检查通过；同一套覆盖层 8 文件、71 项测试通过 | 已修复用户报告的三个锚点失配；完整 CI 与该版本桌面产物仍待验收 |
 | ≤1.2.2 | 跟随 `master`（没有钉版） | 不可考 | — | 2026-10：本地停在 `dsh-v0.2.1-alpha.1`，CI 拉到的 master 改了 `stream-server.ts`，导致 Windows 打包时锚点失配 |
 
 验证状态的含义：✅ 全量 CI、集群验收和桌面打包都通过；⚠️ 部分验证；❌ 已知不兼容。
+
+## 2026-12-03 覆盖层兼容修复
+
+模型目录兼容普通会话默认值和带地址的子会话默认值两种布局；未知投影继续保留当前选择，不会把子会话的空选择替换为普通会话默认模型。原生分阶段插件启动保留上游代码，先等待隔离域提供方完成，再创建其他插件；每项创建失败仍由原生错误隔离处理。完整已知锚点仍逐个验证，缺失错误处理、改变重复创建保护或出现重复布局都会拒绝。
+
+在 macOS、Node `v22.22.2`、Vitest `4.1.11` 上实测：
+
+- 基线 `1fb8faa` 的覆盖层可重新复现用户报告的同三个锚点失配；修复后两个源码版本均通过 `check-compatibility.mjs`，均为 6 个登记包、7 个变更文件。
+- 固定版本：`cd platform && node node_modules/vitest/vitest.mjs run dsh-overrides/__tests__ --maxWorkers=2`，8 文件、71 项通过，0 失败、0 跳过。
+- 失败版本归档：同命令设置 `LUMO_DSH_SOURCE_ROOT=/private/tmp/lumo-dsh-ci-841f76d3`，8 文件、71 项通过，0 失败、0 跳过。包括执行模型选择补丁，以及实际执行保留的插件启动片段，验证等待次序、每项只创建一次和可选插件失败隔离。
+- `git diff --check -- platform/dsh-overrides docs/dsh-compat.md` 通过；项目内 `deepseek-harness/` 与测试源码副本均无已跟踪变更。
+
+失败版本的本地测试输入为已缓存的源码归档，其根目录和 PAX `comment` 都标记完整上游 SHA `841f76d3c51966375ebed9b25512ebce4ac02079`，归档 SHA-256 为 `8dc687a37941c16cbdd4e67b759feb48b616d49448f62cf3bc483f076d244ca1`。已逐项比较归档与副本的 24,539 个文件/符号链接，无差异。为了让检查脚本读取提交内容，副本使用测试提交 `9602903e209e51da23800cf0d2a6f303c42ce86e`；这是本地快照提交，不能作为上游 SHA。临时目录仅用于复现，不是发布输入或长期依赖。
 
 ## 升级流程（bump）
 
