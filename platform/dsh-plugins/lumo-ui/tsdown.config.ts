@@ -32,7 +32,8 @@ const browser = {
     resolveDynamicImport(source: string, importer: string) {
       // The upstream font shaper is an async ESM module. Keep its native import
       // outside the shell's synchronous CommonJS factory and serve it locally.
-      if (source === './dist-M3Q5JCPD.js' && importer.includes('@docx-editor.dev/core/')) return { id: DOCUMENT_ASSET_PREFIX + DOCUMENT_ASSET_FILES[0], external: 'absolute' }
+      // Rolldown supplies native filesystem separators in Windows importer IDs.
+      if (source === './dist-M3Q5JCPD.js' && importer.replaceAll('\\', '/').includes('@docx-editor.dev/core/')) return { id: DOCUMENT_ASSET_PREFIX + DOCUMENT_ASSET_FILES[0], external: 'absolute' }
       return null
     },
   }],

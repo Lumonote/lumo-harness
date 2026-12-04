@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import { atob, btoa } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
+import { TextDecoder, TextEncoder } from 'node:util'
 import { runInNewContext } from 'node:vm'
 
 // Exercise the *copied* browser entry, not a TypeScript import. Only the two
@@ -16,11 +18,14 @@ export function verifyWorkbenchClient(packageDir) {
   let handoff
   const window = { __LUMO_DESKTOP__: true, __ModuleLoader__: { load(value) { handoff = value } } }
   const document = {
-    createElement(tag) { assert.equal(tag, 'style'); return { dataset: {} } },
+    // ExcelJS/core-js probes a script element for legacy scheduling support.
+    createElement(tag) { assert.ok(['style', 'script'].includes(tag), `unexpected element: ${tag}`); return { dataset: {} } },
     head: { appendChild(style) { css.push(style.textContent) } },
   }
   try {
-    runInNewContext(code, { window, document, location: { search: '' }, URLSearchParams }, { filename: file })
+    // Document editors initialize UTF-8/base64 codecs when their browser module loads.
+    // A VM context does not inherit these standard browser globals from Node.
+    runInNewContext(code, { window, document, location: { search: '' }, URLSearchParams, TextEncoder, TextDecoder, atob, btoa }, { filename: file })
     assert.equal(handoff?.id, '@lumo/dsh-platform-ui')
     const plugin = handoff.factory(name => {
       if (name === 'react' || name === 'react/jsx-runtime' || name === 'react-dom') return require(name)

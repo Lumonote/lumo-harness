@@ -47,9 +47,11 @@ import glob
 import os
 import re
 import sys
+import tempfile
 
 REPLACE_RE = re.compile(r"replace\s+github\.com/lumo-harness/platform/(\S+)\s+=>\s+\.\./(\S+)")
-COPY_RE = re.compile(r"COPY\s+([a-zA-Z0-9_-]+)\s+/")
+# A replacement may name a nested module such as connector-gateway/contract.
+COPY_RE = re.compile(r"COPY\s+([a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)\s+/")
 
 
 def check(root):
@@ -319,10 +321,35 @@ def self_test():
         if not unretried([sample]):
             print(f"self-test: FAIL: 坏样本没被抓住：{sample!r}", file=sys.stderr)
             failures += 1
+    copy_samples = [
+        ("顶层模块", "observability", "COPY observability /observability\nRUN go mod download", None),
+        ("嵌套模块", "connector-gateway/contract",
+         "COPY connector-gateway/contract /connector-gateway/contract\nRUN go mod download", None),
+        ("嵌套模块漏复制", "connector-gateway/contract", "RUN go mod download", "缺少 COPY"),
+        ("嵌套模块复制太晚", "connector-gateway/contract",
+         "RUN go mod download\nCOPY connector-gateway/contract /connector-gateway/contract", "COPY 位置"),
+        ("嵌套模块落点错误", "connector-gateway/contract",
+         "COPY connector-gateway/contract /contract\nRUN go mod download", "落点与模块根不一致"),
+    ]
+    with tempfile.TemporaryDirectory(prefix="lumo-dockerfile-modules-") as root:
+        module_dir = os.path.join(root, "registry")
+        os.makedirs(module_dir)
+        for name, dependency, commands, expected in copy_samples:
+            with open(os.path.join(module_dir, "go.mod"), "w", encoding="utf-8") as handle:
+                handle.write(f"module github.com/lumo-harness/platform/registry\n"
+                             f"replace github.com/lumo-harness/platform/{dependency} => ../{dependency}\n")
+            with open(os.path.join(module_dir, "Dockerfile.provisioner"), "w", encoding="utf-8") as handle:
+                handle.write("FROM golang:1.25-alpine\nWORKDIR /src\n"
+                             f"COPY registry/go.mod registry/go.sum ./\n{commands}\n")
+            checked, problems = check(root)
+            valid = not problems if expected is None else len(problems) == 1 and expected in problems[0]
+            if checked != 1 or not valid:
+                print(f"self-test: FAIL: {name}（期望 {expected or '通过'}）：{problems}", file=sys.stderr)
+                failures += 1
     if failures:
         return 1
     print(f"check-dockerfile-modules: self-test 通过（{len(NETWORK_GOOD_LINES)} 个好样本不报、"
-          f"{len(NETWORK_BAD_LINES)} 个坏样本必报）")
+          f"{len(NETWORK_BAD_LINES)} 个坏样本必报、{len(copy_samples)} 个模块 COPY 用例）")
     return 0
 
 
