@@ -27,6 +27,7 @@ import { ACP_METHODS, ACP_PROTOCOL_VERSION, textOf, type ContentBlock, type Init
 import { registerNativeInteractions } from './native-interactions.ts'
 import { bridgeCodexToAcp } from './codex-bridge.ts'
 import { EngineRegistry, engineEnv, type EngineProbe, type ResolvedEngine } from './registry.ts'
+import { toolConfigEnv } from './tool-config-model.ts'
 import { SessionAskBroker, permissionWithToolContext, type PermissionContext } from './permission-asks.ts'
 import { AcpRunTreeRecorder, type RunTreeSink } from './run-tree-link.ts'
 import { spawnStdioTransport, type Spawner, type SpawnSpec } from './stdio.ts'
@@ -501,7 +502,10 @@ export class EngineHost {
   private open(engineId: string, cwd: string): { rpc: JsonRpcConnection } {
     const resolved = this.options.registry.resolve(engineId)
     if ('error' in resolved) throw new Error(resolved.error)
-    const spec: SpawnSpec = { bin: resolved.bin, args: resolved.args, cwd, env: engineEnv(resolved.definition, process.env, dirname(resolved.bin)) }
+    // 工具自己配置里的模型选择键（如 cc-switch 写进 ~/.claude/settings.json 的 env 块）必须交给子进程：
+    // Claude Code 的 ACP 适配器不读设置文件的 env 块，只认进程环境变量，缺了就会跑在旧模型上。
+    const env = { ...engineEnv(resolved.definition, process.env, dirname(resolved.bin)), ...toolConfigEnv(engineId) }
+    const spec: SpawnSpec = { bin: resolved.bin, args: resolved.args, cwd, env }
     let transport: MessageTransport
     if (this.options.connect) transport = this.options.connect(resolved, spec)
     else {

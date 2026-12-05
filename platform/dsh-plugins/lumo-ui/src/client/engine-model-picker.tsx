@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { SessionModels } from '../../../acp-engines/src/session-models.ts'
+import { toolDefaultModelId, toolModelDrifted, toolModelSource, type ToolConfigModelLike } from '../../../acp-engines/src/tool-model-view.ts'
 import { scopeKey, type SessionIdentity } from './acp-session-state.ts'
 import { acpTimedCall } from './acp-timed-request.ts'
 import { AgentModelSelect } from './agent-model-select.tsx'
@@ -11,7 +12,7 @@ export const EngineModelPicker = ({ engineId, identity, available, cwd, setCwd, 
   modelId?: string | undefined; setModelId(value: string): void; disabled?: boolean
   hideWorkspace?: boolean; label?: string | undefined; autoLoad?: boolean
   /** 工具自身配置里的当前模型；用于说明「不选模型时工具实际会用哪个」 */
-  configModel?: { modelId: string; field: string; path: string } | undefined
+  configModel?: ToolConfigModelLike | undefined
 }) => {
   const [models, setModels] = useState<SessionModels | null>(), [busy, setBusy] = useState(false), [error, setError] = useState('')
   const request = useRef<AbortController>()
@@ -42,7 +43,7 @@ export const EngineModelPicker = ({ engineId, identity, available, cwd, setCwd, 
   }, [autoLoad, engineId, identity, cwd, available, disabled, models])
   return <div ref={element} className="lumo-engine-model-picker">
     {!hideWorkspace ? <AgentProjectPicker label="工具工作区目录" value={cwd} disabled={disabled || busy} onChange={value => { reset(); setCwd(value) }} /> : null}
-    {configModel ? <p className="lumo-muted">工具当前模型：<code>{configModel.modelId}</code>（{configModel.path} · {configModel.field}）{modelId && modelId !== configModel.modelId ? ' · 已固定其他模型，会覆盖工具当前选择' : ''}</p> : null}
+    {configModel ? <p className="lumo-muted">工具当前模型：<code>{toolDefaultModelId(configModel)}</code>（{toolModelSource(configModel)}）{modelId && toolModelDrifted(configModel, modelId) ? ' · 已固定其他模型，会覆盖工具当前选择' : ''}</p> : null}
     <AgentModelSelect models={models} value={modelId ?? ''} disabled={disabled || busy || !available} loading={busy} load={() => void inspect()} allowDefault {...(label ? { label } : {})} onChange={setModelId} />
     {busy ? <button type="button" onClick={reset}>取消读取模型</button> : null}
     {modelId ? <button type="button" disabled={disabled || busy} onClick={() => setModelId('')}>跟随工具当前模型</button> : null}

@@ -1,6 +1,30 @@
 .lumo-execution-content { min-width: 0; margin: 6px 0; font-size: 13px; }
 .lumo-execution-content small { color: var(--text-secondary, #8b8b8b); margin-left: 6px; }
 .lumo-execution-content [aria-label="工具输出"] { max-height: 480px; overflow: auto; }
+/* 工具调用：一行一条，紧凑可扫读；原文只在 title 与展开详情里。 */
+.lumo-tool-group { margin: 10px 0; border: 1px solid var(--lumo-line); border-radius: var(--lumo-radius-sm); background: var(--lumo-panel-soft); }
+.lumo-tool-group-head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border: 0; border-radius: var(--lumo-radius-sm); background: transparent; color: var(--lumo-muted); font-size: var(--lumo-fs-xxs-12); text-align: left; }
+.lumo-tool-group-head:hover { color: var(--lumo-ink); }
+.lumo-tool-group-head strong { font-weight: var(--lumo-fw-medium); }
+.lumo-tool-group-chevron { flex: none; width: 10px; }
+.lumo-tool-group-counts { display: inline-flex; gap: 10px; margin-left: auto; font-size: var(--lumo-fs-xxxs-11); }
+.lumo-tool-count-running { color: var(--lumo-mint); }
+.lumo-tool-count-failed { color: var(--lumo-danger); }
+.lumo-tool-group-body { display: grid; gap: 1px; padding: 0 6px 6px; }
+.lumo-tool-row { margin: 0; }
+.lumo-tool-summary { display: flex; align-items: baseline; gap: 8px; width: 100%; min-width: 0; padding: 3px 6px; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: var(--lumo-fs-xxs-12); line-height: 1.7; text-align: left; }
+button.lumo-tool-summary { cursor: pointer; }
+button.lumo-tool-summary:hover { background: var(--dsw-alias-interactive-bg-hover,var(--lumo-mint-soft)); }
+.lumo-tool-state { flex: none; width: 12px; color: var(--lumo-cyan); }
+.lumo-tool-row[data-status="failed"] .lumo-tool-state { color: var(--lumo-danger); }
+.lumo-tool-row[data-status="cancelled"] .lumo-tool-state, .lumo-tool-row[data-status="pending"] .lumo-tool-state { color: var(--lumo-faint); }
+.lumo-tool-action { flex: none; padding: 0 6px; border: 1px solid var(--lumo-line); border-radius: 999px; color: var(--lumo-muted); font-size: var(--lumo-fs-xxxs-11); }
+.lumo-tool-target { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--lumo-mono); color: var(--lumo-ink); }
+.lumo-tool-diff { flex: none; display: inline-flex; gap: 6px; font-family: var(--lumo-mono); }
+.lumo-tool-added { color: var(--lumo-cyan); font-weight: var(--lumo-fw-medium); }
+.lumo-tool-removed { color: var(--lumo-danger); font-weight: var(--lumo-fw-medium); }
+.lumo-tool-meta { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--lumo-muted); font-size: var(--lumo-fs-xxxs-11); }
+.lumo-tool-detail { display: grid; gap: 6px; margin: 4px 0 6px; padding: 8px 10px; border-radius: 6px; background: var(--dsw-alias-bg-base,var(--lumo-bg)); }
 .lumo-execution-plan { list-style: none; padding: 10px 0; margin: 0; font-size: 13px; }
 .lumo-execution-plan li { display: flex; align-items: baseline; gap: 8px; padding: 4px; }
 .lumo-execution-plan li small { margin-left: auto; white-space: nowrap; opacity: .65; }
