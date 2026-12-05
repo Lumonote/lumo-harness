@@ -5,8 +5,10 @@ export interface SessionView { id: string; engineId: string; state: string; cwd:
 export interface SessionIdentity { realm: string; userId: string; projectId?: string }
 export interface AskView { id: string; title: string; detail?: string; status: string; options?: import('../../../../shared/seam-contracts/asks.ts').AskOption[]; source: { session_ref?: string } }
 export type TranscriptItem =
-  | ({ kind: 'text'; role: 'agent' | 'user' | 'thought'; text: string; attachments?: ChatAttachment[] } & PromptContext)
-  | { kind: 'tool'; toolCallId: string; title: string; status: string; input?: string; output?: string; locations?: Array<{path: string; line?: number}>; diffs?: Array<{path: string; oldText?: string; newText: string}>; exitCode?: number }
+  | ({ kind: 'text'; role: 'agent' | 'user' | 'thought'; text: string; attachments?: ChatAttachment[]; at?: string } & PromptContext)
+  | { kind: 'tool'; toolCallId: string; title: string; status: string; input?: string; output?: string; locations?: Array<{path: string; line?: number}>; diffs?: Array<{path: string; oldText?: string; newText: string}>; exitCode?: number
+    /** 引擎给的动作类型（read / edit / execute …）；没有就不填，界面按标题里的动词归类 */
+    toolKind?: string; startedAt?: string; endedAt?: string }
   | { kind: 'plan'; entries: Array<{content: string; status: string; priority?: string}> }
   | { kind: 'notice'; text: string }
 export const scopeKey = (identity: SessionIdentity) => JSON.stringify([identity.realm, identity.userId, identity.projectId ?? null])
@@ -18,18 +20,30 @@ export async function acpCall<T>(path: string, init?: RequestInit): Promise<T> {
   return body
 }
 const toolFields = (event: Record<string, unknown>) => Object.fromEntries(['input', 'output', 'locations', 'diffs', 'exitCode'].filter(key => event[key] !== undefined).map(key => [key, event[key]]))
+const eventAt = (event: Record<string, unknown>) => (typeof event.at === 'string' && event.at ? event.at : undefined)
+const terminal = new Set(['completed', 'failed', 'cancelled'])
 export function reduceTranscript(items: TranscriptItem[], event: Record<string, unknown>): TranscriptItem[] {
   switch (event.type) {
     case 'session.notice': return [...items, { kind: 'notice', text: String(event.text ?? '') }]
     case 'message.chunk': {
-      const role = event.role as 'agent' | 'user' | 'thought'; const text = String(event.text ?? ''); const last = items.at(-1)
+      const role = event.role as 'agent' | 'user' | 'thought'; const text = String(event.text ?? ''); const last = items.at(-1); const at = eventAt(event)
       if (last?.kind === 'text' && last.role === role && role !== 'user') return [...items.slice(0, -1), { ...last, text: last.text + text }]
-      return [...items, { kind: 'text', role, text, ...promptContext(event), ...(event.attachments ? { attachments: attachmentRefs(event.attachments) } : {}) }]
+      return [...items, { kind: 'text', role, text, ...promptContext(event), ...(event.attachments ? { attachments: attachmentRefs(event.attachments) } : {}), ...(at ? { at } : {}) }]
     }
     case 'plan.updated':
     case 'plan': return [...items.filter(item => item.kind !== 'plan'), { kind: 'plan', entries: Array.isArray(event.entries) ? event.entries as Array<{content: string; status: string; priority?: string}> : [] }]
-    case 'tool.call': return [...items, { ...toolFields(event), kind: 'tool', toolCallId: String(event.toolCallId), title: String(event.title ?? event.kind ?? '工具调用'), status: String(event.status ?? 'pending') }]
-    case 'tool.update': return items.map(i => i.kind === 'tool' && i.toolCallId === event.toolCallId ? { ...i, ...toolFields(event), status: String(event.status ?? i.status), ...(event.title ? { title: String(event.title) } : {}) } : i)
+    case 'tool.call': {
+      const at = eventAt(event)
+      return [...items, { ...toolFields(event), kind: 'tool', toolCallId: String(event.toolCallId), title: String(event.title ?? event.kind ?? '工具调用'), status: String(event.status ?? 'pending'),
+        ...(typeof event.kind === 'string' && event.kind ? { toolKind: event.kind } : {}), ...(at ? { startedAt: at } : {}) }]
+    }
+    case 'tool.update': {
+      const at = eventAt(event), status = String(event.status ?? '')
+      return items.map(i => i.kind === 'tool' && i.toolCallId === event.toolCallId
+        ? { ...i, ...toolFields(event), status: String(event.status ?? i.status), ...(event.title ? { title: String(event.title) } : {}),
+          ...(typeof event.kind === 'string' && event.kind ? { toolKind: event.kind } : {}), ...(at && terminal.has(status) ? { endedAt: at } : {}) }
+        : i)
+    }
     case 'turn.ended': return event.stopReason === 'end_turn' ? items : [...items, { kind: 'notice', text: `回合结束：${String(event.stopReason)}${event.error ? `（${String(event.error)}）` : ''}` }]
     case 'session.closed': return [...items, { kind: 'notice', text: '会话已关闭' }]
     default: return items

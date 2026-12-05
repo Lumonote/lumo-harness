@@ -4,7 +4,9 @@ import { AgentPermissionRequest } from './agent-permission-request.tsx'
 import { ChatRemoteExecution } from './chat-remote-execution.tsx'
 import { useConversationDraft } from './conversation-drafts.ts'
 import { ConversationManagement, AttachmentStorage, ConversationSettingsSection } from './conversation-management.tsx'
-import { AgentToolResult, AgentPlan } from './agent-execution-content.tsx'
+import { AgentToolGroup, AgentPlan, type ToolItem } from './agent-execution-content.tsx'
+import { clockTime } from './room-labels.ts'
+import { summarizeToolTitle } from './tool-title.ts'
 import { usePromptContext } from './agent-composer-input.tsx'
 import { RefreshIcon, DownIcon } from './chat-icons.tsx'
 import { AgentChatDock, type ChatPanel } from './agent-chat-dock.tsx'
@@ -25,9 +27,10 @@ import { EngineModelPicker } from './engine-model-picker.tsx'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Section } from './surface-shell.tsx'
 import { useAcpSession } from './use-acp-session.ts'
-import { acpCall, scopeKey } from './acp-session-state.ts'
+import { acpCall, scopeKey, type TranscriptItem } from './acp-session-state.ts'
 import { openAgentRoom } from './agent-navigation.ts'
 import { EngineLogo } from './engine-logo.tsx'
+import { resolveToolModelId, toolDefaultModelId, toolModelDrifted, toolModelOption, toolModelSource, type ToolConfigModelLike } from '../../../acp-engines/src/tool-model-view.ts'
 export { reduceTranscript, type TranscriptItem } from './acp-session-state.ts'
 
 export const ACP_FLAG = 'lumo.acpEngines'
@@ -45,7 +48,7 @@ export function acpPanelEnabled(): boolean {
 
 export interface EngineProbeView { id: string; label: string; protocol: string; available: boolean; reason?: string; authHint?: string; launchKind?: 'installed' | 'on-demand'; homepage?: string; integration?: 'native' | 'community-adapter'
   /** 工具自身配置（cc-switch 等切换工具写入）声明的当前模型；只读，用于解释工具实际会用哪个模型 */
-  configModel?: { modelId: string; field: string; path: string; updatedAt?: string } }
+  configModel?: ToolConfigModelLike }
 export function AcpEngineSelect({ engines, value, onChange, disabled }: { engines: EngineProbeView[]; value: string; onChange: (id: string) => void; disabled?: boolean }) {
   return <label className="lumo-acp-engine-select">
     <span className="lumo-engine-heading"><EngineLogo engineId={value} small /><span>执行工具</span></span>
@@ -78,11 +81,15 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
   useEffect(() => { onSelection?.(session?.id ?? '') }, [session?.id, onSelection])
   useEffect(() => {
     const controller = new AbortController()
-    acpCall<{ engines: EngineProbeView[] }>('/lumo/api/acp/engines', { signal: controller.signal }).then(r => {
+    // 工具当前模型来自工具自己的配置文件，切换工具后必须重新读取；窗口聚焦时刷新一次。
+    const load = () => acpCall<{ engines: EngineProbeView[] }>('/lumo/api/acp/engines', { signal: controller.signal }).then(r => {
       if (!Array.isArray(r?.engines)) throw new Error('引擎列表响应无效')
       if (!controller.signal.aborted) { setEngines(r.engines); setUnavailable(undefined) }
     }).catch(e => { if (!controller.signal.aborted) setUnavailable(e instanceof Error ? e.message : String(e)) })
-    return () => controller.abort()
+    void load()
+    const focus = () => { void load() }
+    window.addEventListener('focus', focus)
+    return () => { controller.abort(); window.removeEventListener('focus', focus) }
   }, [identityKey])
   const attached = useRef('')
   useEffect(() => {
@@ -134,11 +141,27 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
   if (unavailable) return <div className="lumo-workspace-note" role="status">ACP 引擎会话不可用：{unavailable}</div>
   const current = engines.find(e => e.id === engineId)
   const locked = readOnly || !!session?.room
+  const toolConfig = (id?: string) => engines.find(e => e.id === id)?.configModel
+  /** 展示用模型：会话/固定的 id 先解析成具体模型，没有就退回工具自己的当前模型。 */
+  const modelText = (id?: string, engine?: string) => resolveToolModelId(toolConfig(engine), id) ?? toolDefaultModelId(toolConfig(engine)) ?? '工具默认模型'
+  const sessionConfig = toolConfig(session?.engineId)
+  const sessionModelId = session?.models?.currentModelId ?? session?.modelId
+  const sessionToolModel = toolDefaultModelId(sessionConfig)
+  const sessionDrift = toolModelDrifted(sessionConfig, sessionModelId)
+  const sessionToolOption = toolModelOption(sessionConfig, session?.models?.availableModels.map(model => model.id) ?? [])
+  /** 连续的工具调用收成一组；每项仍保留原始下标，侧栏「定位到对话」才能准确跳过去。 */
+  const blocks = items.reduce<Array<{ kind: 'tools'; items: ToolItem[]; indices: number[] } | { kind: 'item'; item: TranscriptItem; index: number }>>((all, item, index) => {
+    const last = all.at(-1)
+    if (item.kind === 'tool') {
+      if (last?.kind === 'tools') { last.items.push(item); last.indices.push(index) } else all.push({ kind: 'tools', items: [item], indices: [index] })
+    } else all.push({ kind: 'item', item, index })
+    return all
+  }, [])
   const history = <div className="lumo-acp-sessions" aria-label="已有引擎会话">
     <div className="lumo-chat-history-actions"><button type="button" className="lumo-chat-icon-button" aria-label="刷新会话" title="刷新会话" onClick={() => void refresh()}><RefreshIcon size={16} /></button>{session ? <button type="button" onClick={clear}>断开查看</button> : null}</div>
     {!sessions.length ? <p className="lumo-muted">暂无独立会话</p> : null}
     {sessions.map(entry => <div key={entry.id} className="lumo-chat-session-entry" aria-current={entry.id === session?.id ? 'page' : undefined}>
-      <EngineLogo engineId={entry.engineId} small /><div><strong>{entry.title ?? entry.engineId}</strong><small>{entry.modelId ?? '工具默认模型'} · {entry.state === 'detached' ? '可恢复' : entry.state === 'running' ? '运行中' : entry.state === 'starting' ? '连接中' : '空闲'}</small>
+      <EngineLogo engineId={entry.engineId} small /><div><strong>{entry.title ?? entry.engineId}</strong><small>{modelText(entry.modelId, entry.engineId)}{entry.modelId && toolModelDrifted(toolConfig(entry.engineId), entry.modelId) ? `（工具当前 ${toolDefaultModelId(toolConfig(entry.engineId))}）` : ''} · {entry.state === 'detached' ? '可恢复' : entry.state === 'running' ? '运行中' : entry.state === 'starting' ? '连接中' : '空闲'}</small>
       {entry.room ? <button type="button" onClick={() => openAgentRoom(entry.room!.id, scopeKey(entry))}>进入群组 · {entry.room.name}</button> : <button type="button" disabled={entry.id === session?.id || entry.state === 'starting'} onClick={() => { setPanel(null); void attach(entry) }}>{entry.state === 'detached' ? '恢复会话' : '连接会话'}</button>}
       {!entry.room ? <details><summary>管理会话</summary><small>{entry.cwd}</small>{entry.state === 'running' ? <button type="button" onClick={() => void action('cancel', entry)}>停止回合</button> : null}<button type="button" onClick={() => void action('release', entry)}>释放运行资源</button></details> : null}</div>
     </div>)}
@@ -149,6 +172,8 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
       <ConversationSettingsSection title="工具与模型">
         <div className="lumo-settings-engine"><EngineLogo engineId={session.engineId} small /><strong>{engines.find(e => e.id === session.engineId)?.label ?? session.engineId}</strong><small>{session.historyOnly ? '待恢复' : running ? '运行中' : '已连接'}</small></div>
         <AgentModelSelect models={session.models} disabled={locked || running || busy || session.historyOnly} label="会话模型" onChange={id => void setModel(id)} />
+        {sessionConfig ? <p className="lumo-muted">工具当前模型：<code>{sessionToolModel}</code>（{toolModelSource(sessionConfig)}）{sessionDrift ? ` · 本会话仍在用 ${resolveToolModelId(sessionConfig, sessionModelId)}` : ''}</p> : null}
+        {sessionDrift ? sessionToolOption ? <ChatButton type="button" disabled={locked || running || busy || session.historyOnly} onClick={() => void setModel(sessionToolOption)}>切换到工具当前模型</ChatButton> : <small>工具当前模型不在此会话可切换的列表里，重连会话后才会生效。</small> : null}
         {session.modes ? <label>运行模式<select aria-label="引擎运行模式" value={session.modes.currentModeId} disabled={locked || running || busy || session.historyOnly} onChange={e => { void acpCall(`/lumo/api/acp/sessions/${session.id}/mode`, { method: 'POST', body: JSON.stringify({ modeId: e.target.value }) }).catch(e => setError(String(e))) }}>{session.modes.availableModes.map(mode => <option key={mode.id} value={mode.id}>{mode.name}</option>)}</select></label> : null}
       </ConversationSettingsSection>
       <ConversationSettingsSection title="工作区">
@@ -163,7 +188,7 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
     </> : <>
       <AcpEngineSelect engines={engines} value={engineId} onChange={choose} disabled={busy} />
       <AgentProjectPicker value={cwd} onChange={setCwd} recent={sessions.map(s => s.cwd)} disabled={busy || attachments.sending} />
-      <EngineModelPicker key={`${engineId}:${resolvedIdentity}:${cwd}`} engineId={engineId} identity={resolvedIdentity ?? identityKey} available={!!current?.available} cwd={cwd} setCwd={setCwd} hideWorkspace modelId={modelId} setModelId={setModelId} disabled={!ready || !resolvedIdentity || busy || attachments.sending} label="新会话模型" />
+      <EngineModelPicker key={`${engineId}:${resolvedIdentity}:${cwd}`} engineId={engineId} identity={resolvedIdentity ?? identityKey} available={!!current?.available} configModel={current?.configModel} cwd={cwd} setCwd={setCwd} hideWorkspace modelId={modelId} setModelId={setModelId} disabled={!ready || !resolvedIdentity || busy || attachments.sending} label="新会话模型" />
       <ChatButton type="button" onClick={() => void start()} disabled={!ready || busy || !current?.available || cwd.trim() === ''}>{busy ? '正在连接…' : '开始会话'}</ChatButton>
       {modelId ? <small>初始模型：{modelId}</small> : null}
     </>}
@@ -183,10 +208,11 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
       {session?.handoff ? <details className="lumo-conversation-handoff" open><summary>承接的话题摘要</summary><AgentMarkdown text={session.handoff.summary} /></details> : null}
       {hasMore ? <button type="button" onClick={() => void loadEarlier()}>加载更早消息</button> : null}
       {!items.length ? <div className="lumo-chat-empty"><EngineLogo engineId={session?.engineId ?? engineId} /><h3>{session ? '开始对话' : '和 AI 一起完成工作'}</h3><p>{session ? '在下方输入消息。' : '连接已有会话，或选择工具和工作区开始。'}</p></div> : null}
-      {items.map((item, i) => <div key={i} data-activity-index={i} tabIndex={-1} className="lumo-chat-jump-target">{item.kind === 'text'
-        ? item.role === 'user' ? <UserChatMessage key={i} text={item.text} attachments={item.attachments} skills={item.skills} files={item.files} /> : item.role === 'thought' ? <AgentThought key={i} text={item.text} /> : <article key={i} className="lumo-role-reply"><header><EngineLogo engineId={session?.engineId ?? engineId} small /><strong>{session?.engineId ?? engineId}</strong></header><AgentMarkdown text={item.text} streaming={running && i === items.length - 1} /></article>
-        : item.kind === 'tool' ? <AgentToolResult item={item} />
-          : item.kind === 'plan' ? <AgentPlan entries={item.entries} /> : <div key={i} className="lumo-acp-notice">{item.text}</div>}</div>)}
+      {blocks.map(block => block.kind === 'tools'
+        ? <AgentToolGroup key={`tools:${block.indices[0]}`} items={block.items} indices={block.indices} />
+        : <div key={block.index} data-activity-index={block.index} tabIndex={-1} className="lumo-chat-jump-target">{block.item.kind === 'text'
+          ? block.item.role === 'user' ? <UserChatMessage text={block.item.text} attachments={block.item.attachments} skills={block.item.skills} files={block.item.files} /> : block.item.role === 'thought' ? <AgentThought text={block.item.text} /> : <article className="lumo-role-reply"><header><strong className="lumo-engine-heading"><EngineLogo engineId={session?.engineId ?? engineId} small /><span>{engines.find(e => e.id === (session?.engineId ?? engineId))?.label ?? session?.engineId ?? engineId}</span></strong><small>{[modelText(sessionModelId, session?.engineId), clockTime(block.item.at)].filter(Boolean).join(' · ')}</small></header><AgentMarkdown text={block.item.text} streaming={running && block.index === items.length - 1} /></article>
+          : block.item.kind === 'plan' ? <AgentPlan entries={block.item.entries} /> : block.item.kind === 'notice' ? <div className="lumo-acp-notice">{block.item.text}</div> : null}</div>)}
     </div>
     {!locked && asks.length > 0 ? <div ref={permissions} tabIndex={-1} className="lumo-role-permissions" role="group" aria-label="待确认的权限请求">
       {asks.map(ask => <AgentPermissionRequest key={ask.id} ask={ask} disabled={busy} answer={id => void answer(ask, id)} />)}
@@ -194,7 +220,7 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
     {session && !locked && !session.historyOnly ? <ChatComposer attachments={attachments} busy={busy} running={running} cwd={session.cwd}
       project={() => { setCwd(session.cwd); setPanel('settings') }} stop={() => void cancel()} controls={session.models?.availableModels.length
         ? <AgentModelSelect models={session.models} compact disabled={busy || running} label="对话模型" onChange={id => void setModel(id)} />
-        : <ChatButton type="button" variant="ghost" aria-label="选择对话模型" onClick={() => setPanel('settings')}>{session.modelId ?? '工具默认模型'} ▾</ChatButton>}
+        : <ChatButton type="button" variant="ghost" aria-label="选择对话模型" onClick={() => setPanel('settings')}>{modelText(sessionModelId, session.engineId)} ▾</ChatButton>}
       label="发送给引擎" value={text} onChange={setText} scopePath={`/lumo/api/acp/sessions/${session.id}`}
       context={context.value} setContext={context.set} engineCommands={session.commands} send={() => void send()} commands={chatCommands(setPanel)} /> : null}
     </div>
@@ -205,7 +231,8 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
       activity={<AgentChatActivity running={running} pending={asks.length} onPermissions={() => { setPanel(null); permissions.current?.focus(); permissions.current?.scrollIntoView?.({ block: 'nearest' }) }}
         entries={items.flatMap((item, index) => item.kind === 'plan' || item.kind === 'text' && item.role !== 'user' ? [] : [{
           id: String(index), title: item.kind === 'tool' ? item.title : item.kind === 'notice' ? '会话事件' : '用户消息',
-          detail: item.kind === 'tool' ? '工具调用' : item.text || '附件 / 上下文消息',
+          ...(item.kind === 'tool' ? summarizeToolTitle(item.title, item.toolKind) : {}),
+          detail: item.kind === 'tool' ? '' : item.text || '附件 / 上下文消息',
           state: item.kind === 'tool' ? item.status : item.kind === 'notice' ? '事件' : '已发送', jump: () => locate(index),
         }]).reverse()} />} /> : null}
     </div>

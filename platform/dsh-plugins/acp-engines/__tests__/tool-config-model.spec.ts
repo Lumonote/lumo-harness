@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { parseClaudeSettings, parseCodexConfig, parseGeminiEnv, toolConfigModel } from '../src/tool-config-model.ts'
+import { parseClaudeSettings, parseCodexConfig, parseGeminiEnv, toolConfigEnv, toolConfigModel } from '../src/tool-config-model.ts'
 
 const homes: string[] = []
 const home = () => { const dir = mkdtempSync(join(tmpdir(), 'lumo-tool-model-')); homes.push(dir); return dir }
@@ -25,6 +25,25 @@ describe('tool config model is read, never written', () => {
   it('reads GEMINI_MODEL from the CLI env file and ignores comments', () => {
     expect(parseGeminiEnv('# note\nGEMINI_API_KEY=sk-x\nGEMINI_MODEL="gemini-3.1-pro-high"\n')).toEqual({ modelId: 'gemini-3.1-pro-high', field: 'GEMINI_MODEL' })
     expect(parseGeminiEnv('GEMINI_API_KEY=sk-x\n')).toBeUndefined()
+  })
+
+  it('resolves Claude aliases to the concrete models the tool configures', () => {
+    expect(parseClaudeSettings(JSON.stringify({ model: 'fable', env: { ANTHROPIC_MODEL: 'claude-opus-5-5[1M]', ANTHROPIC_DEFAULT_OPUS_MODEL: 'claude-opus-5-5[1M]', ANTHROPIC_DEFAULT_FABLE_MODEL: 'claude-fable-5-2[1M]' } })))
+      .toEqual({ modelId: 'claude-opus-5-5[1M]', field: 'env.ANTHROPIC_MODEL', aliases: { opus: 'claude-opus-5-5[1M]', fable: 'claude-fable-5-2[1M]' } })
+    expect(parseClaudeSettings(JSON.stringify({ model: 'fable', env: { ANTHROPIC_DEFAULT_FABLE_MODEL: 'claude-fable-5-2[1M]' } })))
+      .toEqual({ modelId: 'fable', field: 'model', aliases: { fable: 'claude-fable-5-2[1M]' }, resolvedModelId: 'claude-fable-5-2[1M]' })
+  })
+
+  it('hands the engine only the model selection keys from the tool config', () => {
+    const dir = home()
+    mkdirSync(join(dir, '.claude'))
+    writeFileSync(join(dir, '.claude/settings.json'), JSON.stringify({ env: {
+      ANTHROPIC_MODEL: 'claude-opus-5-5[1M]', ANTHROPIC_DEFAULT_FABLE_MODEL: 'claude-fable-5-2[1M]',
+      ANTHROPIC_AUTH_TOKEN: 'secret', ANTHROPIC_BASE_URL: 'https://gateway.example', CLAUDE_CODE_SUBAGENT_MODEL: 'opus[1m]',
+    } }))
+    expect(toolConfigEnv('claude-code', dir)).toEqual({ ANTHROPIC_MODEL: 'claude-opus-5-5[1M]', ANTHROPIC_DEFAULT_FABLE_MODEL: 'claude-fable-5-2[1M]', CLAUDE_CODE_SUBAGENT_MODEL: 'opus[1m]' })
+    expect(toolConfigEnv('codex', dir)).toEqual({})
+    expect(toolConfigEnv('claude-code', home())).toEqual({})
   })
 
   it('resolves each engine against its own config file and stays undefined when absent', () => {
