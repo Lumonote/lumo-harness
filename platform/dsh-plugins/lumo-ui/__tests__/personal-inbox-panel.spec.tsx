@@ -3,6 +3,9 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { PersonalInboxPanel } from '../src/client/personal-inbox-panel.tsx'
 
+// Flow inbox behavior has its own integration tests; keep task receipt races isolated here.
+vi.mock('../src/client/flow-inbox-panel.tsx', () => ({ FlowInboxPanel: () => null }))
+vi.mock('../src/client/automation-inbox-panel.tsx', () => ({ AutomationInboxPanel: () => null }))
 const actor = { realm: 'realm', userId: 'alice' }
 const entry = { id: 'task-1', title: '审阅合同', category: 'assigned', revision: 'rev-1', urgent: false, read: false, projectId: 'project-1' }
 const page = { items: [entry], total: 51, unread: 51, next_cursor: 'next' }

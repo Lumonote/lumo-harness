@@ -29,7 +29,7 @@ describe('failed flow run replay proxy', () => {
   afterEach(() => vi.unstubAllGlobals())
   it('forwards frozen node decisions, safe retry and preview bodies without accepting browser identity', async () => {
     const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response('{}'))); vi.stubGlobal('fetch', fetchMock)
-    for (const [suffix, body] of [['runs/42/nodes/check%3A%3Aapprove/decision', { attempt: 2, decision: 'approve' }], ['runs/42/nodes/write/renew-approval', { attempt: 2 }], ['runs/42/retry', { nodeId: 'read', attempt: 1 }], ['runs/42/resume', {}], ['preview', { definition: { nodes: [], edges: [] }, dryRun: true }]] as const) {
+    for (const [suffix, body] of [['runs/42/nodes/check%3A%3Aapprove/decision', { attempt: 2, decision: 'approve' }], ['runs/42/nodes/write/renew-approval', { attempt: 2 }], ['runs/42/nodes/write/investigate', { attempt: 2, action: 'query' }], ['runs/42/retry', { nodeId: 'read', attempt: 1 }], ['runs/42/resume', {}], ['preview', { definition: { nodes: [], edges: [] }, dryRun: true }]] as const) {
       const { res, result } = response()
       await api(config, undefined, undefined, undefined, undefined, request('POST', `/lumo/api/flows/flow-ops/${suffix}`, body) as never, res)
       expect(result.status).toBe(200)
@@ -42,7 +42,7 @@ describe('failed flow run replay proxy', () => {
     }
     const { res, result } = response()
     await api(config, undefined, undefined, undefined, undefined, request('POST', '/lumo/api/flows/flow-ops/runs/42/nodes/bad%2Fid/decision', {}) as never, res)
-    expect(result.status).toBe(400); expect(fetchMock).toHaveBeenCalledTimes(7)
+    expect(result.status).toBe(400); expect(fetchMock).toHaveBeenCalledTimes(8)
   })
 
   it('forwards only a validated flow/run pair to the flows service', async () => {

@@ -149,15 +149,18 @@ func TestBusinessTemplatesInstantiateSameDefinitionWithoutDispatch(t *testing.T)
 	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(500) }))
 	defer upstream.Close()
-	ts, pool, seed := newTestServer(t, engine.RuntimeConfig{KnowledgeURL: upstream.URL, ConnectorURL: upstream.URL, GovernanceURL: upstream.URL, ControlToken: "token", IdentitySecret: strings.Repeat("s", 32)})
+	ts, pool, seed := newTestServer(t, engine.RuntimeConfig{KnowledgeURL: upstream.URL, LLMURL: upstream.URL, ConnectorURL: upstream.URL, GovernanceURL: upstream.URL, ControlToken: "token", IdentitySecret: strings.Repeat("s", 32)})
 	seed("p", map[string]string{"author": "owner", "reviewer": "editor", "viewer": "viewer"})
 	response, body := do(t, "GET", ts.URL+"/v1/projects/p/flow-templates", "", auth("author", "r1", nil))
-	if response.StatusCode != 200 || !strings.Contains(string(body), "parallel-review-write") || !strings.Contains(string(body), "approval-delegation") {
+	if response.StatusCode != 200 || !strings.Contains(string(body), "parallel-review-write") || !strings.Contains(string(body), "approval-delegation") || !strings.Contains(body, "weekly-report") || !strings.Contains(body, "knowledge-update") || !strings.Contains(body, "customer-routing") {
 		t.Fatalf("catalog %d %s", response.StatusCode, body)
 	}
 	for _, request := range []string{
 		`{"templateId":"parallel-review-write","name":"parallel","parameters":{"leftQuery":"policy A","rightQuery":"policy B","connectorId":"business","operation":"write","approverUsers":["reviewer"]}}`,
 		`{"templateId":"approval-delegation","name":"delegation","parameters":{"assigneeWorkerId":"agent:worker","intent":"review case","approverUsers":["reviewer"]}}`,
+		`{"templateId":"customer-routing","name":"customer","parameters":{"assigneeWorkerId":"agent:worker","intent":"follow up","approverUsers":["reviewer"]}}`,
+		`{"templateId":"knowledge-update","name":"update","parameters":{"sourceQuery":"policy","connectorId":"business","operation":"write","approverUsers":["reviewer"],"pathParams":{"folder":"team"},"outputSchema":{"type":"object","properties":{"content":{"type":"string"}},"required":["content"]}}}`,
+		`{"templateId":"weekly-report","name":"weekly","parameters":{"sourceQuery":"weekly progress","reportGoal":"risks and next steps","model":"registered-model","connectorId":"business","operation":"write","approverUsers":["reviewer"],"pathParams":{},"outputSchema":{"type":"object","properties":{"content":{"type":"string"}},"required":["content"]}}}`,
 	} {
 		response, body := do(t, "POST", ts.URL+"/v1/projects/p/flows/from-template", request, auth("author", "r1", nil))
 		if response.StatusCode != 201 {
@@ -200,7 +203,7 @@ func TestBusinessTemplatesInstantiateSameDefinitionWithoutDispatch(t *testing.T)
 }
 
 func TestBusinessTemplatePublishedDefinitionRunsReviewedDataThroughRuntime(t *testing.T) {
-	for _, template := range []string{"parallel-review-write", "approval-delegation"} {
+	for _, template := range []string{"parallel-review-write", "approval-delegation", "customer-routing"} {
 		t.Run(template, func(t *testing.T) {
 			testDSN(t)
 			var queries, writes, delegations atomic.Int32
@@ -289,7 +292,7 @@ func TestBusinessTemplatePublishedDefinitionRunsReviewedDataThroughRuntime(t *te
 			if template == "parallel-review-write" && (queries.Load() != 2 || writes.Load() != 2) {
 				t.Fatalf("branch replay queries=%d writes=%d", queries.Load(), writes.Load())
 			}
-			if template == "approval-delegation" && delegations.Load() != 1 {
+			if template != "parallel-review-write" && delegations.Load() != 1 {
 				t.Fatal("delegation not executed once")
 			}
 		})

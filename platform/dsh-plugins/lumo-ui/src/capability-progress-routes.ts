@@ -64,6 +64,13 @@ export async function handleCapabilityProgressRoutes(req: IncomingMessage, res: 
     for (const key of ['category', 'limit', 'cursor']) for (const value of incoming.getAll(key)) params.append(key, value)
     writeUpstream(res, await upstream(config, identity, 'governance', `/v1/workforce/inbox?${params}`, req)); return true
   }
+  if (pathname === '/lumo/api/workforce/flow-inbox' || pathname === '/lumo/api/workforce/automation-inbox') {
+    if (!requireClusterReady(config, res)) return true
+    if (req.method !== 'GET') { writeJson(res, 405, { error: 'method not allowed' }); return true }
+    const incoming = new URL(req.url ?? '/', 'http://lumo.local').searchParams
+    if ([...incoming.keys()].some(key => key !== 'cursor') || incoming.getAll('cursor').length > 1) { writeJson(res, 400, { error: 'invalid inbox filter' }); return true }
+    writeUpstream(res, await upstream(config, identity, 'flows', `/v1/workforce/${pathname.endsWith('/automation-inbox') ? 'automation-inbox' : 'flow-inbox'}?${incoming}`, req)); return true
+  }
   const inboxRead = pathname.match(/^\/lumo\/api\/workforce\/inbox\/([^/]+)\/read$/u)
   if (inboxRead !== null) {
     if (!requireClusterReady(config, res)) return true
@@ -75,19 +82,36 @@ export async function handleCapabilityProgressRoutes(req: IncomingMessage, res: 
     return true
   }
 
-  const trustedDelivery = pathname.match(/^\/lumo\/api\/tasks\/([^/]+)\/runs\/([^/]+)\/trusted-delivery(?:\/(prepare|device-prepare|result|review|resolution))?$/u)
+  const trustedDelivery = pathname.match(/^\/lumo\/api\/tasks\/([^/]+)\/runs\/([^/]+)\/trusted-delivery(?:\/(prepare|device-prepare|result|review|resolution|evidence))?$/u)
   if (trustedDelivery !== null) {
     if (!requireClusterReady(config, res)) return true
     const taskID = safeID(trustedDelivery[1]), runID = safeRunID(trustedDelivery[2]), action = trustedDelivery[3]
     if (taskID === undefined || runID === undefined) { writeJson(res, 400, { error: 'invalid task or run id' }); return true }
-    const method = action === undefined ? 'GET' : action === 'review' || action === 'resolution' ? 'POST' : 'PUT'
+    const method = action === undefined || action === 'evidence' ? 'GET' : action === 'review' || action === 'resolution' ? 'POST' : 'PUT'
     if (req.method !== method) { writeJson(res, 405, { error: 'method not allowed' }); return true }
-    const path = `/v1/tasks/${encodeURIComponent(taskID)}/runs/${encodeURIComponent(runID)}/trusted-delivery${action ? `/${action}` : ''}`
+    let path = `/v1/tasks/${encodeURIComponent(taskID)}/runs/${encodeURIComponent(runID)}/trusted-delivery${action ? `/${action}` : ''}`
+    if (action === 'evidence') {
+      const incoming = new URL(req.url ?? '/', 'http://lumo.local').searchParams
+      if ([...incoming.keys()].some(key => key !== 'cursor') || incoming.getAll('cursor').length > 1) { writeJson(res, 400, { error: 'invalid evidence filter' }); return true }
+      if (incoming.size) path += `?${incoming}`
+    }
     try { writeUpstream(res, await upstream(config, identity, 'governance', path, req, method, method === 'GET' ? undefined : await readBody(req), 'application/json')) }
     catch (error) { writeJson(res, error instanceof RangeError ? 413 : 400, { error: error instanceof Error ? error.message : 'invalid delivery request' }) }
     return true
   }
 
+
+  const projectSchedule = pathname.match(/^\/lumo\/api\/projects\/([^/]+)\/(automations\/status|cron\/preview)$/u)
+  if (projectSchedule) {
+    if (!requireClusterReady(config, res)) return true
+    const projectID = safeID(projectSchedule[1])
+    if (projectID === undefined) { writeJson(res, 400, { error: 'invalid project id' }); return true }
+    const method = projectSchedule[2] === 'cron/preview' ? 'POST' : 'GET'
+    if (req.method !== method) { writeJson(res, 405, { error: 'method not allowed' }); return true }
+    try { writeUpstream(res, await upstream(config, identity, 'flows', `/v1/projects/${encodeURIComponent(projectID)}/${projectSchedule[2]}`, req, method, method === 'POST' ? await readBody(req, 8192) : undefined)) }
+    catch (error) { writeJson(res, 413, { error: error instanceof Error ? error.message : 'invalid schedule request' }) }
+    return true
+  }
 
   const flowCreation = pathname.match(/^\/lumo\/api\/projects\/([^/]+)\/(flow-templates|flows\/(?:generate|from-template))$/u)
   if (flowCreation) {

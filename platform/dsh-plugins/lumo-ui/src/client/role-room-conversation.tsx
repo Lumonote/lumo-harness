@@ -27,6 +27,7 @@ import { RoomToolRows } from './room-tool-rows.tsx'
 import { RoomDelegation } from './room-delegation.tsx'
 import { clockTime, formatDuration, roomStateLabel } from './room-labels.ts'
 import { scopeKey } from './acp-session-state.ts'
+import { roomBriefPrompt } from '../../../acp-engines/src/room-scenarios.ts'
 import type { EngineProbeView } from './acp-session-panel.tsx'
 
 export const RoleRoomConversation = ({ room, asks, busy, send, action, answer, connectRole, setModel, setAppearance, switchProject, metadata, continueTopic, workflowAction, recentProjects = [], engines = [], configureRole, reorder }: {
@@ -45,7 +46,8 @@ export const RoleRoomConversation = ({ room, asks, busy, send, action, answer, c
   const draftKey = JSON.stringify([room.realm, room.userId, room.projectId, 'room', room.id])
   /** 工具自身配置里的当前模型；界面默认展示它，固定或残留的旧模型才标成偏离。 */
   const toolConfig = (engineId: string) => engines.find(engine => engine.id === engineId)?.configModel
-  const [text, setText, draftError] = useConversationDraft(draftKey, 'text', ''), [mode, setMode] = useConversationDraft<RoomMode>(draftKey, 'mode', 'direct'), [target, setTarget] = useConversationDraft(draftKey, 'target', room.coordinatorId)
+  const firstScenarioTask = room.brief && !room.turns.length && !room.workflows?.length && !room.handoff
+  const [text, setText, draftError] = useConversationDraft(draftKey, 'text', firstScenarioTask ? roomBriefPrompt(room.brief!) : ''), [mode, setMode] = useConversationDraft<RoomMode>(draftKey, 'mode', firstScenarioTask ? 'relay' : 'direct'), [target, setTarget] = useConversationDraft(draftKey, 'target', room.coordinatorId)
   const [inspecting, setInspecting] = useState(''), [panel, setPanel] = useConversationDraft<ChatPanel>(draftKey, 'panel', null)
   const [workflowTarget, setWorkflowTarget] = useState({ id: '', request: 0 })
   const [continuing, setContinuing] = useState(false), [summary, setSummary] = useConversationDraft(draftKey, 'summary', '')
@@ -116,6 +118,7 @@ export const RoleRoomConversation = ({ room, asks, busy, send, action, answer, c
     <div className="lumo-chat-body">
     <div className="lumo-chat-thread">
     <div className="lumo-role-log" role="log" aria-label="协作消息" aria-live="polite" {...scroll}>
+      {room.brief ? <details className="lumo-conversation-handoff" open={!room.turns.length}><summary>协作目标与交付要求</summary><AgentMarkdown text={roomBriefPrompt(room.brief)} /></details> : null}
       {room.handoff ? <details className="lumo-conversation-handoff" open><summary>承接的话题摘要</summary><AgentMarkdown text={room.handoff.summary} /></details> : null}
       {!room.turns.length && !room.workflows?.length ? <div className="lumo-chat-empty"><RoomLogo appearance={room.appearance} engines={room.roles.map(r => r.engineId)} /><h3>和你的团队开始对话</h3><p>直接发送给协调助理，或 @ 一位成员接着聊。</p><p>选择讨论或接力，可以让不同工具的角色共同完成任务。</p></div> : null}
       {timeline.map(entry => { if (entry.kind === 'turn') { const turn = entry.turn; return <section key={`turn:${turn.id}`} className="lumo-role-round"><UserChatMessage text={turn.text} attachments={turn.attachments} skills={turn.skills} files={turn.files} /><small className="lumo-chat-turn-meta">{turn.mode === 'direct' ? `发送给 ${room.roles.find(r => r.id === turn.targetRoleId)?.name ?? '成员'}` : turn.mode === 'relay' ? '角色接力' : '团队讨论'}{turn.state !== 'completed' ? ` · ${roomStateLabel(turn.state)}` : ''}</small>

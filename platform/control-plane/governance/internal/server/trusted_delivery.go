@@ -10,6 +10,7 @@ import (
 
 func (s *Server) registerTrustedDeliveryRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/tasks/{taskID}/runs/{runID}/trusted-delivery", s.trustedDelivery)
+	mux.HandleFunc("GET /v1/tasks/{taskID}/runs/{runID}/trusted-delivery/evidence", s.deliveryEvidenceChoices)
 	mux.HandleFunc("PUT /v1/tasks/{taskID}/runs/{runID}/trusted-delivery/prepare", s.prepareHumanDelivery)
 	mux.HandleFunc("PUT /v1/tasks/{taskID}/runs/{runID}/trusted-delivery/device-prepare", s.prepareDeviceDelivery)
 	mux.HandleFunc("PUT /v1/tasks/{taskID}/runs/{runID}/trusted-delivery/result", s.submitHumanDelivery)

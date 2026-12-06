@@ -9,6 +9,10 @@
 .lumo-role-toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin: 14px 0; }
 .lumo-role-toolbar small { color: var(--lumo-muted); align-self: center; }
 .lumo-role-fields { display: grid; grid-template-columns: 1fr 2fr; gap: 16px; }
+.lumo-room-scenario { display: grid; gap: 12px; min-width: 0; margin: 0 0 18px; padding: 18px; border: 1px solid var(--lumo-line); border-radius: var(--lumo-radius); background: var(--lumo-panel); }
+.lumo-room-scenario p { margin: 0; color: var(--lumo-muted); line-height: 1.6; }
+.lumo-room-advanced { margin: 16px 0; }
+.lumo-room-advanced > summary { cursor: pointer; color: var(--lumo-ink); padding: 10px 0; }
 .lumo-role-cards, .lumo-role-roster { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,240px),1fr)); gap: 14px; margin: 18px 0; }
 .lumo-role-cards fieldset, .lumo-role-roster article { min-width: 0; margin: 0; display: grid; align-content: start; gap: 12px; border: 1px solid var(--lumo-line); border-radius: var(--lumo-radius); padding: 16px; background: var(--lumo-panel); overflow-wrap: anywhere; }
 .lumo-role-roster article > span, .lumo-role-roster small, .lumo-role-reply > small, .lumo-role-reply > header small { color: var(--lumo-muted); }

@@ -8,7 +8,7 @@ export interface NativeConversation {
 }
 export interface ConversationHost {
   sessions: {
-    list: Source<{ ids: readonly string[]; byId: Record<string, NativeConversation>; phase: string }>
+    list: Source<{ ids: readonly string[]; byId: Record<string, NativeConversation>; phase: string; current?: string | null }>
     refresh(): Promise<void>
     search(query: string, signal: AbortSignal): Promise<Result<{ items: Array<{ sessionId: string }>; hasMore: boolean }>>
     using<T>(id: string, options: { source: string }, operation: (ref: { ready: Promise<{ session: { rename(title: string): Promise<Result<unknown>> } }> }) => Promise<T>): Promise<T>

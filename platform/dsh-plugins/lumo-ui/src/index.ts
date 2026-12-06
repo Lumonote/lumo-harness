@@ -1,5 +1,6 @@
 import type { KnowledgeLibraryManagerService, ObjectStoreService, ManagedContentReference } from './library-services.ts'
 import { handleLibraryContentRoutes } from './library-content-routes.ts'
+import { handleKnowledgeCreativeRoutes } from './knowledge-creative-routes.ts'
 import { handleCapabilityProgressRoutes } from './capability-progress-routes.ts'
 import type { SkillRegistryService } from './acp-skills.ts'
 /** Host half: keep DSH's native Web shell and add a same-origin Lumo control API. */
@@ -917,6 +918,7 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
     writeJson(res, 405, { error: 'method not allowed' }); return
   }
 
+  if (await handleKnowledgeCreativeRoutes(req, res, { identity, knowledge, isAdmin: isRealmAdmin(identity), local: singleMachine, readJson, writeJson })) return
   if (await handleLibraryContentRoutes(req, res, { identity, knowledge, objects: objectStore, readBody, writeJson, isAdmin: isRealmAdmin(identity) })) return
   const libraryFilesPath = '/lumo/api/knowledge/library/files'
   if (req.method === 'GET' && libraryFilesPath === pathname) {

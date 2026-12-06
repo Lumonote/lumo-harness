@@ -138,6 +138,14 @@ func (config RuntimeConfig) invoke(ctx context.Context, kind, endpoint string, i
 	method := http.MethodPost
 	switch kind {
 	case "llm":
+		// With a configured writing instruction, mapped source data is content,
+		// never model options. Only reviewed configuration sets gateway fields.
+		if instruction, ok := node.Config["instruction"].(string); ok && strings.TrimSpace(instruction) != "" {
+			args = map[string]any{}
+			for key, value := range node.Config {
+				args[key] = value
+			}
+		}
 		if model, ok := args["model"].(string); !ok || strings.TrimSpace(model) == "" {
 			return nil, fmt.Errorf("llm operator requires model")
 		}
@@ -150,8 +158,14 @@ func (config RuntimeConfig) invoke(ctx context.Context, kind, endpoint string, i
 				}
 				prompt = string(raw)
 			}
-			args["messages"] = []map[string]string{{"role": "user", "content": prompt}}
+			messages := []map[string]string{}
+			if instruction, ok := node.Config["instruction"].(string); ok && strings.TrimSpace(instruction) != "" {
+				messages = append(messages, map[string]string{"role": "system", "content": instruction})
+			}
+			args["messages"] = append(messages, map[string]string{"role": "user", "content": prompt})
 		}
+		// Instruction belongs to the reviewed flow configuration, not the gateway API.
+		delete(args, "instruction")
 		args["stream"] = false
 		path, body = "/v1/chat/completions", args
 	case "connector":

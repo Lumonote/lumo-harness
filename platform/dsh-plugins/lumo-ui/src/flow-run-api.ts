@@ -1,6 +1,6 @@
 /** Explicit operations keep caller-chosen URLs and identity out of the BFF. */
 export function flowRunTarget(pathname: string, method: string): { path: string; method: string } | { error: string; status: number } | undefined {
-  const match = /^\/lumo\/api\/flows\/([^/]+)\/runs\/([^/]+)\/(result|replay|waiting|resume|retry|nodes\/([^/]+)\/(decision|renew-approval))$/u.exec(pathname)
+  const match = /^\/lumo\/api\/flows\/([^/]+)\/runs\/([^/]+)\/(result|replay|waiting|resume|retry|nodes\/([^/]+)\/(decision|renew-approval|investigate))$/u.exec(pathname)
   if (!match) return undefined
   if (!/^[A-Za-z0-9._-]{1,128}$/u.test(match[1]!) || !/^[1-9]\d*$/u.test(match[2]!) || match[2]!.length > 19 || BigInt(match[2]!) > 9223372036854775807n) return { error: 'invalid flow/run id', status: 400 }
   let node: string | undefined

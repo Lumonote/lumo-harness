@@ -117,6 +117,7 @@ describe('attachments and project context in AI conversations', () => {
   it('chooses a registered project or a native folder when creating a group', async () => {
     const pick = mockProjects(), create = vi.fn(async () => true)
     await act(async () => root.render(<RoleRoomCreate engines={engines} busy={false} create={create} />))
+    await change('协作目标', '完成项目功能并提供验证结果')
     await change('选择项目', '/second'); await act(async () => button('创建协作房间').click())
     expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ cwd: '/second' }))
     await act(async () => button('选择文件夹').click()); expect(pick).toHaveBeenCalledOnce(); expect(field('选择项目').value).toBe('/picked'); expect(field('协作工作区目录')).toBeNull()

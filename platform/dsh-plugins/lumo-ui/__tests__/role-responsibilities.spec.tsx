@@ -34,6 +34,7 @@ describe('concise role templates and custom capabilities', () => {
   it('adds, deselects and reselects a custom capability, shares it with other roles and prevents Enter from submitting', () => {
     const create = vi.fn()
     render(<RoleRoomCreate engines={engines} busy={false} create={create} />)
+    fireEvent.click(screen.getByText('高级配置：成员、工具与外观'))
     const name = screen.getByLabelText('角色 1 能力：自定义名称')
     fireEvent.change(name, { target: { value: '数据分析' } }); fireEvent.keyDown(name, { key: 'Enter' })
     expect(create).not.toHaveBeenCalled()

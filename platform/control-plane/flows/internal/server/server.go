@@ -125,6 +125,9 @@ func (s *Server) Register(mux *http.ServeMux) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"operators": s.engine.Catalog()})
 	})
+	mux.HandleFunc("GET /v1/workforce/flow-inbox", s.flowInbox)
+	mux.HandleFunc("GET /v1/workforce/automation-inbox", s.automationInbox)
+	mux.HandleFunc("POST /v1/flows/{id}/runs/{run}/nodes/{node}/investigate", s.investigateFlowNode)
 	mux.HandleFunc("POST /v1/projects/{pid}/flows", s.create)
 	mux.HandleFunc("GET /v1/projects/{pid}/flows", s.listProject)
 	mux.HandleFunc("GET /v1/projects/{pid}/flows/management", s.listManaged)
@@ -141,6 +144,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/flows/{id}/runs", s.listRuns)
 	mux.HandleFunc("GET /v1/flows/{id}/runs/{run}/result", s.manualRunResult)
 	mux.HandleFunc("GET /v1/projects/{pid}/cron/cursors", s.listCronCursors)
+	mux.HandleFunc("POST /v1/projects/{pid}/cron/preview", s.previewCronSchedule)
+	mux.HandleFunc("GET /v1/projects/{pid}/automations/status", s.automationStatus)
 	mux.HandleFunc("POST /v1/flows/{id}/runs/{runID}/replay", s.replayRun)
 	mux.HandleFunc("POST /v1/flows/{id}/runs/{run}/resume", s.resumeRun)
 	mux.HandleFunc("POST /v1/flows/{id}/runs/{run}/retry", s.retryNode)

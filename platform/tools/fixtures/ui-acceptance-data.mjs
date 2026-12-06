@@ -16,6 +16,7 @@ const responses = {
   '/lumo/api/registry/rollouts': { items: [], source: 'desired_state', channel: 'stable' },
   '/lumo/api/knowledge/sources': { realm: 'ui-fixture', state: 'synchronized', sources: [] },
   '/lumo/api/knowledge/library/folders': { folders: [] }, '/lumo/api/knowledge/library/files': { files: [] },
+  '/lumo/api/knowledge/library/editor-identity': { editorIdentity: 'a'.repeat(64) },
   '/auth/account': account, '/auth/account/sessions': { sessions: [] }, '/auth/account/security-events': { events: [] },
   '/auth/account/mfa': { configured: false, enabled: false }, '/auth/account/passkeys': { configured: false, passkeys: [] },
 }
@@ -53,6 +54,8 @@ const emptyPages = {
   '/lumo/api/dual/asks': { asks: [] },
   '/lumo/api/connectors/capabilities': { manage: true, managedOAuth: false },
   '/lumo/api/workforce/inbox': { items: [], total: 0, unread: 0, next_cursor: '' },
+  '/lumo/api/workforce/flow-inbox': { items: [], next_cursor: '' },
+  '/lumo/api/workforce/automation-inbox': { items: [], next_cursor: '' },
   '/lumo/api/workforce/progress': { items: [], summary: { total: 0, active: 0, blocked: 0, overdue: 0, stale: 0, awaiting_review: 0, accepted: 0, at_risk: 0 }, summary_scope: 'filtered_scope', next_cursor: '', by_worker_kind: { employee: { total: 0 }, agent: { total: 0 }, unassigned: { total: 0 } } },
   '/lumo/api/team-quality/catalog': { available: false, scope: { realm: identity.realm, ownerUserId: identity.userId, projectId: 'fixture-project' }, suites: [], configurations: [] },
   '/lumo/api/team-quality/collections': [],
@@ -66,7 +69,7 @@ const emptyPages = {
   '/lumo/api/departments': { departments: [] },
 }
 
-const clusterOnlyReads = new Set(['/identity-provider', '/workforce/inbox', '/workforce/progress', '/recovery-requests', '/storage/quota', '/collaboration/threads', '/connectors/capabilities'].map(path => '/lumo/api' + path))
+const clusterOnlyReads = new Set(['/identity-provider', '/workforce/inbox', '/workforce/flow-inbox', '/workforce/automation-inbox', '/workforce/progress', '/recovery-requests', '/storage/quota', '/collaboration/threads', '/connectors/capabilities'].map(path => '/lumo/api' + path))
 const localUnavailableReads = {
   '/lumo/api/scheduler/clusters': '本地单机没有调度集群注册表',
   '/lumo/api/model-operations/deployments': '本地单机没有平台模型管理服务',

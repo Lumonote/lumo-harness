@@ -18,6 +18,8 @@ describe('group engine discovery', () => {
   it('creates a group using detected tools beyond Claude and Codex and shows unavailable reasons', async () => {
     const create = vi.fn(async (_config: RoomConfig) => true), refreshEngines = vi.fn(), manageTools = vi.fn()
     render(<RoleRoomCreate engines={engines} busy={false} create={create} refreshEngines={refreshEngines} manageTools={manageTools} />)
+    fireEvent.click(screen.getByText('高级配置：成员、工具与外观'))
+    fireEvent.change(screen.getByLabelText('协作目标'), { target: { value: '完成订单功能并验证验收标准' } })
     expect(selected()).toEqual(['opencode', 'qwen-code', 'workbuddy'])
     const choices = within(screen.getByLabelText('角色 1 引擎')).getAllByRole('option') as HTMLOptionElement[]
     expect(choices.map(option => option.value)).toEqual(engines.map(engine => engine.id))
