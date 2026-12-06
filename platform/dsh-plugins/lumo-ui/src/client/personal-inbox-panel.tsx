@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { FlowInboxPanel } from './flow-inbox-panel.tsx'
+import { AutomationInboxPanel } from './automation-inbox-panel.tsx'
 import { isInboxPage, type InboxEntry, type InboxPage } from './personal-inbox.ts'
 import { watchAskUpdates, type AskConnectionState } from './ask-refresh.ts'
 
@@ -11,6 +13,7 @@ export function PersonalInboxPanel({ request, actor, onOpen }: { request: Reques
   const identity = JSON.stringify([window.location.origin, actor.realm, actor.userId])
   const [page, setPage] = useState<InboxPage>(emptyPage)
   const [filter, setFilter] = useState('all')
+  const [flowRevision, setFlowRevision] = useState(0)
   const [cursors, setCursors] = useState([''])
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
@@ -65,7 +68,7 @@ export function PersonalInboxPanel({ request, actor, onOpen }: { request: Reques
     }
   }
   return <section className="lumo-section" aria-label="我的待办" aria-busy={loading}>
-    <div className="lumo-section-title"><div><b>我的待办</b><span>{page.unread} 项未读 · {page.total} 项</span></div><button type="button" className="lumo-button lumo-secondary" disabled={loading} onClick={() => void load()}>刷新待办</button></div>
+    <div className="lumo-section-title"><div><b>我的待办</b><span>{page.unread} 项未读 · {page.total} 项</span></div><button type="button" className="lumo-button lumo-secondary" disabled={loading} onClick={() => { void load(); setFlowRevision(value => value + 1) }}>刷新待办</button></div>
     <label>待办类型 <select value={filter} onChange={event => { setFilter(event.target.value); setCursors(['']) }}><option value="all">全部</option>{Object.entries(labels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
     {error ? <p role="alert">{error}</p> : null}
     {connection === 'paused' ? <p role="status">网络离线或页面暂停，恢复后自动补齐待办。</p> : null}
@@ -76,6 +79,8 @@ export function PersonalInboxPanel({ request, actor, onOpen }: { request: Reques
     </article>)}</div>
     {!loading && !error && !page.items.length ? <p>当前没有此类待办。</p> : null}
     <div className="lumo-surface-actions"><button type="button" disabled={loading || cursors.length === 1} onClick={() => setCursors(previous => previous.slice(0, -1))}>上一页待办</button><span>第 {cursors.length} 页</span><button type="button" disabled={loading || !page.next_cursor} onClick={() => setCursors(previous => [...previous, page.next_cursor])}>下一页待办</button></div>
+    <FlowInboxPanel key={`flows:${identity}`} request={request} identity={identity} refreshKey={flowRevision} />
+    <AutomationInboxPanel key={`automations:${identity}`} request={request} identity={identity} refreshKey={flowRevision} />
     <small>已读状态随账号保存；任务更新或风险升级后重新提醒。验收权限以任务页核验为准。</small>
   </section>
 }

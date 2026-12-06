@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/lumo-harness/platform/projects/internal/domain"
@@ -82,12 +83,14 @@ func expectedRevision(w http.ResponseWriter, r *http.Request, required bool) (*i
 }
 
 type automationWrite struct {
-	ID               string `json:"automationId"`
-	TriggerKind      string `json:"triggerKind"`
-	TriggerSpec      string `json:"triggerSpec"`
-	FlowRef          string `json:"flowRef"`
-	Enabled          *bool  `json:"enabled"`
-	ExpectedRevision *int64 `json:"expectedRevision"`
+	ID                 string     `json:"automationId"`
+	TriggerKind        string     `json:"triggerKind"`
+	TriggerSpec        string     `json:"triggerSpec"`
+	FlowRef            string     `json:"flowRef"`
+	Enabled            *bool      `json:"enabled"`
+	ExpectedRevision   *int64     `json:"expectedRevision"`
+	StopAt             *time.Time `json:"stopAt"`
+	NotificationPolicy string     `json:"notificationPolicy"`
 }
 
 func (a automationWrite) valid() bool {
@@ -102,14 +105,31 @@ func (a automationWrite) valid() bool {
 			return false
 		}
 	}
-	return a.TriggerKind != "cron" || len(strings.Fields(a.TriggerSpec)) == 5
+	if a.NotificationPolicy != "" && a.NotificationPolicy != "attention" && a.NotificationPolicy != "all" && a.NotificationPolicy != "none" {
+		return false
+	}
+	if a.StopAt != nil && (a.StopAt.IsZero() || a.StopAt.Year() < 1970 || a.StopAt.Year() > 9998) {
+		return false
+	}
+	if a.TriggerKind != "cron" {
+		return true
+	}
+	fields := strings.Fields(a.TriggerSpec)
+	if len(fields) > 0 && (strings.HasPrefix(strings.ToUpper(fields[0]), "CRON_TZ=") || strings.HasPrefix(strings.ToUpper(fields[0]), "TZ=")) {
+		_, zone, _ := strings.Cut(fields[0], "=")
+		if _, err := time.LoadLocation(zone); err != nil || zone == "" {
+			return false
+		}
+		fields = fields[1:]
+	}
+	return len(fields) == 5
 }
 func (a automationWrite) domain(projectID, id string) domain.Automation {
 	enabled := true
 	if a.Enabled != nil {
 		enabled = *a.Enabled
 	}
-	return domain.Automation{ID: id, ProjectID: projectID, TriggerKind: a.TriggerKind, TriggerSpec: strings.TrimSpace(a.TriggerSpec), FlowRef: strings.TrimSpace(a.FlowRef), Enabled: enabled}
+	return domain.Automation{ID: id, ProjectID: projectID, TriggerKind: a.TriggerKind, TriggerSpec: strings.TrimSpace(a.TriggerSpec), FlowRef: strings.TrimSpace(a.FlowRef), Enabled: enabled, StopAt: a.StopAt, NotificationPolicy: a.NotificationPolicy}
 }
 func (s *Server) createAutomation(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")

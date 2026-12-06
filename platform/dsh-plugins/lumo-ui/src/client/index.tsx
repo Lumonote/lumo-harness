@@ -1,3 +1,6 @@
+import { CreativeContextFields, useCreativeContext } from './creative-context.tsx'
+import { consumeCreativeConversation, creativePrompt, refreshCreativeMaterials, startCreativeConversation, takeKnowledgeCreation, type CreativeMaterials } from './creative-handoff.ts'
+import { selectCurrentProject } from './project-selection.ts'
 import { prepareSkillConversation, consumeSkillConversation } from './skill-conversation.ts'
 import { SidebarNavigation } from './sidebar-navigation.tsx'
 import { installNativeWorkbench } from './native-workbench.tsx'
@@ -151,9 +154,6 @@ type SkillHubKind = 'skill' | 'pack' | 'plugin'
 interface GovernedSkill { id: string; realm: string; name: string; description?: string; kind: 'prompt' | 'workflow' | 'tool' | 'connector'; visibility: string; current_version: string; published_version?: string; published_digest?: string; published_by?: string; published_at?: string; created_by: string }
 interface GovernedSkillVersion { realm: string; skill_id: string; version: string; content: string; digest: string; created_by: string; created_at: string }
 interface UpstreamResult { ok: boolean; status: number; data?: unknown; error?: string }
-interface StudioSpace { id: string; label: string; description: string; accent: string }
-interface StudioProject { id: string; label: string; summary: string; spaces: StudioSpace[] }
-interface StudioScope { projectId: string; spaceId: string }
 interface GovernanceSnapshot { local?: boolean; features: UpstreamResult; departments: UpstreamResult; roles: UpstreamResult; catalog: UpstreamResult; effective: UpstreamResult; permissions: UpstreamResult }
 
 const emptyOverview: Overview = { generatedAt: '', deployment: { mode: 'standalone', label: '服务器单例', storage: 'postgres', middleware: [], distributed: false, desktop: false, clusterReady: false, clusterOnly: false }, services: {}, cluster: { nodes: [] }, projects: [], flows: [], connectors: [], plugins: [] }
@@ -194,52 +194,6 @@ function localizedTaskState(state: string): string {
 // the independently tracked business state (for example, ASSIGNED).
 function localizedTaskDisplayState(task: DelegatedTask): string {
   return localizedTaskState(task.state === 'CANCELLING' ? task.state : task.business_state ?? task.state)
-}
-
-const studioProjects: StudioProject[] = [
-  {
-    id: 'lumo-desktop', label: 'Lumo Desktop', summary: '本地优先的 AI 工作台', spaces: [
-      { id: 'product', label: '产品设计', description: '交互、信息架构与体验语言', accent: '#f49a58' },
-      { id: 'build', label: '桌面构建', description: '打包、运行时与交付验证', accent: '#65c9bb' },
-      { id: 'research', label: '体验研究', description: '场景、反馈与设计证据', accent: '#8ba8ee' },
-    ],
-  },
-  {
-    id: 'growth-lab', label: '增长实验室', summary: '从机会到可测量的落地页', spaces: [
-      { id: 'launch', label: '发布策略', description: '活动页与内容节奏', accent: '#edc56f' },
-      { id: 'campaign', label: '创意活动', description: '视觉主张与投放物料', accent: '#df83a6' },
-    ],
-  },
-  {
-    id: 'ops-archive', label: '运营资料库', summary: '跨团队流程与可复用资产', spaces: [
-      { id: 'playbooks', label: '工作手册', description: '标准流程与操作说明', accent: '#a7b5c8' },
-      { id: 'automation', label: '自动化', description: '任务流与执行检查点', accent: '#73b4ec' },
-    ],
-  },
-]
-
-let studioScope: StudioScope = { projectId: 'lumo-desktop', spaceId: 'product' }
-const studioScopeListeners = new Set<() => void>()
-
-function projectFor(scope: StudioScope): StudioProject {
-  return studioProjects.find(project => project.id === scope.projectId) ?? studioProjects[0]!
-}
-
-function spaceFor(scope: StudioScope): StudioSpace {
-  const project = projectFor(scope)
-  return project.spaces.find(space => space.id === scope.spaceId) ?? project.spaces[0]!
-}
-
-function useStudioScope(): { project: StudioProject; space: StudioSpace } {
-  const scope = useSyncExternalStore(
-    listener => {
-      studioScopeListeners.add(listener)
-      return () => { studioScopeListeners.delete(listener) }
-    },
-    () => studioScope,
-    () => studioScope,
-  )
-  return { project: projectFor(scope), space: spaceFor(scope) }
 }
 
 // A feature may be unavailable in a deployment, but its failure must never be
@@ -323,6 +277,7 @@ function SidebarIdentityChip({ wide }: { wide: boolean }) {
 }
 
 interface NativeConversationBridge {
+  sessionId?: string | undefined
   getDraft(): string
   setDraft(text: string): void
   submit(): void
@@ -345,28 +300,22 @@ function useNativeConversationBridge(): NativeConversationBridge | null {
   )
 }
 
-function NativeConversationBridgeMount({ input, inputActions }: { input: ConversationInputState | undefined; inputActions: ConversationInputActions | undefined }) {
+function NativeConversationBridgeMount({ input, inputActions, sessionId }: { sessionId?: string | undefined; input: ConversationInputState | undefined; inputActions: ConversationInputActions | undefined }) {
   const draft = useRef('')
   draft.current = input?.draft ?? ''
   useEffect(() => {
     if (inputActions === undefined) return
-    const bridge: NativeConversationBridge = { getDraft: () => draft.current, setDraft: text => inputActions.setDraft(text), submit: () => inputActions.submit() }
+    const bridge: NativeConversationBridge = { sessionId, getDraft: () => draft.current, setDraft: text => inputActions.setDraft(text), submit: () => inputActions.submit() }
     consumeSkillConversation(bridge)
+    consumeCreativeConversation(bridge)
     nativeConversationBridges.add(bridge)
     publishNativeConversationBridge(bridge)
     return () => {
       nativeConversationBridges.delete(bridge)
       if (nativeConversationBridge === bridge) publishNativeConversationBridge([...nativeConversationBridges].at(-1) ?? null)
     }
-  }, [inputActions])
+  }, [inputActions, sessionId])
   return null
-}
-
-function invokeNativeSkill(bridge: NativeConversationBridge | null, skill: string, prompt: string): boolean {
-  if (bridge === null) return false
-  bridge.setDraft(`/${skillCommandName(skill)} ${prompt}`)
-  bridge.submit()
-  return true
 }
 
 const designFormats = [
@@ -567,7 +516,7 @@ function takeCreativeSeed<T extends CreativeSeed['kind']>(kind: T): Extract<Crea
 // nested modal, so its own trap temporarily supersedes the workbench trap.
 
 function OpenDesignDock(props: ComposerDockProps) {
-  return <NativeConversationBridgeMount input={props.input} inputActions={props.inputActions} />
+  return <NativeConversationBridgeMount input={props.input} inputActions={props.inputActions} sessionId={props.sessionId} />
 }
 
 function CommandPalette({ open, surface, available, select, close }: { open: boolean; surface: Surface; available: Surface[]; select: (surface: Surface) => void; close: () => void }) {
@@ -2046,6 +1995,7 @@ function OperationsSurface({ area, setArea }: { area: OperationsArea; setArea: (
       if (generation !== projectDetailEpoch.current) return
       if (next?.project?.id !== id) throw new Error('项目详情与所选项目不一致，请重新读取。')
       setDashboard(next)
+      selectCurrentProject(id)
     } catch (reason) { if (generation === projectDetailEpoch.current) setNotice(reason instanceof Error ? reason.message : String(reason)) }
     finally { if (generation === projectDetailEpoch.current) setBusy(current => current === id ? '' : current) }
   }
@@ -2552,22 +2502,28 @@ export function OrganizationManagement({ view }: { view: 'users' | 'departments'
   </Section>
 }
 
-function StudioComposerTools({ format, command, submitLabel }: { format: ReactNode; command: string; submitLabel: string }) {
-  const { project } = useStudioScope()
-  return <div className="lumo-studio-tools"><span>{format}</span><span><i className="lumo-live-dot" />{project.label}</span><em>/{command}</em><button type="submit" className="lumo-studio-send" aria-label={submitLabel}>↑</button></div>
+function StudioComposerTools({ format, command, submitLabel, busy = false, disabled = false }: { format: ReactNode; command: string; submitLabel: string; busy?: boolean; disabled?: boolean }) {
+  return <div className='lumo-studio-tools'><span>{format}</span><em>/{command}</em><button type='submit' className='lumo-studio-send' aria-label={submitLabel} disabled={disabled || busy}>{busy ? '…' : '↑'}</button></div>
 }
 
 function OpenDesignSurface({ onConversationStart }: { onConversationStart: () => void }) {
-  const { project } = useStudioScope()
+  const creation = useCreativeContext()
   const bridge = useNativeConversationBridge()
   const runtime = useRuntimeSkills()
   const designExamples = runtime === null ? [] : creativeExamples(runtime, 'design')
   const [seed] = useState(() => takeCreativeSeed('design'))
+  const [materialSeed] = useState(() => takeKnowledgeCreation('design'))
+  const [materials, setMaterials] = useState<CreativeMaterials | undefined>(materialSeed)
+  const [sending, setSending] = useState(false)
+  const sendPending = useRef(false)
+  const sendLifetime = useRef(0)
+  useEffect(() => () => { sendLifetime.current++ }, [])
+  const creationRef = useRef({ target: creation.target, materials }); creationRef.current = { target: creation.target, materials }
   const seededExample = designExamples.find(example => example.skillName === seed?.skillName) ?? null
   const [selectedExample, setSelectedExample] = useState<CreativeExample | null>(null)
-  const [format, setFormat] = useState<DesignFormatId>(() => seed?.formatId ?? 'ui')
+  const [format, setFormat] = useState<DesignFormatId>(() => seed?.formatId ?? (materialSeed?.kind === 'report' ? 'document' : 'ui'))
   const [category, setCategory] = useState('全部')
-  const [brief, setBrief] = useState(seed?.brief ?? '')
+  const [brief, setBrief] = useState(seed?.brief ?? (materialSeed?.kind === 'report' ? '根据所选资料撰写报告，区分事实、推断和建议，提供来源引用，先确认大纲再生成可编辑文档。' : ''))
   const [notice, setNotice] = useState('')
   const [focus, setFocus] = useState<GalleryFocus | null>(null)
   const gallery = useUpstreamGallery('open-design')
@@ -2583,22 +2539,27 @@ function OpenDesignSurface({ onConversationStart }: { onConversationStart: () =>
     setNotice(`已从首页载入「${seededExample.title}」，可继续补充后发送。`)
   }, [seededExample?.skillName, selectedExample])
   const active = designFormats.find(item => item.id === format) ?? designFormats[0]
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (sendPending.current) return
+    if (!creation.ready) { setNotice('请先选择可用项目和工作区。'); return }
     const skill = selectedExample ?? designExamples[0]
-    if (skill === undefined) {
-      setNotice(runtime === null ? '正在同步设计技能，请稍后再试。' : '当前运行时没有可用的设计技能，请先同步技能目录。')
-      return
+    if (skill === undefined && materialSeed?.kind !== 'report') {
+      setNotice(runtime === null ? '正在同步设计技能，请稍后再试。' : '当前运行时没有可用的设计技能，请先同步技能目录。'); return
     }
-    const intent = brief.trim() || active.prompt
-    const creation = skillCommandName(skill.skillName) === 'open-design' ? `创建${active.label}` : `使用「${skill.title}」能力创建${active.label}`
-    const workflow = skillCommandName(skill.skillName) === 'open-design' ? '请遵循 open-design 产物优先工作流' : '请遵循产物优先工作流'
-    const prompt = `在项目「${project.label}」中${creation}。${intent} ${workflow}，创建真实可预览、可继续编辑的文件，并报告实际产物路径。`
-    if (!invokeNativeSkill(bridge, skill.skillName, prompt)) {
-      setNotice('请先选择工作区并创建会话，再把任务交给当前设计技能。')
-      return
-    }
-    onConversationStart()
+    const target = creation.target, scopeKey = JSON.stringify({ target, materials }), lifetime = sendLifetime.current
+    sendPending.current = true; setSending(true); setNotice('')
+    try {
+      const verified = materials?.sources.length ? await refreshCreativeMaterials(materials) : undefined
+      if (lifetime !== sendLifetime.current) return
+      if (JSON.stringify(creationRef.current) !== scopeKey) throw new Error('项目或工作区已变化，请核对后重新发送。')
+      const intent = brief.trim() || active.prompt
+      const task = materialSeed?.kind === 'report' ? `根据资料生成可编辑报告。${intent}` : `/${skillCommandName(skill!.skillName)} 创建${active.label}。${intent} 请遵循产物优先工作流。`
+      const prompt = creativePrompt(task, target, verified)
+      if (!startCreativeConversation(prompt, target, verified, materialSeed?.kind === 'report' ? '资料报告' : active.label, bridge, creation.native.host)) throw new Error('原生会话尚未就绪，请先打开工作区。')
+      onConversationStart()
+    } catch (reason) { if (lifetime === sendLifetime.current) setNotice(reason instanceof Error ? reason.message : String(reason)) }
+    finally { sendPending.current = false; if (lifetime === sendLifetime.current) setSending(false) }
   }
   const useDemo = (demo: SkillDemo) => {
     const example = designExamples.find(item => item.skillName === demo.skill) ?? null
@@ -2619,7 +2580,7 @@ function OpenDesignSurface({ onConversationStart }: { onConversationStart: () =>
     </WorkspaceHero>
     <section className="lumo-creation-section" aria-label="开放设计创作">
     <div className="lumo-studio-tabs" role="tablist" aria-label="开放设计产物类型">{designFormats.map(item => <button type="button" role="tab" aria-selected={item.id === format} aria-label={`选择开放设计类型：${item.label}`} key={item.id} className={item.id === format ? 'active' : ''} onClick={() => { setFormat(item.id); setNotice('') }}><i>{item.icon}</i>{item.label}</button>)}</div>
-    <form className="lumo-studio-composer" onSubmit={submit}>{selectedExample ? <span className="lumo-selected-example">{selectedExample.title}<button type="button" aria-label="移除设计样例" onClick={() => { setSelectedExample(null); setBrief('') }}>×</button></span> : null}<textarea aria-label="开放设计创作意图" rows={5} value={brief} onChange={event => setBrief(event.target.value)} placeholder="描述你想设计的产品、页面或流程" /><StudioComposerTools format={<><i>{active.icon}</i>{active.label}</>} command={selectedExample ? skillCommandName(selectedExample.skillName) : 'open-design'} submitLabel="发送到 OpenDesign" /></form>
+    <CreativeContextFields context={creation} materials={materials} onRemove={index => setMaterials(current => current ? { ...current, sources: current.sources.filter((_, at) => at !== index) } : undefined)} /><form className="lumo-studio-composer" onSubmit={submit}><fieldset disabled={sending} className="lumo-creative-fields">{selectedExample ? <span className="lumo-selected-example">{selectedExample.title}<button type="button" aria-label="移除设计样例" onClick={() => { setSelectedExample(null); setBrief('') }}>×</button></span> : null}<textarea aria-label="开放设计创作意图" rows={5} value={brief} onChange={event => setBrief(event.target.value)} placeholder="描述你想设计的产品、页面或流程" /><StudioComposerTools format={<><i>{active.icon}</i>{active.label}</>} command={selectedExample ? skillCommandName(selectedExample.skillName) : 'open-design'} submitLabel={materialSeed?.kind === 'report' ? '生成资料报告' : '发送到 OpenDesign'} busy={sending} disabled={!creation.ready} /></fieldset></form>
     {notice ? <div className="lumo-studio-notice" role="status">{notice}<button type="button" aria-label="关闭提示" onClick={() => setNotice('')}>×</button></div> : null}
     </section>
     <section className="lumo-inspiration" aria-label="OpenDesign 官方示例"><header><div><b>OpenDesign 完整示例</b><span>来自 open-design 仓库 README「演示」章节的真实产物截图，按原型 / 仪表盘 / 演示文稿 / 图片 / 视频分类；点开逐张查看，再送进创作意图</span></div>{gallery?.available ? <a href={gallery.gallery.source} target="_blank" rel="noreferrer noopener">上游原文 ↗</a> : null}</header>
@@ -2639,11 +2600,17 @@ function presentationHashQuery(value: string): string | null {
 }
 
 function PresentationSurface({ onConversationStart }: { onConversationStart: () => void }) {
-  const { project } = useStudioScope()
+  const creation = useCreativeContext()
   const bridge = useNativeConversationBridge()
   const runtime = useRuntimeSkills()
   const presentationExamples = runtime === null ? [] : creativeExamples(runtime, 'presentation')
   const [seed] = useState(() => takeCreativeSeed('presentation'))
+  const [materials, setMaterials] = useState<CreativeMaterials | undefined>(() => takeKnowledgeCreation('presentation'))
+  const [sending, setSending] = useState(false)
+  const sendPending = useRef(false)
+  const sendLifetime = useRef(0)
+  useEffect(() => () => { sendLifetime.current++ }, [])
+  const creationRef = useRef({ target: creation.target, materials }); creationRef.current = { target: creation.target, materials }
   const seededExample = presentationExamples.find(example => example.skillName === seed?.skillName) ?? null
   const [draft, setDraft] = useState(seed?.openHash ? '#' : seed?.brief ?? '')
   const [focus, setFocus] = useState<GalleryFocus | null>(null)
@@ -2686,20 +2653,26 @@ function PresentationSurface({ onConversationStart }: { onConversationStart: () 
     setPopup(false)
     setNotice(`已插入「${example.title}」样例，继续描述听众、时长和重点后发送。`)
   }
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (sendPending.current) return
+    if (!creation.ready) { setNotice('请先选择可用项目和工作区。'); return }
     const example = selected ?? presentationExamples.find(item => draft.startsWith(`#${item.title}`)) ?? presentationExamples[0]
     if (example === undefined) {
-      setNotice(runtime === null ? '正在同步演示技能，请稍后再试。' : '当前运行时没有可用的 PPT 技能，请先同步技能目录。')
-      return
+      setNotice(runtime === null ? '正在同步演示技能，请稍后再试。' : '当前运行时没有可用的 PPT 技能，请先同步技能目录。'); return
     }
-    const detail = draft.replace(/^#[^\s]+\s*/u, '').trim()
-    const prompt = `在项目「${project.label}」中，使用「${example.title}」样例生成原生可编辑 PPTX。${example.seed}${detail ? ` 用户补充：${detail}` : ''} 请遵循 ppt-master 的内容确认、设计确认和生成审阅门禁，所有源文件、预览和导出都保存在当前工作区。`
-    if (!invokeNativeSkill(bridge, example.skillName, prompt)) {
-      setNotice('请先选择工作区并创建会话，再把任务交给当前 PPT 技能。')
-      return
-    }
-    onConversationStart()
+    const target = creation.target, scopeKey = JSON.stringify({ target, materials }), lifetime = sendLifetime.current
+    sendPending.current = true; setSending(true); setNotice('')
+    try {
+      const verified = materials?.sources.length ? await refreshCreativeMaterials(materials) : undefined
+      if (lifetime !== sendLifetime.current) return
+      if (JSON.stringify(creationRef.current) !== scopeKey) throw new Error('项目或工作区已变化，请核对后重新发送。')
+      const detail = draft.replace(/^#[^\s]+\s*/u, '').trim()
+      const prompt = creativePrompt(`/${skillCommandName(example.skillName)} 使用「${example.title}」样例生成原生可编辑 PPTX。${example.seed}${detail ? ` 用户补充：${detail}` : ''} 请遵循 ppt-master 的内容确认、设计确认和生成审阅门禁。`, target, verified)
+      if (!startCreativeConversation(prompt, target, verified, '资料演示文稿', bridge, creation.native.host)) throw new Error('原生会话尚未就绪，请先打开工作区。')
+      onConversationStart()
+    } catch (reason) { if (lifetime === sendLifetime.current) setNotice(reason instanceof Error ? reason.message : String(reason)) }
+    finally { sendPending.current = false; if (lifetime === sendLifetime.current) setSending(false) }
   }
   const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (popup && event.key === 'ArrowDown') { event.preventDefault(); setActiveIndex(index => matches.length ? (index + 1) % matches.length : 0) }
@@ -2715,7 +2688,7 @@ function PresentationSurface({ onConversationStart }: { onConversationStart: () 
     <ol className="lumo-presentation-steps"><li className="active"><i>1</i>选择样例</li><li><i>2</i>对话完善</li><li><i>3</i>生成文稿</li></ol>
     <div className="lumo-presentation-layout"><main><section className="lumo-creation-section" aria-label="演示文稿创作"><div className="lumo-assistant-prompt"><Glyph surface="skills" /><p>告诉我这次演示的主题、听众和预计时长。你也可以输入 <b>#</b> 从样例开始。</p></div><div className={`lumo-presentation-composer-wrap ${popup ? 'popup-open' : ''}`}>
       {popup ? <section className="lumo-example-popup" role="dialog" aria-label="选择演示样例"><header><b># 选择演示样例</b><span>{query ? `筛选：${query}` : '输入样例名可筛选'}</span></header><div>{matches.map((example, index) => <button type="button" key={example.id} className={activeIndex === index ? 'active' : ''} onMouseEnter={() => setActiveIndex(index)} onClick={() => choose(example)}><i className={example.className} /><span><b>{example.title}</b><small>{example.description}</small></span></button>)}</div><footer>↑↓ 选择 · Enter 插入 · Esc 关闭</footer></section> : null}
-      <form className="lumo-presentation-composer" onSubmit={submit}>{selected ? <span className="lumo-selected-example">#{selected.title}<button type="button" aria-label="移除演示样例" onClick={() => { setSelected(null); setDraft('') }}>×</button></span> : null}<textarea autoFocus aria-label="PPT 对话输入" rows={5} value={draft} onChange={event => changeDraft(event.target.value)} onKeyDown={onKeyDown} placeholder="输入 # 选择样例，然后继续描述听众、时长和重点" /><StudioComposerTools format={<>▤ 演示文稿</>} command={selected ? skillCommandName(selected.skillName) : 'ppt-master'} submitLabel="发送到 PPT Master" /></form>
+      <CreativeContextFields context={creation} materials={materials} onRemove={index => setMaterials(current => current ? { ...current, sources: current.sources.filter((_, at) => at !== index) } : undefined)} /><form className="lumo-presentation-composer" onSubmit={submit}><fieldset disabled={sending} className="lumo-creative-fields">{selected ? <span className="lumo-selected-example">#{selected.title}<button type="button" aria-label="移除演示样例" onClick={() => { setSelected(null); setDraft('') }}>×</button></span> : null}<textarea autoFocus aria-label="PPT 对话输入" rows={5} value={draft} onChange={event => changeDraft(event.target.value)} onKeyDown={onKeyDown} placeholder="输入 # 选择样例，然后继续描述听众、时长和重点" /><StudioComposerTools format={<>▤ 演示文稿</>} command={selected ? skillCommandName(selected.skillName) : 'ppt-master'} submitLabel="发送到 PPT Master" busy={sending} disabled={!creation.ready} /></fieldset></form>
     </div>{notice ? <div className="lumo-studio-notice" role="status">{notice}<button type="button" aria-label="关闭提示" onClick={() => setNotice('')}>×</button></div> : null}</section>
     <section className="lumo-inspiration" aria-label="PPT Master 官方示例"><header><div><b>PPT Master 完整示例</b><span>来自 ppt-master 示例站的真实生成结果，每个示例都能逐页翻看全部幻灯片并下载 PPTX</span></div>{gallery?.available ? <a href={gallery.gallery.source} target="_blank" rel="noreferrer noopener">示例站 ↗</a> : null}</header>
       {gallery === null ? <p role="status">正在拉取 PPT Master 示例…</p> : gallery.available ? <>

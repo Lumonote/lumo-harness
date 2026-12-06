@@ -92,6 +92,8 @@ CREATE TABLE IF NOT EXISTS project_automations (
  revision BIGINT NOT NULL DEFAULT 1
 );
 ALTER TABLE project_automations ADD COLUMN IF NOT EXISTS revision BIGINT NOT NULL DEFAULT 1;
+ALTER TABLE project_automations ADD COLUMN IF NOT EXISTS stop_at TIMESTAMPTZ;
+ALTER TABLE project_automations ADD COLUMN IF NOT EXISTS notification_policy TEXT NOT NULL DEFAULT 'attention' CHECK (notification_policy IN ('attention','all','none'));
 
 -- task_reports is the project-facing report projection. The governance service
 -- owns the task/run lifecycle; this table intentionally keeps only report
@@ -508,13 +510,15 @@ func (s *Store) UpsertAutomation(ctx context.Context, a domain.Automation) error
 	defer tx.Rollback(ctx)
 	tag, err := tx.Exec(ctx, `
 		INSERT INTO project_automations
-		  (automation_id, project_id, trigger_kind, trigger_spec, flow_ref, enabled)
-		VALUES ($1,$2,$3,$4,$5,$6)
+		  (automation_id, project_id, trigger_kind, trigger_spec, flow_ref, enabled, stop_at, notification_policy)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
 		ON CONFLICT (automation_id) DO UPDATE SET
 		  trigger_kind=EXCLUDED.trigger_kind, trigger_spec=EXCLUDED.trigger_spec,
-		  flow_ref=EXCLUDED.flow_ref, enabled=EXCLUDED.enabled, revision=project_automations.revision+1
+		  flow_ref=EXCLUDED.flow_ref, enabled=EXCLUDED.enabled,
+		  stop_at=CASE WHEN $9 THEN project_automations.stop_at ELSE EXCLUDED.stop_at END,
+		  notification_policy=CASE WHEN $10 THEN project_automations.notification_policy ELSE EXCLUDED.notification_policy END, revision=project_automations.revision+1
 		WHERE project_automations.project_id = EXCLUDED.project_id`,
-		a.ID, a.ProjectID, a.TriggerKind, a.TriggerSpec, a.FlowRef, a.Enabled)
+		a.ID, a.ProjectID, a.TriggerKind, a.TriggerSpec, a.FlowRef, a.Enabled, a.StopAt, automationNotification(a.NotificationPolicy), a.StopAt == nil && a.NotificationPolicy == "", a.NotificationPolicy == "")
 	if err != nil {
 		return err
 	}
@@ -526,15 +530,16 @@ func (s *Store) UpsertAutomation(ctx context.Context, a domain.Automation) error
 
 func (s *Store) ListAutomations(ctx context.Context, projectID string) ([]domain.Automation, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT automation_id, project_id, trigger_kind, trigger_spec, flow_ref, enabled, revision
+		SELECT automation_id, project_id, trigger_kind, trigger_spec, flow_ref, enabled, revision, stop_at, notification_policy
 		FROM project_automations WHERE project_id = $1 ORDER BY automation_id`, projectID)
 	if err != nil {
 		return nil, err
 	}
 	out := []domain.Automation{}
+	defer rows.Close()
 	for rows.Next() {
 		var a domain.Automation
-		if err := rows.Scan(&a.ID, &a.ProjectID, &a.TriggerKind, &a.TriggerSpec, &a.FlowRef, &a.Enabled, &a.Revision); err != nil {
+		if err := rows.Scan(&a.ID, &a.ProjectID, &a.TriggerKind, &a.TriggerSpec, &a.FlowRef, &a.Enabled, &a.Revision, &a.StopAt, &a.NotificationPolicy); err != nil {
 			return nil, err
 		}
 		out = append(out, a)

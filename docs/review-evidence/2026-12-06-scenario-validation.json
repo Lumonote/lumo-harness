@@ -1,0 +1,88 @@
+{
+  "date": "2026-12-06",
+  "timezone": "Asia/Shanghai",
+  "status": "implementation_and_available_checks_complete; live_database_and_desktop_acceptance_pending",
+  "typescript": {
+    "scope": [
+      "lumo-ui",
+      "acp-engines",
+      "project"
+    ],
+    "passed": 1891,
+    "failed": 0,
+    "skipped": 9,
+    "testFilesPassed": 222,
+    "testFilesTotal": 224,
+    "environmentAdjustment": "Unset inherited ANTHROPIC_MODEL for engine configuration tests",
+    "excludedForSandbox": [
+      {
+        "file": "connected-http.spec.ts",
+        "tests": 8
+      },
+      {
+        "file": "connected-task-runner.spec.ts",
+        "tests": 26
+      },
+      {
+        "file": "mcp-relay-artifact.spec.ts",
+        "tests": 1
+      }
+    ],
+    "localReport": "/private/tmp/lumo-scenario-regression-final.json",
+    "testFilesSkipped": 2
+  },
+  "go": {
+    "flowsTargetedUnit": {
+      "pass": 167
+    },
+    "projectsModule": {
+      "pass": 38,
+      "skip": 64
+    },
+    "countsIncludeSubtests": true,
+    "compiledModules": [
+      "flows",
+      "projects",
+      "governance"
+    ],
+    "compileCommand": "go test -run '^$' ./...",
+    "compileIsNotExecution": true,
+    "liveDatabaseTests": "not executed"
+  },
+  "checks": {
+    "clientTypecheck": "passed",
+    "lumoUiBundle": "passed",
+    "acceptanceFixtureAndBuildTests": {
+      "passed": 10,
+      "failed": 0
+    },
+    "engineeringGuards": "passed with baseline, migration-registration and existing color warnings",
+    "gitDiffCheck": "passed",
+    "upstreamModified": false
+  },
+  "migration": {
+    "file": "platform/deploy/migrations/056_automation_schedule_policy.sql",
+    "applied": false
+  },
+  "blockers": [
+    {
+      "action": "HTTP and socket test listeners",
+      "result": "sandbox EPERM"
+    },
+    {
+      "action": "Initialize isolated temporary PostgreSQL",
+      "result": "sandbox shared-memory restriction"
+    },
+    {
+      "action": "Escalated isolated PostgreSQL initialization and startup",
+      "result": "not executed; automatic approval service returned 404 because codex-auto-review was unavailable"
+    }
+  ],
+  "remaining": [
+    "Run live PostgreSQL integration and HTTP/socket tests in an authorized environment",
+    "Run native desktop creation, approval and scheduled-trigger acceptance",
+    "Register and apply migration through the deployment process"
+  ],
+  "committed": false,
+  "deployed": false
+}

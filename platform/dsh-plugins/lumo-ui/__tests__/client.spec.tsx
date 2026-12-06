@@ -1,39 +1,12 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '../../../../deepseek-harness/node_modules/@testing-library/react/dist/index.js'
+import { installConversationHost, type ConversationHost } from '../src/client/conversation-host.ts'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createLumoContext, type Registered, type SlashSource } from './fixtures/client-context.ts'
 import { webcrypto } from 'node:crypto'
 import { apply } from '../src/client/index.tsx'
 
-const overview = {
-  generatedAt: new Date().toISOString(),
-  deployment: { mode: 'cluster', label: '服务器集群', storage: 'postgres', middleware: ['PostgreSQL', 'Nacos'], distributed: true, desktop: false, clusterReady: true, clusterOnly: true },
-  services: { scheduler: { ok: true, status: 200 }, governance: { ok: true, status: 200 } },
-  cluster: { leader: { holder: 'node-a' }, nodes: [
-    { node_id: 'nacos-cn-01', cluster_id: 'cluster-a', capacity: 8, capabilities: ['llm', 'browser'], residency: 'cn-east' },
-  ] },
-  projects: [{ id: 'growth', name: '增长项目', status: 'active', realm: 'dev' }],
-  flows: [{ id: 'launch-flow', name: '发布流程', projectId: 'growth', status: 'published', version: 2 }],
-  connectors: [{ id: 'orders', name: '订单中台', protocol: 'http', operations: [] }],
-  plugins: [{ id: 'metering', label: '用量计量', description: 'ledger', surface: 'operations', kind: 'governance' }],
-}
-const governance = {
-  features: { ok: true, status: 200, data: {} },
-  departments: { ok: true, status: 200, data: { departments: [] } },
-  roles: { ok: true, status: 200, data: { roles: [] } },
-  catalog: { ok: true, status: 200, data: { skills: [] } },
-  effective: { ok: true, status: 200, data: { skills: [] } },
-}
-const skillhubCatalog = {
-  source: 'seed',
-  generatedAt: new Date().toISOString(),
-  counts: { skills: 1, packs: 1, plugins: 1 },
-  skills: [{ id: 'tencent-docs', name: '腾讯文档 TENCENT DOCS', tag: '办公效率', description: '在线云文档平台。', rating: 274, downloads: 719000, source: 'SkillHub', verified: true, command: 'tencent-docs', apiKey: true }],
-  packs: [{ id: 'automation-testing', name: '自动化测试', role: '高级开发工程师', category: '科技', description: '从 TDD 到 E2E 测试。', skills: 6, source: 'SkillHub', command: 'automation-testing' }],
-  plugins: [{ id: 'modlens', name: 'liustack/modlens', category: '模型推理', description: 'DSH 视觉插件。', stars: 3800, forks: 112, source: 'GitHub', installable: true, repo: 'liustack/modlens' }],
-  installed: { skills: [], packs: [], plugins: [] },
-}
-
+import { overview, governance, skillhubCatalog } from './fixtures/client-overview.ts'
 
 function mountLumo(): Registered[] {
   return mountLumoWithSources().registered
@@ -966,6 +939,12 @@ describe('Lumo native Harness integration', () => {
 
   it('keeps the home composer clean and opens creative workbenches only through /design and /ppt', async () => {
     const { registered, sources } = mountLumoWithSources()
+    localStorage.setItem('lumo:currentProjectId', 'growth')
+    const releaseHost = installConversationHost({
+      sessions: { list: { getSnapshot: () => ({ ids: ['creative-chat'], current: 'creative-chat', byId: { 'creative-chat': { id: 'creative-chat', cwd: '/projects/growth', retainedBy: { mainView: 1 } } } }), subscribe: () => () => {} } },
+      workspaces: { list: { getSnapshot: () => ({ items: [{ workspaceId: 'growth-workspace', path: '/projects/growth' }] }), subscribe: () => () => {} } },
+      layout: { selectPanel() {} }, uiWorkspace: { startSession() {} },
+    } as unknown as ConversationHost)
 
     const dock = registered.find(item => item.name === 'conversation.input.dock')
     const overlay = registered.find(item => item.name === 'shell.overlay')
@@ -1038,7 +1017,10 @@ describe('Lumo native Harness integration', () => {
     fireEvent.change(prompt, { target: { value: '为新品准备一个审批流' } })
     fireEvent.click(screen.getByRole('button', { name: '发送到 OpenDesign' }))
     expect(submitted).toHaveLength(1)
-    expect(submitted[0]).toContain('/archify 在项目「Lumo Desktop」中使用「架构与调度图」能力创建线框图。为新品准备一个审批流')
+    expect(submitted[0]).toContain('/archify 创建线框图。为新品准备一个审批流')
+    expect(submitted[0]).toContain('项目「增长项目」（growth）')
+    expect(submitted[0]).toContain('/projects/growth')
+    expect(submitted[0]).not.toContain('Lumo Desktop')
     await waitFor(() => expect(screen.queryByRole('heading', { name: '开放设计' })).toBeNull())
 
     const ppt = lumo!.onPick({ candidate: { name: 'ppt' } })
@@ -1065,9 +1047,11 @@ describe('Lumo native Harness integration', () => {
     expect(pptPrompt.value).toBe('#演示文稿生成 参考 PPT Master 官方示例「Pritzker 2026 (Quick)」（Architecture Editorial，共 3 页，当前看的是「cover」）：2026 普利兹克大师季 — 8 座新作深读。面向研发团队，控制在 15 分钟。')
     fireEvent.click(screen.getByRole('button', { name: '发送到 PPT Master' }))
     expect(submitted).toHaveLength(2)
-    expect(submitted[1]).toContain('/ppt-master 在项目「Lumo Desktop」中，使用「演示文稿生成」样例生成原生可编辑 PPTX。')
+    expect(submitted[1]).toContain('/ppt-master 使用「演示文稿生成」样例生成原生可编辑 PPTX。')
+    expect(submitted[1]).toContain('项目「增长项目」（growth）')
     expect(submitted[1]).toContain('参考 PPT Master 官方示例「Pritzker 2026 (Quick)」（Architecture Editorial，共 3 页，当前看的是「cover」）：2026 普利兹克大师季 — 8 座新作深读。')
     expect(submitted[1]).toContain('面向研发团队，控制在 15 分钟。')
+    releaseHost()
   }, 15000)
 
   it('keeps keyboard focus inside nested workbench dialogs and restores its opener', async () => {

@@ -80,6 +80,8 @@ CREATE TABLE IF NOT EXISTS project_automations (
   revision      BIGINT NOT NULL DEFAULT 1
 );
 ALTER TABLE project_automations ADD COLUMN IF NOT EXISTS revision BIGINT NOT NULL DEFAULT 1;
+ALTER TABLE project_automations ADD COLUMN IF NOT EXISTS stop_at TIMESTAMPTZ;
+ALTER TABLE project_automations ADD COLUMN IF NOT EXISTS notification_policy TEXT NOT NULL DEFAULT 'attention' CHECK (notification_policy IN ('attention','all','none'));
 `
 
 export type ProjectRole = 'owner' | 'editor' | 'viewer'
@@ -178,7 +180,7 @@ export interface ProjectDashboard {
   members: Array<{ userId: string; role: ProjectRole }>
   artifacts: Array<{ kind: ArtifactKind; name: string; version: string }>
   spaces: Array<{ spaceId: string; name: string }>
-  automations: Array<{ automationId: string; triggerKind: string; triggerSpec: string; flowRef: string; enabled: boolean; revision: number }>
+  automations: Array<{ automationId: string; triggerKind: string; triggerSpec: string; flowRef: string; enabled: boolean; revision: number; stopAt?: string; notificationPolicy?: string }>
   /** 用量与预算（§6.4 并行预算树的项目侧） */
   usage: { tokens: number; costUsd: number; budgetRemaining: number }
 }
@@ -345,8 +347,8 @@ export class ProjectService {
         'SELECT kind, name, version FROM project_artifacts WHERE project_id = $1', [projectId]),
       this.pool.query<{ space_id: string; name: string }>(
         'SELECT space_id, name FROM project_spaces WHERE project_id = $1', [projectId]),
-      this.pool.query<{ automation_id: string; trigger_kind: string; trigger_spec: string; flow_ref: string; enabled: boolean; revision: string }>(
-        'SELECT automation_id, trigger_kind, trigger_spec, flow_ref, enabled, revision FROM project_automations WHERE project_id = $1', [projectId]),
+      this.pool.query<{ automation_id: string; trigger_kind: string; trigger_spec: string; flow_ref: string; enabled: boolean; revision: string; stop_at?: Date | string; notification_policy?: string }>(
+        'SELECT automation_id, trigger_kind, trigger_spec, flow_ref, enabled, revision, stop_at, notification_policy FROM project_automations WHERE project_id = $1', [projectId]),
       // usage_ledger 由 @lumo/metering 建表；此处只读聚合（组件不直连他人写路径）
       this.pool.query<{ tokens: string | null; cost: string | null }>(
         `SELECT SUM(tokens)::text AS tokens, SUM(cost_usd)::text AS cost
@@ -365,6 +367,8 @@ export class ProjectService {
       automations: automations.rows.map((r) => ({
         automationId: r.automation_id, triggerKind: r.trigger_kind,
         triggerSpec: r.trigger_spec, flowRef: r.flow_ref, enabled: r.enabled, revision: Number(r.revision),
+        ...(r.stop_at ? { stopAt: new Date(r.stop_at).toISOString() } : {}),
+        ...(r.notification_policy ? { notificationPolicy: r.notification_policy } : {}),
       })),
       usage: {
         tokens: Number(usage.rows[0]?.tokens ?? 0),

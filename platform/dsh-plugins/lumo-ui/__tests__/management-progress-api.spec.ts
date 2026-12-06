@@ -13,6 +13,16 @@ async function invoke(method: string, url: string, body?: unknown, settings = co
  return result
 }
 afterEach(() => vi.unstubAllGlobals())
+it('routes schedule failures to the flows inbox with trusted identity and bounded filters', async () => {
+ const fetch = vi.fn().mockResolvedValue(Response.json({items:[],next_cursor:''})); vi.stubGlobal('fetch',fetch)
+ const settings = {...config,flowsUrl:'http://flows.test'}
+ expect((await invoke('GET','/lumo/api/workforce/automation-inbox?cursor=schedule-a',undefined,settings)).status).toBe(200)
+ expect(fetch.mock.calls[0]).toMatchObject(['http://flows.test/v1/workforce/automation-inbox?cursor=schedule-a',{headers:{'X-Lumo-Realm':'realm-a','X-Lumo-User':'alice'}}])
+ expect((await invoke('GET','/lumo/api/workforce/automation-inbox?realm=other',undefined,settings)).status).toBe(400)
+ expect((await invoke('GET','/lumo/api/workforce/automation-inbox?cursor=a&cursor=b',undefined,settings)).status).toBe(400)
+ expect((await invoke('POST','/lumo/api/workforce/automation-inbox',{},settings)).status).toBe(405)
+ expect(fetch).toHaveBeenCalledOnce()
+})
 it('reads only the current realm identity provider through the authenticated admin route', async () => {
  const provider = { enabled: true, realm: 'realm-a', issuer: 'https://identity.test', client_id: 'lumo', scim_enabled: true }
  const fetch = vi.fn().mockResolvedValue(Response.json(provider)); vi.stubGlobal('fetch', fetch)
@@ -153,4 +163,17 @@ it('forwards bounded workforce filters and duplicate values for server validatio
 it('reads an authorized task outside the currently loaded directory page', async () => {
  const fetch = vi.fn().mockResolvedValue(new Response('{"id":"t-2"}')); vi.stubGlobal('fetch', fetch)
  expect(await invoke('GET', '/lumo/api/delegations/t-2?realm=forged')).toEqual({ status: 200, body: { id: 't-2' } }); expect(fetch.mock.calls[0]![0]).toBe('http://governance.test/v1/delegations/t-2')
+})
+it('forwards only bounded flow inbox and independent evidence catalog queries', async () => {
+ const fetch = vi.fn().mockImplementation(() => Promise.resolve(new Response('{"items":[],"next_cursor":""}'))); vi.stubGlobal('fetch', fetch)
+ const settings = { ...config, flowsUrl: 'http://flows.test' }
+ await invoke('GET', '/lumo/api/workforce/flow-inbox?cursor=42', undefined, settings)
+ expect(fetch.mock.calls[0]![0]).toBe('http://flows.test/v1/workforce/flow-inbox?cursor=42')
+ await invoke('GET', '/lumo/api/tasks/task/runs/run/trusted-delivery/evidence?cursor=artifact-1')
+ expect(fetch.mock.calls[1]![0]).toBe('http://governance.test/v1/tasks/task/runs/run/trusted-delivery/evidence?cursor=artifact-1')
+ expect(fetch.mock.calls[1]![1].headers).toMatchObject({ 'X-Lumo-Realm': 'realm-a', 'X-Lumo-User': 'alice' })
+ expect((await invoke('GET','/lumo/api/workforce/flow-inbox?user=forged',undefined,settings)).status).toBe(400)
+ expect((await invoke('GET','/lumo/api/tasks/task/runs/run/trusted-delivery/evidence?cursor=a&cursor=b')).status).toBe(400)
+ expect((await invoke('POST','/lumo/api/tasks/task/runs/run/trusted-delivery/evidence',{})).status).toBe(405)
+ expect(fetch).toHaveBeenCalledTimes(2)
 })

@@ -26,6 +26,16 @@ export class RoleRooms {
   constructor(private readonly host: RoomEngine, private readonly store = new RoleRoomStore(), private readonly attachments = new AttachmentStore(), private readonly skills?: AgentSkills) {}
   listAgents(scope: SessionScope) { return this.store.listAgents(scope) }
   skillDependencies(id: string, commands: string[], scope: SessionScope) { return this.store.skillDependencies(id, commands, scope) }
+  async scenarioSkills(value: unknown, signal?: AbortSignal) {
+    const cwd = (value as { cwd?: unknown } | null)?.cwd
+    let path: string
+    try {
+      if (typeof cwd !== 'string' || cwd.length > 4096 || !isAbsolute(cwd) || !statSync(cwd).isDirectory()) throw new Error('invalid workspace')
+      path = realpathSync(cwd)
+    } catch { throw new RoomError('需要已有的工作区绝对路径', 400) }
+    if (!this.skills) throw new RoomError('Skill 服务未启用，可在高级配置中手动引用技能', 501)
+    return this.skills.list(path, signal)
+  }
   saveAgent(value: unknown, scope: SessionScope) { return this.store.saveAgent(value, scope) }
   removeAgent(id: string, scope: SessionScope) { this.store.removeAgent(id, scope) }
   sessionOwner(id: string, scope: SessionScope) { return [...this.active.values()].map(l => l.room).find(r => sameScope(r, scope) && (r.roles.some(role => role.sessionId === id) || r.workflows?.some(run => workflowSessions(run).includes(id)))) ?? this.store.sessionOwner(id, scope) }

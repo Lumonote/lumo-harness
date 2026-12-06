@@ -526,7 +526,7 @@ func (s *Server) putAutomation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.ID, a.ProjectID = r.PathValue("automationId"), id
-	if a.TriggerSpec == "" || a.FlowRef == "" {
+	if !(automationWrite{TriggerKind: a.TriggerKind, TriggerSpec: a.TriggerSpec, FlowRef: a.FlowRef, StopAt: a.StopAt, NotificationPolicy: a.NotificationPolicy}).valid() {
 		http.Error(w, `{"error":"triggerSpec and flowRef required"}`, http.StatusBadRequest)
 		return
 	}

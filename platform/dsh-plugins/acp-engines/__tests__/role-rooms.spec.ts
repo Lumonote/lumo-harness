@@ -61,6 +61,29 @@ function fixture(options: { skills?: AgentSkills; permission?: boolean; hold?: b
 }
 
 describe('roles coordinate existing engine sessions', () => {
+  it('persists the business brief and supplies it to every real member prompt', async () => {
+    const { rooms, cwd, file, prompts } = fixture()
+    const brief = { scenario: 'research', goal: '比较市场机会', inputs: 'sources.md v3', deliverables: '结论报告、可追溯证据与反例' }
+    const input = { ...config(cwd, 'research'), brief }
+    rooms.create(input, scope)
+    expect(new RoleRoomStore(file).get('research')?.brief).toEqual(brief)
+    expect(rooms.create(input, scope).brief).toEqual(brief)
+    expect(() => rooms.create({ ...input, brief: { ...brief, goal: 'another' } }, scope)).toThrow('冲突')
+    rooms.send('research', { id: 'first', text: '开始执行并核查来源', mode: 'relay' }, scope)
+    await until(() => !rooms.view('research', scope).busy)
+    expect(prompts).toHaveLength(3)
+    expect(prompts.every(prompt => prompt.prompt.includes('sources.md v3') && prompt.prompt.includes('比较市场机会'))).toBe(true)
+    expect(() => roomConfig({ ...input, brief: { ...brief, goal: '' } })).toThrow('场景')
+    expect(() => roomConfig({ ...input, brief: { ...brief, scenario: 'unknown' } })).toThrow('场景')
+  })
+  it('matches scene skills from a real existing workspace without launching a session', async () => {
+    const list = vi.fn(async () => ({ skills: [{ name: 'docx', description: 'Document' }], complete: true }))
+    const { rooms, cwd, host } = fixture({ skills: { list, load: vi.fn() } })
+    await expect(rooms.scenarioSkills({ cwd })).resolves.toMatchObject({ skills: [{ name: 'docx' }] })
+    expect(list).toHaveBeenCalledWith(rooms.view('room', scope).cwd, undefined)
+    expect(host.list(scope)).toHaveLength(0)
+    await expect(rooms.scenarioSkills({ cwd: 'relative/path' })).rejects.toThrow('工作区')
+  })
   it('publishes reply chunks while the engine turn is still running', async () => {
     const { rooms, prompts } = fixture({ hold: true }), events: import('../src/role-room-events.ts').RoomEvent[] = []
     const unsubscribe = rooms.subscribe('room', scope, undefined, event => events.push(event))

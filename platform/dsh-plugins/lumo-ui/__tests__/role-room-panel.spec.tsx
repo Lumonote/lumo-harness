@@ -28,6 +28,7 @@ describe('role creation and multi-engine conversation', () => {
   it('creates configurable roles with independent engine choices and a chosen coordinator', async () => {
     const create = vi.fn(async () => true)
     await act(async () => root.render(<RoleRoomCreate engines={engines} busy={false} create={create} />))
+    await change('协作目标', '完成订单功能并验证验收标准')
     await change('协作工作区目录', '/workspace'); await change('角色 1 名称', '我的助理'); await change('角色 3 引擎', 'codex')
     await change('协调助理', 'reviewer')
     await act(async () => button('创建协作房间').click())

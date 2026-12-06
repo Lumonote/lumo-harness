@@ -95,3 +95,17 @@ describe('manual Flow receipt UI', () => {
     expect(container.querySelector('[aria-label="流程执行结果"]')).toBeNull()
   })
 })
+it('investigates only the selected frozen node and sends no caller-selected receipt identity',async()=>{
+ const request=vi.fn(async(path:string,init?:RequestInit)=>{
+  if(path.endsWith('/investigate'))return {id:'receipt',connectorId:'connector',operation:'write',state:'unknown',investigations:[]}
+  if(path.endsWith('/runs'))return {runs}
+  if(path.endsWith('/result'))return {id:42,status:'failed',generation:1,nodes:[{nodeId:'send',attempt:2,operator:'connector.invoke',status:'unknown',executionRef:'receipt'}]}
+  if(path.endsWith('/waiting'))return {runId:42,nodes:[]}
+  return {operators:[]}
+ })
+ await mount(request as never);await choose('a');await act(async()=>read().click())
+ await act(async()=>[...container.querySelectorAll('button')].find(button=>button.textContent==='读取本步骤外部回执')!.click())
+ expect(request).toHaveBeenCalledWith('/lumo/api/flows/a/runs/42/nodes/send/investigate',{method:'POST',body:'{"attempt":2,"action":"read"}'})
+ expect(container.textContent).toContain('记录本步骤核查')
+ expect(container.textContent).not.toContain('继续当前流程')
+})

@@ -18,6 +18,7 @@ class Response extends EventEmitter {
 }
 function fixture() {
   const rooms = { list: vi.fn(() => []), view: vi.fn(() => ({})), create: vi.fn(() => ({})), send: vi.fn(() => ({})), stop: vi.fn(() => ({})), resume: vi.fn(async () => ({})), release: vi.fn(() => ({})),
+    scenarioSkills: vi.fn(async () => ({ skills: [{ name: 'docx' }], complete: true })),
     setAppearance: vi.fn(() => ({})), configureRole: vi.fn(() => ({})), listAgents: vi.fn(() => []), saveAgent: vi.fn(() => ({})), removeAgent: vi.fn(), connectRole: vi.fn(async () => ({})), setModel: vi.fn(async () => ({})),
     metadata: vi.fn(() => ({})), continueTopic: vi.fn(() => ({})), history: vi.fn(() => ({ turns: [], revision: 1 })), subscribe: vi.fn((_id, _scope, _after, listener) => { listener({ type: 'room.snapshot', revision: 1, room: { id: 'team' } }); return vi.fn() }) }
   const call = async (path: string, method = 'POST', payload: unknown = {}, res = new Response(), headers: Record<string, string> = {}) => {
@@ -31,6 +32,15 @@ function fixture() {
   return { rooms, call }
 }
 describe('role room BFF binding', () => {
+  it('returns the installed scene skill catalog with the trusted identity without creating a room', async () => {
+    const { rooms, call } = fixture()
+    const result = await call('/rooms/scenario-skills', 'POST', { cwd: '/workspace', userId: 'spoofed' })
+    expect(result.status).toBe(200)
+    expect(JSON.parse(result.data)).toEqual({ skills: [{ name: 'docx' }], complete: true, identity })
+    expect(rooms.scenarioSkills).toHaveBeenCalledWith({ cwd: '/workspace', userId: 'spoofed' }, expect.any(AbortSignal))
+    expect(rooms.create).not.toHaveBeenCalled()
+    expect(rooms.send).not.toHaveBeenCalled()
+  })
   it('opens an idle stream immediately and resumes from the browser reconnect cursor', async () => {
     const { rooms, call } = fixture()
     rooms.subscribe.mockImplementation(() => vi.fn())

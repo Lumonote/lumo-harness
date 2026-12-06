@@ -18,6 +18,15 @@ export const handleRoleRoomRoute = async (sub: string, method: string, input: un
       json(200, { rooms: Object.keys(options).length ? rooms.list(scope, options) : rooms.list(scope), identity: scope }); return true
     }
     if (sub === '/rooms' && method === 'POST') { json(201, { room: rooms.create(input, scope), identity: scope }); return true }
+    if (sub === '/rooms/scenario-skills' && method === 'POST') {
+      const controller = new AbortController(), close = () => controller.abort()
+      res.once('close', close)
+      try {
+        const catalog = await rooms.scenarioSkills(input, controller.signal)
+        if (!controller.signal.aborted) json(200, { ...catalog, identity: scope })
+      } finally { res.off('close', close) }
+      return true
+    }
     const match = /^\/rooms\/([A-Za-z0-9_-]{1,80})(?:\/(turns|stop|resume|release|delete|model|configuration|connect|appearance|metadata|continue|history|events|export|workflow|order))?$/u.exec(sub)
     if (!match) { json(404, { error: '角色协作路由不存在' }); return true }
     const [, id, action] = match

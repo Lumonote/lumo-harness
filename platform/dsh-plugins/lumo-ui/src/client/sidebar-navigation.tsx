@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from './api.ts'
+import { selectCurrentProject, useCurrentProjectId } from './project-selection.ts'
 import type { DeploymentState, Surface } from './surface-types.ts'
 import { navigationSurfaces, querySurface, openSurface, surfaceMeta, OPEN_EVENT, CLOSE_EVENT } from './surface-navigation.ts'
 import { Glyph } from './surface-shell.tsx'
@@ -21,7 +22,7 @@ export function SidebarNavigation({ wide }: { wide: boolean }) {
   const [active, setActive] = useState<Surface | null>(() => querySurface())
   const [projectMenuOpen, setProjectMenuOpen] = useState(false)
   const [projects, setProjects] = useState<OverviewProject[]>([])
-  const [currentProjectId, setCurrentProjectId] = useState<string>(() => localStorage.getItem('lumo:currentProjectId') ?? '')
+  const currentProjectId = useCurrentProjectId()
   // 本地桌面只展示有本地运行时能力的工作区。overview 返回前按服务端菜单渲染。
   const [localMode, setLocalMode] = useState(false)
 
@@ -35,12 +36,8 @@ export function SidebarNavigation({ wide }: { wide: boolean }) {
         if (!active || reading !== generation) return
         setProjects(data.projects)
         setLocalMode(data.deployment.mode === 'local')
-        setCurrentProjectId(current => {
-          const next = data.projects.some(project => project.id === current) ? current : data.projects[0]?.id ?? ''
-          if (next) localStorage.setItem('lumo:currentProjectId', next)
-          else localStorage.removeItem('lumo:currentProjectId')
-          return next
-        })
+        const current = localStorage.getItem('lumo:currentProjectId') ?? ''
+        selectCurrentProject(data.projects.some(project => project.id === current) ? current : data.projects.find(project => project.status !== 'archived')?.id ?? '')
       })
       .catch(() => { if (active && reading === generation) setProjects([]) })
     }
@@ -51,8 +48,7 @@ export function SidebarNavigation({ wide }: { wide: boolean }) {
   
   const currentProject = projects.find(p => p.id === currentProjectId) ?? projects[0]
   const selectProject = (id: string) => {
-    setCurrentProjectId(id)
-    localStorage.setItem('lumo:currentProjectId', id)
+    selectCurrentProject(id)
     setProjectMenuOpen(false)
     // 选完把焦点还给触发器。不还的话焦点会掉到 body 上，键盘用户下一次 Tab 要从
     // 文档开头重新走过来——而他才刚用完这个按钮。
