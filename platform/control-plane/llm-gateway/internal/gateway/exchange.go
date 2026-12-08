@@ -24,12 +24,24 @@ type Result struct {
 // Exchange never retries after a byte/header has been sent. The server may select
 // an approved fallback only when Retryable && !Started, with a separate intent.
 func (g *Gateway) Exchange(ctx context.Context, up Upstream, body []byte, stream bool, w http.ResponseWriter) (result Result, err error) {
+	if err := g.usage.admit(up); err != nil {
+		result.Retryable = true
+		return result, err
+	}
+	status, retryAfter := 0, ""
+	defer func() {
+		if ctx.Err() != nil && status == 0 {
+			status = 499
+		}
+		g.usage.finish(up, status, retryAfter, result.Usage)
+	}()
 	resp, err := g.forward(ctx, up, body, stream)
 	if err != nil {
 		result.Retryable = true
 		return result, err
 	}
 	defer resp.Body.Close()
+	status, retryAfter = resp.StatusCode, resp.Header.Get("Retry-After")
 	result.RequestID = resp.Header.Get("X-Request-Id")
 	if result.RequestID == "" {
 		result.RequestID = resp.Header.Get("Request-Id")

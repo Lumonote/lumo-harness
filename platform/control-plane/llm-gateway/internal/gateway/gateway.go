@@ -26,6 +26,7 @@ type Upstream struct {
 // 全局回调会把请求态泄漏进服务态）。
 type Gateway struct {
 	client *http.Client
+	usage  *providerTracker
 	onWarn func(format string, args ...any)
 }
 
@@ -36,7 +37,7 @@ func New(client *http.Client, onWarn func(string, ...any)) *Gateway {
 	if onWarn == nil {
 		onWarn = func(string, ...any) {}
 	}
-	return &Gateway{client: client, onWarn: onWarn}
+	return &Gateway{client: client, onWarn: onWarn, usage: newProviderTracker()}
 }
 
 // forward 转发一次 chat completion。body 是客户端原始 JSON（已过归因/reserve/路由）。

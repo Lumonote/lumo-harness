@@ -15,6 +15,7 @@ import { toolConfigModel, type ToolConfigModel } from './tool-config-model.ts'
 export type EngineProtocol = 'acp' | 'codex-app-server'
 
 export interface EngineDefinition {
+  manifest?: import('../../../shared/seam-contracts/adapter-manifest.ts').AdapterManifest
   id: string
   label: string
   protocol: EngineProtocol
@@ -89,7 +90,9 @@ export const BUILTIN_ENGINES: readonly EngineDefinition[] = [
   cliEngine('opencode', 'OpenCode', 'opencode', ['acp']),
   cliEngine('qwen-code', 'Qwen Code', 'qwen', ['--acp']),
   ...ADDITIONAL_ENGINES,
-]
+].map(engine => ['claude-code', 'codex', 'codex-acp', 'gemini'].includes(engine.id) ? { ...engine,
+  manifest: { id: engine.id, version: 'unknown', protocol: engine.protocol as EngineProtocol, acpVersions: [1], capabilities: { codeEdit: true } },
+} as EngineDefinition : engine as EngineDefinition)
 
 export const ENGINE_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/u
 
@@ -171,6 +174,7 @@ export function findExecutable(bin: string, options: LookupOptions = {}): string
 
 export class EngineRegistry {
   private readonly engines = new Map<string, EngineDefinition>()
+  private readonly discovered = new Set<string>()
   constructor(definitions: readonly EngineDefinition[] = BUILTIN_ENGINES, private readonly disabled: ReadonlySet<string> = new Set(), private readonly lookup: LookupOptions = {}) {
     for (const d of definitions) this.register(d)
   }
@@ -178,6 +182,12 @@ export class EngineRegistry {
     if (!ENGINE_ID.test(definition.id)) throw new Error(`非法引擎 id：${definition.id}`)
     if (definition.commands.length === 0) throw new Error(`引擎 ${definition.id} 没有候选命令`)
     this.engines.set(definition.id, definition)
+  }
+  replaceDiscovered(definitions: EngineDefinition[]): void {
+    for (const definition of definitions) if (this.engines.has(definition.id) && !this.discovered.has(definition.id)) throw new Error(`CLI agent cannot replace built-in engine ${definition.id}`)
+    for (const id of this.discovered) this.engines.delete(id)
+    this.discovered.clear()
+    for (const definition of definitions) { this.register(definition); this.discovered.add(definition.id) }
   }
   list(): EngineDefinition[] { return [...this.engines.values()] }
   get(id: string): EngineDefinition | undefined { return this.engines.get(id) }
@@ -240,6 +250,6 @@ export function engineEnv(definition: EngineDefinition, base: NodeJS.ProcessEnv 
 }
 
 /** 平台内部的中间件凭据不进引擎（与桌面端 spawn worker 时的 env_remove 一致）。 */
-export const DEFAULT_ENV_REMOVE = ['LUMO_PG_DSN', 'LUMO_REDIS_URL', 'LUMO_NACOS_ADDR', 'LUMO_MINIO_ENDPOINT', 'LUMO_CONNECTOR_GATEWAY_URL', 'LUMO_DESKTOP_HANDOFF_FILE']
+export const DEFAULT_ENV_REMOVE = ['LUMO_CONTROL_PLANE_TOKEN', 'LUMO_ADAPTER_REGISTRY_URL', 'LUMO_CLI_AGENT_GATEWAY_URL', 'LUMO_PG_DSN', 'LUMO_REDIS_URL', 'LUMO_NACOS_ADDR', 'LUMO_MINIO_ENDPOINT', 'LUMO_CONNECTOR_GATEWAY_URL', 'LUMO_DESKTOP_HANDOFF_FILE']
 
 export function exists(path: string): boolean { return existsSync(path) }

@@ -19,6 +19,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import pg from 'pg'
 
 import { createSubagentHost } from './server.ts'
+import { registerAdapterExecution } from '../../acp-engines/src/remote-executor.ts'
+import { registerWorktreeLease } from './worktree-lease.ts'
 import { resolveProjectWorkspace } from './project-workspace.ts'
 import { parseProjectWorkspaceBindings, projectWorkspaceCapability, type ProjectWorkspaceBinding } from '../../../shared/seam-contracts/subagent-host.ts'
 import { runChild, type RunRegistry } from './run.ts'
@@ -84,6 +86,8 @@ const DEFAULT_MAX_BODY = 8 * 1024 * 1024
 
 export async function registerSubagentHost(ctx: Context, config: SubagentHostConfig): Promise<void> {
   const projectBindings = parseProjectWorkspaceBindings(config.projectBindings ?? [])
+  registerWorktreeLease(ctx, projectBindings)
+  registerAdapterExecution(ctx)
   const host = config.host ?? '127.0.0.1'
   const port = config.port ?? 8091
   const tokens = new Map(Object.entries(config.tokens ?? {}))
@@ -265,6 +269,7 @@ export async function registerSubagentHost(ctx: Context, config: SubagentHostCon
       lifecycle.start()
       if (config.discovery) discovery = startNacosRegistration({ ...config.discovery,
         capabilities: [...new Set([...(config.discovery.capabilities ?? []),
+          ...(projectBindings.length ? ['isolation:worktree'] : []),
           ...projectBindings.filter(binding => binding.realm === config.discovery!.realm).map(binding => projectWorkspaceCapability({ projectId: binding.projectId, repository: binding.repository, revision: binding.revision }))])],
       }, {
         warn: message => ctx.logger.warn('subagent-host: %s', message),

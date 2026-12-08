@@ -1,3 +1,4 @@
+import { DiffReviewPanel } from './diff-review-panel.tsx'
 import { CreativeContextFields, useCreativeContext } from './creative-context.tsx'
 import { consumeCreativeConversation, creativePrompt, refreshCreativeMaterials, startCreativeConversation, takeKnowledgeCreation, type CreativeMaterials } from './creative-handoff.ts'
 import { selectCurrentProject } from './project-selection.ts'
@@ -2194,7 +2195,7 @@ function OperationsSurface({ area, setArea }: { area: OperationsArea; setArea: (
 		if (worker.runtime_status === 'not_reported') return '执行态未上报'
 		return `执行态 ${worker.runtime_status ?? worker.status} · ${worker.active_tasks}/${worker.max_concurrency} 运行中`
 	}
-  if (data.deployment.mode === 'local') return <LocalManagementPanel area={area} plugins={data.plugins} />
+  if (data.deployment.mode === 'local') return <><LocalManagementPanel area={area} plugins={data.plugins} />{['local', 'delivery', 'engines'].includes(area) ? <DiffReviewPanel request={api} /> : null}</>
   return <div className="lumo-operations-content">
     {area === 'team-quality' && reviewActor ? <TeamQualityPanel request={api} actor={reviewActor} admin={organizationAllowed} /> : null}
     <div className="lumo-surface-actions"><BusyButton className="lumo-secondary" busy={loading} onClick={() => void load()}>重新读取</BusyButton></div>
@@ -2230,6 +2231,7 @@ function OperationsSurface({ area, setArea }: { area: OperationsArea; setArea: (
     {area === 'recovery' && organizationAllowed && data.deployment.clusterReady ? <RecoveryWorkflowPanel request={api} /> : null}
     {area === 'storage' && organizationAllowed && data.deployment.clusterReady ? <StorageQuotaPanel request={api} /> : null}
     {area === 'delivery' ? <>
+    <DiffReviewPanel request={api} />
     <AcpSessionSection />
     {runTreeEnabled() ? <Section title="运行树" meta="任务 → 运行 → 子 Agent · 实时"><RunTreePanel tasks={delegations} showRuns={showTaskRuns} /></Section> : <Section title="任务执行视图" meta="Task → 当前 Run 投影 · 非子 Agent 运行树"><OrchestrationTopology tasks={delegations} busy={busy} cancel={cancelTask} retry={retryTask} reassign={reassignTask} showRuns={showTaskRuns} /></Section>}
     {runsTask ? <Section title={`执行详情 · ${runsTask.title}`} meta={`${taskRuns.length} 次不可变 Run · ${taskCollaboration?.summary.total ?? 0} 个子任务`} actions={<BusyButton className="lumo-secondary lumo-small" onClick={closeTaskRuns}>关闭</BusyButton>}>

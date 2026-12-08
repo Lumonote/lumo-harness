@@ -1,3 +1,4 @@
+import { ADAPTER_CAPABILITIES, type AdapterCapability } from '../../../shared/seam-contracts/adapter-manifest.ts'
 import { handoffFromPrompt, validateHandoff } from '../../../shared/seam-contracts/context-handoff.ts'
 /**
  * subagent-remote 的 provider 本体:实现 dsh `SubagentProvider`(经 ctx.subagents
@@ -48,7 +49,7 @@ import type { SessionMeterScope } from '../../../shared/seam-contracts/meter-att
 import type { CallbackInbox } from '../../../shared/subagent-receipts.ts'
 import type { PlacementRecovery } from './placement-recovery.ts'
 import type { PlacementResult } from './client.ts'
-import { RemoteSubagentError } from './error.ts'
+import { HungSubagentError, RemoteSubagentError } from './error.ts'
 import { describeProjectWorkspace } from './project-workspace.ts'
 import { confirmRemoteReceipt, schedulerOutcome } from './result-recovery.ts'
 import { parseProjectWorkspaceBindings, projectWorkspaceCapability, type ProjectWorkspaceBinding } from '../../../shared/seam-contracts/subagent-host.ts'
@@ -90,6 +91,10 @@ export interface RemoteConfig {
   readonly reconciliationIntervalMs?: number
   readonly projectBindings?: ProjectWorkspaceBinding[]
   readonly placementRecovery?: PlacementRecovery
+  readonly isolation?: 'worktree'
+  readonly hungRetryLimit?: number
+  readonly adapterId?: string
+  readonly requiredAdapterCapabilities?: AdapterCapability[]
 }
 
 export class RemoteSubagentProvider implements SubagentProvider {
@@ -122,6 +127,9 @@ export class RemoteSubagentProvider implements SubagentProvider {
 
   constructor(config: RemoteConfig, pending: Map<string, PendingEntry>, name = 'lumo-remote', private readonly receipts?: CallbackInbox) {
     if (config.reconciliationIntervalMs !== undefined && (!Number.isSafeInteger(config.reconciliationIntervalMs) || config.reconciliationIntervalMs < 10)) throw new Error('reconciliationIntervalMs must be at least 10')
+    if (config.adapterId !== undefined && !/^[a-z0-9][a-z0-9._-]{0,63}$/u.test(config.adapterId)) throw new Error('Invalid remote adapter ID')
+    if (config.requiredAdapterCapabilities && (!config.adapterId || config.requiredAdapterCapabilities.some(value => !(ADAPTER_CAPABILITIES as readonly string[]).includes(value)))) throw new Error('Invalid remote adapter capabilities')
+    if (config.hungRetryLimit !== undefined && (!Number.isSafeInteger(config.hungRetryLimit) || config.hungRetryLimit < 0 || config.hungRetryLimit > 3)) throw new Error('hungRetryLimit must be an integer from 0 to 3')
     this.projectBindings = parseProjectWorkspaceBindings(config.projectBindings ?? [])
     this.name = name
     this.pending = pending
@@ -148,10 +156,30 @@ export class RemoteSubagentProvider implements SubagentProvider {
   }
 
   start(request: ResolvedSubagentStartRequest): Promise<SubagentRun> {
-    return this.admit(() => this.startRun({ ...request, signal: AbortSignal.any([request.signal, this.shutdown.signal]) }))
+    return this.admit(async () => {
+      const cancel = new AbortController()
+      const input = { ...request, signal: AbortSignal.any([request.signal, this.shutdown.signal, cancel.signal]) }
+      let current = await this.startRun(input)
+      const first = current
+      const avoidNodes: string[] = []
+      const limit = Math.min(3, Math.max(0, this.config.hungRetryLimit ?? 1))
+      const result = (async () => {
+        for (let attempt = 0; ; attempt++) {
+          try { return await current.result }
+          catch (error) {
+            if (!(error instanceof HungSubagentError) || attempt >= limit || !handoffFromPrompt(input.prompt)) throw error
+            input.signal.throwIfAborted()
+            avoidNodes.push(error.recovery.nodeId)
+            current = await this.startRun(input, error.recovery.seed, avoidNodes)
+          }
+        }
+      })()
+      void result.catch(() => {})
+      return remoteRunHandle(String(first.id), result, async () => { cancel.abort(); await current.dispose() })
+    })
   }
 
-  private async startRun(request: ResolvedSubagentStartRequest): Promise<SubagentRun> {
+  private async startRun(request: ResolvedSubagentStartRequest, recoverySeed?: unknown[], avoidNodes?: string[]): Promise<SubagentRun> {
     const childId = SessionId(randomUUID())
     // per-run 鉴权能力段(评审 Important):secret 随 callbackUrl 下达,承载节点
     // 原样 POST 回执即落地 —— 回调接口网络开放、无调用方认证,能力段即最小鉴权;
@@ -178,10 +206,13 @@ export class RemoteSubagentProvider implements SubagentProvider {
     const cwd = request.parent.session.header.cwd === undefined && !this.projectBindings.length ? undefined : request.cwd
     const project = await describeProjectWorkspace(this.realm, cwd, this.projectBindings)
     request.signal.throwIfAborted()
+    if (this.config.adapterId && !project) throw new Error('Adapter execution requires a configured project workspace')
+    if (this.config.isolation && !project) throw new Error('Worktree isolation requires a configured project workspace')
     const body: StartChildRequest = {
       childId,
       realm: this.realm,
       ...(handoff ? { handoff } : {}),
+      ...(recoverySeed ? { recoverySeed } : {}),
       ...(request.label !== undefined ? { label: request.label } : {}),
       prompt: request.prompt,
       descriptor: {
@@ -192,6 +223,8 @@ export class RemoteSubagentProvider implements SubagentProvider {
       },
       parent,
       ...(project ? { project } : {}),
+      ...(this.config.adapterId ? { adapterId: this.config.adapterId, requiredAdapterCapabilities: this.config.requiredAdapterCapabilities ?? [] } : {}),
+      ...(this.config.isolation ? { isolation: this.config.isolation } : {}),
       callbackUrl: `http://${this.callbackHost}:${this.config.callbackPort}/subagent/result/${childId}/${secret}`,
     }
 
@@ -216,8 +249,8 @@ export class RemoteSubagentProvider implements SubagentProvider {
     try {
 			await this.config.placementRecovery?.begin(childId, (this.config.placementTimeoutMs ?? 120_000) + 60_000)
 			placement = await postPlacement({ base: this.scheduler, realm: this.realm, childId, clusterId: this.clusterId,
-        controlPlaneToken: this.controlPlaneToken, signal: request.signal, requires: project ? [{ key: projectWorkspaceCapability(project) }] : [],
-        placementTimeoutMs: this.config.placementTimeoutMs, pollIntervalMs: this.config.placementPollIntervalMs })
+        controlPlaneToken: this.controlPlaneToken, signal: request.signal, requires: [...(project ? [{ key: projectWorkspaceCapability(project) }] : []), ...(this.config.isolation ? [{ key: 'isolation:worktree' }] : []), ...(this.config.adapterId ? [{ key: 'adapter.' + this.config.adapterId }, ...(this.config.requiredAdapterCapabilities ?? []).map(capability => ({ key: 'adapter.' + this.config.adapterId + '.' + capability }))] : [])],
+        avoidNodes, placementTimeoutMs: this.config.placementTimeoutMs, pollIntervalMs: this.config.placementPollIntervalMs })
 		pendingEntry.attempt = placement.attempt
       pendingEntry.nodeId = placement.nodeId
 		const nodeId = placement.nodeId
@@ -419,6 +452,7 @@ function settleOf(
       })
       return
     }
+    if (body.code === 'AGENT_HUNG' && body.recovery) { reject(new HungSubagentError(body.recovery)); return }
     reject(new RemoteSubagentError(body.message ?? `子代理基础设施故障(runId=${childId})`, body.code ?? 'internal'))
   }
 }

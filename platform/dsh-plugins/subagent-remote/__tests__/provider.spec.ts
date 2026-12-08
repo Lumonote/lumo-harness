@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net'
 
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { SessionId } from '@deepseek-ai/dsh-session'
+import { Session, SessionId } from '@deepseek-ai/dsh-session'
 import SubagentRuntime, { SUBAGENT_DESCRIPTOR_VERSION } from '@deepseek-ai/dsh-subagent'
 import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import type { ResolvedSubagentStartRequest } from '@deepseek-ai/dsh-subagent'
@@ -44,6 +44,7 @@ interface Harness {
 
 interface SetupOptions {
   meteringScope?: SessionMeterScope
+  hungRetryLimit?: number
   /** 放置应答;缺省 201 { node_id: 'N1', attempt: 1 }(与 domain.Placement 的 JSON 契约一致 —— 两个字段都非 omitempty)。 */
   poll?: () => Record<string, unknown>
   schedule?: () => { status: number; body: Record<string, unknown> }
@@ -140,8 +141,9 @@ async function setup(opts: SetupOptions = {}): Promise<Harness> {
   // 引用,回填即生效(终审 M1:消除 TS2540 的 readonly 赋值)。
   const config = {
     schedulerUrl: baseOf(sched),
-    nodeUrls: { N1: baseOf(host) },
-    hostTokens: opts.nodeTokens ?? { N1: 't0k' },
+    nodeUrls: { N1: baseOf(host), N2: baseOf(host) },
+    hostTokens: opts.nodeTokens ?? { N1: 't0k', N2: 't0k' },
+    hungRetryLimit: opts.hungRetryLimit,
     realm: 'dev',
     callbackPort: 0,
     callbackHost: '127.0.0.1',
@@ -542,4 +544,39 @@ describe('subagent-remote —— 父侧跨节点 provider', () => {
       await closeServer(occupier)
     }
   })
+})
+
+async function recoveryFixture(limit = 1) {
+  const { createTeamHandoff } = await import('../../agent-teams/src/handoff.ts')
+  const { createTeam, addMember, addTasks } = await import('../../agent-teams/src/model.ts')
+  const team = { ...addTasks(addMember(createTeam({ id: 'team', name: 'team', topology: 'pipeline', captainSessionId: 'parent-sess', now: Date.now() }), { name: 'worker', provider: 'lumo-remote' }, Date.now()), [{ subject: 'Finish', acceptance: 'Verified output' }], Date.now()).team, realm: 'dev', ownerUserId: 'owner' }
+  team.tasks[0]!.attempt = 1
+  const handoff = createTeamHandoff(team, 't1', team.members[0]!, Date.now())
+  const scope = new SessionMeterRegistry({ issue: async () => ({ id: '12345678-1234-1234-1234-123456789abc' }), adopt: async () => { throw new Error('unused') }, assertActive: async () => {}, release: async () => {} })
+  scope.bind('parent-sess', { context: { userId: 'owner', projectId: 'project', agentId: 'a', componentId: 'c', feature: 'f' }, traceId: 'trace' })
+  let placements = 0
+  const h = await setup({ meteringScope: scope, hungRetryLimit: limit, schedule: () => ({ status: 201, body: { node_id: ++placements === 1 ? 'N1' : 'N2', attempt: 1 } }) })
+  const request = { ...startRequest(), prompt: [{ type: 'text' as const, text: JSON.stringify(handoff) }] }
+  return { h, request }
+}
+it('retries a stopped tool-free handoff with history and hard node anti-affinity', async () => {
+  const { h, request } = await recoveryFixture()
+  const run = await h.provider.start(request), first = h.hostCalls.starts[0]!.body as unknown as StartChildRequest
+  const seed = [...Session.create(SessionId(first.childId)).snapshotEvents()]
+  expect(await postCallback(h, { runId: first.childId, ok: false, code: 'AGENT_HUNG', message: 'stopped', recovery: { sourceSessionId: first.childId, nodeId: 'N1', seed } })).toBe(200)
+  const successor = await waitFor(() => h.hostCalls.starts[1], 'seeded successor')
+  expect(successor.body.recoverySeed).toEqual(seed); expect(successor.body.childId).not.toBe(first.childId)
+  expect(h.schedCalls.placements[1]?.body.avoid_nodes).toEqual(['N1'])
+  await postCallback(h, { runId: String(successor.body.childId), ok: true, output: [{ type: 'text', text: 'recovered' }], stopReason: 'completed' }, String(successor.body.callbackUrl))
+  expect(await run.result).toMatchObject({ stopReason: 'completed', output: [{ type: 'text', text: 'recovered' }] })
+})
+it('stops the bounded recovery chain and routes dispose to the successor', async () => {
+  const { h, request } = await recoveryFixture()
+  const run = await h.provider.start(request), first = h.hostCalls.starts[0]!.body as unknown as StartChildRequest
+  await postCallback(h, { runId: first.childId, ok: false, code: 'AGENT_HUNG', recovery: { sourceSessionId: first.childId, nodeId: 'N1', seed: [] } })
+  const successor = await waitFor(() => h.hostCalls.starts[1], 'seeded successor')
+  await run.dispose()
+  expect(h.hostCalls.stops[0]?.body.childId).toBe(successor.body.childId)
+  await postCallback(h, { runId: String(successor.body.childId), ok: false, code: 'AGENT_HUNG', recovery: { sourceSessionId: String(successor.body.childId), nodeId: 'N2', seed: [] } }, String(successor.body.callbackUrl))
+  await expect(run.result).rejects.toThrow(); expect(h.hostCalls.starts).toHaveLength(2)
 })

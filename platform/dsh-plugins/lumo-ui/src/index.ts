@@ -1,3 +1,6 @@
+import { handleDiffReviewRoute } from './diff-review-routes.ts'
+import { installDiffAnnotator } from '../../session-log/src/diff-annotator.ts'
+import type { DiffAnnotator } from '../../../shared/seam-contracts/diff-attribution.ts'
 import type { KnowledgeLibraryManagerService, ObjectStoreService, ManagedContentReference } from './library-services.ts'
 import { handleLibraryContentRoutes } from './library-content-routes.ts'
 import { handleKnowledgeCreativeRoutes } from './knowledge-creative-routes.ts'
@@ -661,7 +664,7 @@ interface AgentTeamsService {
   }>
 }
 
-export async function api(config: Config, knowledge: KnowledgeQueryService | undefined, skills: SkillRegistryService | undefined, sessionLogQuery: SessionLogQuerySeam | undefined, vault: VaultService | undefined, req: IncomingMessage, res: ServerResponse, skillhubRuntime?: SkillHubRuntime, agentTeams?: AgentTeamsService, objectStore?: ObjectStoreService, officeToPdf?: OfficeToPdfService, agentThreads?: AgentThreadReader, projectBudgets?: ProjectBudgetService, authenticatedKnowledge?: AuthenticatedKnowledgeQuery, quality?: TeamQualityService): Promise<void> {
+export async function api(config: Config, knowledge: KnowledgeQueryService | undefined, skills: SkillRegistryService | undefined, sessionLogQuery: SessionLogQuerySeam | undefined, vault: VaultService | undefined, req: IncomingMessage, res: ServerResponse, skillhubRuntime?: SkillHubRuntime, agentTeams?: AgentTeamsService, objectStore?: ObjectStoreService, officeToPdf?: OfficeToPdfService, agentThreads?: AgentThreadReader, projectBudgets?: ProjectBudgetService, authenticatedKnowledge?: AuthenticatedKnowledgeQuery, quality?: TeamQualityService, diffAnnotator?: DiffAnnotator): Promise<void> {
   const pathname = new URL(req.url ?? '/', 'http://lumo.local').pathname
   // 单机版（Local Desktop）：vault 知识源 + fallback 身份,知识管理路由不套 realm 管理员角色门。
   const singleMachine = config.deploymentMode === 'local'
@@ -673,6 +676,7 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
     writeJson(res, 401, { error: 'unauthorized' })
     return
   }
+  if (await handleDiffReviewRoute(req, res, identity, config, diffAnnotator)) return
   const localAssets = config.deploymentMode === 'local'
     ? new LocalAssetStore(join(dirname(resolve(config.skillhubInstallFile ?? '.lumo/skillhub-installs.json')), 'local-assets.json'), resolve(config.skillhubRoot ?? '.lumo/skills'))
     : undefined
@@ -2397,6 +2401,7 @@ let connectedRunners: ConnectedRunners | undefined
 
 export function apply(ctx: Context, config: Config): void {
   assertIdentityConfiguration(config)
+  if (config.deploymentMode === 'local') installDiffAnnotator(ctx)
   ;({ runTreeStore, acpEngines, dualHost, conversationAsks, connectedServers, connectedProjects, connectedRunners } = installWorkbenchRuntime(ctx, config))
   registerHostFeatureRoutes(ctx, config.deploymentMode === 'local')
   installDeviceActions(ctx, config.deploymentMode === 'local', runTreeStore)
@@ -2445,6 +2450,7 @@ export function apply(ctx: Context, config: Config): void {
           runtimeCtx.get('projectBudgets') as ProjectBudgetService | undefined,
           runtimeCtx.get('knowledgeAuthenticatedQuery') as AuthenticatedKnowledgeQuery | undefined,
           runtimeCtx.get('agentTeamsQuality') as TeamQualityService | undefined,
+          runtimeCtx.get('diffAnnotator') as DiffAnnotator | undefined,
         ).catch((error: unknown) => {
           runtimeCtx.logger?.error?.('lumo-api unhandled error: %s', error)
           if (!res.headersSent) writeJson(res, 500, { error: 'internal_error' })

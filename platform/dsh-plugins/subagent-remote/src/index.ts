@@ -11,6 +11,7 @@
  * (disposable)听 `callbackPort`;无认证(只受进程外网络形态约束 —— 生产经边缘
  * 网关 mTLS,§6.3);回执校验在 callback.ts(契约 `assertChildResultBody`)。
  */
+import { ADAPTER_CAPABILITIES } from '../../../shared/seam-contracts/adapter-manifest.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import pg from 'pg'
@@ -34,6 +35,10 @@ declare module '@deepseek-ai/cordis' {
 /** Schemastery validation for {@link RemoteConfig}(仅加载器形态;程序化调用走 assembleRemote)。 */
 export const Config: z<RemoteConfig> = z.object({
   schedulerUrl: z.string().required(),
+  isolation: z.union(['worktree'] as const),
+  hungRetryLimit: z.number(),
+  adapterId: z.string(),
+  requiredAdapterCapabilities: z.array(z.union(ADAPTER_CAPABILITIES)),
   connectionString: z.string(),
   controlPlaneToken: z.string(),
   nodeUrls: z.dict(z.string()).required(),

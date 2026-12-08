@@ -98,6 +98,7 @@ func (s *Server) Routes() *http.ServeMux {
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /metrics", s.handleMetrics)
 	mux.HandleFunc("GET /connectors", s.handleList)
+	mux.HandleFunc("GET /cli-agents", s.handleCLIAgents)
 	mux.HandleFunc("GET /capabilities", s.handleCapabilities)
 	mux.HandleFunc("GET /connectors/{id}/manifest", s.handleManifest)
 	mux.HandleFunc("PUT /connectors/{id}", s.handleRegister)

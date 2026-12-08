@@ -438,3 +438,24 @@ services:
   # 翻成 NodePort/LoadBalancer——会把**全部 12 个**服务一起暴露，包括本不该可达的内部面。
   edge-gateway: { enabled: true, port: 8080 }
   terminal-gateway: { enabled: true, port: 8090 }
+
+# Deployment-owned workspace mappings and optional remote execution capabilities.
+# Paths must already be mounted and point to the exact configured Git revision.
+dshExecution:
+  automationTriggers: {}
+  hostProjectBindings: []
+  remoteProjectBindings: []
+  taskIsolation: "" # worktree enables one Git worktree per remote task
+  hungRetryLimit: 1
+  hungTimeoutMs: 300000
+  watchdogIntervalMs: 10000
+  adapterRegistryUrl: ""
+  cliAgentGatewayUrl: ""
+  adapterTimeoutMs: 300000
+  remoteAdapterId: ""
+  remoteAdapterCapabilities: []
+
+# Optional Flows -> reviewed Agent Thread runtime. No Bot ingress is enabled here.
+flowAgentTriggers:
+  runtimeUrl: ""
+  timeout: 10m

@@ -1,3 +1,4 @@
+import { handshakeManifest } from './adapter-discovery.ts'
 import { WorkspaceLeases } from './workspace-leases.ts'
 import { SqliteConversationStore } from './sqlite-conversation-store.ts'
 import type { ConversationStore, HistoryPage, PromptReceipt, StoredEvent } from './conversation-store.ts'
@@ -69,6 +70,11 @@ export interface SessionReplayInfo {
 }
 
 export interface EngineHostOptions {
+  refreshAdapters?: () => Promise<void>
+  onAdapterInventory?: (ids: ReadonlySet<string>) => void
+  onAdapterUnavailable?: (id: string) => void
+  onAdapterHandshake?: (manifest: import('../../../shared/seam-contracts/adapter-manifest.ts').AdapterManifest) => Promise<void>
+  onClose?: () => void
   registry: EngineRegistry
   asks: SessionAskBroker
   runTree?: RunTreeSink
@@ -90,6 +96,7 @@ export interface EngineHostOptions {
 }
 
 interface Live {
+  adapterManifest?: import('../../../shared/seam-contracts/adapter-manifest.ts').AdapterManifest
   summary: SessionSummary
   rpc: JsonRpcConnection
   recorder: AcpRunTreeRecorder
@@ -107,9 +114,11 @@ interface Live {
 
 export class EngineHost {
   private readonly sessions = new Map<string, Live>()
+  private readonly adapterManifests = new Map<string, import('../../../shared/seam-contracts/adapter-manifest.ts').AdapterManifest>()
   private readonly unsavedClosed = new Map<string, Live>()
   private readonly branches = new Map<string, Promise<SessionSummary>>()
   private readonly startingIds = new Set<string>()
+  private shutdownGeneration = 0
   private readonly preparations = new Map<string, AbortController>()
   private readonly index: SessionIndex
   private readonly journal: ConversationStore
@@ -190,10 +199,27 @@ export class EngineHost {
     if (receipt && digest && receipt.digest !== digest) throw new Error('相同消息标识不能用于不同内容')
     return receipt
   }
+  adapterManifest(id: string, sessionId?: string): import('../../../shared/seam-contracts/adapter-manifest.ts').AdapterManifest | undefined {
+    if (sessionId) { const live = this.sessions.get(sessionId); return live?.summary.engineId === id ? live.adapterManifest : undefined }
+    return this.adapterManifests.get(id)
+  }
+  private async recordAdapter(id: string, init: InitializeResponse): Promise<import('../../../shared/seam-contracts/adapter-manifest.ts').AdapterManifest> {
+    const manifest = handshakeManifest(this.options.registry.get(id)!, init)
+    await this.options.onAdapterHandshake?.(manifest)
+    this.adapterManifests.set(id, manifest)
+    return manifest
+  }
+  async refreshAdapters(): Promise<void> {
+    await this.options.refreshAdapters?.()
+    const ids = new Set(this.probeStatic().filter(engine => engine.available && engine.launchKind === 'installed').map(engine => engine.id))
+    this.options.onAdapterInventory?.(ids)
+    for (const id of this.adapterManifests.keys()) if (!ids.has(id)) this.adapterManifests.delete(id)
+  }
   probeStatic(): EngineProbe[] { return this.options.registry.probeStatic() }
 
   /** 握手探测：拉起一次引擎，只做 initialize 读能力，然后关掉。 */
   async probe(engineId: string, cwd: string): Promise<EngineProbe> {
+    await this.refreshAdapters()
     const base = this.options.registry.probeStatic().find(p => p.id === engineId)
     if (!base) return { id: engineId, label: engineId, protocol: 'acp', available: false, reason: '未知引擎' }
     if (!base.available) return base
@@ -201,9 +227,12 @@ export class EngineHost {
     try {
       rpc = this.open(engineId, cwd).rpc
       const init = await this.initialize(rpc)
+      await this.recordAdapter(engineId, init)
       const c = init.agentCapabilities ?? {}
       return { ...base, capabilities: { loadSession: c.loadSession === true, image: c.promptCapabilities?.image === true, embeddedContext: c.promptCapabilities?.embeddedContext === true, mcpHttp: c.mcpCapabilities?.http === true }, ...(init.agentInfo?.version ? { agentVersion: init.agentInfo.version } : {}) }
     } catch (error) {
+      this.adapterManifests.delete(engineId)
+      this.options.onAdapterUnavailable?.(engineId)
       return { ...base, available: false, reason: error instanceof Error ? error.message : String(error) }
     } finally { rpc?.close() }
   }
@@ -239,10 +268,17 @@ export class EngineHost {
     const entry = journal?.capabilities?.loadSession ? journal : this.index.get(id)
     if (!entry || !sameScope(entry, scope)) throw new Error('可恢复会话不存在')
     if (this.sessions.has(id) || this.startingIds.has(id)) throw new Error('会话已连接或正在恢复')
-    return this.start(entry, entry, signal)
+    // Reserve before discovery can yield, so concurrent restores cannot open
+    // two engines for the same durable session.
+    this.startingIds.add(id)
+    try { return await this.start(entry, entry, signal) }
+    finally { this.startingIds.delete(id) }
   }
 
   private async start(input: CreateSessionInput, saved?: RecoveryEntry, signal?: AbortSignal, newId?: string): Promise<SessionSummary> {
+    const generation = this.shutdownGeneration
+    if (this.options.refreshAdapters) await this.refreshAdapters()
+    if (generation !== this.shutdownGeneration) throw new Error('会话建立已取消')
     if (signal?.aborted) throw new Error('请求已取消')
     this.ensureCapacity(1, input, saved ? [saved.id] : [])
     if (!isAbsolute(input.cwd) || !isDirectory(input.cwd)) throw new Error('需要已有的本机工作区目录（绝对路径）')
@@ -296,6 +332,8 @@ export class EngineHost {
         await rpc.request(ACP_METHODS.authenticate, { methodId: authMethod }, this.options.initTimeoutMs ?? 60_000)
         active()
       }
+      live.adapterManifest = await this.recordAdapter(input.engineId, init)
+      active()
       summary.capabilities = init.agentCapabilities
       if (saved && init.agentCapabilities?.loadSession !== true) throw new Error('当前引擎不支持恢复会话')
       preparingMcp = true
@@ -467,7 +505,7 @@ export class EngineHost {
     return true
   }
   /** Runtime shutdown stops processes while preserving journals and recovery metadata. */
-  closeAll(): void { for (const live of [...this.sessions.values()]) this.dispose(live, 'cancelled') }
+  closeAll(): void { this.shutdownGeneration++; for (const live of [...this.sessions.values()]) this.dispose(live, 'cancelled'); this.options.onClose?.() }
 
   private dispose(live: Live, reason: 'completed' | 'cancelled' | 'failed' | 'terminated'): void {
     if (live.summary.state === 'closed') return

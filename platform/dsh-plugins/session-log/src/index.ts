@@ -17,6 +17,7 @@
  * 日志已经写不进去了（fencing 拦着），继续执行也只是产生一段没人认的历史。
  */
 import { Context } from '@deepseek-ai/cordis'
+import { installDiffAnnotator } from './diff-annotator.ts'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-tools'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
@@ -101,6 +102,7 @@ export const inject = ['tools', 'objectStore']
 const DEFAULT_LEASE_TTL_MS = 30_000
 
 export async function apply(ctx: Context, config: SessionLogConfig): Promise<void> {
+  installDiffAnnotator(ctx)
   const log = new PgSessionLog(config.connectionString)
   const ttlMs = config.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS
   const holder = config.holder

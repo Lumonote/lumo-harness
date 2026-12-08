@@ -43,6 +43,7 @@ func New(s *store.Store, ts *trust.Store, objs objstore.Store) http.Handler {
 	mux.HandleFunc("/healthz", a.healthz)
 	mux.HandleFunc("/metrics", metrics)
 	mux.HandleFunc("/v1/artifacts", a.artifacts)
+	mux.HandleFunc("/v1/adapters", a.adapters)
 	mux.HandleFunc("/v1/artifacts/", a.artifactPath)
 	mux.HandleFunc("/v1/blobs", a.blobs)
 	mux.HandleFunc("/v1/blobs/", a.blob)

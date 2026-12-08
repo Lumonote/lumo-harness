@@ -107,6 +107,20 @@ describe('ACP recovery lifecycle', () => {
     tokenReady(); await expect(creating).rejects.toThrow('取消'); expect(f.closed.mock.calls.length).toBeGreaterThan(revokes)
     expect(f.host.list(scope)).toHaveLength(1)
   })
+  it('reserves restores before asynchronous discovery and fences pending discovery on shutdown', async () => {
+    const f = fixture(), session = await f.host.createSession({ ...scope, engineId: 'fake', cwd: f.dir })
+    f.host.closeAll()
+    let release!: () => void
+    f.options.refreshAdapters = () => new Promise<void>(resolve => { release = resolve })
+    const pending = f.host.resume(session.id, scope)
+    const rejected = expect(pending).rejects.toThrow('取消')
+    await expect(f.host.resume(session.id, scope)).rejects.toThrow('正在恢复')
+    f.host.closeAll(); release(); await rejected
+    expect(f.calls).toEqual(['init', 'new'])
+    f.options.refreshAdapters = async () => {}
+    await f.host.resume(session.id, scope)
+    expect(f.calls).toEqual(['init', 'new', 'init', 'load'])
+  })
   it.each(['close', 'shutdown'] as const)('rejects restoration interrupted by %s and fences late load results', async mode => {
     let release!: () => void
     const f = fixture({}, true, () => new Promise(resolve => { release = () => resolve({}) }))

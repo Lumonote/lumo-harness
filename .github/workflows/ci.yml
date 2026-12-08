@@ -16,10 +16,12 @@ on:
     paths:
       - 'platform/**'
       - '.github/workflows/**'
+      - '.githooks/**'
   pull_request:
     paths:
       - 'platform/**'
       - '.github/workflows/**'
+      - '.githooks/**'
 
 concurrency:
   group: platform-ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -179,14 +181,9 @@ jobs:
       - name: Verify CI evidence tools and release contracts
         run: node --test tools/__tests__/*.test.mjs
 
-      - name: Typecheck
-        run: pnpm run typecheck
-
-      - name: Typecheck browser and evaluation entrypoints
-        run: |
-          pnpm run typecheck:client
-          pnpm exec tsc -p dsh-plugins/agent-teams/eval/tsconfig.json --noEmit
-          pnpm exec tsc -p dsh-plugins/knowledge/eval/tsconfig.json --noEmit
+      # 与本地门禁复用同一入口；测试保持独立步骤以保存 JSON 验收证据。
+      - name: Shared local and CI TypeScript gate (host, browser and evaluations)
+        run: pnpm run check:changed --scope=ts --all --static
 
       - name: Full platform tests with live dependencies
         id: platform-tests
@@ -342,8 +339,8 @@ jobs:
           go-version: '1.25.x'
           cache-dependency-path: 'platform/control-plane/**/go.sum'
 
-      - name: Build
-        run: go build ./...
+      - name: Shared local and CI Go static gate
+        run: bash "$(git rev-parse --show-toplevel)/platform/control-plane/check-changed.sh" --module="${{ matrix.module }}" --static
 
       # 每个模块都拿到 DSN。此前这里是 contains(fromJSON('["governance","scheduler"]'), ...)
       # —— 那份名单写于 2026-09-13，当时确实只有这两个模块有活库用例；到 2026-09-15
@@ -429,38 +426,6 @@ jobs:
           done < <(find platform/control-plane -name go.mod -not -path '*/vendor/*' -print)
           echo "live-DB DSN is unconditional and every Go module is in the matrix"
 
-      - name: Vet
-        run: go vet ./...
-
-      # 格式门禁。本仓库此前**没有任何 gofmt 门禁**，于是 HEAD 上就带着 7 个未格式化的
-      # 文件（2026-09-17 实测：`git show HEAD:<path> | gofmt -l` 对这 7 个全部非空，
-      # 分属 governance 5 个与 projects / registry 各 1 个）。**没有门禁的规则不是规则，
-      # 是没有被执行的偏好**——它们能一直在，不是被谁破坏了，是从没被强制过。
-      #
-      # 加这一步的前提是那 7 个已一并格式化：门禁要么全绿、要么别加。一个一开始就红的
-      # 门禁，下一个人会把它删掉，而不是去修它——这比不加更坏，因为它看起来像有人管过。
-      #
-      # 判据是 `gofmt -l` 而非 `gofmt -d`：两者的诊断价值一样（`-l` 列出文件，报错文案里
-      # 给出修法），但 `-d` 会在 15 个模块上打印上万行 diff，把 Job 日志里真正有用的部分
-      # 淹掉。本步骤跑在 job 默认的 `working-directory`（模块目录）下，所以是**逐模块**检查，
-      # 哪个模块脏一眼能看出来。
-      #
-      # 工具链一致性：CI 用 `go-version: '1.25.x'`，而开发机上可能是更新的版本，两者的
-      # gofmt 规则**不保证一致**。本步骤落地前已用 go1.25.0 与 go1.26.5 两个 toolchain
-      # 各跑一次 `gofmt -l`，结论都是空 —— 所以它不是「在开发机上绿、在 CI 上红」的那种门禁。
-      # 将来升级 Go 版本时，这一步是最先能发现格式漂移的地方，这正是它该干的活。
-      - name: gofmt
-        run: |
-          set -euo pipefail
-          out="$(gofmt -l .)"
-          if [[ -n "$out" ]]; then
-            echo "::error::以下文件未按 gofmt 格式化（模块 $(basename "$PWD")）："
-            echo "$out"
-            echo "修法：cd platform/control-plane && gofmt -w ."
-            exit 1
-          fi
-          echo "gofmt: clean"
-
   # Full topology, crash/drain assertions and live dependency acceptance run in
   # cluster-acceptance.yml on a nightly schedule, release and manual dispatch.
   # Every PR still runs parsed chart/schema and static deployment gates below.
@@ -498,6 +463,8 @@ jobs:
       # 所以下面这几条 helm template 不能替代它。
       - name: Chart render gate
         run: platform/deploy/helm-verify.sh
+      - name: Bot provider secrets and channel mounts
+        run: python3 -m unittest discover -s platform/deploy/tests -p test_bot_deployment.py
       - name: Install chart schema validators
         run: |
           python3 -m pip install PyYAML==6.0.2

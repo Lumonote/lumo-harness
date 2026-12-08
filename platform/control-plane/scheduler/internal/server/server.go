@@ -153,6 +153,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /v1/tasks/{taskId}/cancel", s.handleCancel)
 	mux.HandleFunc("POST /v1/tasks/{taskId}/result", s.handleResult)
 	mux.HandleFunc("POST /v1/nodes", s.handleUpsertNode)
+	mux.HandleFunc("POST /v1/nodes/{nodeId}/agent-hung", s.handleAgentHung)
 	mux.HandleFunc("PUT /v1/clusters/{clusterId}", s.handleReportCluster)
 	mux.HandleFunc("GET /v1/clusters", s.handleListClusters)
 	mux.HandleFunc("GET /v1/clusters/{clusterId}", s.handleGetCluster)

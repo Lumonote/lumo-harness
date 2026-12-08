@@ -83,6 +83,29 @@ async function recordPage(page, options, report, name) {
   report.checks.push({ name, status: 'passed', geometry, notices })
 }
 
+async function checkDiffReview(page, options, report, viewport) {
+  if (report.environment !== 'isolated-source-fixture' || report.checks.some(check => check.name === `${viewport}-diff-review`)) return
+  const panel = page.getByRole('region', { name: '代码变更审阅', exact: true })
+  if (!await panel.count()) return
+  const session = panel.getByRole('textbox', { name: '变更审阅会话 ID', exact: true })
+  const load = panel.getByRole('button', { name: '读取变更', exact: true })
+  await session.fill('ui-fixture-diff')
+  await load.click()
+  const table = panel.getByRole('table', { name: 'src/quality-gate.ts 代码变更', exact: true })
+  await table.waitFor({ state: 'visible' })
+  assert.equal(await table.locator('tr.lumo-diff-removed code').textContent(), '−export const gate = "pending";')
+  assert.equal(await table.locator('tr.lumo-diff-added code').textContent(), '+export const gate = "passed";')
+  assert.equal(await table.locator('tr.lumo-diff-added').getAttribute('title'), 'Agent fixture-agent · fixture-model · ui-fixture-diff')
+  assert.match(await panel.locator('summary').textContent(), /fixture-agent · fixture-provider\/fixture-model/u)
+  await panel.scrollIntoViewIfNeeded()
+  await recordPage(page, options, report, `${viewport}-diff-review`)
+  await session.fill('ui-fixture-empty')
+  assert.equal(await panel.getByRole('table').count(), 0, 'Changing session retained stale diff records')
+  await load.click()
+  await panel.getByRole('status').filter({ hasText: '此会话暂无可审阅的编辑记录' }).waitFor()
+  await recordPage(page, options, report, `${viewport}-diff-review-empty`)
+}
+
 async function checkManagement(page, options, report, viewport) {
   const mobile = page.locator('select.lumo-management-mobile')
   const optionsList = await mobile.locator('option').evaluateAll(items => items.filter(item => item.value).map(item => ({ id: item.value, label: item.textContent })))
@@ -92,6 +115,7 @@ async function checkManagement(page, options, report, viewport) {
     else await page.getByRole('navigation', { name: '管理分类', exact: true }).getByRole('button', { name: entry.label, exact: true }).click()
     await page.locator('.lumo-management-content').waitFor({ state: 'visible' })
     await recordPage(page, options, report, `${viewport}-management-${entry.id}`)
+    await checkDiffReview(page, options, report, viewport)
   }
 }
 
@@ -169,6 +193,7 @@ export async function runUIAcceptance(options, { chromium } = {}) {
         await settle(page)
         await recordPage(page, options, report, `${viewport.name}-${surface}`)
         await checkKeyboard(page)
+        if (surface === 'operations') await checkDiffReview(page, options, report, viewport.name)
         if (surface === 'market') await checkManagement(page, options, report, viewport.name)
         if (surface === 'skillhub') await checkExpertSkills(page, options, report, viewport.name)
         if (surface === 'agents') await checkAgentPages(page, options, report, viewport.name)
@@ -214,6 +239,9 @@ export async function runUIAcceptance(options, { chromium } = {}) {
     assert.deepEqual(report.pageErrors, [], 'Browser emitted unhandled errors')
     assert.deepEqual(report.blockedRequests, [], 'The read-only run attempted a write or off-origin request')
     assertFixtureHealth(report)
+    if (report.environment === 'isolated-source-fixture') for (const viewport of acceptanceViewports) {
+      assert(report.checks.some(check => check.name === `${viewport.name}-diff-review`), `${viewport.name}: Diff review entry was not reachable`)
+    }
     report.status = 'passed'
     return report
   } catch (error) { report.error = error instanceof Error ? error.message : String(error); throw error }
