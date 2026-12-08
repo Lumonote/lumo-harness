@@ -1,4 +1,6 @@
 import { startLocalHandoff } from './local-handoff.ts'
+import { installAutomationTriggers } from './automation-plugin.ts'
+import type { AutomationBinding } from './automation-trigger.ts'
 import { handoffFromPrompt } from '../../../shared/seam-contracts/context-handoff.ts'
 import { installQuality } from './quality-plugin.ts'
 import type { QualityExecutionConfig } from './quality-types.ts'
@@ -73,6 +75,7 @@ const DEFAULT_REALM = 'agent-teams'
 
 /** 插件配置。 */
 export interface AgentTeamsConfig {
+  automationTriggers?: { clusterId?: string; bindings: AutomationBinding[] }
   qualityExecution?: QualityExecutionConfig
   /** Storage hub 中承载团队名册的后端名：桌面 sqlite，服务器 pg。 */
   storageBackend?: 'sqlite' | 'pg'
@@ -107,6 +110,7 @@ export interface AgentTeamsConfig {
 
 /** Schemastery validation for {@link AgentTeamsConfig} */
 export const Config: z<AgentTeamsConfig> = z.object({
+  automationTriggers: z.union([z.object({ clusterId: z.string(), bindings: z.array(z.object({ id: z.string(), threadId: z.string(), maxRepairAttempts: z.number(), memorySessions: z.array(z.string()) })) })]),
   qualityExecution: z.union([z.object({ governanceUrl: z.string(),taskId: z.string(),projectId: z.string(), timeoutMs: z.number(), configurations: z.array(z.object({id: z.string(), topology: z.union(['planner-worker', 'pipeline', 'deliberation'] as const), members: z.array(z.object({role: z.string(),provider: z.string(),model: z.string(),presetId: z.string(),presetRevision: z.number(),systemPrompt: z.string(),skills: z.array(z.object({id: z.string(),version: z.string(),content: z.string()}))}))})) })]),
   storageBackend: z.union(['sqlite', 'pg'] as const),
   memberProvider: z.string(),
@@ -293,6 +297,7 @@ export function apply(ctx: Context, config: AgentTeamsConfig): void {
     warn: message => ctx.logger.warn('%s', message),
   })
   ctx.provide('agentThreads', threads)
+  installAutomationTriggers(ctx, config, realm)
 
   if (config.threadExecution) {
     const binding = config.threadExecution

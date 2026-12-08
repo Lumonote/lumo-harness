@@ -26,9 +26,10 @@ func (r RealmID) String() string { return string(r) }
 type Protocol string
 
 const (
-	ProtocolREST    Protocol = "rest"
-	ProtocolGraphQL Protocol = "graphql"
-	ProtocolMCP     Protocol = "mcp"
+	ProtocolREST     Protocol = "rest"
+	ProtocolGraphQL  Protocol = "graphql"
+	ProtocolMCP      Protocol = "mcp"
+	ProtocolCLIAgent Protocol = "cli-agent"
 )
 
 // AuthKind 上游认证方式。
@@ -152,6 +153,7 @@ type Redaction struct {
 
 // Connector 连接器 manifest（注册进 Nacos；Local-lite 落 PG，契约同形）。
 type Connector struct {
+	CLIAgent   *CLIAgent            `json:"cliAgent,omitempty"`
 	ID         string               `json:"id"`
 	Realm      RealmID              `json:"realm"`
 	Name       string               `json:"name"`

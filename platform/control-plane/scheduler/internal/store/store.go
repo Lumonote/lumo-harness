@@ -19,9 +19,6 @@ import (
 	"github.com/lumo-harness/platform/scheduler/internal/domain"
 )
 
-// nowMS 库端当前时刻（毫秒）。所有租约与时间比较都走它，不用节点本地时钟。
-const nowMS = `(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint`
-
 // DDL 调度服务的表结构（幂等）。
 const DDL = `
 CREATE TABLE IF NOT EXISTS scheduler_leader_lease (
@@ -339,7 +336,7 @@ func NewWithSink(ctx context.Context, dsn string, sink dispatch.Sink) (*Store, e
 
 // Init 幂等建表（含预插空租约行），然后逐条回填旧数据。
 func (s *Store) Init(ctx context.Context) error {
-	if err := s.initTransaction(ctx, DDL, "建表"); err != nil {
+	if err := s.initTransaction(ctx, DDL+agentHungDDL, "建表"); err != nil {
 		return err
 	}
 	// 提交建表事务后释放 DDL 表锁；每条回填重新取初始化锁，避免与其他副本建表重叠。

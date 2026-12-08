@@ -83,6 +83,7 @@ export interface LocalThreadRunnerOptions {
    * and during execution; a failure stops the active turn. */
   authorize(input: Parameters<ThreadRoundRunner['start']>[0]): Promise<ThreadRoundAuthorization>
   recoverCleanup?(input: Parameters<ThreadRoundRunner['start']>[0]): Promise<void>
+  beforeAdmission?(request: ThreadRoundAdmissionRequest): Promise<void>
   roundStore: ThreadRoundStore
   persistence: SessionPersistence
   meterScope: SessionMeterScope
@@ -200,6 +201,7 @@ export function createLocalThreadRunner(options: LocalThreadRunnerOptions): Thre
       }
       // No model input is sent before the durable control-plane response.
       // Immutable receipt replay does not require opening a live workspace.
+      await options.beforeAdmission?.(request)
       const admitted = await options.roundStore.admit(request)
       if (admitted.kind === 'replay') {
         if (admitted.receipt.cleanupPending) {

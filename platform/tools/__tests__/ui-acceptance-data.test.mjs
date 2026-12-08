@@ -4,8 +4,23 @@ import { fixtureResponse } from '../fixtures/ui-acceptance-data.mjs'
 import { isInboxPage } from '../../dsh-plugins/lumo-ui/src/client/personal-inbox.ts'
 import { assertFixtureHealth } from '../ui-acceptance.mjs'
 import { ASK_SOURCES, loadAllAsks } from '../../dsh-plugins/lumo-ui/src/client/ask-sources.ts'
+import { parseAttributedDiff } from '../../shared/seam-contracts/diff-attribution.ts'
 
 const read = (path, mode) => fixtureResponse(new URL(path, 'http://fixture.invalid'), mode)
+
+test('diff review fixture preserves session identity and validated attribution', () => {
+  for (const mode of ['local', 'standalone', 'cluster']) {
+    const { body, status } = read('/lumo/api/diff-review?session=ui-fixture-diff', mode)
+    assert.equal(status, 200)
+    assert.equal(body.session_ref, 'ui-fixture-diff')
+    assert.equal(body.entries.length, 1)
+    const entry = parseAttributedDiff(body.entries[0])
+    assert.equal(entry.session_id, body.session_ref)
+    assert.equal(entry.agent_id, 'fixture-agent')
+    assert.notEqual(entry.before, entry.after)
+    assert.deepEqual(read('/lumo/api/diff-review?session=ui-fixture-empty', mode).body, { session_ref: 'ui-fixture-empty', entries: [] })
+  }
+})
 
 test('all current management-panel reads have explicit fixture responses, including paired requests', () => {
   for (const path of [

@@ -41,8 +41,8 @@ func (config RuntimeConfig) authorizeBot(ctx context.Context, identity observabi
 	if scope.Sender.Subject == "" || scope.Sender.UserID == "" || scope.Sender.BindingRevision < 1 {
 		return observability.Identity{}, fmt.Errorf("Bot operator requires an authenticated mapped sender")
 	}
-	if node.Operator != "delegation.create" {
-		return observability.Identity{}, fmt.Errorf("Bot grants currently support only delegation.create")
+	if node.Operator != "delegation.create" && node.Operator != "agent.trigger" && node.Operator != "agent.ci-repair" && node.Operator != "agent.ci-result" {
+		return observability.Identity{}, fmt.Errorf("Bot operator requires an explicit capability grant")
 	}
 	team, _ := node.Config["teamId"].(string)
 	captain, _ := node.Config["captainSessionRef"].(string)
@@ -65,7 +65,7 @@ func (config RuntimeConfig) authorizeBot(ctx context.Context, identity observabi
 		"grant_revision": grantRevision,
 		"flow_id":        scope.FlowID, "flow_version": scope.FlowVersion, "node_id": node.ID, "author_user_id": identity.UserID,
 		"project_id": identity.ProjectID, "team_id": team, "captain_session_ref": captain, "agent_id": strings.TrimPrefix(worker, "agent:"),
-		"capability": "delegation.create"})
+		"capability": node.Operator})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(config.GovernanceURL, "/")+"/v1/runtime/bot-authorization", bytes.NewReader(body))
 	if err != nil {
 		return observability.Identity{}, err
@@ -96,7 +96,7 @@ func (config RuntimeConfig) authorizeBot(ctx context.Context, identity observabi
 		Capability   string   `json:"capability"`
 		Roles        []string `json:"roles"`
 	}
-	if err := json.Unmarshal(raw, &result); err != nil || result.Realm != identity.Realm || result.UserID != scope.Sender.UserID || result.AuthorUserID != identity.UserID || result.ProjectID != identity.ProjectID || result.AgentID != strings.TrimPrefix(worker, "agent:") || result.TeamID != team || result.Captain != captain || result.Capability != "delegation.create" || len(result.Roles) == 0 {
+	if err := json.Unmarshal(raw, &result); err != nil || result.Realm != identity.Realm || result.UserID != scope.Sender.UserID || result.AuthorUserID != identity.UserID || result.ProjectID != identity.ProjectID || result.AgentID != strings.TrimPrefix(worker, "agent:") || result.TeamID != team || result.Captain != captain || result.Capability != node.Operator || len(result.Roles) == 0 {
 		return observability.Identity{}, fmt.Errorf("inconsistent Bot authorization receipt")
 	}
 	identity.UserID, identity.Roles = result.UserID, result.Roles

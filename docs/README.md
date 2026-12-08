@@ -18,7 +18,11 @@
 
 ### 最新续开发记录
 
-- [2026-12-02 团队执行正确性与技能对话入口修复](./collaboration-correctness-delivery-2026-12-02.md)：F02/F03/F04/F07 的交付、取消确认、耐久恢复、授权版本冲突，以及专家/技能图标与“用于对话”修复。
+- [2026-12-08 Orca 借鉴分析](./orca-reference-analysis.md)：stablyai/orca（ADE，~30 种 CLI agent 并发）与 Lumo 的架构对比、7 项可借鉴机制（worktree lease、adapter manifest、Bot 持久记忆、CI 反馈回路、hang-watchdog、check:changed 工程门禁等）及 P1–P4 落地优先级。
+- [2026-12-08 Orca 功能交付（P1–P4）](./orca-implementation-2026-12-08.md)：统一门禁、CI/Bot 持久触发、Adapter 调度执行、worktree、watchdog/休眠和 Diff 归因审阅的配置与验证边界。
+- [2026-12-08 桌面构建与验收](./desktop-acceptance-2026-12-08.md)：macOS Intel 验收包、实际运行证据、255 项工作台检查及可选组件限制；[复现方法](./desktop-packaged-acceptance.md)。
+
+- [2026-12-02 团队执行正确性与技能对话入口修复](./collaboration-correctness-delivery-2026-12-02.md)：F02/F03/F04/F07 的交付、取消确认、耐久恢复、授权版本冲突，以及专家/技能图标与”用于对话”修复。
 
 - [2026-12-01 多用户、多智能体 AI 自动化功能差距复核](./ai-automation-collaboration-gap-review-2026-12-01.md)：当前代码的 22 项补充任务、六项 P0、三个行为复现、232 项定向回归，以及分阶段交付和真实业务验收条件。
 - [未完成任务（2026-11-29）](./unfinished-tasks.md)：本批交付后的 P0 验证、P1 续开发和 P2 优化/发布验收清单，逐项列明状态与完成条件；详细依据见[全量优化路线图](./plans/2026-11-29-comprehensive-optimization-roadmap.md)。

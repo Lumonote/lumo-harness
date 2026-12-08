@@ -429,3 +429,39 @@ it('creates a fresh local handoff session with no ambient parent input and prese
   expect(bindings).toMatchObject([{budgetScopeRef:'root-budget'}])
   await run.dispose();await parent.dispose();await release()
 })
+
+it('routes CI failure events through real durable Agent resume and approved repair tools without replaying delivery', async () => {
+  const { createAutomationTriggers } = await import('../src/automation-trigger.ts')
+  const { isDeepStrictEqual } = await import('node:util')
+  const { writeFile, readFile } = await import('node:fs/promises')
+  const f = await fixture()
+  const invoke = vi.fn(async (_args, context) => {
+    await context.authorize()
+    await writeFile(join(f.workspace, 'fixed.txt'), `repair ${invoke.mock.calls.length}`)
+    return { ok: true }
+  })
+  f.ctx.provide('connectorScope' as never, { bind: async () => {}, clear: () => {} } as never)
+  f.ctx.provide('connectorTools' as never, { invoke, inspect: vi.fn(), definitions: [{ name: 'connector_invoke' }] } as never)
+  f.ctx.llm.registerAdapter(['ci-fixture'], new MockAdapter([
+    toolCallResponse('fix1', 'thread_connector_invoke', { connectorId: 'repo', operation: 'repair' }), textResponse('first repair'),
+    toolCallResponse('fix2', 'thread_connector_invoke', { connectorId: 'repo', operation: 'repair' }), textResponse('second repair'),
+  ]))
+  let state: import('../src/automation-store.ts').AutomationState | undefined
+  let record: ((hash: string) => Promise<void>) | undefined
+  const runner = createLocalThreadRunner({ ...f.options, authorize: async () => ({ ...authorization, provider: 'ci-fixture', toolActions: [{ connectorId: 'repo', operation: 'repair', version: 1 }] }),
+    beforeAdmission: async request => { await record!(request.requestHash) } })
+  const service = createAutomationTriggers({ bindings: [{ id: 'ci', threadId: initial.id }],
+    store: () => ({ read: async () => structuredClone(state), compare: async (_id, before, after) => { if (!isDeepStrictEqual(state, before)) return false; state = structuredClone(after); return true } }),
+    thread: async () => initial, authorize: async () => {}, authorizeMemory: async () => {}, query: () => undefined,
+    run: async (thread, attempt, prompt, callback) => { record = callback; return runner.start(input(attempt, prompt, thread)) },
+  })
+  const trigger = { binding_id: 'ci', event_id: 'failure-1', kind: 'ci-failure', run_id: 'workflow-1', session_ref: initial.session_ref, text: 'build test failed' }
+  expect((await service.receive(trigger)).state).toBe('completed')
+  expect((await service.receive(trigger)).state).toBe('completed')
+  expect(invoke).toHaveBeenCalledTimes(1)
+  expect((await service.receive({ ...trigger, event_id: 'failure-2', text: 'remaining regression' })).attempt).toBe(2)
+  expect(await readFile(join(f.workspace, 'fixed.txt'), 'utf8')).toBe('repair 2')
+  expect((await service.receive({ ...trigger, event_id: 'success', kind: 'ci-success', text: '' })).state).toBe('ci-passed')
+  expect((await service.receive({ ...trigger, event_id: 'late-failure' })).state).toBe('ci-passed')
+  expect(invoke).toHaveBeenCalledTimes(2)
+})

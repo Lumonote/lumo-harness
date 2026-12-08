@@ -63,9 +63,9 @@ export class SessionExecutionRuntime {
   private leases = new Map<string, ExecutionLease>()
   private retired = new Set<string>()
   private pending = new Map<string, Promise<void>>()
-  private timer?: ReturnType<typeof setTimeout>
+  private timer: ReturnType<typeof setTimeout> | undefined
   private failed = false
-  private renewingNode?: Promise<void>
+  private renewingNode: Promise<void> | undefined
   readonly signal: AbortSignal
   private abort = new AbortController()
   constructor(readonly client: SessionExecutionClient, readonly realm: string, readonly nodeId: string, readonly projectId: string, readonly endpoint: string, readonly writerHolder: string, private stop: () => void) { this.signal = this.abort.signal }

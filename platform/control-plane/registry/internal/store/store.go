@@ -201,7 +201,7 @@ func (s *Store) Pool() *pgxpool.Pool { return s.pool }
 
 // Init 建表。幂等。
 func (s *Store) Init(ctx context.Context) error {
-	if _, err := s.pool.Exec(ctx, ddl); err != nil {
+	if _, err := s.pool.Exec(ctx, ddl+adapterDDL); err != nil {
 		return fmt.Errorf("registry: 建表失败: %w", err)
 	}
 	return nil

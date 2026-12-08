@@ -96,6 +96,9 @@ func (e *Engine) PreviewDefinition(def *domain.Definition, input any, dryRun boo
 		case "knowledge.query", "kb.query", "decisions.consolidate":
 			report.Cost = "unknown"
 			report.PermissionChecks = append(report.PermissionChecks, "current source data access")
+		case "agent.trigger", "agent.ci-repair", "agent.ci-result":
+			report.Cost = "variable"
+			report.PermissionChecks = append(report.PermissionChecks, "reviewed automation binding and current Thread session ownership", "current project delegation and Bot capability grants")
 		case "delegation.create", "computer-use.request":
 			report.Cost = "unknown"
 			report.PermissionChecks = append(report.PermissionChecks, "current project delegation and capability grants")

@@ -131,3 +131,27 @@ it('reauthorizes handoff owner and expiry before model input and excludes ambien
   await runChild(ctx,{...request,childId:'expired',handoff:expired,meteringDelegation:{id:'bad'}},new Map(),invalid)
   expect(seen).toHaveLength(1);expect(invalid.mock.calls[0]?.[1]).toMatchObject({ok:false})
 })
+
+it('routes adapters through the admission guard, resolved workspace and cancellation signal', async () => {
+  const ctx = await context(), runs: RunRegistry = new Map(), delivery = vi.fn<ResultDelivery>().mockResolvedValue(undefined)
+  const order: string[] = []
+  ctx.provide('adapterExecution' as never, { run: async ({ cwd, signal }: { cwd: string; signal: AbortSignal }) => {
+    order.push('execute'); expect(cwd).toBe('/approved/worktree'); expect(signal.aborted).toBe(false)
+    runs.get('realm::child')!.cancel()
+    expect(signal.aborted).toBe(true)
+    return { runId: 'child', ok: true, output: [], stopReason: 'aborted' }
+  } } as never)
+  const lease = { id: 'lease', realm: 'realm', taskId: 'child', path: '/approved/worktree', branch: 'task', revision: 'a'.repeat(40) }
+  const release = vi.fn(async () => ({ status: 'removed', path: lease.path }))
+  ctx.provide('worktreeLease', { acquire: async () => lease, release } as never)
+  await runChild(ctx, { ...request, adapterId: 'cli', isolation: 'worktree', project: { projectId: 'p', repository: 'o/r', revision: 'a'.repeat(40) } }, runs, delivery, async () => { order.push('guard') }, { resolveWorkspace: async () => '/approved/root' })
+  expect(order).toEqual(['guard', 'execute']); expect(release).toHaveBeenCalledExactlyOnceWith(lease)
+  expect(delivery.mock.calls[0]?.[1]).toMatchObject({ ok: true, stopReason: 'aborted' })
+  expect(ctx.agents.get('child' as never)).toBeUndefined(); expect(runs.size).toBe(0)
+})
+it('fences a cancelled adapter before dispatch and still releases its worktree', async () => {
+  const ctx = await context(), runs: RunRegistry = new Map(), delivery = vi.fn<ResultDelivery>().mockResolvedValue(undefined), execute = vi.fn()
+  ctx.provide('adapterExecution' as never, { run: execute } as never)
+  await runChild(ctx, { ...request, adapterId: 'cli' }, runs, delivery, async () => { runs.get('realm::child')!.cancel() }, { resolveWorkspace: async () => '/approved/root' })
+  expect(execute).not.toHaveBeenCalled(); expect(delivery.mock.calls[0]?.[1]).toMatchObject({ ok: true, stopReason: 'aborted' })
+})

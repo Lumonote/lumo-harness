@@ -182,6 +182,7 @@ func main() {
 	}
 	workers := catalog.WorkerDirectory{URL: os.Getenv("LUMO_GOVERNANCE_URL"), Token: os.Getenv("LUMO_CONTROL_PLANE_TOKEN")}
 	cat = catalog.WithDevices(cat, workers)
+	cat = catalog.WithAdapters(cat, catalog.AdapterDirectory{URL: os.Getenv("LUMO_ADAPTER_REGISTRY_URL"), Token: os.Getenv("LUMO_CONTROL_PLANE_TOKEN")})
 	// 联邦注册表打开判定时，目录给出的每个节点都带上它所属集群的状态（放置闸门的输入）。
 	// 包在目录这一层而不是各个调用点：List 在放置、节点列表、控制面寻址与指标快照
 	// 四处被调用，逐个加必然漏一处，而漏掉的那处就是「闸门在这条路上不生效」。

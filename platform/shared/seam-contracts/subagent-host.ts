@@ -34,6 +34,7 @@ import { validateHandoff, type ContextHandoff } from './context-handoff.ts'
  * （HTTP 状态与传输/超时）走 `SeamError`（归因分界见 subagent-remote/src/client.ts）。
  */
 import { invalid } from './errors.ts'
+import { ADAPTER_CAPABILITIES, type AdapterCapability } from './adapter-manifest.ts'
 import { validRealmKey } from './object-store.ts'
 
 /** 运行表键的分隔符。realm/childId 均为平台签发 id，约定不含 `::`。 */
@@ -127,6 +128,11 @@ export interface StartChildRequest {
   /** Opaque grant issued by the parent metering service; identity/pool are never wire input. */
   readonly meteringDelegation?: { readonly id: string }
   readonly project?: RemoteProjectReference
+  readonly isolation?: 'worktree'
+  readonly adapterId?: string
+  readonly requiredAdapterCapabilities?: AdapterCapability[]
+  /** Host-issued bounded history, accepted only with the tool-free handoff profile. */
+  readonly recoverySeed?: unknown[]
   /** 完成/中止结果回执端点（承载侧 POST `ChildResultBody`）。 */
   readonly callbackUrl: string
 }
@@ -158,6 +164,7 @@ export interface ChildResultBody {
   readonly output?: unknown[]
   readonly structured?: unknown
   readonly diagnostic?: string
+  readonly recovery?: { sourceSessionId: string; nodeId: string; seed: unknown[] }
   readonly stopReason?: SubagentResultStopReason
   readonly code?: string
   readonly message?: string
@@ -289,6 +296,13 @@ export function assertStartChildRequest(v: unknown): asserts v is StartChildRequ
   }
   assertParent(req.parent)
   if (req.project !== undefined) assertRemoteProjectReference(req.project)
+  if (req.adapterId !== undefined && (typeof req.adapterId !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/u.test(req.adapterId) || !req.project)) throw invalid('adapter execution requires a valid adapter ID and bound project')
+  if (req.requiredAdapterCapabilities !== undefined && (!req.adapterId || !Array.isArray(req.requiredAdapterCapabilities) || req.requiredAdapterCapabilities.some(value => !(ADAPTER_CAPABILITIES as readonly unknown[]).includes(value)))) throw invalid('invalid adapter capabilities')
+  if (req.recoverySeed !== undefined) {
+    if (!req.handoff) throw invalid('automatic recovery requires the tool-free handoff profile')
+    assertRecoverySeed(req.recoverySeed)
+  }
+  if (req.isolation !== undefined && (req.isolation !== 'worktree' || req.project === undefined)) throw invalid('worktree isolation requires an authorized project reference')
 }
 
 /** 结果回执校验（失败抛 invalid）。 */
@@ -306,6 +320,11 @@ export function assertChildResultBody(v: unknown): asserts v is ChildResultBody 
   }
   for (const key of ['diagnostic', 'code', 'message'] as const) {
     stringOrUndefined(b, key, 'ChildResultBody')
+  }
+  if (b.recovery !== undefined) {
+    const recovery = b.recovery as Record<string, unknown>
+    if (!recovery || b.ok !== false || b.code !== 'AGENT_HUNG' || typeof recovery.sourceSessionId !== 'string' || recovery.sourceSessionId !== b.runId || typeof recovery.nodeId !== 'string' || !recovery.nodeId) throw invalid('invalid recovery receipt')
+    assertRecoverySeed(recovery.seed)
   }
   if (b.stopReason !== undefined) {
     if (typeof b.stopReason !== 'string' || !isResultStopReason(b.stopReason)) {
@@ -344,4 +363,9 @@ export function childDepthOf(parent: ChildParentDescriptor): number {
     throw invalid(`subagent-host: 父深 parent.delegationDepth 必须是非负安全整数，收到 ${JSON.stringify(depth)}`)
   }
   return depth + 1
+}
+
+export function assertRecoverySeed(value: unknown): asserts value is unknown[] {
+  if (!Array.isArray(value) || value.length > 4096 || Buffer.byteLength(JSON.stringify(value)) > 512 * 1024) throw invalid('recovery history exceeds its bound')
+  if (value.some((event, seq) => !event || typeof event !== 'object' || event.seq !== seq || typeof event.type !== 'string' || !Number.isSafeInteger(event.time))) throw invalid('recovery history must contain contiguous Session events')
 }

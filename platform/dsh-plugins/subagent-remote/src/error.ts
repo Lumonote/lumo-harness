@@ -10,3 +10,9 @@ export class RemoteSubagentError extends HarnessError {
     this.name = 'RemoteSubagentError'
   }
 }
+
+export class HungSubagentError extends RemoteSubagentError {
+  constructor(readonly recovery: { sourceSessionId: string; nodeId: string; seed: unknown[] }) {
+    super('Stopped agent can resume from its tool-free checkpoint', 'AGENT_HUNG')
+  }
+}

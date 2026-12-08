@@ -46,3 +46,33 @@ topologySpreadConstraints:
         app.kubernetes.io/instance: {{ .root.Release.Name | quote }}
 {{- end }}
 {{- end }}
+
+{{/* Shared runtime execution configuration. No new credentials are injected. */}}
+{{- define "lumo-platform.execution-env" -}}
+{{- if .Values.dshExecution.automationTriggers }}
+- name: LUMO_AUTOMATION_TRIGGERS
+  value: {{ .Values.dshExecution.automationTriggers | toJson | quote }}
+{{- end }}
+- name: LUMO_HOST_PROJECT_BINDINGS
+  value: {{ .Values.dshExecution.hostProjectBindings | toJson | quote }}
+- name: LUMO_REMOTE_PROJECT_BINDINGS
+  value: {{ .Values.dshExecution.remoteProjectBindings | toJson | quote }}
+- name: LUMO_TASK_ISOLATION
+  value: {{ .Values.dshExecution.taskIsolation | quote }}
+- name: LUMO_HUNG_RETRY_LIMIT
+  value: {{ .Values.dshExecution.hungRetryLimit | quote }}
+- name: LUMO_AGENT_HUNG_TIMEOUT_MS
+  value: {{ .Values.dshExecution.hungTimeoutMs | quote }}
+- name: LUMO_AGENT_WATCHDOG_INTERVAL_MS
+  value: {{ .Values.dshExecution.watchdogIntervalMs | quote }}
+- name: LUMO_ADAPTER_REGISTRY_URL
+  value: {{ .Values.dshExecution.adapterRegistryUrl | quote }}
+- name: LUMO_CLI_AGENT_GATEWAY_URL
+  value: {{ .Values.dshExecution.cliAgentGatewayUrl | quote }}
+- name: LUMO_ADAPTER_TIMEOUT_MS
+  value: {{ .Values.dshExecution.adapterTimeoutMs | quote }}
+- name: LUMO_REMOTE_ADAPTER_ID
+  value: {{ .Values.dshExecution.remoteAdapterId | quote }}
+- name: LUMO_REMOTE_ADAPTER_CAPABILITIES
+  value: {{ join "," .Values.dshExecution.remoteAdapterCapabilities | quote }}
+{{- end }}

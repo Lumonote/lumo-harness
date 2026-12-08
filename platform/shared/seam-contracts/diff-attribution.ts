@@ -1,0 +1,26 @@
+export const DIFF_RECORD = 'plugin:lumo/diff-attribution' as const
+export interface AttributedDiff {
+  version: 1
+  session_id: string
+  agent_id: string
+  model_id: string
+  provider_id: string
+  call_id: string
+  tool: string
+  file: string
+  before: string
+  after: string
+  source: 'file-snapshot' | 'tool-edit'
+}
+export interface DiffReviewEntry extends AttributedDiff { seq: number; time: number }
+export interface DiffAnnotator { query(session: string): Promise<DiffReviewEntry[]> }
+
+export function parseAttributedDiff(value: unknown): AttributedDiff {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid diff attribution')
+  const row = value as AttributedDiff
+  if (row.version !== 1 || !['session_id', 'agent_id', 'model_id', 'provider_id', 'call_id', 'tool', 'file'].every(key => typeof row[key as keyof AttributedDiff] === 'string' && String(row[key as keyof AttributedDiff]).length > 0 && String(row[key as keyof AttributedDiff]).length <= 1024)
+    || typeof row.before !== 'string' || typeof row.after !== 'string' || row.before.length > 128_000 || row.after.length > 128_000 || !['file-snapshot', 'tool-edit'].includes(row.source)) throw new Error('Invalid diff attribution fields')
+  return { version: 1, session_id: row.session_id, agent_id: row.agent_id, model_id: row.model_id,
+    provider_id: row.provider_id, call_id: row.call_id, tool: row.tool, file: row.file,
+    before: row.before, after: row.after, source: row.source }
+}

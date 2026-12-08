@@ -67,7 +67,13 @@ func (s *Server) handleGetThreadRound(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	receipt, err := s.store.GetThreadRound(r.Context(), string(ident.Realm), r.PathValue("threadID"), r.PathValue("runID"))
+	var receipt store.ThreadRoundReceipt
+	var err error
+	if r.PathValue("runID") == "latest" {
+		receipt, err = s.store.LatestThreadRound(r.Context(), string(ident.Realm), r.PathValue("threadID"))
+	} else {
+		receipt, err = s.store.GetThreadRound(r.Context(), string(ident.Realm), r.PathValue("threadID"), r.PathValue("runID"))
+	}
 	if err != nil {
 		writeThreadRoundErr(w, err)
 		return

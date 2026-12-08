@@ -108,6 +108,10 @@ spec:
               valueFrom: { secretKeyRef: { name: {{ $.Values.production.databaseSecret | quote }}, key: REGISTRY_PG_DSN, optional: false } }
             {{- end }}
             {{- if eq $name "flows" }}
+            - name: LUMO_AGENT_TEAMS_URL
+              value: {{ $.Values.flowAgentTriggers.runtimeUrl | quote }}
+            - name: LUMO_AGENT_TRIGGER_TIMEOUT
+              value: {{ $.Values.flowAgentTriggers.timeout | quote }}
             - name: LUMO_REMOTE_COMPUTER_USE
               value: {{ $.Values.governance.remoteComputerUse | quote }}
             {{- range $env, $service := dict "LUMO_LLM_GATEWAY_URL" "llm-gateway" "LUMO_CONNECTOR_GATEWAY_URL" "connector-gateway" "LUMO_PROJECTS_URL" "projects" "LUMO_GOVERNANCE_URL" "governance" }}
@@ -127,6 +131,8 @@ spec:
             {{- end }}
             {{- end }}
             {{- if eq $name "scheduler" }}
+            - name: LUMO_ADAPTER_REGISTRY_URL
+              value: {{ $.Values.dshExecution.adapterRegistryUrl | quote }}
             - name: LUMO_GOVERNANCE_URL
               value: {{ printf "http://%s-governance:%v" (include "lumo-platform.name" $) $.Values.services.governance.port | quote }}
             {{- /* 集群失联判定开关（cmd/scheduler 的 domain.ResolveClusterEnforcement）。

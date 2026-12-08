@@ -20,6 +20,12 @@ func Validate(c domain.Connector) error {
 	if strings.TrimSpace(string(c.Realm)) == "" {
 		return fmt.Errorf("connector %s: realm 不能为空", c.ID)
 	}
+	if c.Protocol == domain.ProtocolCLIAgent {
+		return validateCLIAgent(c)
+	}
+	if c.CLIAgent != nil {
+		return fmt.Errorf("cliAgent requires cli-agent protocol")
+	}
 	switch c.Protocol {
 	case domain.ProtocolREST, domain.ProtocolGraphQL, domain.ProtocolMCP:
 	default:

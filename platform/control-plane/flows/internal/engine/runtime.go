@@ -18,9 +18,11 @@ import (
 )
 
 type RuntimeConfig struct {
-	LLMURL       string
-	ConnectorURL string
-	KnowledgeURL string
+	AgentTeamsURL       string
+	AgentTriggerTimeout time.Duration
+	LLMURL              string
+	ConnectorURL        string
+	KnowledgeURL        string
 	// ProjectsURL 是 projects 服务的基址，决策固化算子（§24.4 第 5 条）经它调那侧的
 	// 固化读面。未配置时该算子登记为 unavailable：**默认关闭**是设计要的取向
 	// （§16 R4 没有给频率默认值），而「关」的判据落在配置上，不落在某条默认 cron 上。
@@ -81,6 +83,7 @@ func (e *Engine) registerRuntime(config RuntimeConfig) {
 		// 频率**（§16 R4：给一个编出来的默认值比留空更糟），不建自动化即关闭。
 		{[]string{"decisions.consolidate"}, config.ProjectsURL, "projects"},
 		{[]string{"delegation.create"}, config.GovernanceURL, "delegation"},
+		{[]string{"agent.trigger", "agent.ci-repair", "agent.ci-result"}, config.AgentTeamsURL, "agent-trigger"},
 		{[]string{"computer-use.request"}, config.GovernanceURL, "remote-computer"},
 	} {
 		for _, name := range spec.names {
@@ -123,6 +126,9 @@ func (config RuntimeConfig) invoke(ctx context.Context, kind, endpoint string, i
 	identity, err = config.authorizeBot(ctx, identity, node)
 	if err != nil {
 		return nil, err
+	}
+	if kind == "agent-trigger" {
+		return config.triggerAgent(ctx, identity, node, input)
 	}
 	args := map[string]any{}
 	if values, ok := input.(map[string]any); ok {

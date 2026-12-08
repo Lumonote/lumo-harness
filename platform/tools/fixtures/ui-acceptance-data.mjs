@@ -107,6 +107,14 @@ export function fixtureResponse(url, mode = 'cluster') {
     return ok(path.endsWith('/calls') ? { calls: [] } : { actions: [], switches: { enabled: false, input: false, always_ask: true } })
   }
   if (path === '/lumo/api/run-tree/events') return { status: 200, eventStream: 'event: hello\ndata: {"seq":0}\n\n' }
+  if (path === '/lumo/api/diff-review') {
+    const session = url.searchParams.get('session') ?? ''
+    return ok({ session_ref: session, entries: session === 'ui-fixture-diff' ? [{
+      version: 1, session_id: session, agent_id: 'fixture-agent', provider_id: 'fixture-provider', model_id: 'fixture-model',
+      call_id: 'fixture-edit-1', tool: 'str_replace_editor', file: 'src/quality-gate.ts', source: 'file-snapshot', seq: 1, time: 1796688000000,
+      before: 'export const gate = "pending";\n', after: 'export const gate = "passed";\n',
+    }] : [] })
+  }
   if (path === '/lumo/api/asks/events') return { status: 200, eventStream: ': fixture ready\n\n' }
   if (path === '/lumo/api/ops/token-usage') return ok({ from: url.searchParams.get('from') ?? '2026-11-28', to: url.searchParams.get('to') ?? '2026-12-04', totals: { tokens: 0, cost_usd: 0 }, daily: [], top_models: [], top_users: [], top_projects: [] })
   if (path === '/lumo/api/storage/quota') {

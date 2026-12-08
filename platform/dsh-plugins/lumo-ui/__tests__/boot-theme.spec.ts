@@ -87,16 +87,18 @@ describe('Lumo 引导主题注入', () => {
   })
 })
 
-/** 只做本用例需要的四件事：事件登记、服务查表、effect、webServer 注册。 */
+/** Host seam double: lifecycle, service registration and webServer mounting. */
 function hostContextDouble(): { ctx: unknown; listeners: Map<string, Array<(table: unknown[]) => void>>; close(): Promise<void> } {
   const listeners = new Map<string, Array<(table: unknown[]) => void>>()
   const disposers: Array<() => void | Promise<void>> = []
+  const services = new Map<string, unknown>()
   const ctx = {
     on(event: string, handler: (table: unknown[]) => void) {
       listeners.set(event, [...(listeners.get(event) ?? []), handler])
       return () => {}
     },
-    get: () => undefined,
+    get: (name: string) => services.get(name),
+    provide: (name: string, service: unknown) => { services.set(name, service) },
     inject: (_names: string[], body: (c: unknown) => void) => { body(ctx) },
     effect: (body: () => unknown) => { const dispose = body(); if (typeof dispose === 'function') disposers.push(dispose as () => void | Promise<void>) },
     webServer: { register: () => () => {} },

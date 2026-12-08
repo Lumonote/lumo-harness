@@ -156,7 +156,11 @@ export async function handleAcpRoute(req: IncomingMessage, res: ServerResponse, 
     return true
   }
   if (await handleRoleRoomRoute(sub, method, input, identity, deps.rooms, res, req.url, req.headers?.['last-event-id'])) return true
-  if (method === 'GET' && sub === '/engines') { json(res, 200, { engines: host.probeStatic() }); return true }
+  if (method === 'GET' && sub === '/engines') {
+    try { await host.refreshAdapters(); json(res, 200, { engines: host.probeStatic() }) }
+    catch (error) { json(res, 503, { error: error instanceof Error ? error.message : '引擎目录不可用' }) }
+    return true
+  }
   let m = /^\/engines\/([^/]+)\/probe$/u.exec(sub)
   if (method === 'POST' && m) {
     const id = decodeURIComponent(m[1]!)

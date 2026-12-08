@@ -56,6 +56,9 @@ describe('desktop dsh-node staging', () => {
     expect(result.stderr).not.toMatch(/ERR_MODULE_NOT_FOUND|ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX/)
     expect(existsSync(join(f.destination, 'src/__lumo_runtime__/shared/nacos-registration.js'))).toBe(true)
     expect(existsSync(join(f.destination, 'src/__lumo_runtime__/dsh-plugins/user-auth/src/session-attachments.js'))).toBe(true)
+    expect(existsSync(join(f.destination, 'src/runtime-resilience-plugin.js'))).toBe(true)
+    expect(existsSync(join(f.destination, 'src/__lumo_runtime__/dsh-plugins/subagent-host/src/runtime-resilience.js'))).toBe(true)
+    expect(existsSync(join(f.destination, 'src/__lumo_runtime__/dsh-plugins/control/src/actuation.js'))).toBe(true)
   })
 
   it('refuses a missing cross-root runtime dependency before handing off to the launcher', () => {
