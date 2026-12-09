@@ -18,6 +18,9 @@
 
 ### 最新续开发记录
 
+- [2026-12-09 群组与待补功能续开发验证](./continuation-verification-2026-12-09.md)：创作成果、群组能力匹配、远程 ACP 续跑与权限修复；固定版本全量回归、真实 PostgreSQL、Go 门禁及剩余验收边界。
+- [2026-12-08 自动化管理、CI 诊断与 Bot 记忆](./automation-gap-completion-2026-12-08.md)、[工作区成果与代码审阅](./worktree-review-completion-2026-12-08.md)、[共享容量](./shared-capacity-completion-2026-12-08.md)：各功能的实现、配置与范围。
+- [2026-12-08 当前开发完成度与补充功能复核](./current-development-gap-review-2026-12-08.md)：对照最近 Orca 和场景交付核对实际代码，列出成果审阅交付、自动化运维、CI 上下文、创作成果登记等后续功能，以及本轮群组布局修复与验证边界。
 - [2026-12-08 Orca 借鉴分析](./orca-reference-analysis.md)：stablyai/orca（ADE，~30 种 CLI agent 并发）与 Lumo 的架构对比、7 项可借鉴机制（worktree lease、adapter manifest、Bot 持久记忆、CI 反馈回路、hang-watchdog、check:changed 工程门禁等）及 P1–P4 落地优先级。
 - [2026-12-08 Orca 功能交付（P1–P4）](./orca-implementation-2026-12-08.md)：统一门禁、CI/Bot 持久触发、Adapter 调度执行、worktree、watchdog/休眠和 Diff 归因审阅的配置与验证边界。
 - [2026-12-08 桌面构建与验收](./desktop-acceptance-2026-12-08.md)：macOS Intel 验收包、实际运行证据、255 项工作台检查及可选组件限制；[复现方法](./desktop-packaged-acceptance.md)。

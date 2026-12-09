@@ -411,6 +411,12 @@ func (g *Gateway) call(
 	target *url.URL,
 	rec *audit.Record,
 ) (domain.Result, error) {
+	if op.Adapter != "" {
+		if op.Adapter != "github-ci-context" {
+			return domain.Result{}, domain.ErrOperation
+		}
+		return g.callGitHubCI(ctx, caller, conn, op, inv, rec)
+	}
 	timeout := time.Duration(conn.Limits.TimeoutMS) * time.Millisecond
 	if timeout <= 0 {
 		timeout = 30 * time.Second

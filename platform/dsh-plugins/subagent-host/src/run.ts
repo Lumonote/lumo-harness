@@ -117,7 +117,12 @@ export async function runChild(ctx: Context, req: StartChildRequest, runs?: RunR
     let cwd = await options.resolveWorkspace?.()
     if (req.isolation === 'worktree') {
       if (!worktrees || !req.project) throw new Error('Worktree isolation capability is unavailable')
-      worktree = await worktrees.acquire({ realm: req.realm, taskId: req.childId, project: req.project })
+      worktree = await worktrees.acquire({ realm: req.realm, taskId: req.childId, project: req.project,
+        origin: { sessionId: req.childId, parentSessionId: req.parent.sessionId, engine: req.adapterId ? 'acp' : 'native',
+          ...(req.adapterId ? { adapterId: req.adapterId } : {}),
+          // Adapter-side effective model is not necessarily the parent's model.
+          modelId: req.adapterId ? 'adapter-managed' : req.parent.model ?? 'unknown',
+          providerId: req.adapterId ? req.adapterId : req.parent.provider ?? 'unknown' } })
       cwd = worktree.path
     }
     if (cancelRequested) throw new CancelledBeforeRun()

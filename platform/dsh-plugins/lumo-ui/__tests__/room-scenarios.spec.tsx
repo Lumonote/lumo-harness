@@ -7,7 +7,7 @@ import { ROOM_SCENARIOS, roomBriefPrompt, scenarioRoles } from '../../acp-engine
 import type { RoomConfig, RoomView } from '../../acp-engines/src/role-room-model.ts'
 import { scopeKey } from '../src/client/acp-session-state.ts'
 
-const engines = [{ id: 'codex', label: 'Codex', protocol: 'codex-app-server', available: true }]
+const engines = [{ id: 'codex', label: 'Codex', protocol: 'codex-app-server', available: true, adapterCapabilities: { codeEdit: true } }]
 const identity = { realm: 'local', userId: 'me' }
 const brief = { scenario: 'research' as const, goal: '比较产品市场机会', inputs: 'sources/interviews.md，版本 3', deliverables: 'report.md，包含证据与反例' }
 beforeEach(() => localStorage.clear())

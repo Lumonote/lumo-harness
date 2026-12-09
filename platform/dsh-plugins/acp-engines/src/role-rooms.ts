@@ -1,4 +1,6 @@
+import { missingAdapterCapabilities, adapterCapabilityLabels } from './room-adapter-capabilities.ts'
 import { createHash, randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { RoomEvents, type RoomEvent } from './role-room-events.ts'
 import type { AgentSkills } from './prompt-context.ts'
 import { projectFileBlocks } from './project-files.ts'
@@ -69,9 +71,14 @@ export class RoleRooms {
     const config = roomConfig(value)
     if (!isAbsolute(config.cwd) || !statSync(config.cwd).isDirectory()) throw new RoomError('需要已有的工作区绝对路径', 400)
     config.cwd = realpathSync(config.cwd)
+    for (const role of config.roles) {
+      const engine = this.host.probeStatic().find(engine => engine.id === role.engineId)
+      const missing = missingAdapterCapabilities(role.requiredAdapterCapabilities, engine?.adapterCapabilities)
+      if (missing.length) throw new RoomError(`${role.name} 所选引擎缺少必要能力：${missing.map(key => adapterCapabilityLabels[key]).join('、')}`, 400)
+    }
     const previous = this.store.get(config.id)
     if (previous) {
-      if (!sameScope(previous, scope) || JSON.stringify(configOf(previous)) !== JSON.stringify(config)) throw new RoomError('房间标识冲突')
+      if (!sameScope(previous, scope) || !isDeepStrictEqual(configOf(previous), config)) throw new RoomError('房间标识冲突')
       return this.view(previous.id, scope)
     }
     const now = new Date().toISOString()
@@ -135,10 +142,15 @@ export class RoleRooms {
     if (!input || typeof input.summary !== 'string' || !input.summary.trim() || input.summary.length > ROOM_LIMITS.summary) throw new RoomError('续接摘要不能为空，最多 12000 字符', 400)
     const config = roomConfig({ ...source, id: input.id ?? randomUUID(), name: input.name ?? source.name })
     if (config.id === source.id) throw new RoomError('新话题需要不同标识', 400)
+    for (const role of config.roles) {
+      const engine = this.host.probeStatic().find(engine => engine.id === role.engineId)
+      const missing = missingAdapterCapabilities(role.requiredAdapterCapabilities, engine?.adapterCapabilities)
+      if (missing.length) throw new RoomError(`${role.name} 所选引擎缺少必要能力：${missing.map(key => adapterCapabilityLabels[key]).join('、')}`, 400)
+    }
     const previous = this.store.get(config.id)
     if (previous) {
       if (!sameScope(previous, scope) || previous.handoff?.roomId !== id || previous.handoff.summary !== input.summary.trim()
-        || JSON.stringify(configOf(previous)) !== JSON.stringify(config)) throw new RoomError('续接话题标识冲突')
+        || !isDeepStrictEqual(configOf(previous), config)) throw new RoomError('续接话题标识冲突')
       return this.view(previous.id, scope)
     }
     this.releaseHandles(source, scope)
@@ -422,6 +434,8 @@ export class RoleRooms {
         const roleSkillText = roleSkillTexts.get(role.id) ?? ''
         if (rulesText || skillText || roleSkillText || fileBlocks.length) prompt = [...(typeof prompt === 'string' ? [{ type: 'text' as const, text: prompt }] : prompt), ...(rulesText ? [{ type: 'text' as const, text: rulesText }] : []), ...(skillText ? [{ type: 'text' as const, text: skillText }] : []), ...(roleSkillText ? [{ type: 'text' as const, text: roleSkillText }] : []), ...fileBlocks]
         this.attachments.retain(`session:${role.sessionId!}`, turn.attachments ?? [], room)
+        const missing = missingAdapterCapabilities(role.requiredAdapterCapabilities, this.host.adapterManifest?.(role.engineId, role.sessionId)?.capabilities)
+        if (missing.length) throw new RoomError(`${role.name} 的实际引擎握手不满足必要能力：${missing.map(key => adapterCapabilityLabels[key]).join('、')}`)
         await runRoleTurn(this.host, role.sessionId!, room, prompt, controller.signal, (text, truncated) => {
           step.text = text; step.truncated = truncated
           touch()

@@ -99,7 +99,7 @@ function hostContextDouble(): { ctx: unknown; listeners: Map<string, Array<(tabl
     },
     get: (name: string) => services.get(name),
     provide: (name: string, service: unknown) => { services.set(name, service) },
-    inject: (_names: string[], body: (c: unknown) => void) => { body(ctx) },
+    inject: (names: string[], body: (c: unknown) => void) => { if (names.every(name => services.has(name))) body(ctx) },
     effect: (body: () => unknown) => { const dispose = body(); if (typeof dispose === 'function') disposers.push(dispose as () => void | Promise<void>) },
     webServer: { register: () => () => {} },
   }

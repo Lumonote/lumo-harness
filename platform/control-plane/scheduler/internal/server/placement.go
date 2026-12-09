@@ -74,7 +74,12 @@ func (s *Server) PreparePlacement(ctx context.Context, tasks []*domain.Task) {
 // 「drain 里漏掉了亲和输入」，症状是「同一批任务走 HTTP 有偏好、被 drain 接续时没有」，
 // 任何测试都很难发现。
 func (s *Server) PickPrepared(ctx context.Context, task domain.Task, nodes []domain.Node, active map[string]int) *domain.Node {
-	n := planner.PickWeighted(task, nodes, active, s.Weights())
+	eligible, err := s.store.AdapterEligibleNodes(ctx, task, planner.EligibleNodes(task, nodes))
+	if err != nil {
+		s.log.Warn("共享适配器容量不可用，保留排队任务", "task_id", task.TaskID)
+		return nil
+	}
+	n := planner.PickWeighted(task, eligible, active, s.Weights())
 	if n == nil {
 		s.reportVersionBlock(ctx, task, nodes)
 	}

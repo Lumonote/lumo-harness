@@ -102,12 +102,12 @@ export const inject = ['tools', 'objectStore']
 const DEFAULT_LEASE_TTL_MS = 30_000
 
 export async function apply(ctx: Context, config: SessionLogConfig): Promise<void> {
-  installDiffAnnotator(ctx)
   const log = new PgSessionLog(config.connectionString)
   const ttlMs = config.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS
   const holder = config.holder
 
   try { await log.init() } catch (error) { await log.close(); throw error }
+  installDiffAnnotator(ctx, log.diffComments)
 
   // 热层：每会话 Redis LIST 尾部窗口（§4.2 热 Redis）。配置了才启用。
   // 真相源始终是 PG——热层故障绝不放大为日志故障（fail-open / D-Continue）。

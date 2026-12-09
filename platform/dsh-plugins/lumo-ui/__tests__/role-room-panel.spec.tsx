@@ -8,7 +8,7 @@ import { RoleRoomSurface } from '../src/client/role-room-surface.tsx'
 import { availableSurfaces, navigationSurfaces, querySurface } from '../src/client/surface-navigation.ts'
 import type { RoomView } from '../../acp-engines/src/role-room-model.ts'
 
-const engines = [{ id: 'claude-code', label: 'Claude Code', protocol: 'acp', available: true }, { id: 'codex', label: 'Codex', protocol: 'codex-app-server', available: true }]
+const engines = [{ id: 'claude-code', label: 'Claude Code', protocol: 'acp', available: true, adapterCapabilities: { codeEdit: true } }, { id: 'codex', label: 'Codex', protocol: 'codex-app-server', available: true, adapterCapabilities: { codeEdit: true } }]
 const room: RoomView = { id: 'room', name: '个人团队', cwd: '/workspace', realm: 'local', userId: 'me', createdAt: '2026-11-26T00:00:00Z', coordinatorId: 'assistant', busy: false,
   sessionStates: { assistant: 'idle', engineer: 'idle' }, roles: [{ id: 'assistant', name: '助理', engineId: 'claude-code', instruction: '汇总', sessionId: 's1' }, { id: 'engineer', name: '工程师', engineId: 'codex', instruction: '实现', sessionId: 's2' }], turns: [] }
 let container: HTMLDivElement, root: Root

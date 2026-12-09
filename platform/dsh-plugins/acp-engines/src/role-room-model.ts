@@ -1,3 +1,5 @@
+import type { AdapterCapability } from '../../../shared/seam-contracts/adapter-manifest.ts'
+import { requiredAdapterCapabilities } from './room-adapter-capabilities.ts'
 import { promptContext, type PromptContext } from './prompt-context.ts'
 import { attachmentRefs, type ChatAttachment } from './chat-attachments.ts'
 import { validModelId, type SessionModels } from './session-models.ts'
@@ -9,7 +11,7 @@ import { ROOM_SCENARIOS, type RoomBrief } from './room-scenarios.ts'
 export const ROOM_LIMITS = { roles: 6, rooms: 16, turns: 24, message: 6000, output: 8000, summary: 12000 } as const
 export type RoomMode = 'direct' | 'relay' | 'discuss'
 export type StepState = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'skipped'
-export interface RoomRole { id: string; name: string; engineId: string; instruction: string; sessionId?: string; modelId?: string; agentId?: string; capabilities?: ProjectCapability[]; skills?: string[] }
+export interface RoomRole { requiredAdapterCapabilities?: AdapterCapability[]; id: string; name: string; engineId: string; instruction: string; sessionId?: string; modelId?: string; agentId?: string; capabilities?: ProjectCapability[]; skills?: string[] }
 export interface RoomStep { roleId: string; purpose: 'reply' | 'summary'; state: StepState; text: string; truncated?: boolean; error?: string
   /** 本步真实发生的工具调用摘要，供群组对话直接展示；细节仍看成员会话 */
   tools?: RoomTool[]
@@ -43,9 +45,11 @@ export const roomRole = (value: unknown): RoomRole => {
     || !text(r.engineId, 64) || !/^[a-z0-9][a-z0-9._-]*$/u.test(r.engineId)) throw new RoomError('角色名称、职责或引擎无效', 400)
   if (r.modelId !== undefined && !validModelId(r.modelId)) throw new RoomError('角色模型无效', 400)
   if (r.agentId !== undefined && (!text(r.agentId, 80) || !identifier.test(r.agentId))) throw new RoomError('Agent 标识无效', 400)
+  let requirements: AdapterCapability[] | undefined
+  try { if (r.requiredAdapterCapabilities !== undefined) requirements = requiredAdapterCapabilities(r.requiredAdapterCapabilities) } catch (error) { throw new RoomError((error as Error).message, 400) }
   let skills: string[] | undefined
   try { skills = promptContext({ skills: r.skills as string[] }).skills } catch (error) { throw new RoomError((error as Error).message, 400) }
-  return { ...(skills ? { skills: [...skills] } : {}), ...(r.modelId ? { modelId: r.modelId as string } : {}), ...(r.agentId ? { agentId: r.agentId as string } : {}), ...(r.capabilities !== undefined ? { capabilities: capabilityList(r.capabilities) } : {}),
+  return { ...(requirements ? { requiredAdapterCapabilities: requirements } : {}), ...(skills ? { skills: [...skills] } : {}), ...(r.modelId ? { modelId: r.modelId as string } : {}), ...(r.agentId ? { agentId: r.agentId as string } : {}), ...(r.capabilities !== undefined ? { capabilities: capabilityList(r.capabilities) } : {}),
     id: r.id, name: r.name.trim(), instruction: r.instruction.trim(), engineId: r.engineId }
 }
 export const roomConfig = (value: unknown): RoomConfig => {
@@ -60,6 +64,10 @@ export const roomConfig = (value: unknown): RoomConfig => {
     const b = record(v.brief)
     if (!ROOM_SCENARIOS.some(scenario => scenario.id === b.scenario) || !text(b.goal, 1800) || typeof b.inputs !== 'string' || b.inputs.length > 1800 || !text(b.deliverables, 1800)) throw new RoomError('场景目标、输入资料或交付要求无效', 400)
     brief = { scenario: b.scenario as RoomBrief['scenario'], goal: b.goal.trim(), inputs: b.inputs.trim(), deliverables: b.deliverables.trim() }
+  }
+  if (brief) {
+    const scenario = ROOM_SCENARIOS.find(item => item.id === brief!.scenario)!
+    for (const role of roles) role.requiredAdapterCapabilities = [...new Set([...(role.requiredAdapterCapabilities ?? []), ...(scenario.roles.find(item => item.template === role.id)?.required ?? [])])]
   }
   return { id: v.id, name: v.name.trim(), cwd: v.cwd.trim(), coordinatorId: v.coordinatorId, roles, ...(v.appearance !== undefined ? { appearance: roomAppearance(v.appearance) } : {}), ...(brief ? { brief } : {}) }
 }

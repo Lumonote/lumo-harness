@@ -63,6 +63,7 @@ import { ConnectorRecoveryPanel } from './connector-recovery-panel.tsx'
 import { TokenUsagePanel } from './token-usage-panel.tsx'
 import { ProjectDirectoryPanel } from './project-directory-panel.tsx'
 import { WorkforceProgressPanel, TaskProgressPanel } from './workforce-progress-panel.tsx'
+import { AutomationManagementPanel } from './automation-management-panel.tsx'
 import { PersonalInboxPanel } from './personal-inbox-panel.tsx'
 import { UserSecurityPanel } from './user-security-panel.tsx'
 import { IdentityProviderPanel } from './identity-provider-panel.tsx'
@@ -302,13 +303,14 @@ function useNativeConversationBridge(): NativeConversationBridge | null {
 }
 
 function NativeConversationBridgeMount({ input, inputActions, sessionId }: { sessionId?: string | undefined; input: ConversationInputState | undefined; inputActions: ConversationInputActions | undefined }) {
+  const [handoffError, setHandoffError] = useState('')
   const draft = useRef('')
   draft.current = input?.draft ?? ''
   useEffect(() => {
     if (inputActions === undefined) return
     const bridge: NativeConversationBridge = { sessionId, getDraft: () => draft.current, setDraft: text => inputActions.setDraft(text), submit: () => inputActions.submit() }
     consumeSkillConversation(bridge)
-    consumeCreativeConversation(bridge)
+    void consumeCreativeConversation(bridge).catch(error => setHandoffError(error instanceof Error ? error.message : String(error)))
     nativeConversationBridges.add(bridge)
     publishNativeConversationBridge(bridge)
     return () => {
@@ -316,7 +318,7 @@ function NativeConversationBridgeMount({ input, inputActions, sessionId }: { ses
       if (nativeConversationBridge === bridge) publishNativeConversationBridge([...nativeConversationBridges].at(-1) ?? null)
     }
   }, [inputActions, sessionId])
-  return null
+  return handoffError ? <Notice error>{handoffError}</Notice> : null
 }
 
 const designFormats = [
@@ -2201,6 +2203,7 @@ function OperationsSurface({ area, setArea }: { area: OperationsArea; setArea: (
     <div className="lumo-surface-actions"><BusyButton className="lumo-secondary" busy={loading} onClick={() => void load()}>重新读取</BusyButton></div>
     {notice ? <Notice error={notice.includes('失败') || notice.includes('unavailable')} close={() => setNotice('')}>{notice}</Notice> : null}
     {area === 'progress' && data.deployment.clusterReady ? <>
+      {reviewActor ? <AutomationManagementPanel key={`automation:${reviewActor.realm}:${reviewActor.userId}`} request={api} /> : null}
       {reviewActor ? <PersonalInboxPanel key={`${reviewActor.realm}:${reviewActor.userId}`} request={api} actor={reviewActor} onOpen={id => { setArea('delivery'); void openTaskByID(id) }} /> : null}
       <WorkforceProgressPanel request={api} onOpen={id => { setArea('delivery'); void openTaskByID(id) }} />
     </> : null}
@@ -2558,7 +2561,7 @@ function OpenDesignSurface({ onConversationStart }: { onConversationStart: () =>
       const intent = brief.trim() || active.prompt
       const task = materialSeed?.kind === 'report' ? `根据资料生成可编辑报告。${intent}` : `/${skillCommandName(skill!.skillName)} 创建${active.label}。${intent} 请遵循产物优先工作流。`
       const prompt = creativePrompt(task, target, verified)
-      if (!startCreativeConversation(prompt, target, verified, materialSeed?.kind === 'report' ? '资料报告' : active.label, bridge, creation.native.host)) throw new Error('原生会话尚未就绪，请先打开工作区。')
+      if (!await startCreativeConversation(prompt, target, verified, materialSeed?.kind === 'report' ? '资料报告' : active.label, bridge, creation.native.host)) throw new Error('原生会话尚未就绪，请先打开工作区。')
       onConversationStart()
     } catch (reason) { if (lifetime === sendLifetime.current) setNotice(reason instanceof Error ? reason.message : String(reason)) }
     finally { sendPending.current = false; if (lifetime === sendLifetime.current) setSending(false) }
@@ -2671,7 +2674,7 @@ function PresentationSurface({ onConversationStart }: { onConversationStart: () 
       if (JSON.stringify(creationRef.current) !== scopeKey) throw new Error('项目或工作区已变化，请核对后重新发送。')
       const detail = draft.replace(/^#[^\s]+\s*/u, '').trim()
       const prompt = creativePrompt(`/${skillCommandName(example.skillName)} 使用「${example.title}」样例生成原生可编辑 PPTX。${example.seed}${detail ? ` 用户补充：${detail}` : ''} 请遵循 ppt-master 的内容确认、设计确认和生成审阅门禁。`, target, verified)
-      if (!startCreativeConversation(prompt, target, verified, '资料演示文稿', bridge, creation.native.host)) throw new Error('原生会话尚未就绪，请先打开工作区。')
+      if (!await startCreativeConversation(prompt, target, verified, '资料演示文稿', bridge, creation.native.host)) throw new Error('原生会话尚未就绪，请先打开工作区。')
       onConversationStart()
     } catch (reason) { if (lifetime === sendLifetime.current) setNotice(reason instanceof Error ? reason.message : String(reason)) }
     finally { sendPending.current = false; if (lifetime === sendLifetime.current) setSending(false) }

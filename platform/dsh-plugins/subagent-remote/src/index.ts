@@ -20,7 +20,7 @@ import { assembleRemote } from './provider.ts'
 import type { RemoteConfig } from './provider.ts'
 import { PgSubagentReceipts } from '../../../shared/subagent-receipts.ts'
 import { PgPlacementRecovery } from './placement-recovery.ts'
-import type { SubagentRun } from '@deepseek-ai/dsh-subagent'
+import type { ResolvedSubagentStartRequest, SubagentRun } from '@deepseek-ai/dsh-subagent'
 import { RemoteSubagentError } from './error.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionMeterScope } from '../../../shared/seam-contracts/meter-attribution.ts'
@@ -28,7 +28,7 @@ import type { SessionMeterScope } from '../../../shared/seam-contracts/meter-att
 declare module '@deepseek-ai/cordis' {
   interface Context {
     /** Explicit parent-restart reattachment; never reexecutes the child. */
-    remoteSubagentRuns: { recover(childId: string, parent: Agent): Promise<SubagentRun> }
+    remoteSubagentRuns: { recover(childId: string, parent: Agent): Promise<SubagentRun>; continue(childId: string, request: ResolvedSubagentStartRequest): Promise<SubagentRun> }
   }
 }
 
@@ -38,6 +38,7 @@ export const Config: z<RemoteConfig> = z.object({
   isolation: z.union(['worktree'] as const),
   hungRetryLimit: z.number(),
   adapterId: z.string(),
+  adapterContinuable: z.boolean(),
   requiredAdapterCapabilities: z.array(z.union(ADAPTER_CAPABILITIES)),
   connectionString: z.string(),
   controlPlaneToken: z.string(),
@@ -116,6 +117,10 @@ export async function registerSubagentRemote(ctx: Context, config: RemoteConfig)
   // subagent/start,后续结集发布 subagent/end —— 本插件不重复发布。
   ctx.subagents.registerProvider(assembly.provider)
   ctx.provide('remoteSubagentRuns', {
+    continue: (childId, request) => {
+      if (ctx.agents.get(request.parent.session.header.id) !== request.parent) throw new RemoteSubagentError('Continuation requires this runtime’s live parent Agent', 'REMOTE_PARENT_NOT_OWNED')
+      return assembly.provider.continueAdapter(childId, request)
+    },
     recover: (childId, parent) => {
       if (ctx.agents.get(parent.session.header.id) !== parent) throw new RemoteSubagentError('Recovery requires this runtime’s live parent Agent', 'REMOTE_PARENT_NOT_OWNED')
       return assembly.provider.recover(childId, parent)

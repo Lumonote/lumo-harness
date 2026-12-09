@@ -59,7 +59,7 @@ func (config RuntimeConfig) triggerAgent(ctx context.Context, identity observabi
 		text = string(raw)
 	}
 	body := map[string]any{"binding_id": binding, "event_id": eventID, "kind": kind, "text": text}
-	for _, field := range []string{"run_id", "session_ref", "memory_ref"} {
+	for _, field := range []string{"run_id", "session_ref", "memory_ref", "ci"} {
 		if value, ok := event[field]; ok {
 			body[field] = value
 		}
@@ -76,6 +76,13 @@ func (config RuntimeConfig) triggerAgent(ctx context.Context, identity observabi
 		} else if kind != "bot" {
 			return nil, fmt.Errorf("CI trigger requires run_id and session_ref")
 		}
+	}
+	if kind == "ci-failure" && node.Config["ciContext"] != nil {
+		evidence, contextErr := config.loadCIContext(ctx, identity, node, event)
+		if contextErr != nil {
+			return nil, contextErr
+		}
+		body["ci"] = evidence
 	}
 	encoded, err := json.Marshal(body)
 	if err != nil {

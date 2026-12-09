@@ -25,6 +25,8 @@
  */
 import { createHash } from 'node:crypto'
 import pg from 'pg'
+import type { DiffComment } from '../../../shared/seam-contracts/diff-attribution.ts'
+import { sameComment } from './diff-comments.ts'
 import {
   FencedOutError,
   LogForkError,
@@ -35,6 +37,11 @@ import {
 } from '../../../shared/seam-contracts/session-log.ts'
 
 export const SESSION_LOG_DDL = `
+CREATE TABLE IF NOT EXISTS session_diff_comments (
+  realm TEXT NOT NULL, session_ref TEXT NOT NULL, id TEXT NOT NULL,
+  author_id TEXT NOT NULL, version_digest TEXT NOT NULL, payload TEXT NOT NULL,
+  created_at BIGINT NOT NULL, PRIMARY KEY (realm, session_ref, id)
+);
 CREATE TABLE IF NOT EXISTS session_log (
   session_ref   TEXT   NOT NULL,
   -- dsh 原生的会话内单调序号；与 session_ref 组成主键，主键冲突即分叉信号
@@ -85,6 +92,24 @@ export class PgSessionLog implements SessionLogSeam {
 
   constructor(connectionString: string) {
     this.pool = new pg.Pool({ connectionString, max: 8, connectionTimeoutMillis: 5000, query_timeout: 5000, statement_timeout: 5000 })
+  }
+
+  readonly diffComments = {
+    list: async (realm: string, session: string): Promise<DiffComment[]> => {
+      const result = await this.pool.query<{payload: string}>(`SELECT payload FROM
+        (SELECT payload,created_at,id FROM session_diff_comments WHERE realm=$1 AND session_ref=$2
+         ORDER BY created_at DESC,id DESC LIMIT 1000) recent ORDER BY created_at,id`, [realm, session])
+      return result.rows.map(row => JSON.parse(row.payload) as DiffComment)
+    },
+    add: async (comment: DiffComment): Promise<DiffComment> => {
+      await this.pool.query(`INSERT INTO session_diff_comments(realm,session_ref,id,author_id,version_digest,payload,created_at)
+        VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(realm,session_ref,id) DO NOTHING`,
+      [comment.realm, comment.session_id, comment.id, comment.author_id, comment.version_digest, JSON.stringify(comment), comment.created_at])
+      const result = await this.pool.query<{payload: string}>(`SELECT payload FROM session_diff_comments WHERE realm=$1 AND session_ref=$2 AND id=$3`, [comment.realm, comment.session_id, comment.id])
+      const saved = JSON.parse(result.rows[0]!.payload) as DiffComment
+      if (!sameComment(saved, comment)) throw new Error('Comment retry differs from its saved version')
+      return saved
+    },
   }
 
   async publishHead(sessionRef: string, seq: number, token: number): Promise<void> {

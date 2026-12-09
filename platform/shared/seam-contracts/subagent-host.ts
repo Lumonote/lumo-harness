@@ -129,6 +129,7 @@ export interface StartChildRequest {
   readonly meteringDelegation?: { readonly id: string }
   readonly project?: RemoteProjectReference
   readonly isolation?: 'worktree'
+  readonly adapterSessionId?: string
   readonly adapterId?: string
   readonly requiredAdapterCapabilities?: AdapterCapability[]
   /** Host-issued bounded history, accepted only with the tool-free handoff profile. */
@@ -163,6 +164,7 @@ export interface ChildResultBody {
   readonly ok: boolean
   readonly output?: unknown[]
   readonly structured?: unknown
+  readonly adapterSession?: { id: string; resumable: boolean }
   readonly diagnostic?: string
   readonly recovery?: { sourceSessionId: string; nodeId: string; seed: unknown[] }
   readonly stopReason?: SubagentResultStopReason
@@ -297,6 +299,7 @@ export function assertStartChildRequest(v: unknown): asserts v is StartChildRequ
   assertParent(req.parent)
   if (req.project !== undefined) assertRemoteProjectReference(req.project)
   if (req.adapterId !== undefined && (typeof req.adapterId !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/u.test(req.adapterId) || !req.project)) throw invalid('adapter execution requires a valid adapter ID and bound project')
+  if (req.adapterSessionId !== undefined && (!req.adapterId || typeof req.adapterSessionId !== 'string' || !/^[0-9a-f-]{36}$/u.test(req.adapterSessionId))) throw invalid('invalid adapter session reference')
   if (req.requiredAdapterCapabilities !== undefined && (!req.adapterId || !Array.isArray(req.requiredAdapterCapabilities) || req.requiredAdapterCapabilities.some(value => !(ADAPTER_CAPABILITIES as readonly unknown[]).includes(value)))) throw invalid('invalid adapter capabilities')
   if (req.recoverySeed !== undefined) {
     if (!req.handoff) throw invalid('automatic recovery requires the tool-free handoff profile')
@@ -320,6 +323,10 @@ export function assertChildResultBody(v: unknown): asserts v is ChildResultBody 
   }
   for (const key of ['diagnostic', 'code', 'message'] as const) {
     stringOrUndefined(b, key, 'ChildResultBody')
+  }
+  if (b.adapterSession !== undefined) {
+    const session = b.adapterSession as Record<string, unknown>
+    if (!session || typeof session.id !== 'string' || !/^[0-9a-f-]{36}$/u.test(session.id) || typeof session.resumable !== 'boolean') throw invalid('invalid adapter session receipt')
   }
   if (b.recovery !== undefined) {
     const recovery = b.recovery as Record<string, unknown>

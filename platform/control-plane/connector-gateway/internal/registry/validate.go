@@ -67,6 +67,9 @@ func Validate(c domain.Connector) error {
 		return fmt.Errorf("connector %s: 工具面为空（无可调用操作）", c.ID)
 	}
 	for name, op := range c.Operations {
+		if op.Adapter != "" && (op.Adapter != "github-ci-context" || c.BaseURL != "https://api.github.com" || c.Egress.AllowPrivateNetwork || op.Write || op.Method != "GET" || op.Path != "/repos/{owner}/{repo}/actions/runs/{run_id}") {
+			return fmt.Errorf("invalid GitHub CI read adapter")
+		}
 		if op.ProviderHeaderConflictsWithAuth(c.Auth) {
 			return fmt.Errorf("connector %s operation %s: provider idempotency header conflicts with authentication header", c.ID, name)
 		}

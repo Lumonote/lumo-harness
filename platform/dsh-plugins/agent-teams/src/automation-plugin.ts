@@ -6,12 +6,17 @@ import { createHttpThreadRegistry } from './thread-registry.ts'
 import { createThreadControl } from './thread-control.ts'
 import { createLocalThreadRunner, threadRoundRunId } from './thread-runner.ts'
 import { openAutomationStore, type AutomationStore } from './automation-store.ts'
-import { createAutomationTriggers, automationTriggerHandler } from './automation-trigger.ts'
+import { createAutomationTriggers, automationTriggerHandler, loadTriggerMemory } from './automation-trigger.ts'
+import { automationManagementHandler } from './automation-management-http.ts'
 import { SessionOwnerClient } from '../../../shared/session-owners.ts'
 import { boundedJSON } from '../../../shared/session-execution.ts'
 import type { SessionMeterScope } from '../../../shared/seam-contracts/meter-attribution.ts'
 import type { SessionLogQuerySeam } from '../../../shared/seam-contracts/session-query.ts'
 import type { StorageFacetLike } from './store.ts'
+
+declare module '@deepseek-ai/cordis' {
+  interface Context { automationManagement: { realm: string; userId: string; projectId: string; list(): Promise<unknown>; get(id: string): Promise<unknown>; manage(id: string, value: unknown): Promise<unknown> } }
+}
 
 /** Trusted deployment bindings reuse governed Thread authorization and its
  * durable create/resume receipts, without needing a live browser coordinator. */
@@ -92,8 +97,16 @@ export function installAutomationTriggers(ctx: Context, config: AgentTeamsConfig
     runner = mounted
     runtime.effect(() => () => { if (runner === mounted) runner = undefined })
   })
+  const management = { realm, userId: config.actingUserId!, projectId: binding.projectId, list: service.management.list, get: service.management.get, manage: (id: string, value: unknown) => service.management.manage(id, value, async (ref, selected) => {
+      const thread = await registry.get(selected.threadId)
+      if (!thread) throw Error('Automation Thread unavailable')
+      return loadTriggerMemory(ref, thread, selected, { bindings: [], store: () => store, thread: registry.get, authorize: thread => checkOwner(thread.session_ref, thread), authorizeMemory: checkOwner, query: () => ctx.get('sessionLogQuery') as SessionLogQuerySeam | undefined, clusterId: config.automationTriggers?.clusterId, run: async () => { throw Error('Memory preview cannot execute') } })
+    }) }
+  ctx.provide('automationManagement', management)
   ctx.inject(['webServer'], web => {
     const handler = automationTriggerHandler({ token: config.controlPlaneToken!, realm, userId: config.actingUserId!, projectId: binding.projectId, receive: service.receive })
+    const manage = automationManagementHandler({ token: config.controlPlaneToken!, ...management })
+    web.effect(() => (web.get('webServer') as { register(value: { kind: 'prefix'; path: string; handler: typeof manage }): () => void }).register({ kind: 'prefix', path: '/lumo/runtime/automation-bindings', handler: manage }))
     web.effect(() => (web.get('webServer') as { register(value: { kind: 'prefix'; path: string; handler: typeof handler }): () => void }).register({ kind: 'prefix', path: '/lumo/runtime/automation-triggers', handler }))
   })
   ctx.effect(() => () => shutdown.abort())

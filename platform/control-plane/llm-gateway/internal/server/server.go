@@ -88,6 +88,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	// provider 注册表管理面。`{model...}` 多段通配符——模型名可以含斜杠
 	// （openai/gpt-4），单段通配符会把它截断。字面量 `/v1/providers` 比
 	// `/v1/providers/{model...}` 更具体，mux 会优先匹配它，两者不冲突。
+	mux.HandleFunc("GET /v1/provider-status/{model...}", s.providerStatus)
 	mux.HandleFunc("GET /v1/providers", s.listProviders)
 	mux.HandleFunc("GET /v1/providers/{model...}", s.getProvider)
 	mux.HandleFunc("PUT /v1/providers/{model...}", s.putProvider)

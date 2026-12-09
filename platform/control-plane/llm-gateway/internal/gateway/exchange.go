@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/lumo-harness/platform/llm-gateway/internal/domain"
 )
@@ -24,7 +25,16 @@ type Result struct {
 // Exchange never retries after a byte/header has been sent. The server may select
 // an approved fallback only when Retryable && !Started, with a separate intent.
 func (g *Gateway) Exchange(ctx context.Context, up Upstream, body []byte, stream bool, w http.ResponseWriter) (result Result, err error) {
-	if err := g.usage.admit(up); err != nil {
+	var admission ProviderAdmission
+	admit := func() error {
+		if g.sharedUsage != nil {
+			var err error
+			admission, err = g.sharedUsage.Admit(ctx, providerKey(up))
+			return err
+		}
+		return g.usage.admit(up)
+	}
+	if err := admit(); err != nil {
 		result.Retryable = true
 		return result, err
 	}
@@ -33,7 +43,18 @@ func (g *Gateway) Exchange(ctx context.Context, up Upstream, body []byte, stream
 		if ctx.Err() != nil && status == 0 {
 			status = 499
 		}
-		g.usage.finish(up, status, retryAfter, result.Usage)
+		if g.sharedUsage != nil {
+			persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			defer cancel()
+			if finishErr := g.sharedUsage.Finish(persist, admission, status, retryAfter, result.Usage); finishErr != nil {
+				g.onWarn("shared provider completion could not be persisted")
+				if err == nil {
+					err = finishErr
+				}
+			}
+		} else {
+			g.usage.finish(up, status, retryAfter, result.Usage)
+		}
 	}()
 	resp, err := g.forward(ctx, up, body, stream)
 	if err != nil {

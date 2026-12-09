@@ -130,6 +130,13 @@ func main() {
 	gw := gateway.New(client, func(format string, args ...any) {
 		log.Warn("网关告警: "+format, args...)
 	})
+	sharedUsage, err := gateway.NewPgProviderUsage(ctx, pool)
+	if err != nil {
+		log.Error("初始化共享 Provider 容量状态失败", "err", err)
+		os.Exit(1)
+	}
+	defer sharedUsage.Close()
+	gw.SetProviderUsageStore(sharedUsage)
 	srv := server.New(st, gw, log, server.WithCoalescer(coalescer), server.WithStrictReservation(*strictMaxTokens))
 	log.Info("批处理汇聚", "enabled", coalescer.Config().Enabled(),
 		"window_ms", *batchWindowMs, "max_batch", *batchMax)

@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { runInNewContext } from 'node:vm'
 import { parseAcceptanceOptions, runUIAcceptance } from './ui-acceptance.mjs'
 import { fixtureResponse } from './fixtures/ui-acceptance-data.mjs'
 import uiBuildConfigs from '../dsh-plugins/lumo-ui/tsdown.config.ts'
@@ -14,8 +15,17 @@ const upstream = createRequire(resolve(here, '../../deepseek-harness/package.jso
 const reactRequire = createRequire(upstream.resolve('react', { paths: [resolve(here, '../../deepseek-harness/packages/client/ui-jobs')] }))
 const buildRequire = createRequire(upstream.resolve('tsdown'))
 const browserBuild = uiBuildConfigs.find(config => config.platform === 'browser')
+const compatibilityMessage = '隔离 UI 验收缺少兼容的原生导出或样式 manifest；请按 platform/dsh-pin.json 准备兼容上游构建'
+
+async function assertFixtureHostCompatibility() {
+  const primitivePath = resolve(here, '../../deepseek-harness/packages/client/ui-primitives/lib/index.js')
+  const source = await readFile(primitivePath, 'utf8').catch(() => { throw Error(compatibilityMessage) })
+  const exports = [...source.matchAll(/export\s*\{([^}]+)\}/gu)].flatMap(match => match[1].split(',').map(name => name.trim().split(/\s+as\s+/u).at(-1)))
+  if (!source.includes('export const __$dsh_client_module_manifest') || ['Button', 'MarkdownText', 'UserMessageBubble', 'Tooltip', 'StateDot', 'ICON_SYMBOLS'].some(name => !exports.includes(name))) throw Error(compatibilityMessage)
+}
 
 export async function buildUIAcceptanceFixtureClient() {
+  await assertFixtureHostCompatibility()
   const directory = await mkdtemp(join(tmpdir(), 'lumo-ui-fixture-'))
   try {
     const { rolldown } = await import(pathToFileURL(buildRequire.resolve('rolldown')).href)
@@ -30,6 +40,7 @@ export async function buildUIAcceptanceFixtureClient() {
         name: 'lumo-fixture-boundaries',
         resolveId(source) {
           if (source === '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/client') return resolve(here, '../dsh-plugins/lumo-ui/__tests__/fixtures/document-preview.ts')
+          if (source === '@deepseek-ai/dsh-client-ui-primitives') return resolve(here, '../../deepseek-harness/packages/client/ui-primitives/lib/index.js')
           if (/^react(?:-dom)?(?:\/|$)/u.test(source)) return reactRequire.resolve(source)
           return null
         },
@@ -41,22 +52,19 @@ export async function buildUIAcceptanceFixtureClient() {
   } finally { await rm(directory, { recursive: true, force: true }) }
 }
 
-export async function startUIAcceptanceFixture({ mode = 'cluster' } = {}) {
+export async function startUIAcceptanceFixture({ mode = 'cluster', responseFor = fixtureResponse } = {}) {
   if (!['local', 'standalone', 'cluster'].includes(mode)) throw Error('Unknown fixture deployment mode')
   const script = await buildUIAcceptanceFixtureClient()
   const logo = await readFile(resolve(here, '../desktop-assets/lumo-logo.png'))
-  // The prebuilt primitive bundle contains CSS-module class maps but the host
-  // normally supplies the matching stylesheet. Keep the isolated fixture
-  // visually representative without changing the production style contract.
-  const primitiveButtonStyle = `
-.lumo-workbench button[class*="_button"] { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 0; border-radius: var(--lumo-radius-sm, 8px); cursor: pointer; font: inherit; font-size: 14px; line-height: 22px; color: var(--lumo-ink, #eef3f6); background: transparent; padding: 0 14px; }
-.lumo-workbench button[class*="_button"]:disabled { cursor: not-allowed; opacity: .4; }
-.lumo-workbench button[class*="_md"] { height: 36px; }
-.lumo-workbench button[class*="_sm"] { height: 28px; padding: 0 10px; border-radius: var(--lumo-radius-sm, 8px); font-size: 12px; line-height: 18px; }
-.lumo-workbench button[class*="_primary"] { background: var(--lumo-accent, #ff914d); color: var(--lumo-bg, #111318); }
-.lumo-workbench button[class*="_outline"] { border: 1px solid var(--lumo-line-strong, #3a4650); background: transparent; }
-.lumo-workbench button[class*="_toolbar"] { background: var(--lumo-panel-raised, #1a222a); }
-`
+  // Materialize the shipped host theme resources without starting its service
+  // factory. Handwritten approximations changed selector priority and omitted
+  // tokens; the browser entry installs the matching primitive CSS and sprite.
+  let themeModule
+  const themeScript = await readFile(resolve(here, '../../deepseek-harness/packages/client/ui-theme/lib/client.js'), 'utf8').catch(() => { throw Error(compatibilityMessage) })
+  try { runInNewContext(themeScript, { window: { __ModuleLoader__: { load(record) { themeModule = record } } } }, { timeout: 1000 }) }
+  catch (cause) { throw Error(compatibilityMessage, { cause }) }
+  if (!themeModule?.meta || !Object.keys(themeModule.meta().stylesheets ?? {}).length) throw Error(compatibilityMessage)
+  const hostThemeStyles = Object.values(themeModule.meta().stylesheets).map(stylesheet => stylesheet.text({ asset() { throw Error('Unexpected theme asset dependency in UI fixture') } })).join('\n')
   const streams = new Set()
   const server = createServer((request, response) => {
     const path = new URL(request.url, 'http://fixture.invalid').pathname
@@ -66,8 +74,8 @@ export async function startUIAcceptanceFixture({ mode = 'cluster' } = {}) {
     if (handleDocumentEditorAsset(request, response)) return
     if (path === '/branding/logo.png') { response.setHeader('Content-Type', 'image/png'); response.end(logo); return }
     if (path === '/client.js') { response.setHeader('Content-Type', 'text/javascript'); response.end(script); return }
-    if (path === '/' || path === '/index.html') { response.setHeader('Content-Type', 'text/html'); response.end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lumo isolated UI acceptance</title><style>${primitiveButtonStyle}</style><body style="margin:0"><div id="root"></div><script src="/client.js"></script></body></html>`); return }
-    const fixture = fixtureResponse(new URL(request.url, 'http://fixture.invalid'), mode)
+    if (path === '/' || path === '/index.html') { response.setHeader('Content-Type', 'text/html'); response.end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lumo isolated UI acceptance</title><style data-fixture-host-theme>${hostThemeStyles}</style><body data-ds-dark-theme style="margin:0"><div id="root"></div><script src="/client.js"></script></body></html>`); return }
+    const fixture = responseFor(new URL(request.url, 'http://fixture.invalid'), mode)
     if (fixture.eventStream !== undefined) {
       response.writeHead(fixture.status, { 'Content-Type': 'text/event-stream', Connection: 'keep-alive' })
       if (request.method === 'HEAD') { response.end(); return }

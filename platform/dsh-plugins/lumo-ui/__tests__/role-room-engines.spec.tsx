@@ -7,9 +7,9 @@ import type { EngineProbeView } from '../src/client/acp-session-panel.tsx'
 
 afterEach(cleanup)
 const engines: EngineProbeView[] = [
-  { id: 'opencode', label: 'OpenCode', protocol: 'acp', available: true },
-  { id: 'qwen-code', label: 'Qwen Code', protocol: 'acp', available: true },
-  { id: 'workbuddy', label: 'WorkBuddy', protocol: 'acp', available: true },
+  { id: 'opencode', label: 'OpenCode', protocol: 'acp', available: true, adapterCapabilities: { codeEdit: true } },
+  { id: 'qwen-code', label: 'Qwen Code', protocol: 'acp', available: true, adapterCapabilities: { codeEdit: true } },
+  { id: 'workbuddy', label: 'WorkBuddy', protocol: 'acp', available: true, adapterCapabilities: { codeEdit: true } },
   { id: 'gemini', label: 'Gemini CLI', protocol: 'acp', available: false, reason: '未找到 gemini 启动入口' },
 ]
 const selected = () => [1, 2, 3].map(index => (screen.getByLabelText(`角色 ${index} 引擎`) as HTMLSelectElement).value)
