@@ -99,6 +99,8 @@ export const ENGINE_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/u
 export interface ResolvedEngine { definition: EngineDefinition; bin: string; args: string[] }
 
 export interface EngineProbe {
+  adapterCapabilities?: import('../../../shared/seam-contracts/adapter-manifest.ts').AdapterManifest['capabilities']
+  rateLimits?: import('../../../shared/seam-contracts/adapter-manifest.ts').AdapterManifest['rateLimits']
   launchKind?: 'installed' | 'on-demand'
   id: string
   label: string
@@ -231,7 +233,7 @@ export class EngineRegistry {
     return this.list().map(d => {
       const r = this.resolve(d.id)
       const configModel = toolConfigModel(d.id, this.lookup.home ?? process.env.HOME)
-      return { id: d.id, label: d.label, protocol: d.protocol, available: !('error' in r), ...(!('error' in r) ? { launchKind: r.args.includes('-y') ? 'on-demand' as const : 'installed' as const } : {}), ...('error' in r ? { reason: r.error } : {}), ...(d.authHint ? { authHint: d.authHint } : {}), ...(d.homepage ? { homepage: d.homepage } : {}), ...(d.integration ? { integration: d.integration } : {}), ...(configModel ? { configModel } : {}) }
+      return { ...(d.manifest ? { adapterCapabilities: { ...d.manifest.capabilities }, ...(d.manifest.rateLimits ? { rateLimits: { ...d.manifest.rateLimits } } : {}) } : {}), id: d.id, label: d.label, protocol: d.protocol, available: !('error' in r), ...(!('error' in r) ? { launchKind: r.args.includes('-y') ? 'on-demand' as const : 'installed' as const } : {}), ...('error' in r ? { reason: r.error } : {}), ...(d.authHint ? { authHint: d.authHint } : {}), ...(d.homepage ? { homepage: d.homepage } : {}), ...(d.integration ? { integration: d.integration } : {}), ...(configModel ? { configModel } : {}) }
     })
   }
 }

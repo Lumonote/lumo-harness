@@ -21,7 +21,7 @@ func (c adapterTestCatalog) ListAlive(context.Context) ([]string, error) {
 }
 func TestAdapterPlacementRequiresFreshSameRealmManifest(t *testing.T) {
 	report := func(realm, id string, expiry time.Time) map[string]any {
-		return map[string]any{"realm": realm, "node_id": "node", "expires_at": expiry, "manifest": map[string]any{"id": id, "capabilities": map[string]bool{"webSearch": true, "computerUse": false}}}
+		return map[string]any{"realm": realm, "node_id": "node", "expires_at": expiry, "manifest": map[string]any{"id": id, "capabilities": map[string]bool{"webSearch": true, "computerUse": false}, "rateLimits": map[string]int{"concurrentSessions": 2, "requestsPerMinute": 10}}}
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer service" {
@@ -44,6 +44,9 @@ func TestAdapterPlacementRequiresFreshSameRealmManifest(t *testing.T) {
 		if nodes[0].Satisfies([]domain.Requirement{{Key: key}}) {
 			t.Fatal("unproven capability accepted", key)
 		}
+	}
+	if limit := nodes[0].AdapterLimits["custom"]; limit.ConcurrentSessions != 2 || limit.RequestsPerMinute != 10 || !limit.ExpiresAt.After(time.Now()) {
+		t.Fatal("verified limits not forwarded", limit)
 	}
 	alive, err := cat.(AliveLister).ListAlive(context.Background())
 	if err != nil || len(alive) != 1 {

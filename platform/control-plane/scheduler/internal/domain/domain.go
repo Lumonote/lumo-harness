@@ -3,6 +3,7 @@ package domain
 
 import (
 	"fmt"
+	"regexp"
 	"time"
 )
 
@@ -43,11 +44,12 @@ type Task struct {
 	Realm  string `json:"realm"`
 	// WorkerID binds placement to the live devices of a governed employee or
 	// Agent preset. Empty retains the infrastructure-task scheduling contract.
-	WorkerID  string        `json:"worker_id,omitempty"`
-	ProjectID string        `json:"project_id,omitempty"`
-	ClusterID string        `json:"cluster_id"`
-	Requires  []Requirement `json:"requires"`
-	Priority  int           `json:"priority"`
+	WorkerID       string        `json:"worker_id,omitempty"`
+	RequiredNodeID string        `json:"required_node_id,omitempty"`
+	ProjectID      string        `json:"project_id,omitempty"`
+	ClusterID      string        `json:"cluster_id"`
+	Requires       []Requirement `json:"requires"`
+	Priority       int           `json:"priority"`
 	// Residency is an optional hard data-residency domain (for example cn-east).
 	// Empty means the realm policy has not constrained this task.
 	Residency string `json:"residency,omitempty"`
@@ -86,8 +88,9 @@ type Task struct {
 
 // Node 注册进目录的执行节点。
 type Node struct {
-	NodeID string `json:"node_id"`
-	Realm  string `json:"realm"`
+	NodeID        string                  `json:"node_id"`
+	AdapterLimits map[string]AdapterLimit `json:"-"`
+	Realm         string                  `json:"realm"`
 	// WorkerID restricts a governed desktop device to its owning employee.
 	// It is refreshed from the live device directory, never from a PG snapshot.
 	WorkerID     string   `json:"worker_id,omitempty"`
@@ -220,3 +223,14 @@ func (NoCapacityError) Error() string { return "no node with capacity" }
 type TaskNotFoundError struct{ TaskID string }
 
 func (e *TaskNotFoundError) Error() string { return "task not found: " + e.TaskID }
+
+// AdapterLimit comes only from a fresh authenticated registry handshake.
+type AdapterLimit struct {
+	RequestsPerMinute  int       `json:"requestsPerMinute,omitempty"`
+	ConcurrentSessions int       `json:"concurrentSessions,omitempty"`
+	ExpiresAt          time.Time `json:"expiresAt"`
+}
+
+var nodeIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+
+func ValidRequiredNodeID(id string) bool { return id == "" || nodeIDPattern.MatchString(id) }

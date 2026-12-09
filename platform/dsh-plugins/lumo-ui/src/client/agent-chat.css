@@ -59,7 +59,8 @@
 .lumo-chat-empty button { margin-top: 10px; }
 .lumo-chat-composer { flex: none; margin: 8px max(24px,calc((100% - 780px)/2)) 16px; padding: 6px 10px; border: 1px solid var(--lumo-line); border-radius: 14px; background: var(--dsw-alias-bg-layer-1,var(--lumo-panel)); }
 .lumo-chat-composer:focus-within { border-color: var(--dsw-alias-label-tertiary,var(--lumo-muted)); }
-.lumo-chat-composer textarea { resize: none; min-height: 38px; max-height: 144px; overflow-y: auto; border: 0; outline: 0; background: transparent; padding: 7px 2px; box-shadow: none; line-height: 1.65; }
+.lumo-chat-workspace .lumo-chat-composer textarea { resize: none; min-height: 38px; max-height: 144px; overflow-y: auto; border: 0; outline: 0; background: transparent; padding: 7px 2px; box-shadow: none; line-height: 1.65; }
+.lumo-chat-workspace .lumo-chat-composer textarea:focus { border: 0; box-shadow: none; }
 .lumo-chat-composer textarea:focus-visible { outline: none; }
 .lumo-chat-mentions { display: flex; gap: 5px; overflow-x: auto; padding-bottom: 3px; }
 .lumo-chat-mentions button { display: inline-flex; align-items: center; gap: 4px; padding: 5px 7px; background: transparent; border-color: transparent; flex: none; font-size: 11px; }
@@ -151,6 +152,7 @@
 .lumo-chat-compose-actions .lumo-chat-send { border-radius: 50%; corner-shape: round; background: var(--dsw-alias-label-primary,var(--lumo-ink)); }
 .lumo-chat-compose-actions > .lumo-chat-attachments { display: flex; }
 .lumo-chat-composer .lumo-chat-project-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 150px; min-width: 0; margin: 0; padding: 4px; }
+.lumo-chat-project-chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lumo-chat-compose-actions > .lumo-chat-project-chip { flex: 0 1 auto; }
 .lumo-chat-compose-actions > small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
 .lumo-chat-file > svg { flex: none; }

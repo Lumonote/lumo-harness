@@ -50,7 +50,7 @@ func (s *Store) TakePending(ctx context.Context, lease *domain.Lease, limit int,
 	// 而数据库只排序一次。并发安全来自 checkFencing 持有的排他准入锁：所有改动
 	// 虚拟服务量的路径都先过它。
 	rows, err := tx.Query(ctx, `SELECT t.task_id,t.realm,t.cluster_id,t.requires,t.priority,t.residency,
-		 t.deadline_ms,t.queue,t.weight,t.avoid_nodes,t.created_at,t.worker_id,t.project_id,t.preferred_clusters,
+		 t.deadline_ms,t.queue,t.weight,t.avoid_nodes,t.created_at,t.worker_id,t.project_id,t.preferred_clusters,t.required_node_id,
 		 q.virtual_finish
 		 FROM (SELECT p.*, row_number() OVER (PARTITION BY p.realm,p.queue
 		         ORDER BY CASE WHEN p.deadline_ms=0 THEN 1 ELSE 0 END,p.deadline_ms,p.priority DESC,p.created_at,p.task_id) AS rn
@@ -75,7 +75,7 @@ func (s *Store) TakePending(ctx context.Context, lease *domain.Lease, limit int,
 		var enqueued int64
 		var finish float64
 		if err := rows.Scan(&t.TaskID, &t.Realm, &t.ClusterID, &requires, &t.Priority, &t.Residency, &t.DeadlineMS,
-			&t.Queue, &t.Weight, &avoid, &enqueued, &t.WorkerID, &t.ProjectID, &preferred, &finish); err != nil {
+			&t.Queue, &t.Weight, &avoid, &enqueued, &t.WorkerID, &t.ProjectID, &preferred, &t.RequiredNodeID, &finish); err != nil {
 			rows.Close()
 			return nil, err
 		}

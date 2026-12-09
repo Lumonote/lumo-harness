@@ -14,9 +14,14 @@ import (
 var ErrProviderBackoff = errors.New("provider is cooling down")
 
 type ProviderUsage struct {
-	Requests, Failures, InputTokens, OutputTokens int64
-	RetryAt                                       time.Time
-	ConsecutiveFailures                           int
+	PendingRequests      int64     `json:"pending_requests"`
+	UncertainCompletions int64     `json:"uncertain_completions"`
+	Requests             int64     `json:"requests"`
+	Failures             int64     `json:"failures"`
+	InputTokens          int64     `json:"input_tokens"`
+	OutputTokens         int64     `json:"output_tokens"`
+	RetryAt              time.Time `json:"retry_at"`
+	ConsecutiveFailures  int       `json:"consecutive_failures"`
 }
 type providerTracker struct {
 	mu     sync.Mutex
@@ -50,7 +55,9 @@ func (t *providerTracker) finish(up Upstream, status int, retry string, usage *d
 	defer t.mu.Unlock()
 	k := providerKey(up)
 	s := t.states[k]
-	now := t.clock()
+	t.states[k] = finishProviderUsage(s, t.clock(), status, retry, usage)
+}
+func finishProviderUsage(s ProviderUsage, now time.Time, status int, retry string, usage *domain.Usage) ProviderUsage {
 	if status == 429 || status >= 500 || status == 0 {
 		s.Failures++
 		if s.ConsecutiveFailures < 32 {
@@ -83,7 +90,7 @@ func (t *providerTracker) finish(up Upstream, status int, retry string, usage *d
 		s.InputTokens += usage.PromptTokens
 		s.OutputTokens += usage.CompletionTokens
 	}
-	t.states[k] = s
+	return s
 }
 func (g *Gateway) Usage(up Upstream) ProviderUsage {
 	g.usage.mu.Lock()

@@ -55,7 +55,7 @@ func (s *Store) MigratableActiveTasks(ctx context.Context, clusterIDs []string) 
 	rows, err := s.pool.Query(ctx, `
 		SELECT t.task_id, t.realm, COALESCE(NULLIF(t.assigned_cluster_id,''),NULLIF(n.cluster_id,''),t.cluster_id), COALESCE(t.node_id, ''), t.attempt, t.state, t.avoid_nodes
 		FROM scheduler_tasks t LEFT JOIN scheduler_nodes n ON n.node_id=t.node_id AND n.realm=t.realm
-		WHERE t.state = ANY($1) AND COALESCE(NULLIF(t.assigned_cluster_id,''),NULLIF(n.cluster_id,''),t.cluster_id) = ANY($2)
+		WHERE t.required_node_id='' AND t.state = ANY($1) AND COALESCE(NULLIF(t.assigned_cluster_id,''),NULLIF(n.cluster_id,''),t.cluster_id) = ANY($2)
 		ORDER BY task_id`, MigratableStates(), clusterIDs)
 	if err != nil {
 		return nil, fmt.Errorf("scheduler: 查询可漂移任务失败: %w", err)
@@ -171,7 +171,7 @@ func (s *Store) MigrateTask(ctx context.Context, rec MigrationRecord) (Migration
 	err = tx.QueryRow(ctx, `
 		SELECT state, attempt, COALESCE(NULLIF(assigned_cluster_id,''),
 		 (SELECT NULLIF(n.cluster_id,'') FROM scheduler_nodes n WHERE n.node_id=t.node_id AND n.realm=t.realm),cluster_id), avoid_nodes
-		FROM scheduler_tasks t WHERE task_id = $1 FOR UPDATE OF t`, rec.TaskID).
+		FROM scheduler_tasks t WHERE task_id = $1 AND required_node_id='' FOR UPDATE OF t`, rec.TaskID).
 		Scan(&state, &attempt, &fromClus, &avoidNodes)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return MigrationResult{}, nil

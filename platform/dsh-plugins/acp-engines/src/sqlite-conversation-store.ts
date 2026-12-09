@@ -31,8 +31,8 @@ export class SqliteConversationStore implements ConversationStore {
   get(id: string): SessionSummary | undefined { const row = this.db.prepare('SELECT metadata FROM conversations WHERE id=?').get(id); return row ? JSON.parse(row.metadata as string) as SessionSummary : undefined }
   put(summary: SessionSummary): void {
     // Exact public projection: no spawn env, MCP credentials or expanded prompt.
-    const { id, realm, userId, projectId, engineId, engineSessionId, cwd, title, modelId, models, modes, commands, state, createdAt, updatedAt, capabilities, archived, pinned, historyIncomplete, storageError, handoff } = summary
-    const metadata = { id, realm, userId, projectId, engineId, engineSessionId, cwd, title, modelId, models, modes, commands, state, createdAt, updatedAt, capabilities, archived, pinned, historyIncomplete, storageError, handoff }
+    const { id, realm, userId, projectId, engineId, engineSessionId, cwd, title, modelId, models, modes, commands, state, createdAt, updatedAt, capabilities, archived, pinned, historyIncomplete, storageError, handoff, remoteParentSessionId, remoteRequestId } = summary
+    const metadata = { id, realm, userId, projectId, engineId, engineSessionId, cwd, title, modelId, models, modes, commands, state, createdAt, updatedAt, capabilities, archived, pinned, historyIncomplete, storageError, handoff, remoteParentSessionId, remoteRequestId }
     this.db.prepare('INSERT INTO conversations(id,realm,user_id,project_id,metadata) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata').run(id, realm, userId, projectId ?? '', JSON.stringify(metadata))
   }
   append(summary: SessionSummary, events: StoredEvent[], receipt?: PromptReceipt): void {

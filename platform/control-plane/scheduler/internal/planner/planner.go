@@ -89,6 +89,9 @@ func VersionBlockedCandidates(task domain.Task, nodes []domain.Node) int {
 func EligibleNodes(task domain.Task, nodes []domain.Node) []domain.Node {
 	out := make([]domain.Node, 0, len(nodes))
 	for _, n := range nodes {
+		if task.RequiredNodeID != "" && n.NodeID != task.RequiredNodeID {
+			continue
+		}
 		if n.WorkerID != "" && n.WorkerID != task.WorkerID {
 			continue
 		}

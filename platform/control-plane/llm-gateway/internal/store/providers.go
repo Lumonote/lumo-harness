@@ -180,3 +180,17 @@ func (s *Store) DeleteProvider(ctx context.Context, model string) error {
 	}
 	return nil
 }
+
+// ProviderAccount is an internal-only lookup for shared capacity diagnostics.
+// It includes disabled models so stopping traffic does not hide a cooldown.
+func (s *Store) ProviderAccount(ctx context.Context, model string) (*Provider, error) {
+	var p Provider
+	err := s.pool.QueryRow(ctx, `SELECT model,upstream_base_url,api_key FROM llm_providers WHERE model=$1`, model).Scan(&p.Model, &p.UpstreamBaseURL, &p.APIKey)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.ErrProviderNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}

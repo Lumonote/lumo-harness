@@ -7,7 +7,7 @@ import { ROOM_LIMITS } from './role-room-model.ts'
 import { roomToolFrom, type RoomToolPatch } from './room-tools.ts'
 
 export type RoomEngine = Pick<EngineHost, 'get' | 'list' | 'probeStatic' | 'createSession' | 'resume' | 'prompt' | 'subscribe' | 'cancel' | 'close' | 'setModel'>
-  & Partial<Pick<EngineHost, 'ensureCapacity' | 'release' | 'delete' | 'reserveWorkspace' | 'workspaceBusy' | 'terminate' | 'setMode'>>
+  & Partial<Pick<EngineHost, 'ensureCapacity' | 'release' | 'delete' | 'reserveWorkspace' | 'workspaceBusy' | 'terminate' | 'setMode' | 'adapterManifest'>>
 
 /** Subscribe before dispatch, ignore replay, and stop the sequence on every non-success outcome. */
 export const runRoleTurn = (host: RoomEngine, id: string, scope: SessionScope, prompt: string | ContentBlock[], signal: AbortSignal,

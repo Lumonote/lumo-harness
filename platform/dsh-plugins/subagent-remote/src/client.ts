@@ -32,6 +32,7 @@ export async function postPlacement(opts: {
   signal?: AbortSignal
   requires?: { key: string }[]
   avoidNodes?: string[]
+  requiredNodeId?: string
   placementTimeoutMs?: number
   pollIntervalMs?: number
 }): Promise<PlacementResult> {
@@ -39,7 +40,7 @@ export async function postPlacement(opts: {
   const res = await rawFetch(`${opts.base}/v1/placements`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-lumo-realm': opts.realm, ...(opts.controlPlaneToken ? { Authorization: `Bearer ${opts.controlPlaneToken}` } : {}) },
-    body: JSON.stringify({ task_id: opts.childId, cluster_id: opts.clusterId ?? '', requires: opts.requires ?? [], priority: 0, ...(opts.avoidNodes?.length ? { avoid_nodes: opts.avoidNodes } : {}) }),
+    body: JSON.stringify({ task_id: opts.childId, cluster_id: opts.clusterId ?? '', requires: opts.requires ?? [], priority: 0, ...(opts.requiredNodeId ? { required_node_id: opts.requiredNodeId } : {}), ...(opts.avoidNodes?.length ? { avoid_nodes: opts.avoidNodes } : {}) }),
     signal,
   })
   if (res.status === 202) {

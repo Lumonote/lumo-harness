@@ -50,6 +50,8 @@ export type SessionEvent =
   | { type: 'session.closed'; sessionId: string; reason: string; at: string }
 
 export interface SessionSummary extends SessionScope {
+  remoteParentSessionId?: string
+  remoteRequestId?: string
   handoff?: { sessionId: string; summary: string; createdAt: string }
   commands?: SessionCommand[] | undefined; modes?: SessionModes | undefined; archived?: boolean; pinned?: boolean; historyOnly?: boolean; storageError?: string
   id: string; engineId: string; engineSessionId: string; cwd: string; userId: string; title?: string; modelId?: string | undefined; models?: SessionModels | undefined
@@ -57,6 +59,8 @@ export interface SessionSummary extends SessionScope {
 }
 
 export interface CreateSessionInput extends SessionScope {
+  remoteParentSessionId?: string
+  remoteRequestId?: string
   handoff?: SessionSummary['handoff']
   engineId: string; cwd: string; parentRunId?: string; title?: string; modelId?: string | undefined
 }
@@ -215,7 +219,7 @@ export class EngineHost {
     this.options.onAdapterInventory?.(ids)
     for (const id of this.adapterManifests.keys()) if (!ids.has(id)) this.adapterManifests.delete(id)
   }
-  probeStatic(): EngineProbe[] { return this.options.registry.probeStatic() }
+  probeStatic(): EngineProbe[] { return this.options.registry.probeStatic().map(engine => { const manifest = this.adapterManifests.get(engine.id); return manifest ? { ...engine, adapterCapabilities: { ...manifest.capabilities }, ...(manifest.rateLimits ? { rateLimits: { ...manifest.rateLimits } } : {}) } : engine }) }
 
   /** 握手探测：拉起一次引擎，只做 initialize 读能力，然后关掉。 */
   async probe(engineId: string, cwd: string): Promise<EngineProbe> {
@@ -286,6 +290,7 @@ export class EngineHost {
     const { rpc } = this.open(input.engineId, input.cwd)
     const previous = saved ? this.journal.get(id) : undefined
     const summary: SessionSummary = { ...(previous ?? {}), id, engineId: input.engineId, engineSessionId: saved?.engineSessionId ?? '', cwd: input.cwd,
+      ...(input.remoteParentSessionId ? { remoteParentSessionId: input.remoteParentSessionId } : {}), ...(input.remoteRequestId ? { remoteRequestId: input.remoteRequestId } : {}),
       realm: input.realm, userId: input.userId, ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
       ...(input.title ? { title: input.title } : {}), ...(input.modelId ? { modelId: input.modelId } : {}),
       ...(input.handoff ? { handoff: input.handoff } : {}), state: 'starting', createdAt: saved?.createdAt ?? now(), ...(saved?.updatedAt ? { updatedAt: saved.updatedAt } : {}), ...(saved && !previous ? { historyIncomplete: true } : {}), historyOnly: false }

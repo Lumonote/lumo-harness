@@ -1,3 +1,4 @@
+import { api } from './api.ts'
 import { selectCatalogConversation } from './conversation-events.ts'
 import { ChatButton } from './chat-button.tsx'
 import { useConversationSearch } from './use-conversation-search.ts'
@@ -88,7 +89,7 @@ const AgentWorkbench = ({ state, onClose, initialArea, embedded }: { embedded: b
       {area === 'contacts' && state.ready ? <AgentDirectory key={`${state.identity}:${seed?.engineId ?? ''}:${seed?.modelId ?? ''}`} identity={state.identity} engines={state.engines} seed={seed} tools={() => go('tools')} group={agents => { setMembers(agents); setCreating(true); go('groups') }} /> : null}
       {area === 'sessions' && state.ready ? <AcpSessionPanel key={`${state.identity}:${sessionOpenVersion}:${sessionSeed?.engineId ?? ''}:${sessionSeed?.cwd ?? ''}:${sessionSeed?.modelId ?? ''}`} hideHistory onSessions={history.update} onSelection={selectSession} initialSessionId={requestedSession} identityKey={state.identity} initialEngineId={sessionSeed?.engineId} initialModelId={sessionSeed?.modelId} defaultCwd={sessionSeed?.cwd ?? ''} /> : null}
       {area === 'groups' ? creating && state.ready ? <><button type="button" onClick={() => setCreating(false)}>返回对话</button><RoleRoomCreate key={`${state.identity}:${members?.map(a => a.id).join(',') ?? 'new'}`} identity={state.identity} initialAgents={members} refreshEngines={() => void state.refreshEngines()} manageTools={() => go('tools')} recentProjects={state.rooms.map(r => r.cwd)} engines={state.engines} busy={state.busy} create={async config => { const ok = await state.mutate('/rooms', config); if (ok) { setCreating(false); setMembers(undefined) } return ok }} /></>
-        : state.room ? <RoleRoomConversation key={`${state.identity}:${state.room.id}`} room={state.room} recentProjects={state.rooms.map(r => r.cwd)} switchProject={switchProject} asks={state.asks} busy={state.busy}
+        : state.room ? <RoleRoomConversation reviewRequest={api} key={`${state.identity}:${state.room.id}`} room={state.room} recentProjects={state.rooms.map(r => r.cwd)} switchProject={switchProject} asks={state.asks} busy={state.busy}
           metadata={value => state.mutate(`${base}/metadata`, value)} continueTopic={value => state.mutate(`${base}/continue`, value)}
           workflowAction={value => state.mutate(`${base}/workflow`, value)}
           engines={state.engines} configureRole={value => state.mutate(`${base}/configuration`, value)} reorder={value => state.mutate(`${base}/order`, value)}

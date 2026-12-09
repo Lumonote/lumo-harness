@@ -17,6 +17,8 @@ const responses = {
   '/lumo/api/knowledge/sources': { realm: 'ui-fixture', state: 'synchronized', sources: [] },
   '/lumo/api/knowledge/library/folders': { folders: [] }, '/lumo/api/knowledge/library/files': { files: [] },
   '/lumo/api/knowledge/library/editor-identity': { editorIdentity: 'a'.repeat(64) },
+  '/lumo/api/creative-history': { records: [] },
+  '/lumo/api/automation-bindings': { items: [] },
   '/auth/account': account, '/auth/account/sessions': { sessions: [] }, '/auth/account/security-events': { events: [] },
   '/auth/account/mfa': { configured: false, enabled: false }, '/auth/account/passkeys': { configured: false, passkeys: [] },
 }

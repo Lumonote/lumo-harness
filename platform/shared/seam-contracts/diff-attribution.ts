@@ -12,8 +12,21 @@ export interface AttributedDiff {
   after: string
   source: 'file-snapshot' | 'tool-edit'
 }
-export interface DiffReviewEntry extends AttributedDiff { seq: number; time: number }
-export interface DiffAnnotator { query(session: string): Promise<DiffReviewEntry[]> }
+export interface DiffReviewEntry extends AttributedDiff { seq: number; time: number; version_digest?: string }
+export interface DiffComment {
+  id: string; realm: string; session_id: string; author_id: string; created_at: number
+  entry_seq: number; call_id: string; file: string; version_digest: string; text: string
+  side?: 'before' | 'after'; line?: number
+}
+/** A separate append-only review stream; comments never impersonate agent edits. */
+export interface DiffCommentStore {
+  list(realm: string, session: string): Promise<DiffComment[]>
+  add(comment: DiffComment): Promise<DiffComment>
+}
+export interface DiffAnnotator {
+  query(session: string): Promise<DiffReviewEntry[]>
+  comments?: DiffCommentStore
+}
 
 export function parseAttributedDiff(value: unknown): AttributedDiff {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid diff attribution')

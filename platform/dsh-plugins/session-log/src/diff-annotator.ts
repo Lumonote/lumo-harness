@@ -3,7 +3,8 @@ import { appendPluginRecord, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-tools'
 import { lstat, readFile, realpath } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
-import { DIFF_RECORD, parseAttributedDiff, type AttributedDiff, type DiffAnnotator, type DiffReviewEntry } from '../../../shared/seam-contracts/diff-attribution.ts'
+import { DIFF_RECORD, parseAttributedDiff, type AttributedDiff, type DiffAnnotator, type DiffReviewEntry, type DiffCommentStore } from '../../../shared/seam-contracts/diff-attribution.ts'
+import { diffVersionDigest } from './diff-comments.ts'
 import type { SessionLogQuerySeam } from '../../../shared/seam-contracts/session-query.ts'
 
 declare module '@deepseek-ai/dsh-session/types' { interface PluginRecordMap { 'plugin:lumo/diff-attribution': AttributedDiff } }
@@ -30,7 +31,7 @@ async function snapshot(cwd: string, file: string): Promise<string | undefined> 
   return content.includes('\0') || content.length > 128_000 ? undefined : content
 }
 
-export function installDiffAnnotator(ctx: Context): void {
+export function installDiffAnnotator(ctx: Context, comments?: DiffCommentStore): void {
   const root = Reflect.get(ctx, Symbol.for('cordis.root')) ?? ctx
   if (installed.has(root)) return
   installed.add(root)
@@ -81,6 +82,7 @@ export function installDiffAnnotator(ctx: Context): void {
     return undefined
   })
   ctx.provide('diffAnnotator', {
+    ...(comments ? { comments } : {}),
     async query(ref) {
       const query = ctx.get('sessionLogQuery') as SessionLogQuerySeam | undefined
       let events: readonly { type: string; data?: unknown; seq: number; time: number }[]
@@ -103,7 +105,8 @@ export function installDiffAnnotator(ctx: Context): void {
         if (event?.type !== DIFF_RECORD) continue
         const row = parseAttributedDiff(event.data)
         if (row.session_id !== ref) continue // inherited fork events retain their original provenance
-        result.push({ ...row, seq: event.seq, time: event.time })
+        const entry = { ...row, seq: event.seq, time: event.time }
+        result.push({ ...entry, version_digest: diffVersionDigest(entry) })
       }
       const bounded: DiffReviewEntry[] = []
       let bytes = 0

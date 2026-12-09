@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/lumo-harness/platform/flows/internal/store"
 )
+
+var ciSHA = regexp.MustCompile(`^[a-fA-F0-9]{40}$`)
 
 func validProviderSignature(secret, body []byte, signature, prefix string) bool {
 	if !strings.HasPrefix(signature, prefix) {
@@ -92,15 +95,23 @@ func (h *Ingress) receiveExternal(w http.ResponseWriter, r *http.Request, channe
 				ID json.Number `json:"id"`
 			} `json:"sender"`
 			Workflow *struct {
-				ID         json.Number `json:"id"`
-				Conclusion string      `json:"conclusion"`
-				URL        string      `json:"html_url"`
-				Name       string      `json:"name"`
+				ID           json.Number `json:"id"`
+				Conclusion   string      `json:"conclusion"`
+				URL          string      `json:"html_url"`
+				Name         string      `json:"name"`
+				HeadSHA      string      `json:"head_sha"`
+				PullRequests []struct {
+					Number int64 `json:"number"`
+				} `json:"pull_requests"`
 			} `json:"workflow_run"`
 			Check *struct {
-				ID         json.Number `json:"id"`
-				Conclusion string      `json:"conclusion"`
-				Output     struct {
+				ID           json.Number `json:"id"`
+				Conclusion   string      `json:"conclusion"`
+				HeadSHA      string      `json:"head_sha"`
+				PullRequests []struct {
+					Number int64 `json:"number"`
+				} `json:"pull_requests"`
+				Output struct {
 					Title   string `json:"title"`
 					Summary string `json:"summary"`
 					Text    string `json:"text"`
@@ -119,14 +130,23 @@ func (h *Ingress) receiveExternal(w http.ResponseWriter, r *http.Request, channe
 			respond(w, 400, map[string]string{"error": "ambiguous_ci_event"})
 			return
 		}
-		conclusion, runID, text := "", "", ""
+		conclusion, runID, text, headSHA := "", "", "", ""
+		pulls := []int64{}
 		if event.Workflow != nil {
 			conclusion, runID = event.Workflow.Conclusion, "workflow:"+event.Workflow.ID.String()
 			text = fmt.Sprintf("%s: %s\n%s", event.Workflow.Name, conclusion, event.Workflow.URL)
+			headSHA = event.Workflow.HeadSHA
+			for _, pr := range event.Workflow.PullRequests {
+				pulls = append(pulls, pr.Number)
+			}
 		}
 		if event.Check != nil {
 			conclusion, runID = event.Check.Conclusion, "check:"+event.Check.ID.String()
 			text = event.Check.Output.Title + "\n" + event.Check.Output.Summary + "\n" + event.Check.Output.Text
+			headSHA = event.Check.HeadSHA
+			for _, pr := range event.Check.PullRequests {
+				pulls = append(pulls, pr.Number)
+			}
 		}
 		if conclusion == "success" {
 			if channel.SuccessEvent == "" {
@@ -145,12 +165,25 @@ func (h *Ingress) receiveExternal(w http.ResponseWriter, r *http.Request, channe
 			respond(w, 400, map[string]string{"error": "sender_and_session_binding_required"})
 			return
 		}
+		if headSHA != "" && !ciSHA.MatchString(headSHA) || len(pulls) > 20 {
+			respond(w, 400, map[string]string{"error": "invalid_ci_commit"})
+			return
+		}
+		for _, number := range pulls {
+			if number <= 0 {
+				respond(w, 400, map[string]string{"error": "invalid_ci_pull_request"})
+				return
+			}
+		}
 		// GitHub delivery headers are not covered by its signature. Deduplicate
 		// the signed body, so changing a header cannot replay an execution.
 		digest := sha256.Sum256(body)
 		mid = hex.EncodeToString(digest[:])
 		subject = "github:" + event.Sender.ID.String()
 		payload = map[string]any{"event_id": mid, "run_id": runID, "session_ref": channel.SessionRef, "text": text}
+		if headSHA != "" {
+			payload["ci"] = map[string]any{"repository": event.Repository.FullName, "run_id": runID, "head_sha": strings.ToLower(headSHA), "pull_requests": pulls}
+		}
 	}
 	if !messageID.MatchString(mid) || !messageID.MatchString(subject) {
 		respond(w, 400, map[string]string{"error": "invalid_external_identity"})

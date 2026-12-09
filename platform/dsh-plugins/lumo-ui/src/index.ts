@@ -1,3 +1,9 @@
+import { registerCreativeLifecycle, type CreativeLifecycle } from './creative-lifecycle.ts'
+import { handleCreativeLifecycleRoute } from './creative-lifecycle-routes.ts'
+import { handleAutomationManagementRoute, type AutomationManagementService } from './automation-management-routes.ts'
+import { handleWorktreeReviewRoute } from './worktree-review-routes.ts'
+import type { WorktreeLeaseSeam } from '../../../shared/seam-contracts/worktree-lease.ts'
+import { DiskDiffCommentStore } from '../../session-log/src/diff-comments.ts'
 import { handleDiffReviewRoute } from './diff-review-routes.ts'
 import { installDiffAnnotator } from '../../session-log/src/diff-annotator.ts'
 import type { DiffAnnotator } from '../../../shared/seam-contracts/diff-attribution.ts'
@@ -664,7 +670,7 @@ interface AgentTeamsService {
   }>
 }
 
-export async function api(config: Config, knowledge: KnowledgeQueryService | undefined, skills: SkillRegistryService | undefined, sessionLogQuery: SessionLogQuerySeam | undefined, vault: VaultService | undefined, req: IncomingMessage, res: ServerResponse, skillhubRuntime?: SkillHubRuntime, agentTeams?: AgentTeamsService, objectStore?: ObjectStoreService, officeToPdf?: OfficeToPdfService, agentThreads?: AgentThreadReader, projectBudgets?: ProjectBudgetService, authenticatedKnowledge?: AuthenticatedKnowledgeQuery, quality?: TeamQualityService, diffAnnotator?: DiffAnnotator): Promise<void> {
+export async function api(config: Config, knowledge: KnowledgeQueryService | undefined, skills: SkillRegistryService | undefined, sessionLogQuery: SessionLogQuerySeam | undefined, vault: VaultService | undefined, req: IncomingMessage, res: ServerResponse, skillhubRuntime?: SkillHubRuntime, agentTeams?: AgentTeamsService, objectStore?: ObjectStoreService, officeToPdf?: OfficeToPdfService, agentThreads?: AgentThreadReader, projectBudgets?: ProjectBudgetService, authenticatedKnowledge?: AuthenticatedKnowledgeQuery, quality?: TeamQualityService, diffAnnotator?: DiffAnnotator, worktreeLease?: WorktreeLeaseSeam, automationManagement?: AutomationManagementService, creativeLifecycle?: CreativeLifecycle): Promise<void> {
   const pathname = new URL(req.url ?? '/', 'http://lumo.local').pathname
   // 单机版（Local Desktop）：vault 知识源 + fallback 身份,知识管理路由不套 realm 管理员角色门。
   const singleMachine = config.deploymentMode === 'local'
@@ -677,6 +683,9 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
     return
   }
   if (await handleDiffReviewRoute(req, res, identity, config, diffAnnotator)) return
+  if (await handleWorktreeReviewRoute(req, res, identity, config, worktreeLease)) return
+  if (await handleAutomationManagementRoute(req, res, identity, automationManagement)) return
+  if (await handleCreativeLifecycleRoute(req, res, identity, config, creativeLifecycle)) return
   const localAssets = config.deploymentMode === 'local'
     ? new LocalAssetStore(join(dirname(resolve(config.skillhubInstallFile ?? '.lumo/skillhub-installs.json')), 'local-assets.json'), resolve(config.skillhubRoot ?? '.lumo/skills'))
     : undefined
@@ -2401,7 +2410,8 @@ let connectedRunners: ConnectedRunners | undefined
 
 export function apply(ctx: Context, config: Config): void {
   assertIdentityConfiguration(config)
-  if (config.deploymentMode === 'local') installDiffAnnotator(ctx)
+  registerCreativeLifecycle(ctx, config.deploymentMode === 'local')
+  if (config.deploymentMode === 'local') installDiffAnnotator(ctx, new DiskDiffCommentStore(join(dirname(resolve(config.skillhubInstallFile ?? '.lumo/skillhub-installs.json')), 'diff-comments')))
   ;({ runTreeStore, acpEngines, dualHost, conversationAsks, connectedServers, connectedProjects, connectedRunners } = installWorkbenchRuntime(ctx, config))
   registerHostFeatureRoutes(ctx, config.deploymentMode === 'local')
   installDeviceActions(ctx, config.deploymentMode === 'local', runTreeStore)
@@ -2451,6 +2461,9 @@ export function apply(ctx: Context, config: Config): void {
           runtimeCtx.get('knowledgeAuthenticatedQuery') as AuthenticatedKnowledgeQuery | undefined,
           runtimeCtx.get('agentTeamsQuality') as TeamQualityService | undefined,
           runtimeCtx.get('diffAnnotator') as DiffAnnotator | undefined,
+          runtimeCtx.get('worktreeLease') as WorktreeLeaseSeam | undefined,
+          runtimeCtx.get('automationManagement') as AutomationManagementService | undefined,
+          runtimeCtx.get('creativeLifecycle') as CreativeLifecycle | undefined,
         ).catch((error: unknown) => {
           runtimeCtx.logger?.error?.('lumo-api unhandled error: %s', error)
           if (!res.headersSent) writeJson(res, 500, { error: 'internal_error' })

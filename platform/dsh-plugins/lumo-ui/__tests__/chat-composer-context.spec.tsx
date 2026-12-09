@@ -16,7 +16,7 @@ const room: RoomView = { ...scope, id: 'room', name: 'Team', cwd: '/first', coor
   { id: 'assistant', name: '助理', engineId: 'claude-code', instruction: '协调' }, { id: 'coder', name: '开发', engineId: 'codex', instruction: '实现' },
 ] }
 const file = { id: 'a'.repeat(64), name: 'notes.md', mimeType: 'text/markdown', size: 5 }
-const engines = [{ id: 'claude-code', label: 'Claude', protocol: 'acp', available: true }, { id: 'codex', label: 'Codex', protocol: 'acp', available: true }]
+const engines = [{ id: 'claude-code', label: 'Claude', protocol: 'acp', available: true, adapterCapabilities: { codeEdit: true } }, { id: 'codex', label: 'Codex', protocol: 'acp', available: true, adapterCapabilities: { codeEdit: true } }]
 const session = { ...scope, id: 's1', engineId: 'claude-code', cwd: '/first', state: 'idle' }
 let container: HTMLDivElement, root: Root, dispose: (() => void) | undefined
 const button = (text: string) => [...container.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') ?? b.textContent) === text)!

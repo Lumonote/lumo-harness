@@ -40,6 +40,7 @@ describe('engine inherits the model the tool itself configures', () => {
   })
 
   it('leaves engines without such a convention untouched', async () => {
+    vi.stubEnv('ANTHROPIC_MODEL', 'parent-model')
     const home = dir(), cwd = dir()
     mkdirSync(join(home, '.codex')); writeFileSync(join(home, '.codex/config.toml'), 'model = "gpt-6-astra"\n')
     vi.stubEnv('HOME', home)
@@ -54,6 +55,6 @@ describe('engine inherits the model the tool itself configures', () => {
     } })
     await host.createSession({ realm: 'local', userId: 'me', cwd, engineId: 'codex' })
     host.closeAll()
-    expect(captured[0]!.ANTHROPIC_MODEL).toBeUndefined()
+    expect(captured[0]!.ANTHROPIC_MODEL).toBe('parent-model')
   })
 })

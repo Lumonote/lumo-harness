@@ -1,8 +1,8 @@
 .lumo-role-page { display: grid; gap: 20px; min-width: 0; }
-.lumo-role-page label:not(:where(.lumo-native-content *, .lumo-native-button)) { display: grid; gap: 7px; min-width: 0; }
+:where(.lumo-role-page) label:not(:where(.lumo-native-content *, .lumo-native-button)) { display: grid; gap: 7px; min-width: 0; }
 /* Page controls must not restyle controls rendered by the native message components. */
-.lumo-role-page :is(input,select,textarea):not(:where(.lumo-native-content *, .lumo-native-button)) { width: 100%; min-width: 0; padding: 10px; border: 1px solid var(--lumo-line); border-radius: var(--lumo-radius-sm); color: var(--lumo-ink); background: var(--lumo-panel); font: inherit; }
-.lumo-role-page button:not(:where(.lumo-native-content *, .lumo-native-button)) { padding: 9px 13px; border: 1px solid var(--lumo-line); border-radius: var(--lumo-radius-sm); color: var(--lumo-ink); background: var(--lumo-panel-raised); cursor: pointer; }
+:where(.lumo-role-page) :is(input,select,textarea):not(:where(.lumo-native-content *, .lumo-native-button)) { width: 100%; min-width: 0; padding: 10px; border: 1px solid var(--lumo-line); border-radius: var(--lumo-radius-sm); color: var(--lumo-ink); background: var(--lumo-panel); font: inherit; }
+:where(.lumo-role-page) button:not(:where(.lumo-native-content *, .lumo-native-button)) { padding: 9px 13px; border: 1px solid var(--lumo-line); border-radius: var(--lumo-radius-sm); color: var(--lumo-ink); background: var(--lumo-panel-raised); cursor: pointer; }
 .lumo-role-page button:disabled:not(:where(.lumo-native-content *, .lumo-native-button)) { opacity: .5; cursor: default; }
 .lumo-role-page .lumo-primary { background: var(--lumo-mint); color: var(--lumo-bg); }
 .lumo-role-page :is(button,input,select,textarea):focus-visible:not(:where(.lumo-native-content *, .lumo-native-button)) { outline: 2px solid var(--lumo-mint); outline-offset: 3px; }
@@ -41,11 +41,11 @@
 .lumo-room-tool-meta { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--lumo-muted); }
 .lumo-role-reply-meta { display: block; margin-top: 8px; color: var(--lumo-faint); font-size: var(--lumo-fs-xxs-12); }
 /* 委派概览：主会话节点连到成员卡片 */
-.lumo-room-delegation { display: grid; gap: 10px; padding: 12px 14px; border: 1px dashed var(--lumo-line); border-radius: var(--lumo-radius); background: var(--lumo-panel-soft); }
-.lumo-room-delegation > header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
-.lumo-room-delegation > header strong { font-size: var(--lumo-fs-xs-13); }
-.lumo-room-delegation > header small { color: var(--lumo-muted); }
-.lumo-room-delegation-body { display: grid; grid-template-columns: auto 1fr; gap: 14px; align-items: start; }
+.lumo-room-delegation { min-width: 0; padding: 10px 12px; border: 1px solid var(--lumo-line); border-radius: var(--lumo-radius-sm); background: var(--lumo-panel-soft); }
+.lumo-room-delegation > summary { cursor: pointer; color: var(--lumo-muted); overflow-wrap: anywhere; font-size: var(--lumo-fs-xxs-12); line-height: 1.8; }
+.lumo-room-delegation > summary strong { color: var(--lumo-ink); font-size: var(--lumo-fs-xs-13); font-weight: var(--lumo-fw-medium); }
+.lumo-room-delegation > summary small { margin-inline-start: 10px; font: inherit; }
+.lumo-room-delegation-body { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 12px; align-items: start; margin-top: 12px; }
 .lumo-room-delegation-origin { display: grid; justify-items: center; gap: 4px; min-width: 84px; padding: 10px 8px; border: 1px solid var(--lumo-line); border-radius: var(--lumo-radius); background: var(--lumo-panel); text-align: center; }
 .lumo-room-delegation-dot { width: 26px; height: 26px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, var(--lumo-cyan), var(--lumo-cyan-line)); }
 .lumo-room-delegation-origin strong { font-size: var(--lumo-fs-xs-13); }
@@ -54,11 +54,49 @@
 .lumo-room-delegation-card { display: grid; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--lumo-line); border-radius: var(--lumo-radius); background: var(--lumo-panel); }
 .lumo-room-delegation-card[data-state="running"] { border-color: var(--lumo-mint); }
 .lumo-room-delegation-card > header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.lumo-room-delegation-card > header small { color: var(--lumo-muted); }
+.lumo-room-delegation-card > header strong { min-width: 0; overflow-wrap: anywhere; }
+.lumo-room-delegation-card > header small { flex-basis: 100%; min-width: 0; overflow-wrap: anywhere; color: var(--lumo-muted); }
 .lumo-room-delegation-state { margin-left: auto; color: var(--lumo-cyan); font-size: var(--lumo-fs-xxs-12); }
 .lumo-room-delegation-card[data-state="failed"] .lumo-room-delegation-state, .lumo-room-delegation-card[data-state="cancelled"] .lumo-room-delegation-state { color: var(--lumo-danger); }
 .lumo-room-delegation-card > p { margin: 0; overflow-wrap: anywhere; font-size: var(--lumo-fs-xs-13); line-height: var(--lumo-lh-body); }
 .lumo-room-delegation-card > footer { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .lumo-room-delegation-card > footer small { color: var(--lumo-faint); font-size: var(--lumo-fs-xxs-12); }
 .lumo-room-delegation-card > footer button { margin-left: auto; }
-@media (max-width: 640px) { .lumo-role-fields { grid-template-columns: 1fr; } .lumo-role-page :is(input,select,textarea):not(:where(.lumo-native-content *, .lumo-native-button)) { font-size: 16px; } .lumo-role-log { max-height: 60vh; } .lumo-room-delegation-body { grid-template-columns: 1fr; } .lumo-room-tool-meta { max-width: 30%; } }
+/* Adapt to the conversation column: desktop sidebars can leave less room than a phone. */
+.lumo-role-conversation .lumo-chat-thread { container: lumo-room-thread / inline-size; }
+.lumo-role-conversation .lumo-role-round { min-width: 0; }
+.lumo-role-conversation .lumo-role-reply > header { display: grid; grid-template-columns: minmax(0,1fr); gap: 4px; align-items: start; }
+.lumo-role-conversation .lumo-role-reply > header > small { padding-inline-start: 32px; overflow-wrap: anywhere; line-height: 1.6; }
+.lumo-role-conversation .lumo-chat-compose-actions { flex-wrap: wrap; gap: 6px; }
+.lumo-room-composer-controls { display: flex; flex: 1 1 200px; gap: 6px; min-width: 0; }
+.lumo-role-conversation .lumo-room-composer-controls select { flex: 1; width: 0; min-width: 0; max-width: 100%; padding: 5px 7px; border: 1px solid var(--lumo-line); border-radius: 6px; font-size: 12px; text-overflow: ellipsis; }
+.lumo-role-conversation .lumo-dock-member-actions { flex-wrap: wrap; min-width: 0; }
+.lumo-role-conversation .lumo-dock-member-actions > button { min-width: 0; white-space: normal; height: auto; min-height: 30px; }
+.lumo-room-member-order { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.lumo-room-member-order > span { margin-right: auto; color: var(--lumo-muted); font-size: 11px; }
+.lumo-room-member-order > button { flex: none; }
+.lumo-role-conversation .lumo-member-session { display: grid; grid-template-rows: auto minmax(0,1fr); min-width: 0; min-height: 0; overflow: hidden; padding: 12px; gap: 8px; }
+.lumo-room-tool-group { min-width: 0; margin: 10px 0; padding: 7px 10px; border: 1px solid var(--lumo-line); border-radius: var(--lumo-radius-sm); background: var(--lumo-panel-soft); }
+.lumo-room-tool-group > summary { cursor: pointer; font-size: 12px; color: var(--lumo-muted); line-height: 1.8; overflow-wrap: anywhere; }
+.lumo-room-tool-group > summary strong { font-weight: var(--lumo-fw-medium); color: var(--lumo-ink); }
+.lumo-room-tool-counts { margin-left: 10px; }
+.lumo-room-tool-counts > span + span { margin-left: 8px; }
+.lumo-room-tool-counts [data-status="failed"] { color: var(--lumo-danger); }
+.lumo-room-tool-counts [data-status="running"] { color: var(--lumo-mint); }
+.lumo-room-tool-group > .lumo-room-tools { margin: 7px 0 0; padding: 0; border: 0; }
+.lumo-role-conversation :is(.lumo-room-delegation, .lumo-room-tool-group) > summary:focus-visible { outline: 2px solid var(--lumo-mint); outline-offset: 3px; border-radius: 4px; }
+@container lumo-room-thread (max-width: 520px) {
+  .lumo-role-conversation .lumo-role-log { padding: 18px 12px; }
+  .lumo-role-conversation .lumo-chat-composer { margin: 6px 12px 12px; }
+  .lumo-room-delegation-body { grid-template-columns: minmax(0,1fr); }
+  .lumo-room-delegation-origin { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 8px; text-align: left; }
+  .lumo-room-delegation-dot { width: 18px; height: 18px; flex: none; }
+  .lumo-room-tool { display: grid; grid-template-columns: 12px auto minmax(0,1fr) auto; gap: 4px 6px; }
+  .lumo-room-tool-meta { grid-column: 3 / -1; max-width: 100%; font-size: 11px; }
+  .lumo-room-tool-meta:empty { display: none; }
+}
+@container lumo-room-thread (max-width: 440px) {
+  .lumo-room-composer-controls { order: -1; flex-basis: 100%; }
+  .lumo-role-conversation .lumo-chat-project-chip { flex: 0 1 auto; width: auto; max-width: 150px; font-size: 11px; }
+}
+@media (max-width: 640px) { .lumo-role-fields { grid-template-columns: 1fr; } :where(.lumo-role-page) :is(input,select,textarea):not(:where(.lumo-native-content *, .lumo-native-button)) { font-size: 16px; } }

@@ -29,7 +29,7 @@ export function ChatComposer({ attachments, busy, running, cwd, project, stop, c
     <AttachmentCards draft={attachments} />
     <AgentComposerInput {...input} disabled={disabled} send={send} />
     <div className="lumo-chat-compose-actions"><AttachmentComposer draft={attachments} disabled={disabled} />{controls}
-      <ChatButton type="button" variant="ghost" className="lumo-chat-project-chip" title={cwd} aria-label="选择项目文件夹" onClick={project}><FolderIcon size={14} />{cwd.split(/[\\/]/u).filter(Boolean).at(-1) || cwd}</ChatButton>
+      <ChatButton type="button" variant="ghost" className="lumo-chat-project-chip" title={cwd} aria-label="选择项目文件夹" onClick={project}><FolderIcon size={14} /><span>{cwd.split(/[\\/]/u).filter(Boolean).at(-1) || cwd}</span></ChatButton>
       {running ? <ChatButton type="button" variant="ghost" className="lumo-chat-icon-button" aria-label={stopLabel} title={stopLabel} disabled={busy} onClick={stop}><StopIcon size={18} /></ChatButton>
         : <ChatButton type="submit" className="lumo-chat-send lumo-chat-icon-button" aria-label={sendLabel} title="发送 · Enter" disabled={disabled || empty}><SendIcon size={18} /></ChatButton>}
     </div>

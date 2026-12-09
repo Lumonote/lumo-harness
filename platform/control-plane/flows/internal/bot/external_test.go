@@ -163,3 +163,25 @@ func TestExternalProviderRequiresMappedSubjectSink(t *testing.T) {
 		t.Fatalf("unmapped event must fail closed: %d %+v", w.Code, sink)
 	}
 }
+
+func TestGitHubSignedCommitAndPullRequestEvidence(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	body := strings.Replace(githubEvent, `"name":"CI"`, `"name":"CI","head_sha":"`+sha+`","pull_requests":[{"number":42}]`, 1)
+	sink := &mappedSink{}
+	w := httptest.NewRecorder()
+	externalHandler(t, "github", sink).ServeHTTP(w, providerRequest("github", body, body, time.Now().Unix()))
+	var payload map[string]any
+	if w.Code != 202 || json.Unmarshal(sink.payload, &payload) != nil {
+		t.Fatal(w.Code, w.Body)
+	}
+	ci := payload["ci"].(map[string]any)
+	if ci["repository"] != "owner/repo" || ci["run_id"] != "workflow:456" || ci["head_sha"] != sha {
+		t.Fatal(ci)
+	}
+	malformed := strings.Replace(body, sha, "bad", 1)
+	w = httptest.NewRecorder()
+	externalHandler(t, "github", sink).ServeHTTP(w, providerRequest("github", malformed, malformed, time.Now().Unix()))
+	if w.Code != 400 {
+		t.Fatal(w.Code)
+	}
+}

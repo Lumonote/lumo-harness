@@ -56,6 +56,9 @@ describe('Lumo native Harness integration', () => {
       const url = new URL(path, 'http://lumo.test')
       calls.push(`${init?.method ?? 'GET'} ${path}`)
       const body =
+        url.pathname === '/lumo/api/creative-history' ? (init?.method === 'POST'
+          ? { record: { ...JSON.parse(init.body as string), realm: 'local', userId: 'palmer', projectId: 'growth', state: 'preparing', baseSeq: 0, versions: [], createdAt: '2026-12-09T00:00:00Z', updatedAt: '2026-12-09T00:00:00Z' } }
+          : { records: [] }) :
         url.pathname === '/lumo/api/collaboration/threads' ? fleetResponse ?? {} :
         url.pathname === '/lumo/api/projects/directory' ? {
           projects: [{ id: 'growth', name: '增长项目', status: 'active', yourRole: 'owner', memberCount: 2, createdAt: '2026-11-01T00:00:00Z' }],
@@ -956,7 +959,7 @@ describe('Lumo native Harness integration', () => {
     const submitted: string[] = []
     const inputActions = {
       setDraft: (text: string) => { draft = text },
-      submit: () => { submitted.push(draft) },
+      submit: () => { submitted.push(draft); draft = '' },
     }
 
     const { container } = render(<><Dock inputActions={inputActions} /><Overlay /></>)
@@ -1016,7 +1019,7 @@ describe('Lumo native Harness integration', () => {
     fireEvent.click(screen.getByRole('tab', { name: '选择开放设计类型：线框图' }))
     fireEvent.change(prompt, { target: { value: '为新品准备一个审批流' } })
     fireEvent.click(screen.getByRole('button', { name: '发送到 OpenDesign' }))
-    expect(submitted).toHaveLength(1)
+    await waitFor(() => expect(submitted).toHaveLength(1))
     expect(submitted[0]).toContain('/archify 创建线框图。为新品准备一个审批流')
     expect(submitted[0]).toContain('项目「增长项目」（growth）')
     expect(submitted[0]).toContain('/projects/growth')
@@ -1046,7 +1049,8 @@ describe('Lumo native Harness integration', () => {
     fireEvent.click(within(deckViewer).getByRole('button', { name: '用这个样例生成' }))
     expect(pptPrompt.value).toBe('#演示文稿生成 参考 PPT Master 官方示例「Pritzker 2026 (Quick)」（Architecture Editorial，共 3 页，当前看的是「cover」）：2026 普利兹克大师季 — 8 座新作深读。面向研发团队，控制在 15 分钟。')
     fireEvent.click(screen.getByRole('button', { name: '发送到 PPT Master' }))
-    expect(submitted).toHaveLength(2)
+    await waitFor(() => expect(submitted).toHaveLength(2))
+    expect(calls.filter(call => call === 'POST /lumo/api/creative-history')).toHaveLength(2)
     expect(submitted[1]).toContain('/ppt-master 使用「演示文稿生成」样例生成原生可编辑 PPTX。')
     expect(submitted[1]).toContain('项目「增长项目」（growth）')
     expect(submitted[1]).toContain('参考 PPT Master 官方示例「Pritzker 2026 (Quick)」（Architecture Editorial，共 3 页，当前看的是「cover」）：2026 普利兹克大师季 — 8 座新作深读。')

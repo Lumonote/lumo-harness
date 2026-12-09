@@ -25,9 +25,10 @@ type Upstream struct {
 // Gateway 转发器。meter 按调用传入（闭包携带本次请求的归因/费率——构造期挂
 // 全局回调会把请求态泄漏进服务态）。
 type Gateway struct {
-	client *http.Client
-	usage  *providerTracker
-	onWarn func(format string, args ...any)
+	client      *http.Client
+	usage       *providerTracker
+	sharedUsage ProviderUsageStore
+	onWarn      func(format string, args ...any)
 }
 
 func New(client *http.Client, onWarn func(string, ...any)) *Gateway {

@@ -46,7 +46,7 @@ export function acpPanelEnabled(): boolean {
   return true
 }
 
-export interface EngineProbeView { id: string; label: string; protocol: string; available: boolean; reason?: string; authHint?: string; launchKind?: 'installed' | 'on-demand'; homepage?: string; integration?: 'native' | 'community-adapter'
+export interface EngineProbeView { adapterCapabilities?: import('../../../../shared/seam-contracts/adapter-manifest.ts').AdapterManifest['capabilities']; id: string; label: string; protocol: string; available: boolean; reason?: string; authHint?: string; launchKind?: 'installed' | 'on-demand'; homepage?: string; integration?: 'native' | 'community-adapter'
   /** 工具自身配置（cc-switch 等切换工具写入）声明的当前模型；只读，用于解释工具实际会用哪个模型 */
   configModel?: ToolConfigModelLike }
 export function AcpEngineSelect({ engines, value, onChange, disabled }: { engines: EngineProbeView[]; value: string; onChange: (id: string) => void; disabled?: boolean }) {

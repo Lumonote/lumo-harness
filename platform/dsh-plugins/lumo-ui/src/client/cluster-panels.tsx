@@ -884,6 +884,9 @@ export function TaskEvidencePanel({ taskID, request, runID, result, error, busy,
   actor?: { realm: string; userId: string } | null
   run?: TaskRunFacts | undefined
 }) {
+  const [reviewOpen, setReviewOpen] = useState(false), [artifactRevision, setArtifactRevision] = useState(0)
+  const reviewSession = result?.session_ref || run?.session_ref
+  useEffect(() => { setReviewOpen(false); setArtifactRevision(0) }, [taskID, runID])
   const { present: hasOutput, text: output } = readTaskOutput(result?.output)
   const[publicationBusy,setPublicationBusy]=useState(false),[publicationError,setPublicationError]=useState(''),[publicationURL,setPublicationURL]=useState('')
   const[publicationStatus,setPublicationStatus]=useState('loading'),[publicationReconciliation,setPublicationReconciliation]=useState(''),[publicationAction,setPublicationAction]=useState('')
@@ -944,7 +947,8 @@ export function TaskEvidencePanel({ taskID, request, runID, result, error, busy,
       <small className="lumo-form-note">{`上报时间 ${result.created_at ? new Date(result.created_at).toLocaleString('zh-CN') : '未记录'} · 结果行不可变，重放不会覆盖`}</small>
     </> : null}
     {actor ? <TrustedDeliveryPanel key={`${actor.realm}:${actor.userId}:${taskID}:${runID}`} request={request} actor={actor} taskID={taskID} runID={runID} run={run} /> : null}
-    <TaskArtifactsPanel request={request} taskID={taskID} runID={runID} />
+    {reviewSession ? <><Button onClick={() => setReviewOpen(value => !value)}>{reviewOpen ? '收起代码审阅' : '查看代码变更与工作区成果'}</Button>{reviewOpen ? <div key={reviewSession}><DiffReviewPanel request={request} initialSession={reviewSession} /><WorktreeReviewPanel request={request} session={reviewSession} taskID={taskID} runID={runID} archived={() => setArtifactRevision(value => value + 1)} /></div> : null}</> : null}
+    <TaskArtifactsPanel key={`${taskID}:${runID}:${artifactRevision}`} request={request} taskID={taskID} runID={runID} />
   </div>
 }
 
@@ -1255,3 +1259,5 @@ export function SessionControlPanel({ request, sessionRef, close }: { request: R
     </>}
   </section>
 }
+import { DiffReviewPanel } from './diff-review-panel.tsx'
+import { WorktreeReviewPanel } from './worktree-review-panel.tsx'

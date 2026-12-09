@@ -79,8 +79,9 @@ const ManagedOAuthRef = "oauth:managed"
 // Operation 工具面（toolSurface）中的一个可调用操作。
 // 未在此登记的操作一律拒绝 —— 工具面是白名单，不是文档。
 type Operation struct {
-	Name   string `json:"name"`
-	Method string `json:"method"`
+	Adapter string `json:"adapter,omitempty"`
+	Name    string `json:"name"`
+	Method  string `json:"method"`
 	// Path 相对 BaseURL 的模板，形如 /v1/issues/{id}；占位符按名由调用方填。
 	Path string `json:"path"`
 	// AllowedQuery 允许透传的 query 参数白名单（空 = 不允许任何 query）。

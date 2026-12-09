@@ -43,6 +43,35 @@ describe('group conversation tool rows', () => {
     expect(toolAction({ ...base, title: '补丁 src/a.ts' })).toBe('编辑')
     expect(toolAction({ ...base, title: '整理会议纪要' })).toBe('工具')
   })
+
+  it('collapses long completed histories while keeping every call available on expansion', async () => {
+    const completed = tools.map(tool => ({ ...tool, status: 'completed' }))
+    await act(async () => root.render(<RoomToolRows tools={completed} cwd="/workspace" />))
+    const group = container.querySelector('details')!
+    expect(group.open).toBe(false)
+    expect(group.querySelector('summary')!.textContent).toContain('4 已完成')
+    await act(async () => group.querySelector('summary')!.click())
+    expect(group.open).toBe(true)
+    expect(group.querySelectorAll('.lumo-room-tool')).toHaveLength(4)
+    // An update to a recorded result must not close a group the reader opened.
+    await act(async () => root.render(<RoomToolRows tools={completed.map(tool => ({ ...tool, result: '已核对' }))} cwd="/workspace" />))
+    expect(group.open).toBe(true)
+  })
+
+  it('keeps failures and active calls visible with exact state counts', async () => {
+    await act(async () => root.render(<RoomToolRows tools={[...tools, { id: 'queued', title: '读取配置', status: 'pending', startedAt: at(6) }, { id: 'active', title: '运行检查', status: 'in_progress', startedAt: at(7) }, { id: 'stopped', title: '搜索目录', status: 'cancelled', startedAt: at(8) }]} cwd="/workspace" />))
+    const group = container.querySelector('details')!
+    expect(group.open).toBe(true)
+    const summary = group.querySelector('summary')!.textContent
+    for (const value of ['7 项工具调用', '3 已完成', '1 执行中', '1 等待中', '1 失败', '1 已停止']) expect(summary).toContain(value)
+  })
+
+  it.each(['running', 'awaiting_confirmation'])('does not hide unfinished tools with status %s', async status => {
+    await act(async () => root.render(<RoomToolRows tools={[...tools.map(tool => ({ ...tool, status: 'completed' })), { id: 'unfinished', title: '运行检查', status, startedAt: at(9) }]} cwd="/workspace" />))
+    const group = container.querySelector('details')!
+    expect(group.open).toBe(true)
+    expect(group.querySelector('summary')!.textContent).toContain(status === 'running' ? '1 执行中' : '1 状态待确认')
+  })
 })
 
 describe('delegation overview for relay and discussion turns', () => {
@@ -68,5 +97,19 @@ describe('delegation overview for relay and discussion turns', () => {
     const steps: RoomTurn['steps'] = [{ roleId: 'reviewer', purpose: 'reply', state: 'completed', text: '完成' }]
     await act(async () => root.render(<RoomDelegation room={room} turn={turn(steps)} />))
     expect(container.querySelector('.lumo-room-delegation')).toBeNull()
+  })
+
+  it('summarizes completed delegation without duplicating expanded member cards by default', async () => {
+    const steps: RoomTurn['steps'] = [{ roleId: 'reviewer', purpose: 'reply', state: 'completed', text: '已核对' }, { roleId: 'assistant', purpose: 'summary', state: 'completed', text: '已汇总' }]
+    await act(async () => root.render(<RoomDelegation room={room} turn={turn(steps)} />))
+    const group = container.querySelector('details')!
+    expect(group.open).toBe(false)
+    expect(group.querySelector('summary')!.textContent).toContain('2 位成员 · 2/2 已完成')
+    await act(async () => group.querySelector('summary')!.click())
+    expect(group.open).toBe(true)
+    expect(group.querySelectorAll('.lumo-room-delegation-card')).toHaveLength(2)
+    await act(async () => root.render(<RoomDelegation room={room} turn={{ ...turn(steps), state: 'running', steps: [steps[0]!, { ...steps[1]!, state: 'running' }] }} />))
+    expect(group.open).toBe(true)
+    expect(group.querySelector('summary')!.textContent).toContain('1/2 已完成 · 执行中')
   })
 })

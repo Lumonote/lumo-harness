@@ -21,7 +21,7 @@ func newStore(t *testing.T) *store.Store {
 		t.Fatalf("建表失败: %v", err)
 	}
 	if _, err := st.Pool().Exec(ctx, `
-		TRUNCATE scheduler_tasks, scheduler_dispatch_outbox, scheduler_nodes,
+		TRUNCATE scheduler_adapter_admissions, scheduler_tasks, scheduler_dispatch_outbox, scheduler_nodes,
 		         scheduler_reconcile_ledger, scheduler_task_attempts,
 		         scheduler_control_commands, scheduler_dead_letters,
 		         scheduler_task_migrations,

@@ -10,8 +10,9 @@ import { resolveToolModelId, toolDefaultModelId, type ToolConfigModelLike } from
 export const RoomDelegation = ({ room, turn, inspect, toolConfig }: { room: RoomView; turn: RoomTurn; inspect?(sessionId: string): void; toolConfig?(engineId: string): ToolConfigModelLike | undefined }) => {
   if (turn.steps.length < 2) return null
   const members = turn.steps.map(step => ({ step, role: room.roles.find(role => role.id === step.roleId) }))
-  return <section className="lumo-room-delegation" aria-label="委派智能体">
-    <header><strong>委派智能体</strong><small>{members.map(member => member.role?.name ?? member.step.roleId).join(' · ')}</small></header>
+  const completed = turn.steps.filter(step => step.state === 'completed').length
+  return <details className="lumo-room-delegation" aria-label="委派智能体" open={turn.state !== 'completed'}>
+    <summary><strong>委派智能体</strong><small>{members.length} 位成员 · {completed}/{members.length} 已完成{turn.state !== 'completed' ? ` · ${roomStateLabel(turn.state)}` : ''}</small></summary>
     <div className="lumo-room-delegation-body">
       <div className="lumo-room-delegation-origin"><span className="lumo-room-delegation-dot" aria-hidden="true" /><strong>主会话</strong><small>{clockTime(turn.createdAt)} · {roomStateLabel(turn.state)}</small></div>
       <div className="lumo-room-delegation-cards">
@@ -28,5 +29,5 @@ export const RoomDelegation = ({ room, turn, inspect, toolConfig }: { room: Room
         })}
       </div>
     </div>
-  </section>
+  </details>
 }

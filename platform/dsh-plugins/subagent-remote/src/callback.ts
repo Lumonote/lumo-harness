@@ -41,6 +41,7 @@ export interface PendingEntry {
 	attempt?: number
   nodeId?: string
   reconcilable?: boolean
+  permission?: (value: unknown) => Promise<{ value?: string }>
 }
 
 export type ReportTerminal = (body: ChildResultBody, attempt?: number, nodeId?: string) => void | ChildResultBody | Promise<void | ChildResultBody>
@@ -97,8 +98,13 @@ export function createCallbackServer(options: CallbackServerOptions): Server {
     operations.set(childId, operation)
     try { await operation } finally { if (operations.get(childId) === operation) operations.delete(childId) }
   }
+  const permission = async (childId: string, secret: string, body: unknown) => {
+    const entry = options.pending.get(childId)
+    if (!entry?.permission || !entry.secret || entry.secret !== secret) throw new CallbackNotRegistered()
+    return entry.permission(body)
+  }
   return createServer((req, res) => {
-    void handle(req, res, accept).catch((e: unknown) => {
+    void handle(req, res, accept, permission).catch((e: unknown) => {
       // 兜底:handle 内部已把可预期错误转成响应,走到这里说明是写响应本身失败
       if (!res.headersSent) respond(res, 500, { ok: false, code: 'internal', message: '内部错误' })
       else res.end()
@@ -111,11 +117,12 @@ class CallbackPending extends Error {}
 
 async function handle(req: IncomingMessage, res: ServerResponse,
   accept: (childId: string, secret: string, body: ChildResultBody) => Promise<void>,
+  permission: (childId: string, secret: string, body: unknown) => Promise<{ value?: string }>,
 ): Promise<void> {
   const url = new URL(req.url ?? '/', 'http://callback.invalid')
   const parts = url.pathname.split('/').filter(Boolean)
   // 路由:`/subagent/result/{childId}/{secret}` —— childId+secret 均为能力段
-  if (req.method !== 'POST' || parts.length !== 4 || parts[0] !== 'subagent' || parts[1] !== 'result') {
+  if (req.method !== 'POST' || parts.length !== 4 || parts[0] !== 'subagent' || !['result', 'permission'].includes(parts[1]!)) {
     respond(res, 404, { ok: false, code: 'invalid', message: `未知路由 ${req.method} ${url.pathname}` })
     return
   }
@@ -124,6 +131,7 @@ async function handle(req: IncomingMessage, res: ServerResponse,
 
   try {
     const body = await readBody(req)
+    if (parts[1] === 'permission') { respond(res, 200, await permission(childId!, secret!, body)); return }
     // 校验在前:坏形状 400,连 runId 都不该被查询(拒绝注入探测)
     assertChildResultBody(body)
     await accept(childId, secret, body)

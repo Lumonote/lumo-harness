@@ -1,0 +1,12 @@
+.lumo-automation-management { display:grid; gap:14px; min-width:0; padding:20px; color:var(--lumo-ink); }
+.lumo-automation-management header,.lumo-automation-actions { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+.lumo-automation-management header > div { flex:1; min-width:200px; }
+.lumo-automation-management h3,.lumo-automation-management h4,.lumo-automation-management p { margin:0; overflow-wrap:anywhere; }
+.lumo-automation-management label { display:flex; flex-direction:column; gap:5px; min-width:0; }
+.lumo-automation-management form { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr)); gap:10px; align-items:end; }
+.lumo-automation-management section,.lumo-automation-management details { display:grid; gap:10px; border:1px solid var(--lumo-line); border-radius:10px; padding:14px; min-width:0; }
+.lumo-automation-management article { display:grid; gap:8px; padding:10px 0; border-bottom:1px solid var(--lumo-line); min-width:0; }
+.lumo-automation-management input,.lumo-automation-management select { box-sizing:border-box; width:100%; min-width:0; padding:8px; border:1px solid var(--lumo-line); border-radius:6px; color:inherit; background:var(--lumo-panel); }
+.lumo-automation-management button { padding:8px 12px; border:1px solid var(--lumo-line); border-radius:6px; color:inherit; background:var(--lumo-panel); cursor:pointer; }
+.lumo-automation-management button:disabled { opacity:.5; cursor:default; }
+.lumo-automation-management [role=alert] { color:var(--lumo-danger,#ef7777); }

@@ -63,3 +63,30 @@ it('releases through canonical deployment roots', async () => {
   const lease = await seam.acquire(f.request)
   expect(await seam.release(lease)).toMatchObject({ status: 'removed' })
 })
+
+it.each(['native', 'acp'] as const)('keeps %s whole-run results discoverable after clean GC and process restart', async engine => {
+  const f = await fixture(), lease = await f.seam.acquire({ ...f.request, origin: { sessionId: 'task', parentSessionId: 'parent', engine, modelId: engine === 'acp' ? 'adapter-managed' : 'model', providerId: 'provider', ...(engine === 'acp' ? { adapterId: 'cli' } : {}) } })
+  await writeFile(join(lease.path, 'file.txt'), 'committed output\n')
+  git(lease.path, 'add', 'file.txt'); git(lease.path, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'output')
+  const head = git(lease.path, 'rev-parse', 'HEAD')
+  await f.seam.release(lease)
+  const restored = new GitWorktreeLease([f.binding]), results = await restored.results('r', 'parent', 'p')
+  expect(results).toHaveLength(1)
+  expect(results[0]).toMatchObject({ head, dirty: false, attribution: 'execution-worktree', lease: { origin: { engine } }, files: [{ file: 'file.txt', before: 'base\n', after: 'committed output\n' }] })
+  expect(await restored.results('other', 'parent')).toEqual([])
+  expect(await restored.results('r', 'parent', 'wrong')).toEqual([])
+  expect(await restored.results('r', 'unrelated')).toEqual([])
+  await expect(restored.acquire(f.request)).rejects.toThrow('finalized')
+})
+
+it('captures dirty untracked files while omitting symlinks and detecting tampered result records', async () => {
+  const f = await fixture(), lease = await f.seam.acquire(f.request)
+  await writeFile(join(lease.path, 'new.txt'), 'new output')
+  await symlink(join(f.root, 'file.txt'), join(lease.path, 'unsafe.txt'))
+  await f.seam.release(lease)
+  const result = (await f.seam.results('r', 'task'))[0]!
+  expect(result).toMatchObject({ dirty: true, files: [{ file: 'new.txt', before: '', after: 'new output' }], omitted: [{ file: 'unsafe.txt' }] })
+  const record = join(f.root, '.lumo-worktrees', lease.id + '.result.json')
+  await writeFile(record, JSON.stringify({ ...result, head: 'b'.repeat(40) }))
+  await expect(f.seam.results('r', 'task')).rejects.toThrow('integrity')
+})

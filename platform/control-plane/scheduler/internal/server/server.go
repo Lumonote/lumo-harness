@@ -148,6 +148,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /metrics", s.handleMetrics)
 	mux.HandleFunc("GET /v1/leader", s.handleLeader)
 	mux.HandleFunc("GET /v1/nodes", s.handleNodes)
+	mux.HandleFunc("GET /v1/adapter-capacity", s.handleAdapterCapacity)
 	mux.HandleFunc("POST /v1/placements", s.handlePlace)
 	mux.HandleFunc("GET /v1/placements/{taskId}", s.handleGetPlacement)
 	mux.HandleFunc("POST /v1/tasks/{taskId}/cancel", s.handleCancel)
@@ -202,17 +203,18 @@ func (s *Server) handleLeader(w http.ResponseWriter, _ *http.Request) {
 
 // placeRequest 放置请求体。
 type placeRequest struct {
-	TaskID     string               `json:"task_id"`
-	WorkerID   string               `json:"worker_id"`
-	ProjectID  string               `json:"project_id"`
-	ClusterID  string               `json:"cluster_id"`
-	Requires   []domain.Requirement `json:"requires"`
-	Priority   int                  `json:"priority"`
-	Residency  string               `json:"residency"`
-	DeadlineMS int64                `json:"deadline_ms"`
-	Queue      string               `json:"queue"`
-	Weight     int                  `json:"weight"`
-	AvoidNodes []string             `json:"avoid_nodes"`
+	TaskID         string               `json:"task_id"`
+	RequiredNodeID string               `json:"required_node_id"`
+	WorkerID       string               `json:"worker_id"`
+	ProjectID      string               `json:"project_id"`
+	ClusterID      string               `json:"cluster_id"`
+	Requires       []domain.Requirement `json:"requires"`
+	Priority       int                  `json:"priority"`
+	Residency      string               `json:"residency"`
+	DeadlineMS     int64                `json:"deadline_ms"`
+	Queue          string               `json:"queue"`
+	Weight         int                  `json:"weight"`
+	AvoidNodes     []string             `json:"avoid_nodes"`
 	// PreferredClusters 软集群偏好：只影响候选排序，不做硬绑定（ClusterID 才是硬绑定）。
 	PreferredClusters []string `json:"preferred_clusters"`
 }
@@ -232,9 +234,13 @@ func (s *Server) handlePlace(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad-request", "请求体非法或缺少 task_id")
 		return
 	}
+	if !domain.ValidRequiredNodeID(req.RequiredNodeID) {
+		writeError(w, http.StatusBadRequest, "bad-request", "required_node_id 非法")
+		return
+	}
 	task := domain.Task{
 		TaskID: req.TaskID, Realm: realm, ClusterID: req.ClusterID,
-		WorkerID: req.WorkerID, ProjectID: req.ProjectID,
+		WorkerID: req.WorkerID, ProjectID: req.ProjectID, RequiredNodeID: req.RequiredNodeID,
 		Requires: req.Requires, Priority: req.Priority, Residency: req.Residency,
 		DeadlineMS: req.DeadlineMS, Queue: req.Queue, Weight: req.Weight, AvoidNodes: req.AvoidNodes,
 		PreferredClusters: req.PreferredClusters,
@@ -395,7 +401,11 @@ func (s *Server) requestPreemption(ctx context.Context, waiting domain.Task, nod
 	if err != nil {
 		return "", err
 	}
-	full := planner.FullEligibleNodes(waiting, nodes, active)
+	quotaEligible, err := s.store.AdapterEligibleNodes(ctx, waiting, planner.EligibleNodes(waiting, nodes))
+	if err != nil {
+		return "", err
+	}
+	full := planner.FullEligibleNodes(waiting, quotaEligible, active)
 	if len(full) == 0 {
 		return "", nil
 	}

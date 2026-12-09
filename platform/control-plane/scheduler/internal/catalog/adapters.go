@@ -8,6 +8,7 @@ import (
 	"github.com/lumo-harness/platform/scheduler/internal/domain"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -47,6 +48,7 @@ func (c adapterCatalog) List(ctx context.Context) ([]domain.Node, error) {
 			}
 		}
 		nodes[i].Capabilities = filtered
+		nodes[i].AdapterLimits = map[string]domain.AdapterLimit{}
 	}
 	if c.directory.Token == "" {
 		return nil, fmt.Errorf("adapter directory requires service token")
@@ -82,13 +84,23 @@ func (c adapterCatalog) List(ctx context.Context) ([]domain.Node, error) {
 			Manifest  struct {
 				ID           string          `json:"id"`
 				Capabilities map[string]bool `json:"capabilities"`
+				RateLimits   map[string]int  `json:"rateLimits"`
 			} `json:"manifest"`
 		} `json:"items"`
 	}
 	if json.Unmarshal(raw, &body) != nil {
 		return nil, fmt.Errorf("invalid adapter directory response")
 	}
+	idPattern := regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
 	for _, r := range body.Items {
+		if !idPattern.MatchString(r.Manifest.ID) {
+			return nil, fmt.Errorf("invalid adapter directory identifier")
+		}
+		for key, value := range r.Manifest.RateLimits {
+			if (key != "requestsPerMinute" && key != "concurrentSessions") || value < 1 || value > 1000000 {
+				return nil, fmt.Errorf("invalid adapter directory limits")
+			}
+		}
 		if !r.ExpiresAt.After(time.Now()) {
 			continue
 		}
@@ -96,6 +108,10 @@ func (c adapterCatalog) List(ctx context.Context) ([]domain.Node, error) {
 			if nodes[i].Realm != r.Realm || nodes[i].NodeID != r.NodeID {
 				continue
 			}
+			if _, duplicate := nodes[i].AdapterLimits[r.Manifest.ID]; duplicate {
+				return nil, fmt.Errorf("duplicate adapter directory registration")
+			}
+			nodes[i].AdapterLimits[r.Manifest.ID] = domain.AdapterLimit{RequestsPerMinute: r.Manifest.RateLimits["requestsPerMinute"], ConcurrentSessions: r.Manifest.RateLimits["concurrentSessions"], ExpiresAt: r.ExpiresAt}
 			prefix := "adapter." + r.Manifest.ID
 			nodes[i].Capabilities = append(nodes[i].Capabilities, prefix)
 			for key, on := range r.Manifest.Capabilities {
