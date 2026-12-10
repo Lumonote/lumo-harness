@@ -29,18 +29,18 @@ services:
       # 并让「未设 LUMO_ADVERTISE_URL」告警只在真的漏配时出现。
       LUMO_BUNDLE_SCHEDULER_0_LUMO_ADVERTISE_URL: http://scheduler-0:8083
     ports:
-      - "18080:8080"
-      - "18081:8081"
-      - "18082:8082"
-      - "18083:8083"
-      - "18084:8084"
-      - "18085:8085"
-      - "18086:8086"
-      - "18087:8087"
-      - "18088:8088"
-      - "18089:8089"
-      - "18091:8090"
-      - "18092:8092"
+      - "${LUMO_STANDALONE_API_8080_HOST_PORT:-18080}:8080"
+      - "${LUMO_STANDALONE_API_8081_HOST_PORT:-18081}:8081"
+      - "${LUMO_STANDALONE_API_8082_HOST_PORT:-18082}:8082"
+      - "${LUMO_STANDALONE_API_8083_HOST_PORT:-18083}:8083"
+      - "${LUMO_STANDALONE_API_8084_HOST_PORT:-18084}:8084"
+      - "${LUMO_STANDALONE_API_8085_HOST_PORT:-18085}:8085"
+      - "${LUMO_STANDALONE_API_8086_HOST_PORT:-18086}:8086"
+      - "${LUMO_STANDALONE_API_8087_HOST_PORT:-18087}:8087"
+      - "${LUMO_STANDALONE_API_8088_HOST_PORT:-18088}:8088"
+      - "${LUMO_STANDALONE_API_8089_HOST_PORT:-18089}:8089"
+      - "${LUMO_STANDALONE_API_8090_HOST_PORT:-18091}:8090"
+      - "${LUMO_STANDALONE_API_8092_HOST_PORT:-18092}:8092"
     healthcheck:
       test: ["CMD", "/usr/local/bin/lumo-control-plane-bundle", "healthcheck", "platform-standalone"]
       interval: 10s
@@ -50,11 +50,11 @@ services:
     networks:
       default:
         aliases: [collaborator, collaborator-0, scheduler-0]
-  postgres: { ports: ["15432:5432"] }
-  redis: { ports: ["16379:6379"] }
-  minio: { ports: ["19000:9000", "19001:9001"] }
-  rocketmq: { ports: ["19876:9876", "10911:10911", "10909:10909", "8081:8081"] }
-  nacos: { ports: ["18848:8848", "19848:9848"] }
+  postgres: { ports: ["${LUMO_STANDALONE_POSTGRES_HOST_PORT:-15432}:5432"] }
+  redis: { ports: ["${LUMO_STANDALONE_REDIS_HOST_PORT:-16379}:6379"] }
+  minio: { ports: ["${LUMO_STANDALONE_MINIO_API_HOST_PORT:-19000}:9000", "${LUMO_STANDALONE_MINIO_CONSOLE_HOST_PORT:-19001}:9001"] }
+  rocketmq: { ports: ["${LUMO_STANDALONE_ROCKETMQ_NAMESRV_HOST_PORT:-19876}:9876", "${LUMO_STANDALONE_ROCKETMQ_BROKER_HOST_PORT:-10911}:10911", "${LUMO_STANDALONE_ROCKETMQ_FAST_HOST_PORT:-10909}:10909", "${LUMO_STANDALONE_ROCKETMQ_HTTP_HOST_PORT:-8081}:8081"] }
+  nacos: { ports: ["${LUMO_STANDALONE_NACOS_HTTP_HOST_PORT:-18848}:8848", "${LUMO_STANDALONE_NACOS_GRPC_HOST_PORT:-19848}:9848"] }
   # ---- 数据引擎（同引擎单实例）----
   prometheus:
     volumes:

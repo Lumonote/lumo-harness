@@ -87,7 +87,7 @@ async function fixture(enabled = true) {
   }, async execute() { hostCalls++; return {} } })
   await ctx.plugin(QueryEngine).await()
   class TestController extends Controller { initialize() { return this[Service.init]() } }
-  await new TestController(ctx, { nativeOpen: false }).initialize()
+  await new TestController(ctx, {}).initialize()
   const schema = z.object({ sessionId: z.string(), requestId: z.string(), content: z.array(z.object({ type: z.literal('text'), text: z.string() })), mode: z.literal('queue') })
   ctx.typert.register({ package: '@lumo/owned-knowledge-test', face: 'host', schemas: [], model: { services: [], events: [], objects: [] }, invocations: [{ id: '@lumo/owned-knowledge-test#session/prompt', service: 'sessionController', namespace: 'session', method: 'prompt', invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', codec: { mode: 'strict', typeSymbol: '@lumo/owned#Prompt', create: () => schema } }], cancellation: { parameter: 'signal' }, result: { mode: 'strict', typeSymbol: '@lumo/owned#Result', create: () => z.object({ accepted: z.literal(true) }) } }] })
   const config = { authorityUrl: 'http://owner', nodeId: 'n', projectId: 'p', workspaceRoot: join(temp, 'workspaces'), provider: 'mock', model: 'mock', ...(enabled ? { knowledge: { realm: 'r', spaces: ['s'] } } : {}) }

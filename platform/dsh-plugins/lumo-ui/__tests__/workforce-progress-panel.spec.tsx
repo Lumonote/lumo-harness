@@ -79,6 +79,17 @@ it('uses server filters across pages and preserves full authorized totals', asyn
  expect(await screen.findByText('合同审查')).toBeDefined()
 })
 
+it('filters progress by project on the server and restarts pagination', async () => {
+ const full = { ...page, summary_scope: 'filtered_scope', summary: { ...page.summary, total: 12, at_risk: 0 }, next_cursor: 'next' }
+ const request = vi.fn().mockImplementation((path: string) => Promise.resolve(path === '/auth/account' ? { roles: ['realm_admin'] } : full))
+ render(<WorkforceProgressPanel request={request} />); await screen.findByText('合同审查')
+ fireEvent.click(screen.getByRole('button', { name: '下一页' })); await screen.findByText('第 2 页 · 1 / 1 项')
+ fireEvent.change(screen.getByLabelText('项目 ID'), { target: { value: ' project-a ' } })
+ fireEvent.click(screen.getByRole('button', { name: '搜索' }))
+ await vi.waitFor(() => expect(request).toHaveBeenLastCalledWith('/lumo/api/workforce/progress?scope=mine&limit=50&cursor=&q=&risk=all&worker_kind=all&project_id=project-a'))
+ expect((await screen.findByLabelText('筛选范围任务统计')).textContent).toContain('12')
+})
+
 it('reports malformed successful responses without crashing either panel', async () => {
  const request = vi.fn().mockResolvedValue({})
  const result = render(<TaskProgressPanel request={request} taskID="task-1" />)

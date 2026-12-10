@@ -4,7 +4,8 @@ import type { AddressInfo } from 'node:net'
 
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import SubagentRuntime, { SUBAGENT_DESCRIPTOR_VERSION } from '@deepseek-ai/dsh-subagent'
 import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import type { ResolvedSubagentStartRequest } from '@deepseek-ai/dsh-subagent'
@@ -562,7 +563,7 @@ async function recoveryFixture(limit = 1) {
 it('retries a stopped tool-free handoff with history and hard node anti-affinity', async () => {
   const { h, request } = await recoveryFixture()
   const run = await h.provider.start(request), first = h.hostCalls.starts[0]!.body as unknown as StartChildRequest
-  const seed = [...Session.create(SessionId(first.childId)).snapshotEvents()]
+  const seed: readonly SessionEvent[] = []
   expect(await postCallback(h, { runId: first.childId, ok: false, code: 'AGENT_HUNG', message: 'stopped', recovery: { sourceSessionId: first.childId, nodeId: 'N1', seed } })).toBe(200)
   const successor = await waitFor(() => h.hostCalls.starts[1], 'seeded successor')
   expect(successor.body.recoverySeed).toEqual(seed); expect(successor.body.childId).not.toBe(first.childId)

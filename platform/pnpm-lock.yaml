@@ -208,9 +208,9 @@ importers:
       '@deepseek-ai/dsh-agent-loop-testkit':
         specifier: link:../../../deepseek-harness/packages/test-support/agent-loop-testkit
         version: link:../../../deepseek-harness/packages/test-support/agent-loop-testkit
-      '@deepseek-ai/dsh-tool-executor-native':
-        specifier: link:../../../deepseek-harness/packages/core/tool-executor-native
-        version: link:../../../deepseek-harness/packages/core/tool-executor-native
+      '@deepseek-ai/dsh-tool-registry-native':
+        specifier: link:../../../deepseek-harness/packages/core/tool-registry-native
+        version: link:../../../deepseek-harness/packages/core/tool-registry-native
       '@deepseek-ai/dsh-tool-testkit':
         specifier: link:../../../deepseek-harness/packages/test-support/tool-testkit
         version: link:../../../deepseek-harness/packages/test-support/tool-testkit
@@ -604,6 +604,9 @@ importers:
       '@deepseek-ai/dsh-session':
         specifier: link:../../../deepseek-harness/packages/core/session
         version: link:../../../deepseek-harness/packages/core/session
+      '@deepseek-ai/dsh-session-store':
+        specifier: link:../../../deepseek-harness/packages/core/session-store
+        version: link:../../../deepseek-harness/packages/core/session-store
       '@deepseek-ai/dsh-tools':
         specifier: link:../../../deepseek-harness/packages/core/tools
         version: link:../../../deepseek-harness/packages/core/tools
@@ -619,6 +622,10 @@ importers:
       tsx:
         specifier: 4.22.4
         version: 4.22.4
+    devDependencies:
+      '@deepseek-ai/dsh-agent-loop-testkit':
+        specifier: link:../../../deepseek-harness/packages/test-support/agent-loop-testkit
+        version: link:../../../deepseek-harness/packages/test-support/agent-loop-testkit
 
   dsh-plugins/session-title-gw:
     dependencies:
@@ -701,6 +708,9 @@ importers:
       '@deepseek-ai/dsh-session':
         specifier: link:../../../deepseek-harness/packages/core/session
         version: link:../../../deepseek-harness/packages/core/session
+      '@deepseek-ai/dsh-session-store':
+        specifier: link:../../../deepseek-harness/packages/core/session-store
+        version: link:../../../deepseek-harness/packages/core/session-store
       '@deepseek-ai/dsh-subagent':
         specifier: link:../../../deepseek-harness/packages/subagent/subagent
         version: link:../../../deepseek-harness/packages/subagent/subagent

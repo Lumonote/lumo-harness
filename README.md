@@ -362,6 +362,7 @@ go build ./... && go vet ./... && go test ./...
 | [`docs/roadmap.md`](./docs/roadmap.md) | 实施蓝图与端到端流程（§16–§17） |
 | [`docs/design-review.md`](./docs/design-review.md) | 独立评审：P0 风险与替代落地顺序 |
 | [`docs/implementation-status.md`](./docs/implementation-status.md) | 已落地能力与外部集成边界 |
+| [`docs/current-readiness-2026-12-10.md`](./docs/current-readiness-2026-12-10.md) | 当前工作区验证、固定版本构建与真实环境发布验收清单 |
 | [`docs/dsh-compat.md`](./docs/dsh-compat.md) | dsh 钉版与兼容矩阵、升级流程 |
 | [`docs/configuration.md`](./docs/configuration.md) | 全部环境变量与配置契约 |
 | [`docs/cluster-management.md`](./docs/cluster-management.md) | 集群管理接口与权限边界 |

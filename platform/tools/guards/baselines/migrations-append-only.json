@@ -51,6 +51,12 @@
     "049_session_control_ask_link.sql": "c32461d7d69aa60cb7690f525a4e8921c88797e2439373c49f00afbcd1d86342",
     "050_memory_sync.sql": "faa4c18bb5d4e47e013ef90b8a57d413b03c74da1711a5f51a1af92df6d24579",
     "051_collaboration_records.sql": "ede5e23b9cc8083e35ebd94ca17246af5feb6e06ab8e620d59121cc7784f52c6",
-    "052_desktop_runner_readiness.sql": "9344cadd7267c371dce30818cdbaf4725fb1bf1df92452058dc295dceb2e74d9"
+    "052_desktop_runner_readiness.sql": "9344cadd7267c371dce30818cdbaf4725fb1bf1df92452058dc295dceb2e74d9",
+    "053_thread_round_cleanup_delegation.sql": "ccd29e6984601d88abd374e9c1d113c7b9bf7992b08e1ae21ddffc952c489eff",
+    "054_library_content_versions.sql": "ad5ad3fb2cc2bc2c1c30da497c492b88dc011ffa0397a5ebd323430612b9bd9c",
+    "055_owned_connector_execution_receipts.sql": "88fea04f51b79db9e3e288b5e9e336bb0affab023446ebf2b3ca0885b614f6cb",
+    "056_automation_schedule_policy.sql": "0f12a8a4c5f0b5342abc8bb4074e2215c40fc66dc8f35126c33e03f094feba52",
+    "057_bot_agent_capabilities.sql": "711be0a73be639ed32902e22cad26ecff0d371f15342c44d8e6d5615989f5cee",
+    "058_diff_comment_states.sql": "0d358e0b301c93a95bbada7da7aa1c18b470952639c3fc8dc4601d93b8963e99"
   }
 }

@@ -5,8 +5,6 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
-import { projectToolSchema } from '@deepseek-ai/dsh-tools'
-import { executeToolBatch, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type { ComputerUseCoordinator } from './coordinator.ts'
 
@@ -56,9 +54,8 @@ export class ExternalComputerSessions {
           this.owners.set(agent, entry.session.id)
           const unbind = this.coordinator.bindExternalAgent(agent, entry.session.id)
           scope.effect(() => () => { unbind(); this.owners.delete(agent) }, 'computer use: external member identity')
-          // This Agent has no model input. Only explicit computer calls use this scoped native executor.
-          const pipeline = new ToolExecutionPipeline(scope)
-          scope.tools.setExecutor({ describe: tools => ({ schemas: tools.map(tool => projectToolSchema(tool, false)) }), execute: input => executeToolBatch(input, pipeline, () => 1) })
+          // This Agent has no model input. Explicit maintenance calls use the native registry;
+          // the guard below keeps its scoped surface limited to the active computer-use turn.
           scope.tools.guard(execution => {
             if (!supported(execution.name)) return 'COMPUTER_USE_TOOL_NOT_AVAILABLE'
             if (entry.controller.signal.aborted || this.entries.get(entry.session.id) !== entry) return 'COMPUTER_USE_TURN_NOT_RUNNING'
@@ -78,7 +75,7 @@ export class ExternalComputerSessions {
     const assembly = await ctx.systemPrompt.assemble({ scope: agent })
     signal.throwIfAborted(); entry.controller.signal.throwIfAborted()
     return { instructions: assembly.sections.filter(section => section.name.startsWith('computer-use:')).map(section => section.text).join('\n\n'),
-      tools: ctx.tools.definitions(agent).filter(tool => supported(tool.name)).map(tool => ({ name: tool.name, description: tool.description, parameters: tool.parameters })) }
+      tools: ctx.tools.getAll(agent).filter(tool => supported(tool.name)).map(tool => ({ name: tool.name, description: tool.description, parameters: tool.parameters })) }
   }
 
   async execute(id: string, name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<ExternalComputerResult> {
@@ -90,7 +87,7 @@ export class ExternalComputerSessions {
     const ctx = this.context()
     const operation = AbortSignal.any([signal, entry.controller.signal])
     operation.throwIfAborted()
-    if (!ctx.tools.executable(name, agent)) throw Error('COMPUTER_USE_TOOL_NOT_AVAILABLE')
+    if (!ctx.tools.get(name, agent)) throw Error('COMPUTER_USE_TOOL_NOT_AVAILABLE')
     return agent.runMaintenance(async maintenance => {
       const combined = AbortSignal.any([operation, maintenance])
       const batch = await ctx.agents.withInitiator(agent, () => ctx.tools.execute({ agent, signal: combined,

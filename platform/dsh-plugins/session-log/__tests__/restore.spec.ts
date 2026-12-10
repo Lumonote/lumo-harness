@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 
 import { PgSessionLog } from '../src/pg-log.ts'
@@ -84,6 +86,7 @@ async function bootNode(schema: string, holder: string) {
   await pg.init()
   const ctx = new Context()
   ctx.provide('tools', new ToolsStub(ctx))
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionStore)
   await apply(ctx, { connectionString: dsn, holder, leaseTtlMs: 30_000 })
   await waitReady(() => ctx.sessionLog.lease('restore-probe'), 'session_log 表')
@@ -105,7 +108,7 @@ describe(`从复制日志重建 —— 对真 PG（需 SESSION_LOG_TEST_DSN，�
     let expected: readonly SessionEvent[]
     try {
       await resetSchema(a.pg)
-      const session = a.ctx.sessions.create(SessionId(ref), { seed: [eventOf(0), eventOf(1, 'step/start')] })
+      const session = await createLiveSession(a.ctx, { id: SessionId(ref), seed: [eventOf(0), eventOf(1, 'step/start')] })
       session.append('turn/start', { turn: 3 } as never)
       expected = session.snapshotEvents()
       // 复制是队列异步的：等它真的落库再「杀」这个节点，否则验的不是重建而是竞态。

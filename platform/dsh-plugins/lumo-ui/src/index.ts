@@ -1716,7 +1716,7 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
     if (req.method !== 'GET') { writeJson(res, 405, { error: 'method not allowed' }); return }
     const params = new URLSearchParams()
     const incoming = new URL(req.url ?? '/', 'http://lumo.local').searchParams
-    for (const key of ['scope', 'limit', 'cursor', 'q', 'risk', 'worker_kind']) for (const value of incoming.getAll(key)) params.append(key, value)
+    for (const key of ['scope', 'limit', 'cursor', 'q', 'risk', 'worker_kind', 'project_id']) for (const value of incoming.getAll(key)) params.append(key, value)
     writeUpstream(res, await upstream(config, identity, 'governance', `/v1/workforce/progress?${params}`, req)); return
   }
   const taskProgress = pathname.match(/^\/lumo\/api\/tasks\/([^/]+)\/progress$/u)

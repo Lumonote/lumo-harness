@@ -31,6 +31,9 @@ import { clockTime, formatDuration, roomStateLabel } from './room-labels.ts'
 import { scopeKey } from './acp-session-state.ts'
 import { roomBriefPrompt } from '../../../acp-engines/src/room-scenarios.ts'
 import type { EngineProbeView } from './acp-session-panel.tsx'
+import { RoomExecutionOverview } from './room-execution-overview.tsx'
+import { roomActivityId } from './tool-status.ts'
+import { summarizeToolTitle } from './tool-title.ts'
 
 export const RoleRoomConversation = ({ room, asks, busy, send, action, answer, connectRole, setModel, setAppearance, switchProject, metadata, continueTopic, workflowAction, recentProjects = [], engines = [], configureRole, reorder, reviewRequest }: {
   reviewRequest?: <T>(path: string, init?: RequestInit) => Promise<T>
@@ -52,6 +55,8 @@ export const RoleRoomConversation = ({ room, asks, busy, send, action, answer, c
   const firstScenarioTask = room.brief && !room.turns.length && !room.workflows?.length && !room.handoff
   const [text, setText, draftError] = useConversationDraft(draftKey, 'text', firstScenarioTask ? roomBriefPrompt(room.brief!) : ''), [mode, setMode] = useConversationDraft<RoomMode>(draftKey, 'mode', firstScenarioTask ? 'relay' : 'direct'), [target, setTarget] = useConversationDraft(draftKey, 'target', room.coordinatorId)
   const [inspecting, setInspecting] = useState(''), [panel, setPanel] = useConversationDraft<ChatPanel>(draftKey, 'panel', null)
+  const [inspectingTool, setInspectingTool] = useState<string>()
+  const inspect = (sessionId: string, toolId?: string) => { setInspectingTool(toolId); setInspecting(sessionId) }
   const [reviewing, setReviewing] = useState('')
   useEffect(() => { setReviewing('') }, [draftKey])
   const [workflowTarget, setWorkflowTarget] = useState({ id: '', request: 0 })
@@ -68,8 +73,10 @@ export const RoleRoomConversation = ({ room, asks, busy, send, action, answer, c
   const locate = (id: string) => {
     setPanel(null)
     const element = [...(scroll.ref.current?.querySelectorAll<HTMLElement>('[data-activity-id]') ?? [])].find(el => el.dataset.activityId === id)
+    for (let parent = element?.parentElement; parent && parent !== scroll.ref.current; parent = parent.parentElement) if (parent instanceof HTMLDetailsElement) parent.open = true
     element?.scrollIntoView?.({ block: 'start' }); element?.focus({ preventScroll: true })
   }
+  const showPermissions = () => { setPanel(null); permissions.current?.focus(); permissions.current?.scrollIntoView?.({ block: 'nearest' }) }
   const submit = async () => {
     if ((!text.trim() && !attachments.files.length && !context.has) || busy || room.busy || sending.current) return
     sending.current = true
@@ -117,6 +124,7 @@ export const RoleRoomConversation = ({ room, asks, busy, send, action, answer, c
     .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
   return <section className="lumo-role-conversation" aria-label="角色协同对话">
     <header className="lumo-chat-header"><RoomLogo appearance={room.appearance} engines={room.roles.map(r => r.engineId)} /><div><h2>{room.name}</h2><small>{room.roles.length} 位成员 · {new Set(room.roles.map(r => r.engineId)).size} 个工具{room.busy ? ' · 正在回复' : ''}</small></div></header>
+    <RoomExecutionOverview room={room} asks={asks} toolConfig={toolConfig} locate={locate} permissions={showPermissions} />
     {draftError || context.error ? <p role="alert">{draftError || context.error}</p> : null}
     {reviewing && reviewRequest ? <div className="lumo-room-review"><ChatButton type="button" onClick={() => setReviewing('')}>关闭代码审阅</ChatButton><DiffReviewPanel key={reviewing} request={reviewRequest} initialSession={reviewing} /><WorktreeReviewPanel request={reviewRequest} session={reviewing} /></div> : null}
     {room.turns.length >= 20 && continueTopic ? <div className="lumo-conversation-handoff" role="status">此话题已有 {room.turns.length} / 24 轮，整理摘要后可继续新话题。<button type="button" disabled={busy || room.busy} onClick={() => { setContinuing(true); setPanel('settings') }}>继续新话题</button></div> : null}
@@ -128,11 +136,11 @@ export const RoleRoomConversation = ({ room, asks, busy, send, action, answer, c
       {room.handoff ? <details className="lumo-conversation-handoff" open><summary>承接的话题摘要</summary><AgentMarkdown text={room.handoff.summary} /></details> : null}
       {!room.turns.length && !room.workflows?.length ? <div className="lumo-chat-empty"><RoomLogo appearance={room.appearance} engines={room.roles.map(r => r.engineId)} /><h3>和你的团队开始对话</h3><p>直接发送给协调助理，或 @ 一位成员接着聊。</p><p>选择讨论或接力，可以让不同工具的角色共同完成任务。</p></div> : null}
       {timeline.map(entry => { if (entry.kind === 'turn') { const turn = entry.turn; return <section key={`turn:${turn.id}`} className="lumo-role-round"><UserChatMessage text={turn.text} attachments={turn.attachments} skills={turn.skills} files={turn.files} /><small className="lumo-chat-turn-meta">{turn.mode === 'direct' ? `发送给 ${room.roles.find(r => r.id === turn.targetRoleId)?.name ?? '成员'}` : turn.mode === 'relay' ? '角色接力' : '团队讨论'}{turn.state !== 'completed' ? ` · ${roomStateLabel(turn.state)}` : ''}</small>
-        <RoomDelegation room={room} turn={turn} inspect={setInspecting} toolConfig={toolConfig} />
+        <RoomDelegation room={room} turn={turn} inspect={inspect} toolConfig={toolConfig} />
         {turn.steps.map(step => { const role = room.roles.find(r => r.id === step.roleId)!; const modelId = room.sessionModels?.[step.roleId]?.currentModelId ?? role.modelId, model = resolveToolModelId(toolConfig(role.engineId), modelId) ?? toolDefaultModelId(toolConfig(role.engineId))
           const started = clockTime(step.startedAt ?? turn.createdAt), duration = formatDuration(step.startedAt, step.endedAt), ended = clockTime(step.endedAt)
-          return <article key={step.roleId} className={`lumo-role-reply lumo-chat-jump-target ${step.state}`} data-activity-id={`${turn.id}:${step.roleId}`} tabIndex={-1}><header><strong className="lumo-engine-heading"><EngineLogo engineId={role.engineId} small /><span>{role.name}{step.purpose === 'summary' ? ' · 汇总' : ''}</span></strong><small>{role.engineId}{model ? ` · ${model}` : ''}{started ? ` · ${started}` : ''}{step.state !== 'completed' ? ` · ${roomStateLabel(step.state)}` : ''}</small></header>
-            {step.tools?.length ? <RoomToolRows tools={step.tools} cwd={room.cwd} /> : null}
+          return <article key={step.roleId} className={`lumo-role-reply lumo-chat-jump-target ${step.state}`} data-activity-id={roomActivityId(turn.id, step.roleId)} tabIndex={-1}><header><strong className="lumo-engine-heading"><EngineLogo engineId={role.engineId} small /><span>{role.name}{step.purpose === 'summary' ? ' · 汇总' : ''}</span></strong><small>{role.engineId}{model ? ` · ${model}` : ''}{started ? ` · ${started}` : ''}{step.state !== 'completed' ? ` · ${roomStateLabel(step.state)}` : ''}</small></header>
+            {step.tools?.length ? <RoomToolRows tools={step.tools} cwd={room.cwd} activityId={id => roomActivityId(turn.id, step.roleId, id)} inspect={role.sessionId && room.sessionStates[role.id] !== 'missing' ? id => inspect(role.sessionId!, id) : undefined} /> : null}
             {step.text ? <AgentMarkdown text={step.text} streaming={step.state === 'running'} /> : <p className="lumo-muted">{roomStateLabel(step.state)}{step.state === 'running' ? '…' : ''}</p>}{step.error ? <p role="status">{step.error}</p> : null}{step.truncated ? <small>此回复已截断；完整内容请查看对应引擎会话。</small> : null}
             {step.state === 'completed' && ended ? <small className="lumo-role-reply-meta">{ended} 完成{duration ? ` · ${duration}` : ''}</small> : null}</article> })}
         {turn.notices?.map((notice, index) => <p key={`notice:${index}`} role="status" className="lumo-muted">{notice}</p>)}
@@ -182,14 +190,16 @@ export const RoleRoomConversation = ({ room, asks, busy, send, action, answer, c
         {reorder ? <div className="lumo-room-member-order" role="group" aria-label={`${role.name} 发言顺序`}><span>发言顺序 {index + 1}</span><ChatButton type="button" variant="ghost" aria-label={`${role.name} 上移`} title="上移（更早回答）" disabled={busy || room.busy || index === 0} onClick={() => move(role.id, -1)}>↑</ChatButton><ChatButton type="button" variant="ghost" aria-label={`${role.name} 下移`} title="下移（更晚回答）" disabled={busy || room.busy || index === room.roles.length - 1} onClick={() => move(role.id, 1)}>↓</ChatButton>{role.id === room.coordinatorId ? null : <ChatButton type="button" variant="ghost" disabled={busy || room.busy} onClick={() => void reorder({ order, coordinatorId: role.id })}>设为主导</ChatButton>}</div> : null}
       </article>)}</div>{workflowAction ? <RoomRoleEditor room={room} busy={busy} action={workflowAction} /> : null}</>}
       remote={<ChatRemoteExecution scope={{kind: 'room', id: room.id, realm: room.realm, userId: room.userId, ...(room.projectId ? {projectId: room.projectId} : {})}} scopePath={`/lumo/api/acp/rooms/${room.id}`} initialTask={text || room.turns.at(-1)?.text || ''} roles={room.roles} selectedRoleId={target} disabled={busy} />}
-      activity={<AgentChatActivity running={room.busy} pending={asks.length} onPermissions={() => { setPanel(null); permissions.current?.focus(); permissions.current?.scrollIntoView?.({ block: 'nearest' }) }}
-        entries={[...room.turns].reverse().flatMap(turn => turn.steps.map(step => ({
-          id: `${turn.id}:${step.roleId}`, title: room.roles.find(role => role.id === step.roleId)?.name ?? step.roleId,
-          detail: `${turn.text || '附件 / 上下文消息'}${step.purpose === 'summary' ? ' · 汇总' : ''}${step.error ? ` · ${step.error}` : ''}`,
-          state: step.state, icon: <EngineLogo engineId={room.roles.find(role => role.id === step.roleId)?.engineId ?? ''} small />,
-          jump: () => locate(`${turn.id}:${step.roleId}`),
-        })))} />} />
+      activity={<AgentChatActivity key={draftKey} running={room.busy} pending={asks.length} onPermissions={showPermissions}
+        entries={[...room.turns].reverse().flatMap(turn => turn.steps.flatMap(step => {
+          const role = room.roles.find(role => role.id === step.roleId), source = { id: step.roleId, label: role?.name ?? step.roleId, engine: role?.engineId ?? '未知工具' }
+          const icon = <EngineLogo engineId={source.engine} small />, stepId = roomActivityId(turn.id, step.roleId)
+          return [{ id: stepId, title: step.purpose === 'summary' ? '成员汇总' : '成员回复', source, icon, detail: step.error || turn.text || '附件 / 上下文消息', state: step.state, jump: () => locate(stepId) },
+            ...[...(step.tools ?? [])].reverse().map(tool => ({ id: roomActivityId(turn.id, step.roleId, tool.id), title: tool.title,
+              ...summarizeToolTitle(tool.title, tool.kind), source, icon, detail: tool.result ?? (tool.exitCode !== undefined ? `退出码 ${tool.exitCode}` : ''), state: tool.status,
+              jump: () => locate(roomActivityId(turn.id, step.roleId, tool.id)) }))]
+        }))} />} />
     </div>
-    {inspecting ? <aside className="lumo-member-session" aria-label="成员执行详情" onKeyDown={e => { if (e.key === 'Escape' && !e.defaultPrevented) { e.stopPropagation(); setInspecting('') } }}><button type="button" className="lumo-chat-icon-button" aria-label="关闭成员详情" title="关闭成员详情" onClick={() => setInspecting('')}><CloseIcon size={16} /></button><AcpSessionPanel key={inspecting} initialSessionId={inspecting} readOnly /></aside> : null}
+    {inspecting ? <aside className="lumo-member-session" aria-label="成员执行详情" onKeyDown={e => { if (e.key === 'Escape' && !e.defaultPrevented) { e.stopPropagation(); inspect('') } }}><button type="button" className="lumo-chat-icon-button" aria-label="关闭成员详情" title="关闭成员详情" onClick={() => inspect('')}><CloseIcon size={16} /></button><AcpSessionPanel key={JSON.stringify([inspecting, inspectingTool])} initialSessionId={inspecting} initialToolCallId={inspectingTool} readOnly /></aside> : null}
   </section>
 }

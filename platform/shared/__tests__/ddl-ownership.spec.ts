@@ -492,6 +492,12 @@ const SHAPE_CHECKS: Array<{ label: string; a: DdlSource; b: DdlSource; prerequis
   },
 ]
 
+SHAPE_CHECKS.push({
+  label: '代码审阅评论与处理历史（TS session-log ↔ 迁移 058）',
+  a: { files: [MIGRATION_DIR + '/058_diff_comment_states.sql'] },
+  b: { files: ['dsh-plugins/session-log/src/pg-diff-comments.ts'], constName: 'DIFF_COMMENTS_DDL' },
+})
+
 const sharedCache = new Map<string, Promise<string[]>>()
 
 function sharedTablesOf(check: (typeof SHAPE_CHECKS)[number]): Promise<string[]> {

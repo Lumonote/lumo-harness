@@ -24,6 +24,7 @@ Istio SDS 管理，不应创建或挂载通用私钥 Secret。上线前还应启
 | `compose.minio-source.yml` | 服务器单例 / 集群 | Docker Compose 构建覆盖文件 | 未指定 `LUMO_MINIO_IMAGE` 时，从固定 MinIO 源码版本构建本地镜像 |
 | `compose.control-plane.bundle.yml` | 服务器单例 / 集群 | Docker Compose 基础文件 | 10 个控制面 API 进程共用一个 `api-bundle` 容器和镜像 |
 | `compose.standalone.yml` | 服务器单例 | Docker Compose 形态覆盖 | 将 10 个 API、单实例调度与协作进程合并到 `api-bundle`，另运行 DSH Web |
+| `dev-stack.sh` | 服务器开发 | 本地 Docker Compose 项目 | 以独立项目名、凭据文件和宿主端口运行 Standalone 开发栈 |
 | `compose.cluster.yml` | 服务器集群 | Docker Compose 形态覆盖 | 声明集群专属中间件、DSH Web、策略与模型服务；共享组件只覆盖差异项 |
 | `compose.cluster.compact.yml` | Cluster 默认开发 | Compose 叠加文件 | `api-bundle` 内运行 `scheduler-0` 和 `collaborator-0`，每个执行集群的 DSH bundle 另运行一个 Scheduler |
 | `compose.cluster.single.yml` | Cluster 单执行节点体验 | Compose 叠加文件 | 10 个容器；一个调度器、一个协作进程、一个 Web、一个执行节点，知识向量存入 PostgreSQL |
@@ -32,6 +33,33 @@ Istio SDS 管理，不应创建或挂载通用私钥 Secret。上线前还应启
 | `helm/` | Cluster | 生产 | 控制面服务 Helm chart、健康探针和依赖配置 |
 | `compose.local.yml` | Legacy Local-lite | 本地 | 仅开发/CI：PG + Redis + Embedding，不作为产品发行包 |
 | `migrations/` + `migrate.sh` | — | — | 版本化平台迁移记录与执行入口 |
+
+## 隔离的服务器开发栈
+
+`dev-stack.sh` 用独立的 `lumo-platform-dev` Compose 项目启动 Standalone 服务端开发拓扑，
+因此可以和常规 `lumo-platform` 部署并行运行；本地桌面单机仍使用 SQLite，不需要 Docker。
+从仓库根目录运行：
+
+```sh
+./platform/deploy/dev-stack.sh up -d --build
+./platform/deploy/dev-stack.sh ps
+./platform/deploy/dev-stack.sh logs -f dsh-node
+./platform/deploy/dev-stack.sh config
+./platform/deploy/dev-stack.sh down
+```
+
+首次运行会在 `platform/deploy/.env.dev.local` 创建仅当前用户可读写的随机开发凭据文件，
+该文件受 `.gitignore` 忽略。可用 `LUMO_ENV_FILE=/绝对路径/dev.env` 指定已有文件；
+相对路径按当前工作目录解析。`LUMO_COMPOSE_EXTRA_FILES` 与 `up.sh` 一样接受冒号分隔的
+Compose 覆盖文件，并会在 `ps`、`logs`、`config` 和 `down` 时复用。
+
+开发栈默认使用单独的宿主端口：Web `14173`，控制面 `28080` 起，PostgreSQL `25432`、
+Redis `26379`、MinIO `29000/29001`、RocketMQ `29876` 和 Nacos `28848`。可在启动前通过
+`compose.standalone.yml` 中相应的 `LUMO_STANDALONE_*_HOST_PORT` 变量或
+`LUMO_CONSOLE_PORT` / `LUMO_PROMETHEUS_PORT` 调整端口。
+
+`down` 默认保留此开发项目的数据卷；只有显式运行 `./platform/deploy/dev-stack.sh down --volumes`
+才会删除该项目的卷和本地数据。
 
 ## 单节点 Docker 功能体验
 

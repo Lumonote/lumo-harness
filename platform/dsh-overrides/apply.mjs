@@ -41,11 +41,45 @@ function replaceExactlyOnce(source, before, after, file) {
   return source.slice(0, first) + after + source.slice(first + before.length)
 }
 
+/** Apply one of several complete upstream layouts without weakening the anchor check. */
+function replaceOneOfExactlyOnce(source, alternatives, file) {
+  const matches = alternatives.map(([before, after]) => ({
+    before, after, first: source.indexOf(before),
+  })).filter(match => match.first !== -1)
+  const anchor = alternatives.map(([before]) => before).join('\n--- OR ---\n')
+  if (matches.length !== 1) {
+    const kind = matches.length ? 'ambiguous' : 'missing'
+    if (collecting) {
+      missedAnchors.push({ file, anchor, kind })
+      return source
+    }
+    if (matches.length) throw new Error(`Lumo DSH overlay: ${file} contains more than one supported upstream anchor`)
+    throw new Error(`Lumo DSH overlay: ${file} does not contain any expected upstream anchor: ${JSON.stringify(anchor.slice(0, 240))}`)
+  }
+  const [{ before, after, first }] = matches
+  if (source.indexOf(before, first + before.length) !== -1) {
+    if (collecting) {
+      missedAnchors.push({ file, anchor, kind: 'ambiguous' })
+      return source
+    }
+    throw new Error(`Lumo DSH overlay: ${file} contains the selected upstream anchor more than once`)
+  }
+  return source.slice(0, first) + after + source.slice(first + before.length)
+}
+
 function patchFile(root, relativePath, replacements, marker = 'LUMO_DSH_OVERLAY') {
   const file = resolve(root, relativePath)
   let source = readFileSync(file, 'utf8')
   if (source.includes(marker)) return
   for (const [before, after] of replacements) source = replaceExactlyOnce(source, before, after, relativePath)
+  writeFileSync(file, source)
+}
+
+function patchOneOfFile(root, relativePath, alternatives, marker) {
+  const file = resolve(root, relativePath)
+  let source = readFileSync(file, 'utf8')
+  if (source.includes(marker)) return
+  source = replaceOneOfExactlyOnce(source, alternatives, relativePath)
   writeFileSync(file, source)
 }
 
@@ -205,39 +239,57 @@ export function applyLumoDshOverrides(root) {
   ], 'LUMO_STREAM_BACKPRESSURE')
 
   // 2) 客户端：连接看似存活时的连续载波失败由「第 2 次即 terminal」改为有界指数
-  //    退避（2/4/8s，5 次封顶），宿主短暂繁忙不再撕裂会话的事件窗口。
-  patchFile(root, 'packages/api/gateway/src/client/remote-stream.ts', [[
-    "  signal.throwIfAborted()\n"
-      + "  if (connection.generation.getSnapshot() !== undefined) {\n"
-      + "    if (attempt === 1) return\n"
-      + "    throw error\n"
-      + "  }\n",
-    "  signal.throwIfAborted()\n"
-      + "  if (connection.generation.getSnapshot() !== undefined) {\n"
-      + "    if (attempt === 1) return\n"
-      + "    // LUMO_CARRIER_BACKOFF: an alive-looking connection that keeps failing\n"
-      + "    // the carrier used to go terminal on the second attempt, tearing the\n"
-      + "    // session's event window down. A bounded exponential backoff lets a\n"
-      + "    // busy or restarting host self-heal before the domain layer sees a\n"
-      + "    // terminal error.\n"
-      + "    if (attempt <= 5) {\n"
-      + "      await new Promise<void>((resolve, reject) => {\n"
-      + "        let timer: ReturnType<typeof setTimeout> | undefined\n"
-      + "        const aborted = (): void => {\n"
-      + "          if (timer !== undefined) clearTimeout(timer)\n"
-      + "          reject(new Error('Remote stream retry backoff aborted', { cause: signal.reason }))\n"
-      + "        }\n"
-      + "        timer = setTimeout(() => {\n"
-      + "          signal.removeEventListener('abort', aborted)\n"
-      + "          resolve()\n"
-      + "        }, Math.min(1000 * 2 ** (attempt - 2), 8000))\n"
-      + "        signal.addEventListener('abort', aborted, { once: true })\n"
-      + "      })\n"
-      + "      return\n"
-      + "    }\n"
-      + "    throw error\n"
-      + "  }\n",
-  ]], 'LUMO_CARRIER_BACKOFF')
+  //    退避（1/2/4/8s，最多五次），宿主短暂繁忙不再撕裂会话的事件窗口。alpha.4
+  //    增加了 socket-loss generation 栅栏；保留它，只扩展仍存活载波的重试分支。
+  const carrierBackoff = "    // LUMO_CARRIER_BACKOFF: an alive-looking connection that keeps failing\n"
+    + "    // the carrier used to go terminal on the second attempt, tearing the\n"
+    + "    // session's event window down. A bounded exponential backoff lets a\n"
+    + "    // busy or restarting host self-heal before the domain layer sees a\n"
+    + "    // terminal error.\n"
+    + "    if (attempt <= 5) {\n"
+    + "      await new Promise<void>((resolve, reject) => {\n"
+    + "        let timer: ReturnType<typeof setTimeout> | undefined\n"
+    + "        const aborted = (): void => {\n"
+    + "          if (timer !== undefined) clearTimeout(timer)\n"
+    + "          reject(new Error('Remote stream retry backoff aborted', { cause: signal.reason }))\n"
+    + "        }\n"
+    + "        timer = setTimeout(() => {\n"
+    + "          signal.removeEventListener('abort', aborted)\n"
+    + "          resolve()\n"
+    + "        }, Math.min(1000 * 2 ** (attempt - 2), 8000))\n"
+    + "        signal.addEventListener('abort', aborted, { once: true })\n"
+    + "        if (signal.aborted) aborted()\n"
+    + "      })\n"
+    + "      return\n"
+    + "    }\n"
+  patchOneOfFile(root, 'packages/api/gateway/src/client/remote-stream.ts', [
+    [
+      "  signal.throwIfAborted()\n"
+        + "  if (connection.generation.getSnapshot() !== undefined) {\n"
+        + "    if (attempt === 1) return\n"
+        + "    throw error\n"
+        + "  }\n",
+      "  signal.throwIfAborted()\n"
+        + "  if (connection.generation.getSnapshot() !== undefined) {\n"
+        + "    if (attempt === 1) return\n"
+        + carrierBackoff
+        + "    throw error\n"
+        + "  }\n",
+    ],
+    [
+      "  const current = connection.generation.getSnapshot()\n"
+        + "  if (current !== undefined && current !== stale) {\n"
+        + "    if (socketLoss || attempt === 1) return\n"
+        + "    throw error\n"
+        + "  }\n",
+      "  const current = connection.generation.getSnapshot()\n"
+        + "  if (current !== undefined && current !== stale) {\n"
+        + "    if (socketLoss || attempt === 1) return\n"
+        + carrierBackoff
+        + "    throw error\n"
+        + "  }\n",
+    ],
+  ], 'LUMO_CARRIER_BACKOFF')
 
   // 3) Session 层：terminal 失败后保留事件窗口（eventSource 本就不清），并以有界
   //    退避自动重开事件流；open() 成功走 replace 全量恢复窗口，无需手动刷新。

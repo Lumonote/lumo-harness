@@ -2,7 +2,9 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import { afterEach, describe, expect, it } from 'vitest'
 import { installDiffAnnotator } from '../src/diff-annotator.ts'
 import { DIFF_RECORD, type DiffAnnotator } from '../../../shared/seam-contracts/diff-attribution.ts'
@@ -11,8 +13,9 @@ afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await c
 async function fixture() {
   const cwd = await mkdtemp(join(tmpdir(), 'lumo-diff-')), ctx = new Context()
   cleanup.push(() => rm(cwd, { recursive: true, force: true }), () => ctx.fiber.dispose())
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionStore)
-  const session = ctx.sessions.create(SessionId('s1'), { meta: { cwd } })
+  const session = await createLiveSession(ctx, { id: SessionId('s1'), meta: { cwd } })
   const hooks: Record<string, (...args: any[]) => any> = {}
   let annotator!: DiffAnnotator
   installDiffAnnotator({ on: (name: string, handler: (...args: any[]) => any) => { hooks[name] = handler }, effect: () => {}, logger: { warn: () => {} },

@@ -10,13 +10,20 @@ Lumo Harness 不 fork、不修改 dsh（第一铁律）。为了让发布可以�
 
 | Lumo Harness | dsh tag | dsh commit | 验证状态 | 已知问题 |
 |---|---|---|---|---|
-| 1.2.3（2026-11-19）/ 当前 dev | `dsh-v0.2.3-alpha.2` | `4b399c39a6d1479cd84ca591b4d7c88e24d38a96` | ⚠️ 部分验证：2026-12-03 只读 overlay 兼容检查通过；覆盖层 8 文件、71 项测试通过 | 本轮未重跑完整 CI、集群验收和桌面打包；1.2.3 的历史限制见 CHANGELOG |
+| 1.2.3（2026-11-19）/ 当前 dev 发布输入 | `dsh-v0.2.3-alpha.2` | `4b399c39a6d1479cd84ca591b4d7c88e24d38a96` | ⚠️ 部分验证：2026-12-10 固定 pin 覆盖层 34/34；隔离 pin 副本的 224 个客户端声明项目与 TS 静态门禁通过 | 未完成本轮全量 CI、空缓存发行构建、真实集群和桌面包验收；全量 Vitest 有环境错误，见下文 |
 | 当前 dev（2026-12-03 兼容修复，未改 pin） | — | `841f76d3c51966375ebed9b25512ebce4ac02079` | ⚠️ 部分验证：对应源码归档的只读 overlay 检查通过；同一套覆盖层 8 文件、71 项测试通过 | 已修复用户报告的三个锚点失配；完整 CI 与该版本桌面产物仍待验收 |
+| 前瞻候选（2026-12-10，本地 master） | `dsh-v0.2.3-alpha.4` | `da0d9842537f4ce472691d53ad9467eaa5a0b0a8` | ⚠️ 覆盖层兼容检查通过；候选覆盖层 34/34 | 不是发布 pin；完整平台构建、全量回归、集群与桌面验收未完成 |
 | ≤1.2.2 | 跟随 `master`（没有钉版） | 不可考 | — | 2026-10：本地停在 `dsh-v0.2.1-alpha.1`，CI 拉到的 master 改了 `stream-server.ts`，导致 Windows 打包时锚点失配 |
 
 验证状态的含义：✅ 全量 CI、集群验收和桌面打包都通过；⚠️ 部分验证；❌ 已知不兼容。
 
-2026-12-09 补充：当前 dev 在固定 alpha.2 的本地隔离目录完成平台全量回归（4187 通过、0 失败、387 跳过）、工具测试与客户端声明/装配检查。复用了本机依赖和 Host 产物，没有完成空缓存发行构建、真实集群与桌面包验收，因此仍为“部分验证”。具体输入与边界见[续开发验证](./continuation-verification-2026-12-09.md)。工作区 alpha.4 源码保持只读，不能由本轮结果推断其兼容性。
+2026-12-09 补充：当前 dev 在固定 alpha.2 的本地隔离目录完成平台全量回归（4187 通过、0 失败、387 跳过）、工具测试与客户端声明/装配检查。复用了本机依赖和 Host 产物，没有完成空缓存发行构建、真实集群与桌面包验收，因此仍为“部分验证”。具体输入与边界见[续开发验证](./continuation-verification-2026-12-09.md)。当日尚未验证 alpha.4；该候选于 12 月 10 日单独检查，结果见下文。
+
+2026-12-10 补充：覆盖层测试默认从 `platform/dsh-pin.json` 读取正式输入；设置 `LUMO_UPSTREAM_REF` 才检查候选提交。固定 alpha.2 覆盖层 34/34，候选 alpha.4 覆盖层 34/34；`check-compatibility.mjs` 对 alpha.4 检查了 6 个登记包、7 个变更文件，所有锚点匹配。固定 pin 隔离副本重新生成 224 个客户端声明项目，TS 静态门禁通过。
+
+当日全平台 Vitest 实际结束为 462 通过、82 失败、53 跳过；22 个测试文件报告失败，共有 38 个运行错误，包含沙箱禁止本地监听（`EPERM`）、GitHub/DNS/超时及 NSIS 下载 504。不能据此宣称全量通过，也不能把所有错误归因于产品代码。当前工作区直接执行 TS 静态门禁时，守卫和服务端项目类型检查通过，客户端类型检查因 alpha.4 未导出 `PdfDataPreview`、`ExcelDataPreview` 而失败；这是与发布 pin 输入不一致，固定 pin 隔离副本的门禁结果才代表正式构建输入。未设置 `LUMO_TEST_PG_DSN`，真实迁移/存储并发与重启验证、空缓存发行构建、真实集群和桌面包仍待验收。当前仍为“部分验证”；步骤见[当前完成状态与发布验收清单](./current-readiness-2026-12-10.md)。
+
+用户手动拉取上游后再次复核：只读检出的 `HEAD` 与 `origin/master` 均为 `da0d9842537f4ce472691d53ad9467eaa5a0b0a8`，工作树干净；候选兼容检查与 34 项覆盖层测试再次通过。该结果记录的是本地拉取后的 ref，不代表远端之后没有新提交。
 
 ## 2026-12-03 覆盖层兼容修复
 
@@ -36,15 +43,17 @@ Lumo Harness 不 fork、不修改 dsh（第一铁律）。为了让发布可以�
 ```sh
 # 1. 拿到候选 commit（上游 master，或某个 dsh-v* tag 对应的 SHA）
 node platform/tools/resolve-upstream-ref.mjs --latest
-git -C deepseek-harness fetch --tags && git -C deepseek-harness checkout <sha>
-# 2. 只读兼容检查，再跑平台测试
-node platform/dsh-overrides/check-compatibility.mjs deepseek-harness
-corepack pnpm -C deepseek-harness install && corepack pnpm -C deepseek-harness run build
-corepack pnpm -C platform typecheck   # 以 platform/package.json 实际脚本为准
-corepack pnpm -C platform test
-# 3. 改写 pin，在上面的矩阵里加一行，然后提 PR（CI 会在新的 pin 上跑）
+# 2. 在 deepseek-harness/ 之外准备一次性候选仓库；不得在跟踪 master 的只读检出中 checkout
+git clone --filter=blob:none https://github.com/deepseek-ai/deepseek-harness.git /private/tmp/dsh-candidate
+git -C /private/tmp/dsh-candidate fetch --tags origin master
+git -C /private/tmp/dsh-candidate checkout --detach <sha>
+# 3. 只读兼容检查与候选覆盖层测试
+node platform/dsh-overrides/check-compatibility.mjs /private/tmp/dsh-candidate
+LUMO_DSH_SOURCE_ROOT=/private/tmp/dsh-candidate LUMO_UPSTREAM_REF=<sha> \
+  node platform/node_modules/vitest/vitest.mjs run platform/dsh-overrides/__tests__/overlay.spec.ts
+# 4. 在 CI 的 upstream_ref 输入中验证完整候选构建；全部验收通过后才更新 pin 并提 PR
 node platform/tools/resolve-upstream-ref.mjs --bump <sha> <tag>
-# 4. 确认 dsh 树是干净的
+# 5. 确认只读跟踪检出仍干净
 git -C deepseek-harness status --porcelain -uno     # 必须没有输出
 ```
 
