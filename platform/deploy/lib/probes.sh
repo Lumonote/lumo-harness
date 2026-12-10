@@ -118,6 +118,11 @@ function emit(svc, raw,   e, parts, n, last, cont, host, hp, logical) {
   e = raw
   gsub(/["' \t]/, "", e)             # 去掉引号与空白
   sub(/\/[a-z]+$/, "", e)            # /tcp /udp
+  # Compose 的 `${VAR:-default}` 在短语法里含一个额外冒号；先保护这个分隔符，
+  # 再去掉插值括号，让默认宿主端口仍作为倒数第二段解析。否则 `parts[n-1]`
+  # 会变成 `${VAR` 或 `-18080}`，开发/部署拓扑里覆盖默认端口的变量会被误报成不可判定。
+  gsub(/:-/, "#", e)
+  gsub(/[{}]/, "", e)
   if (e == "") return
   n = split(e, parts, ":")
   if (n < 2) return                  # `- 8090`：只写容器端口、不绑宿主，不产生探针面
@@ -127,7 +132,7 @@ function emit(svc, raw,   e, parts, n, last, cont, host, hp, logical) {
   if (cont < LO || cont > HI) return
   host = ""
   hp = parts[n - 1]
-  if (hp ~ /[0-9]+$/) {              # 含 `:-18080}` 这类默认值形态
+  if (hp ~ /[0-9]+$/) {              # 含 `$VAR#18080` 这类已保护的 Compose 默认值形态
     host = hp
     sub(/^.*[^0-9]/, "", host)
   }
