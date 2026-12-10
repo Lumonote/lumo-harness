@@ -45,8 +45,8 @@ describe('diff review UI', () => {
     expect(screen.getByRole('status').textContent).toContain('没有同时匹配')
   })
   it('saves comments with the selected immutable version and clears them on session change', async () => {
-    const digest = 'a'.repeat(64), comment = { id: 'id', session_id: 's1', entry_seq: 1, version_digest: digest, author_id: 'user', text: '请补充边界检查' }
-    const request = vi.fn().mockImplementation(async (_path, init) => init ? { comment } : { session_ref: 's1', entries: [{ ...row, version_digest: digest }], comments_enabled: true })
+    const digest = 'a'.repeat(64), comment = { session_id: 's1', entry_seq: 1, call_id: 'call1', file: 'code.ts', version_digest: digest, author_id: 'user', text: '请补充边界检查' }
+    const request = vi.fn().mockImplementation(async (_path, init) => init ? { comment: { ...comment, id: JSON.parse(init.body).id } } : { session_ref: 's1', entries: [{ ...row, version_digest: digest }], comments_enabled: true })
     render(<DiffReviewPanel request={request} initialSession="s1" />)
     fireEvent.change(await screen.findByRole('textbox', { name: 'code.ts 评论' }), { target: { value: comment.text } })
     fireEvent.click(screen.getByRole('button', { name: '保存评论' }))

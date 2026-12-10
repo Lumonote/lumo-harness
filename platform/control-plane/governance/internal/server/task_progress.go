@@ -81,7 +81,7 @@ func (s *Server) workforceProgress(w http.ResponseWriter, r *http.Request) {
 	if !ok || !s.requireDelegationAuthority(w, r, c) {
 		return
 	}
-	allowedParameters := map[string]bool{"scope": true, "limit": true, "cursor": true, "q": true, "risk": true, "worker_kind": true}
+	allowedParameters := map[string]bool{"scope": true, "limit": true, "cursor": true, "q": true, "risk": true, "worker_kind": true, "project_id": true}
 	for key, values := range r.URL.Query() {
 		if !allowedParameters[key] || len(values) != 1 {
 			writeError(w, http.StatusBadRequest, "invalid_filter", "unknown or repeated workforce parameter")
@@ -120,7 +120,7 @@ func (s *Server) workforceProgress(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = parsed
 	}
-	filter := domain.WorkforceProgressFilter{Query: r.URL.Query().Get("q"), Risk: r.URL.Query().Get("risk"), WorkerKind: r.URL.Query().Get("worker_kind")}
+	filter := domain.WorkforceProgressFilter{Query: r.URL.Query().Get("q"), Risk: r.URL.Query().Get("risk"), WorkerKind: r.URL.Query().Get("worker_kind"), ProjectID: r.URL.Query().Get("project_id")}
 	filter.Normalize()
 	after, encode, err := store.WorkforceProgressCursor(c.realm, c.userID, scope, filter, r.URL.Query().Get("cursor"))
 	if err != nil {

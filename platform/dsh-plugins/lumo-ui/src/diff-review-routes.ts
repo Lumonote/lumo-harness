@@ -1,8 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { RequestIdentity } from './identity.ts'
-import type { DiffAnnotator, DiffComment } from '../../../shared/seam-contracts/diff-attribution.ts'
+import { DiffCommentConflict, type DiffAnnotator, type DiffComment } from '../../../shared/seam-contracts/diff-attribution.ts'
 import { diffVersionDigest } from '../../session-log/src/diff-comments.ts'
 import { SessionOwnerClient } from '../../../shared/session-owners.ts'
+import { handleDiffCommentState } from './diff-comment-routes.ts'
 
 export interface DiffReviewConfig { deploymentMode: string; sessionControlUrl: string; controlPlaneToken: string }
 export const validReviewSession = (session: string) => /^[A-Za-z0-9._:@/-]{1,200}$/u.test(session) && !session.split('/').some(part => part === '..' || part === '.')
@@ -26,14 +27,16 @@ export async function reviewJSON(req: IncomingMessage, limit = 16_384): Promise<
 export async function handleDiffReviewRoute(req: IncomingMessage, res: ServerResponse, identity: RequestIdentity,
   config: DiffReviewConfig, annotator?: DiffAnnotator): Promise<boolean> {
   const url = new URL(req.url ?? '/', 'http://lumo.local')
-  if (url.pathname !== '/lumo/api/diff-review' && url.pathname !== '/lumo/api/diff-review/comments') return false
+  const state = url.pathname === '/lumo/api/diff-review/comments/state'
+  if (!state && url.pathname !== '/lumo/api/diff-review' && url.pathname !== '/lumo/api/diff-review/comments') return false
   const write = (status: number, value: unknown) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(value)) }
   const adding = url.pathname.endsWith('/comments') && req.method === 'POST'
-  if (!adding && (req.method !== 'GET' || url.pathname.endsWith('/comments'))) { write(405, { error: '请求方法不支持' }); return true }
+  if (state ? req.method !== 'GET' && req.method !== 'POST' : !adding && (req.method !== 'GET' || url.pathname.endsWith('/comments'))) { write(405, { error: '请求方法不支持' }); return true }
   const session = url.searchParams.get('session') ?? ''
   if (url.searchParams.getAll('session').length !== 1 || !validReviewSession(session)) { write(400, { error: '请提供有效的会话 ID' }); return true }
   if (!annotator) { write(503, { error: '代码变更记录服务尚未就绪' }); return true }
   if (!await authorizeReviewSession(identity, config, session)) { write(403, { error: '无法确认此会话的访问权限' }); return true }
+  if (state) { await handleDiffCommentState(req, identity, session, annotator, write); return true }
   if (adding) {
     if (!annotator.comments) { write(503, { error: '持久化评论服务尚未就绪' }); return true }
     let input: Record<string, unknown>
@@ -57,13 +60,13 @@ export async function handleDiffReviewRoute(req: IncomingMessage, res: ServerRes
         entry_seq: entry.seq, call_id: entry.call_id, file: entry.file, version_digest: input.version_digest, text: input.text.trim(),
         ...(input.side ? { side: input.side as 'before' | 'after', line: Number(input.line) } : {}) }
       write(201, { comment: await annotator.comments.add(comment) })
-    } catch { write(503, { error: '评论未能保存，请使用相同请求重试' }) }
+    } catch (error) { write(error instanceof DiffCommentConflict ? 409 : 503, { error: error instanceof DiffCommentConflict ? '评论请求与已保存内容冲突' : '评论未能保存，请使用相同请求重试' }) }
     return true
   }
   try {
     const entries = (await annotator.query(session)).map(row => ({ ...row, version_digest: diffVersionDigest(row) }))
     const comments = await annotator.comments?.list(identity.realm, session) ?? []
-    write(200, { session_ref: session, entries, comments, comments_enabled: !!annotator.comments })
+    write(200, { session_ref: session, entries, comments, comments_enabled: !!annotator.comments, comment_state_enabled: !!annotator.comments?.change && !!annotator.comments?.history })
   } catch { write(503, { error: '会话变更记录暂不可读，请稍后重试' }) }
   return true
 }

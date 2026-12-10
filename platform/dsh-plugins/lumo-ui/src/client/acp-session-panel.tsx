@@ -65,7 +65,7 @@ export function AcpSessionSection() {
   return acpPanelEnabled() ? <Section title="引擎会话" meta="ACP 编码助手"><AcpSessionPanel key={identityKey} identityKey={identityKey} onIdentity={setIdentityKey} /></Section> : null
 }
 
-export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIdentity, initialEngineId, initialModelId, initialSessionId, readOnly = false, historyTarget, hideHistory = false, onSessions, onSelection }: { hideHistory?: boolean; onSessions?(sessions: import('./acp-session-state.ts').SessionView[]): void; onSelection?(id: string): void; historyTarget?: HTMLElement | null; defaultCwd?: string; identityKey?: string; onIdentity?: (key: string) => void; initialEngineId?: string | undefined; initialModelId?: string | undefined; initialSessionId?: string | undefined; readOnly?: boolean }) {
+export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIdentity, initialEngineId, initialModelId, initialSessionId, initialToolCallId, readOnly = false, historyTarget, hideHistory = false, onSessions, onSelection }: { initialToolCallId?: string | undefined; hideHistory?: boolean; onSessions?(sessions: import('./acp-session-state.ts').SessionView[]): void; onSelection?(id: string): void; historyTarget?: HTMLElement | null; defaultCwd?: string; identityKey?: string; onIdentity?: (key: string) => void; initialEngineId?: string | undefined; initialModelId?: string | undefined; initialSessionId?: string | undefined; readOnly?: boolean }) {
   const [engines, setEngines] = useState<EngineProbeView[]>([])
   const [engineId, setEngineId] = useState<string>(() => { try { return initialEngineId ?? localStorage.getItem(ACP_ENGINE_PREF) ?? 'claude-code' } catch { return 'claude-code' } })
   const [cwd, setCwd] = useState(defaultCwd)
@@ -133,8 +133,16 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
   const close = () => action('release')
 
   const scroll = useChatScroll(items, draftKey), permissions = useRef<HTMLDivElement>(null)
+  const [toolFocus, setToolFocus] = useState<{ index: number; request: number; session: string }>()
+  const initialToolIndex = session?.id === initialSessionId && initialToolCallId ? items.findIndex(item => item.kind === 'tool' && item.toolCallId === initialToolCallId) : -1
+  useEffect(() => {
+    if (initialToolIndex >= 0 && session) setToolFocus(previous => ({ index: initialToolIndex, request: (previous?.request ?? 0) + 1, session: session.id }))
+  }, [initialToolIndex, initialToolCallId, session?.id])
   const locate = (index: number) => {
     setPanel(null)
+    if (items[index]?.kind === 'tool' && session) {
+      setToolFocus(previous => ({ index, request: (previous?.request ?? 0) + 1, session: session.id })); return
+    }
     const element = scroll.ref.current?.querySelector<HTMLElement>(`[data-activity-index="${index}"]`)
     element?.scrollIntoView?.({ block: 'start' }); element?.focus({ preventScroll: true })
   }
@@ -209,7 +217,7 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
       {hasMore ? <button type="button" onClick={() => void loadEarlier()}>加载更早消息</button> : null}
       {!items.length ? <div className="lumo-chat-empty"><EngineLogo engineId={session?.engineId ?? engineId} /><h3>{session ? '开始对话' : '和 AI 一起完成工作'}</h3><p>{session ? '在下方输入消息。' : '连接已有会话，或选择工具和工作区开始。'}</p></div> : null}
       {blocks.map(block => block.kind === 'tools'
-        ? <AgentToolGroup key={`tools:${block.indices[0]}`} items={block.items} indices={block.indices} />
+        ? <AgentToolGroup key={`tools:${block.indices[0]}`} items={block.items} indices={block.indices} focus={toolFocus?.session === session?.id ? toolFocus : undefined} />
         : <div key={block.index} data-activity-index={block.index} tabIndex={-1} className="lumo-chat-jump-target">{block.item.kind === 'text'
           ? block.item.role === 'user' ? <UserChatMessage text={block.item.text} attachments={block.item.attachments} skills={block.item.skills} files={block.item.files} /> : block.item.role === 'thought' ? <AgentThought text={block.item.text} /> : <article className="lumo-role-reply"><header><strong className="lumo-engine-heading"><EngineLogo engineId={session?.engineId ?? engineId} small /><span>{engines.find(e => e.id === (session?.engineId ?? engineId))?.label ?? session?.engineId ?? engineId}</span></strong><small>{[modelText(sessionModelId, session?.engineId), clockTime(block.item.at)].filter(Boolean).join(' · ')}</small></header><AgentMarkdown text={block.item.text} streaming={running && block.index === items.length - 1} /></article>
           : block.item.kind === 'plan' ? <AgentPlan entries={block.item.entries} /> : block.item.kind === 'notice' ? <div className="lumo-acp-notice">{block.item.text}</div> : null}</div>)}

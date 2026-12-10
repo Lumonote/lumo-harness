@@ -1,10 +1,11 @@
 import { CodeBlock, DiffBlock, PathLabel } from '@deepseek-ai/dsh-client-ui-primitives'
-import { memo, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { diffCounts, resultSummary } from '../../../acp-engines/src/room-tools.ts'
 import { formatDuration } from './room-labels.ts'
 import { summarizeToolTitle } from './tool-title.ts'
 import type { TranscriptItem } from './acp-session-state.ts'
 import './conversation-details.css'
+import { toolStateCounts, toolStateLabel } from './tool-status.ts'
 
 export const codeLabels = { copyLabel: '复制', copiedLabel: '已复制', toolbarLabels: { codeLabel: '文本', wrapLabel: '自动换行', unwrapLabel: '取消换行' } }
 const status: Record<string, string> = { pending: '等待中', in_progress: '执行中', running: '执行中', completed: '已完成', failed: '失败', cancelled: '已停止' }
@@ -17,8 +18,9 @@ export type ToolItem = Extract<TranscriptItem, { kind: 'tool' }>
  * 引擎给的标题常常是整条 shell 命令，直接铺开既难读又占满整屏；这里只把它压成一行，
  * 原文完整保留在 title 属性和展开详情里，不做任何推测性改写。
  */
-export const AgentToolResult = memo(({ item }: { item: ToolItem }) => {
+export const AgentToolResult = memo(({ item, reveal }: { item: ToolItem; reveal?: object | undefined }) => {
   const [open, setOpen] = useState(false)
+  useEffect(() => { if (reveal) setOpen(true) }, [reveal])
   const expandable = !!(item.input || item.output || item.diffs?.length || item.locations?.length || item.exitCode !== undefined)
   const { action, target } = summarizeToolTitle(item.title, item.toolKind)
   const { added, removed } = diffCounts(item.diffs)
@@ -32,10 +34,10 @@ export const AgentToolResult = memo(({ item }: { item: ToolItem }) => {
     </span> : null}
     <span className="lumo-tool-meta">{meta}</span>
   </>
-  const label = `${item.title} · ${status[item.status] ?? item.status}`
+  const label = `${item.title} · ${toolStateLabel(item.status)}`
   return <div className="lumo-native-content lumo-execution-content lumo-tool-row" data-status={item.status}>
     {expandable
-      ? <button type="button" className="lumo-tool-summary" aria-expanded={open} title={label} onClick={() => setOpen(!open)}>{summary}</button>
+      ? <button type="button" className="lumo-tool-summary" aria-label={label} aria-expanded={open} title={label} onClick={() => setOpen(!open)}>{summary}</button>
       : <div className="lumo-tool-summary" title={label}>{summary}</div>}
     {open ? <div className="lumo-tool-detail">
       {item.input ? <div aria-label="工具输入"><CodeBlock code={item.input} {...codeLabels} /></div> : null}
@@ -48,22 +50,31 @@ export const AgentToolResult = memo(({ item }: { item: ToolItem }) => {
 })
 
 /** 连续多条工具调用收成一个分组：标题给真实计数，条目仍逐条可见、可定位。 */
-export const AgentToolGroup = ({ items, indices }: { items: ToolItem[]; indices: number[] }) => {
+export const AgentToolGroup = ({ items, indices, focus }: { items: ToolItem[]; indices: number[]; focus?: { index: number; request: number } | undefined }) => {
   const [open, setOpen] = useState(true)
-  const failed = items.filter(item => item.status === 'failed').length
-  const done = items.filter(item => item.status === 'completed').length
-  const running = items.length - done - failed
-  return <section className="lumo-tool-group" aria-label={`工具调用 ${items.length} 项`}>
+  const group = useRef<HTMLElement>(null)
+  const target = focus && indices.includes(focus.index) ? focus : undefined
+  useEffect(() => { if (target) setOpen(true) }, [target])
+  useEffect(() => {
+    if (!open || !target) return
+    const element = group.current?.querySelector<HTMLElement>(`[data-activity-index="${target.index}"]`)
+    element?.scrollIntoView?.({ block: 'nearest' }); element?.focus({ preventScroll: true })
+  }, [open, target])
+  const counts = toolStateCounts(items)
+  return <section ref={group} className="lumo-tool-group" aria-label={`工具调用 ${items.length} 项`}>
     <button type="button" className="lumo-tool-group-head" aria-expanded={open} onClick={() => setOpen(!open)}>
       <span className="lumo-tool-group-chevron" aria-hidden="true">{open ? '⌄' : '›'}</span>
       <strong>工具调用 {items.length} 项</strong>
       <span className="lumo-tool-group-counts">
-        {running ? <span className="lumo-tool-count-running">{running} 项执行中</span> : null}
-        {done ? <span>{done} 项完成</span> : null}
-        {failed ? <span className="lumo-tool-count-failed">{failed} 项失败</span> : null}
+        {counts.running ? <span className="lumo-tool-count-running">{counts.running} 项执行中</span> : null}
+        {counts.pending ? <span>{counts.pending} 项等待中</span> : null}
+        {counts.completed ? <span>{counts.completed} 项完成</span> : null}
+        {counts.failed ? <span className="lumo-tool-count-failed">{counts.failed} 项失败</span> : null}
+        {counts.cancelled ? <span>{counts.cancelled} 项已停止</span> : null}
+        {counts.unknown ? <span>{counts.unknown} 项状态待确认</span> : null}
       </span>
     </button>
-    {open ? <div className="lumo-tool-group-body">{items.map((item, position) => <div key={item.toolCallId || indices[position]} data-activity-index={indices[position]} tabIndex={-1} className="lumo-chat-jump-target"><AgentToolResult item={item} /></div>)}</div> : null}
+    {open ? <div className="lumo-tool-group-body">{items.map((item, position) => <div key={item.toolCallId || indices[position]} data-activity-index={indices[position]} tabIndex={-1} className="lumo-chat-jump-target"><AgentToolResult item={item} reveal={target?.index === indices[position] ? target : undefined} /></div>)}</div> : null}
   </section>
 }
 

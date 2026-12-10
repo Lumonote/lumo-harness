@@ -30,7 +30,7 @@ it.each([false, true])('serializes concurrent public runtime recovery without de
     let done = false, output = ''
     process.stdout!.on('data', data => { output += data }); process.stderr!.on('data', data => { output += data })
     const completion = new Promise<{ code: number | null; output: string }>(resolve => process.on('close', code => { done = true; resolve({ code, output }) }))
-    return { completion, finished: () => done }
+    return { completion, finished: () => done, output: () => output }
   }
   const until = async (condition: () => boolean) => {
     const deadline = Date.now() + 15_000
@@ -39,7 +39,7 @@ it.each([false, true])('serializes concurrent public runtime recovery without de
   try {
     const first = start('first')
     await until(() => existsSync(join(barriers, 'ready-first')) || first.finished())
-    expect(first.finished()).toBe(false)
+    expect(first.finished(), first.output()).toBe(false)
     const second = start('second')
     await until(() => existsSync(join(barriers, 'ready-second')) || second.finished())
     writeFileSync(join(barriers, 'go-first'), 'continue')
@@ -72,13 +72,16 @@ it('recovers after the process holding the recovery claim is killed', async () =
   const start = (actor: string) => {
     const child = spawn(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', worker, root, work, barriers, actor], { stdio: ['ignore', 'pipe', 'pipe'] })
     children.push(child)
-    return { child, completion: new Promise<number | null>(resolve => child.on('close', resolve)) }
+    let output = ''
+    child.stdout!.on('data', data => { output += data })
+    child.stderr!.on('data', data => { output += data })
+    return { child, completion: new Promise<number | null>(resolve => child.on('close', resolve)), output: () => output }
   }
   try {
     const first = start('killed')
     const deadline = Date.now() + 15_000
     while (!existsSync(join(barriers, 'ready-killed'))) {
-      expect(first.child.exitCode).toBeNull()
+      expect(first.child.exitCode, first.output()).toBeNull()
       if (Date.now() > deadline) throw new Error('child did not acquire recovery claim')
       await delay(5)
     }

@@ -23,6 +23,10 @@ import { brandWebBuild } from '../brand-web.mjs'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const dshRoot = resolve(process.env['LUMO_DSH_SOURCE_ROOT'] ?? resolve(repoRoot, 'deepseek-harness'))
+const dshPin = JSON.parse(readFileSync(resolve(repoRoot, 'platform/dsh-pin.json'), 'utf8')) as { sha: string }
+// Unit tests use the release pin by default, even when a developer's read-only
+// checkout has advanced. Set LUMO_UPSTREAM_REF to exercise a candidate SHA or master.
+const dshRef = process.env['LUMO_UPSTREAM_REF'] ?? dshPin.sha
 
 /** 覆盖层触碰的上游文件；保留旧项目顺序以稳定现有用例的读取下标。 */
 const PATCHED = [
@@ -64,16 +68,17 @@ function temporaryRoot(label: string): string {
 }
 
 /**
- * 把上游当前 HEAD 的文件铺进临时目录。走 `git show` 而不是读工作区 —— 工作区可能
- * 带着尚未迁移的改动，那样测的就不是「覆盖层能否作用于干净上游」了。
+ * 把目标上游版本的文件铺进临时目录。默认读取发布 pin；通过
+ * LUMO_UPSTREAM_REF 可显式检查候选 SHA 或 master。走 `git show` 而不是读工作区 ——
+ * 工作区可能带着尚未迁移的改动，那样测的就不是「覆盖层能否作用于干净上游」了。
  *
- * 走 HEAD 而不是某个固定 tag：上游 checkout 跟随 master，所以这份护栏会自动对着
- * 最新上游跑，`git pull` 之后锚点若漂移，跑测试就红，不必等到打桌面包才发现。
+ * 前瞻兼容性由 check-compatibility.mjs 针对候选 checkout 执行；普通回归保持与发布
+ * 输入一致，避免本机跟随 master 的 checkout 让正式 pin 测试产生误报。
  */
 function stagePristineUpstream(label: string): string {
   const root = temporaryRoot(label)
   for (const relativePath of PATCHED) {
-    const source = execFileSync('git', ['-C', dshRoot, 'show', `HEAD:${relativePath}`], { encoding: 'utf8' })
+    const source = execFileSync('git', ['-C', dshRoot, 'show', `${dshRef}:${relativePath}`], { encoding: 'utf8' })
     const target = resolve(root, relativePath)
     mkdirSync(dirname(target), { recursive: true })
     writeFileSync(target, source)
@@ -253,7 +258,7 @@ describe('applyLumoDshOverrides', () => {
     expect(() => applyLumoDshOverrides(root)).toThrow(/directory\.ts/u)
   })
 
-  it('全部锚点与上游 HEAD 同步,一次报全漂移点而不是逐个抛错', () => {
+  it('全部锚点与所选上游版本同步，一次报全漂移点而不是逐个抛错', () => {
     // 上游一次重构常同时漂移多处，而 replaceExactlyOnce 在第一个失配处就抛错——
     // 逐个修要跑 N 遍完整桌面构建才知道下一个卡在哪。诊断模式一次报全：返回非空
     // 即覆盖层落后于上游，失败信息里直接给出文件与锚点文本。
@@ -422,7 +427,7 @@ describe('applyLumoDshOverrides', () => {
     const root = stagePristineUpstream('anchors')
     applyLumoDshOverrides(root)
     for (const file of [...PATCHED.slice(0, 6), 'packages/client/ui-workspace/src/client/rows/WorkspaceBrowser.tsx', 'packages/client/ui-workspace/src/client/locales.ts']) {
-      expect(read(root, file)).toBe(execFileSync('git', ['show', `HEAD:${file}`], { cwd: dshRoot, encoding: 'utf8' }))
+      expect(read(root, file)).toBe(execFileSync('git', ['show', `${dshRef}:${file}`], { cwd: dshRoot, encoding: 'utf8' }))
     }
     for (const directory of ['packages/client/ui-conversation', 'packages/client/ui-sidebar', 'packages/client/ui-workspace']) {
       expect(overriddenPackageDirectories).not.toContain(directory)
@@ -439,7 +444,16 @@ describe('applyLumoDshOverrides', () => {
     expect(remoteStream).toContain('LUMO_CARRIER_BACKOFF')
     expect(remoteStream).toContain('if (attempt <= 5)')
     // 保留原有「首次失败立即重试」的快速路径，只有后续失败才退避。
-    expect(remoteStream).toContain('if (attempt === 1) return')
+    expect(remoteStream).toContain(remoteStream.includes('const socketLoss = error instanceof RemoteStreamSocketLostError')
+      ? 'if (socketLoss || attempt === 1) return'
+      : 'if (attempt === 1) return')
+    expect(remoteStream).toContain('Math.min(1000 * 2 ** (attempt - 2), 8000)')
+    expect(remoteStream).toContain('if (signal.aborted) aborted()')
+    // alpha.4 的 socket-loss stale-generation 栅栏必须完整保留。
+    if (remoteStream.includes('const socketLoss = error instanceof RemoteStreamSocketLostError')) {
+      expect(remoteStream).toContain('if (socketLoss || attempt === 1) return')
+      expect(remoteStream).toContain('generation !== stale')
+    }
 
     const session = read(root, 'packages/api/session-controller/src/client/sessions/session.ts')
     expect(session).toContain('scheduleStreamReopen')
@@ -567,6 +581,44 @@ describe('applyLumoDshOverrides', () => {
     const anchor = 'const MAX_MISSED_HEARTBEATS = 2\n'
     writeFileSync(target, source.replace(anchor, anchor + anchor))
     expect(() => { applyLumoDshOverrides(root) }).toThrow(/contains the upstream anchor more than once/u)
+  })
+
+  it('载波重试锚点缺失或同时匹配多个上游布局时明确拒绝', () => {
+    const root = stagePristineUpstream('carrier-anchor-drift')
+    const relativePath = 'packages/api/gateway/src/client/remote-stream.ts'
+    const target = resolve(root, relativePath)
+    const source = readFileSync(target, 'utf8')
+    const latest = source.includes('const socketLoss = error instanceof RemoteStreamSocketLostError')
+    const current = latest
+      ? '  const current = connection.generation.getSnapshot()\n'
+        + '  if (current !== undefined && current !== stale) {\n'
+        + '    if (socketLoss || attempt === 1) return\n'
+        + '    throw error\n'
+        + '  }\n'
+      : '  signal.throwIfAborted()\n'
+        + '  if (connection.generation.getSnapshot() !== undefined) {\n'
+        + '    if (attempt === 1) return\n'
+        + '    throw error\n'
+        + '  }\n'
+    const other = latest
+      ? '  signal.throwIfAborted()\n'
+        + '  if (connection.generation.getSnapshot() !== undefined) {\n'
+        + '    if (attempt === 1) return\n'
+        + '    throw error\n'
+        + '  }\n'
+      : '  const current = connection.generation.getSnapshot()\n'
+        + '  if (current !== undefined && current !== stale) {\n'
+        + '    if (socketLoss || attempt === 1) return\n'
+        + '    throw error\n'
+        + '  }\n'
+
+    writeFileSync(target, source.replace(current, '  // unsupported carrier retry layout\n'))
+    expect(() => applyLumoDshOverrides(root)).toThrow(/remote-stream\.ts does not contain any expected upstream anchor/u)
+    expect(diagnoseOverlayAnchors(root)).toEqual([expect.objectContaining({ file: relativePath, kind: 'missing' })])
+
+    writeFileSync(target, source + `\n${other}`)
+    expect(() => applyLumoDshOverrides(root)).toThrow(/remote-stream\.ts contains more than one supported upstream anchor/u)
+    expect(diagnoseOverlayAnchors(root)).toEqual([expect.objectContaining({ file: relativePath, kind: 'ambiguous' })])
   })
 })
 

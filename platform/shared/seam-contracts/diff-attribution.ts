@@ -17,11 +17,24 @@ export interface DiffComment {
   id: string; realm: string; session_id: string; author_id: string; created_at: number
   entry_seq: number; call_id: string; file: string; version_digest: string; text: string
   side?: 'before' | 'after'; line?: number
+  resolution?: DiffCommentResolution
+}
+export interface DiffCommentResolution {
+  id: string; revision: number; status: 'open' | 'resolved'; author_id: string; created_at: number
+}
+export interface DiffCommentChange {
+  id: string; realm: string; session_id: string; comment_id: string; version_digest: string
+  expected_revision: number; status: 'open' | 'resolved'; author_id: string; created_at: number
+}
+export class DiffCommentConflict extends Error {
+  constructor(message = '评论状态已变化，请重新读取后操作') { super(message); this.name = 'DiffCommentConflict' }
 }
 /** A separate append-only review stream; comments never impersonate agent edits. */
 export interface DiffCommentStore {
   list(realm: string, session: string): Promise<DiffComment[]>
   add(comment: DiffComment): Promise<DiffComment>
+  change?(change: DiffCommentChange): Promise<DiffCommentResolution>
+  history?(realm: string, session: string, commentId: string): Promise<DiffCommentResolution[]>
 }
 export interface DiffAnnotator {
   query(session: string): Promise<DiffReviewEntry[]>

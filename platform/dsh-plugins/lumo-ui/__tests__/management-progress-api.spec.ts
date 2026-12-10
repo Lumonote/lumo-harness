@@ -157,8 +157,8 @@ it('rejects traversal and unsupported mutations', async () => {
 })
 it('forwards bounded workforce filters and duplicate values for server validation', async () => {
  const fetch = vi.fn().mockResolvedValue(new Response('{"items":[]}')); vi.stubGlobal('fetch', fetch)
- await invoke('GET', '/lumo/api/workforce/progress?q=Alice&q=Bob&risk=blocked&worker_kind=agent&scope=all&realm=forged')
- expect(fetch.mock.calls[0]![0]).toBe('http://governance.test/v1/workforce/progress?scope=all&q=Alice&q=Bob&risk=blocked&worker_kind=agent')
+ await invoke('GET', '/lumo/api/workforce/progress?q=Alice&q=Bob&risk=blocked&worker_kind=agent&project_id=p-1&scope=all&realm=forged')
+ expect(fetch.mock.calls[0]![0]).toBe('http://governance.test/v1/workforce/progress?scope=all&q=Alice&q=Bob&risk=blocked&worker_kind=agent&project_id=p-1')
 })
 it('reads an authorized task outside the currently loaded directory page', async () => {
  const fetch = vi.fn().mockResolvedValue(new Response('{"id":"t-2"}')); vi.stubGlobal('fetch', fetch)

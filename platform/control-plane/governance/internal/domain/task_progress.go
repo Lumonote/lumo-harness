@@ -111,10 +111,12 @@ type WorkforceProgressFilter struct {
 	Query      string `json:"q"`
 	Risk       string `json:"risk"`
 	WorkerKind string `json:"worker_kind"`
+	ProjectID  string `json:"project_id"`
 }
 
 func (f *WorkforceProgressFilter) Normalize() {
 	f.Query = strings.ToLower(strings.TrimSpace(f.Query))
+	f.ProjectID = strings.TrimSpace(f.ProjectID)
 	if f.Risk == "" {
 		f.Risk = "all"
 	}
@@ -126,6 +128,9 @@ func (f *WorkforceProgressFilter) Normalize() {
 func (f WorkforceProgressFilter) Validate() error {
 	if len([]rune(f.Query)) > 200 || strings.IndexFunc(f.Query, unicode.IsControl) >= 0 {
 		return fmt.Errorf("q must be at most 200 characters without control characters")
+	}
+	if len([]rune(f.ProjectID)) > 200 || strings.IndexFunc(f.ProjectID, unicode.IsControl) >= 0 {
+		return fmt.Errorf("project_id must be at most 200 characters without control characters")
 	}
 	switch f.Risk {
 	case "all", "blocked", "overdue", "stale", "awaiting_review", "at_risk", "active", "accepted":
@@ -151,6 +156,9 @@ func WorkforceWorkerKind(task DelegatedTask) string {
 }
 
 func (f WorkforceProgressFilter) Matches(item WorkforceProgressItem) bool {
+	if f.ProjectID != "" && item.Task.ProjectID != f.ProjectID {
+		return false
+	}
 	if f.WorkerKind != "all" && WorkforceWorkerKind(item.Task) != f.WorkerKind {
 		return false
 	}
