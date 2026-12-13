@@ -12,14 +12,15 @@ import { dirname } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import { ASK_RUN_TREE_EVENT } from '../../../shared/seam-contracts/asks.ts'
-import { applyRunTreeEvent, emptyRunTree, selectRootTask, type RunTreeDelta, type RunTreeEvent, type RunTreeNode, type RunTreeState } from '../../../shared/seam-contracts/run-tree.ts'
+import { applyRunTreeEvent, emptyRunTree, runNodeId, selectRootTask, subagentNodeId, type RunTreeDelta, type RunTreeEvent, type RunTreeNode, type RunTreeState } from '../../../shared/seam-contracts/run-tree.ts'
 
 const MAX_NODES = 5000
 
 export class RunTreeStore {
   private state: RunTreeState = emptyRunTree()
   private readonly listeners = new Set<(delta: RunTreeDelta) => void>()
-  constructor(private readonly file?: string) {
+  constructor(private readonly file?: string, private readonly maxNodes = MAX_NODES) {
+    if (!Number.isSafeInteger(maxNodes) || maxNodes < 1) throw new Error('run tree node limit must be a positive integer')
     if (file && existsSync(file)) {
       for (const line of readFileSync(file, 'utf8').split('\n')) {
         if (!line.trim()) continue
@@ -28,12 +29,21 @@ export class RunTreeStore {
     }
   }
   apply(event: RunTreeEvent): RunTreeDelta {
+    const previous = this.state
     this.state = applyRunTreeEvent(this.state, event)
-    if (Object.keys(this.state.nodes).length > MAX_NODES) this.prune()
+    const targetId = targetNodeId(this.state, event)
+    if (Object.keys(this.state.nodes).length > this.maxNodes) this.prune(targetId)
     if (this.file) {
       try { mkdirSync(dirname(this.file), { recursive: true }); appendFileSync(this.file, `${JSON.stringify(event)}\n`) } catch { /* 持久化失败不影响内存视图 */ }
     }
-    const delta = { seq: this.state.seq, event }
+    const current = targetId ? this.state.nodes[targetId] : undefined
+    // A client may reconnect after the event that made this incoming event
+    // stale. Publish the authoritative node so that it cannot replay the raw
+    // stale event against a snapshot that lacks reducer tombstones.
+    const publishedEvent = current && previous.nodes[targetId!] === current
+      ? { type: 'node.upsert' as const, node: structuredClone(current) }
+      : event
+    const delta = { seq: this.state.seq, event: publishedEvent }
     for (const listener of this.listeners) { try { listener(delta) } catch { /* 单个订阅者异常不影响其他 */ } }
     return delta
   }
@@ -47,12 +57,56 @@ export class RunTreeStore {
   }
   subscribe(listener: (delta: RunTreeDelta) => void): () => void { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
   /** 超限时丢弃最早结束的终态子 Agent（内存视图；日志保留供审计） */
-  private prune(): void {
-    const done = Object.values(this.state.nodes).filter(n => n.kind === 'subagent' && n.endedAt).sort((a, b) => (a.endedAt ?? '').localeCompare(b.endedAt ?? ''))
+  private prune(protectedNodeId?: string): void {
     const nodes = { ...this.state.nodes }
-    for (const n of done.slice(0, Math.max(0, Object.keys(nodes).length - MAX_NODES))) delete nodes[n.id]
-    this.state = { ...this.state, nodes }
+    const sessions = { ...this.state.sessions }, resume = { ...this.state.resume }
+    const target = Math.max(0, Object.keys(nodes).length - this.maxNodes)
+    const childCounts = new Map<string, number>()
+    for (const node of Object.values(nodes)) if (node.parentId) childCounts.set(node.parentId, (childCounts.get(node.parentId) ?? 0) + 1)
+    const candidates = Object.values(nodes).filter(node => node.id !== protectedNodeId && node.kind === 'subagent' && !!node.endedAt && !childCounts.get(node.id))
+      .sort((a, b) => (a.endedAt ?? '').localeCompare(b.endedAt ?? ''))
+    const insertCandidate = (node: RunTreeNode) => {
+      let low = 0, high = candidates.length
+      while (low < high) {
+        const middle = (low + high) >>> 1
+        if ((candidates[middle]!.endedAt ?? '').localeCompare(node.endedAt ?? '') <= 0) low = middle + 1
+        else high = middle
+      }
+      candidates.splice(low, 0, node)
+    }
+    let removed = 0
+    while (removed < target) {
+      // Prune leaves only. Removing a completed parent while a child still
+      // runs would sever the live subtree and break session-filtered views.
+      const leaf = candidates.shift()
+      if (!leaf) break
+      delete nodes[leaf.id]
+      if (leaf.sessionId && sessions[leaf.sessionId] === leaf.id) delete sessions[leaf.sessionId]
+      delete resume[leaf.id]
+      if (leaf.parentId) {
+        const count = (childCounts.get(leaf.parentId) ?? 1) - 1
+        childCounts.set(leaf.parentId, count)
+        const parent = nodes[leaf.parentId]
+        if (count === 0 && parent?.id !== protectedNodeId && parent?.kind === 'subagent' && parent.endedAt) insertCandidate(parent)
+      }
+      removed++
+    }
+    this.state = { ...this.state, nodes, sessions, resume }
   }
+}
+
+function targetNodeId(state: RunTreeState, event: RunTreeEvent): string | undefined {
+  if (event.type === 'node.upsert') return event.node.id
+  if (event.type === 'subagent.start' || event.type === 'subagent.end') return subagentNodeId(event.childSessionId)
+  if (event.sessionRef && state.sessions[event.sessionRef]) return state.sessions[event.sessionRef]
+  if (event.runId) {
+    const run = runNodeId(event.runId)
+    if (state.nodes[run]) return run
+    const child = Object.values(state.nodes).find(node => node.kind === 'subagent' && node.detail === `dsh-run:${event.runId}`)
+    if (child) return child.id
+  }
+  if (event.type === 'ask.resolved') return Object.values(state.nodes).find(node => node.askIds.includes(event.askId))?.id
+  return undefined
 }
 
 function subtreeOf(state: RunTreeState, node: RunTreeNode, sessions: Set<string>): boolean {

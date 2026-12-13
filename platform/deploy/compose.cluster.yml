@@ -25,6 +25,8 @@ volumes:
 services:
   api-bundle:
     command: ["/usr/local/bin/lumo-control-plane-bundle", "api"]
+    labels:
+      lumo.probe.targets: "edge-gateway:8080,connector-gateway:8082,registry:8084,usage-ledger:8085,projects:8086,flows:8087,llm-gateway:8088,governance:8089,terminal-gateway:8090,session-control:8092"
     ports:
       - "18080:8080"
       - "18082:8082"
@@ -628,6 +630,8 @@ services:
   # `docker compose up` 会直接 `port is already allocated`。
   scheduler-0:
     profiles: [cluster-full]
+    labels:
+      lumo.probe.targets: "scheduler-0:8083"
     restart: unless-stopped
     # 复用 api-bundle 构建的控制面镜像。
     command: ["/usr/local/bin/scheduler"]
@@ -664,6 +668,8 @@ services:
   # 验证它确实在报，再撤旧路径，比在一次改动里两头都动安全。
   scheduler-cluster-a:
     profiles: [cluster-full]
+    labels:
+      lumo.probe.targets: "scheduler-cluster-a:8083"
     restart: unless-stopped
     # 复用 api-bundle 构建的控制面镜像。
     command: ["/usr/local/bin/scheduler"]
@@ -675,6 +681,8 @@ services:
     ports: ["18094:8083"]
   scheduler-cluster-b:
     profiles: [cluster-full]
+    labels:
+      lumo.probe.targets: "scheduler-cluster-b:8083"
     restart: unless-stopped
     # 复用 api-bundle 构建的控制面镜像。
     command: ["/usr/local/bin/scheduler"]
@@ -687,6 +695,8 @@ services:
 
   collaborator-0:
     profiles: [cluster-full]
+    labels:
+      lumo.probe.targets: "collaborator-0:8081"
     restart: unless-stopped
     # 复用 api-bundle 构建的控制面镜像。
     command: ["/usr/local/bin/collaborator"]

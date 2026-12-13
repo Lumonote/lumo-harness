@@ -88,6 +88,16 @@ export async function getPlacement(opts: PlacementIdentity): Promise<Record<stri
   return await res.json() as Record<string, unknown>
 }
 
+/** Read-only lookup used to decide whether an unregistered continuation ID is reusable. */
+export async function findPlacement(opts: PlacementIdentity): Promise<Record<string, unknown> | undefined> {
+  const res = await rawFetch(`${opts.base}/v1/placements/${encodeURIComponent(opts.childId)}`, {
+    headers: schedulerHeaders(opts), signal: opts.signal,
+  })
+  if (res.status === 404) { await res.body?.cancel(); return undefined }
+  if (!res.ok) throw new RemoteSubagentError(`Scheduler placement query failed (HTTP ${res.status})`, 'PLACEMENT_QUERY_FAILED')
+  return await res.json() as Record<string, unknown>
+}
+
 /** Cancellation is durable server-side; a 202 remains pending until the host settles. */
 export async function cancelPlacement(opts: PlacementIdentity & { attempt?: number; nodeId?: string }): Promise<boolean> {
   const res = await rawFetch(`${opts.base}/v1/tasks/${encodeURIComponent(opts.childId)}/cancel`, {

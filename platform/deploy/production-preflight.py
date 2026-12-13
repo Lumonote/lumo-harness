@@ -13,7 +13,11 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-import yaml
+
+try:
+    import yaml  # type: ignore
+except ModuleNotFoundError:  # pragma: no cover - exercised by minimal CI images
+    yaml = None
 
 
 def run(*command, input=None):
@@ -36,6 +40,32 @@ def require(condition, message):
     # Production checks must remain active under python -O/PYTHONOPTIMIZE.
     if not condition:
         raise RuntimeError(message)
+
+
+def load_rendered_manifests(text):
+    """Parse Helm output without making the read-only gate import-fragile.
+
+    PyYAML is the normal production dependency because Helm emits YAML. The
+    test and preflight bootstrap images may intentionally contain only the
+    Python standard library, while their Helm fixture output is JSON (also a
+    valid YAML document). Accept that narrow fallback and fail with an
+    actionable dependency message for real YAML instead of failing during
+    module import.
+    """
+    if yaml is not None:
+        return [doc for doc in yaml.safe_load_all(text) if doc]
+    documents = []
+    for raw in text.split('---'):
+        raw = raw.strip()
+        if not raw or raw == '...':
+            continue
+        try:
+            value = json.loads(raw)
+        except json.JSONDecodeError as error:
+            raise RuntimeError('PyYAML is required to parse non-JSON Helm output; install PyYAML 6.x') from error
+        if value:
+            documents.append(value)
+    return documents
 
 
 def verify_secret(name, keys, data):
@@ -95,7 +125,7 @@ def main():
     chart = Path(__file__).parent / 'helm/lumo-platform'
     text = run('helm', 'template', release, str(chart), '--namespace', namespace,
                '-f', str(chart / 'values.cluster.yaml'), '-f', str(chart / 'values.production.yaml'), '-f', values)
-    docs = [doc for doc in yaml.safe_load_all(text) if doc]
+    docs = load_rendered_manifests(text)
     references = {}
     def walk(value):
         if isinstance(value, dict):

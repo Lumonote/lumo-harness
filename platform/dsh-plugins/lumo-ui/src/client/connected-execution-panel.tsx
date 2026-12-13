@@ -33,7 +33,7 @@ function ScopedConnectedExecutionPanel({ connectionId, taskId, runId, attempt, p
   const base = `${CONNECTIONS}/${encodeURIComponent(connectionId)}/runner/executions`
   const [execution, setExecution] = useState<Execution>(), [error, setError] = useState(''), [answerError, setAnswerError] = useState('')
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [revision, setRevision] = useState(0)
-  const identity = useRef<string>(), mounted = useRef(true), pending = useRef(false)
+  const identity = useRef<string | undefined>(undefined), mounted = useRef(true), pending = useRef(false)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   useEffect(() => {
     const abort = new AbortController(); let inflight = false

@@ -64,7 +64,7 @@ export const RoleRoomCreate = ({ engines, busy, create, initialAgents, recentPro
   }
   const [appearance, setAppearance] = useState(DEFAULT_APPEARANCE)
   const [error, setError] = useState('')
-  const request = useRef<{ signature: string; id: string }>()
+  const request = useRef<{ signature: string; id: string } | undefined>(undefined)
   const update = (id: string, key: 'name' | 'engineId', value: string) => setRoles(rows => rows.map(r => {
     if (r.id !== id) return r
     const next = { ...r, [key]: value }

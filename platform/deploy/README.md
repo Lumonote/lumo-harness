@@ -45,6 +45,7 @@ Istio SDS 管理，不应创建或挂载通用私钥 Secret。上线前还应启
 ./platform/deploy/dev-stack.sh ps
 ./platform/deploy/dev-stack.sh logs -f dsh-node
 ./platform/deploy/dev-stack.sh config
+./platform/deploy/dev-stack.sh smoke
 ./platform/deploy/dev-stack.sh down
 ```
 
@@ -60,6 +61,10 @@ Redis `26379`、MinIO `29000/29001`、RocketMQ `29876` 和 Nacos `28848`。可�
 
 `down` 默认保留此开发项目的数据卷；只有显式运行 `./platform/deploy/dev-stack.sh down --volumes`
 才会删除该项目的卷和本地数据。
+
+`smoke` 适用于已经启动的开发栈：等待当前 Compose 项目的服务进入 running/healthy，再从渲染后
+的配置读取实际发布端口并逐个请求控制面 `/healthz`。因此自定义 `LUMO_STANDALONE_*_HOST_PORT`
+覆盖值会被真实使用。
 
 ## 单节点 Docker 功能体验
 
@@ -301,6 +306,17 @@ Docker daemon 可达性、Compose 渲染、必需拓扑、控制面令牌和 Reg
 `smoke-cluster.sh` 会自动运行基础预检。因此没有 Docker socket 权限或缺失部署变量时，会在
 读取容器状态之前以具体的前置条件失败，而不是将其误报为应用故障。
 
+Standalone 启动后可运行服务器单例验收：
+
+```sh
+bash ./platform/deploy/smoke-standalone.sh
+```
+
+该脚本使用与 `up.sh standalone` 相同的 Compose 文件和可选覆盖，检查容器健康状态以及控制面
+HTTP `/healthz`。Cluster smoke 与行为探针也从 `docker compose config --format json` 读取渲染后的
+宿主端口。探针服务资格由各 Compose 服务的 `lumo.probe.targets` 标签显式声明；不能仅凭端口号
+推断控制面身份（例如 RocketMQ HTTP Proxy 的容器端口也是 8081）。
+
 ### 启动前自动确保 DSH 源码
 
 优先使用包装脚本启动。根目录不存在 `deepseek-harness/` 时，它会从
@@ -357,12 +373,14 @@ Cluster 全部容器启动后执行统一冒烟验收；脚本会等待全部服
 ./platform/deploy/probes-cluster.sh
 ```
 
-- **目标端从拓扑派生，不写名单。** 探针集合来自共享文件、API bundle、cluster 形态和
-  compact overlay 中容器端口落在控制面段（默认 `8080-8099`）的逻辑服务。脚本会将物理
-  bundle 端口映射回 edge-gateway、Scheduler 等逻辑名。新增一个控制面服务会自动多一条探针，删掉/改名会
-  报 `probe-targets-not-derived` 而不是静默少跑一条。`probes-cluster-verify.sh` 会用
-  写死的期望条数（cluster compact 14 / standalone 12）与它对照，并验证「容器端口挪出控制面段
-  就跟着少一条」。
+- **目标端从拓扑派生，不写运行时端口名单。** Compose 服务通过 `lumo.probe.targets` 标签
+  声明需要检查的逻辑服务名和容器端口；实际宿主端口从 profile 过滤后的 Compose 合并渲染结果
+  读取。探针资格不再靠端口范围猜测，因此 RocketMQ HTTP Proxy 的 8081 不会误入控制面探针。
+  新增控制面服务时应同步添加标签；`probes-cluster-verify.sh` 和渲染模型测试以写死的期望集合
+  拦截漏配、误配或拓扑漂移。缺少所有探针声明时会报
+  `probe-targets-not-derived`，而不是静默少跑一条。`probes-cluster-verify.sh` 会用
+  写死的期望集合（cluster compact 14 / standalone 12）与它对照，并验证更改声明目标的容器端口
+  会使对应探针消失。
 - **区分「服务没起来」与「服务起来了但行为不对」。** 前者是 curl 传输错误
   （exit 7/28/6），后者是 HTTP 2xx/4xx/5xx。两者退出码都非零，所以报出来的是**分类文案**
   而不是状态码本身——这是「容器 up 但接口答得不对」这类故障唯一能被看见的地方。

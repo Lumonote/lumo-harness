@@ -160,6 +160,16 @@ gate.verify_secret('fixture', {'required'}, {})
                 preflight.verify_secret('fixture', {'LUMO_PG_DSN'}, {'LUMO_PG_DSN': base64.b64encode(dsn.encode()).decode()})
         preflight.verify_secret('fixture', {'LUMO_PG_DSN'}, {'LUMO_PG_DSN': base64.b64encode(b'postgres://prod:unique@database.example/prod?sslmode=verify-full').decode()})
 
+    def test_minimal_python_image_parses_json_fixture_but_rejects_real_yaml_without_pyyaml(self):
+        original = preflight.yaml
+        try:
+            preflight.yaml = None
+            self.assertEqual(preflight.load_rendered_manifests('{"kind":"Pod"}'), [{'kind': 'Pod'}])
+            with self.assertRaisesRegex(RuntimeError, 'PyYAML is required'):
+                preflight.load_rendered_manifests('apiVersion: v1\nkind: Pod\n')
+        finally:
+            preflight.yaml = original
+
 
 if __name__ == '__main__':
     unittest.main()

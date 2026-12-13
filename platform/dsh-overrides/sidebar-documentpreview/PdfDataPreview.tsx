@@ -1,6 +1,6 @@
 /** Present library-owned bytes through DSH's existing tab PDF renderer. */
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
-import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
+import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit/client'
 import { LazyPdfBody } from './pdf/LazyPdfBody.tsx'
 import type { PdfBodyProps } from './pdf/pdf.tsx'
 import { zh } from './pdf/locales.ts'

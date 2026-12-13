@@ -51,6 +51,23 @@ describe.skipIf(!dsn)('PostgreSQL callback receipts', () => {
     expect(await store.get('other-realm', 'bound-child')).toBeUndefined()
   })
 
+  it('elects one continuation identity and compare-and-swaps an aborted generation', async () => {
+    const key = 'source:continuation-request'
+    const reserved = await Promise.all([
+      store.reserveContinuation('realm', key, 'candidate-a'),
+      new PgSubagentReceipts(pool).reserveContinuation('realm', key, 'candidate-b'),
+    ])
+    expect(new Set(reserved).size).toBe(1)
+    const oldId = reserved[0]!
+    const rotated = await Promise.all([
+      store.rotateContinuation('realm', key, oldId, 'replacement-a'),
+      new PgSubagentReceipts(pool).rotateContinuation('realm', key, oldId, 'replacement-b'),
+    ])
+    expect(new Set(rotated).size).toBe(1)
+    expect(rotated[0]).not.toBe(oldId)
+    expect(await store.reserveContinuation('realm', key, 'candidate-c')).toBe(rotated[0])
+  })
+
   it('upgrades an old inbox concurrently without inventing legacy recovery ownership', async () => {
     const legacySchema = schema + '_legacy'
     await admin.query('CREATE SCHEMA ' + legacySchema)

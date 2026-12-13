@@ -16,8 +16,8 @@ export function CliInstallationPanel({ engineId, available, onChanged }: { engin
 function InstallationControls({ engineId, available, onChanged }: { engineId: string; available: boolean; onChanged(): void }) {
   const [tool, setTool] = useState<CliToolView>(), [error, setError] = useState(''), [busy, setBusy] = useState(false)
   const [version, setVersion] = useState(''), [revision, setRevision] = useState(0)
-  const request = useRef<AbortController>(), poll = useRef<AbortController>(), notified = useRef(''), changed = useRef(onChanged), mounted = useRef(true)
-  const pending = useRef<{ signature: string; id: string }>()
+  const request = useRef<AbortController | undefined>(undefined), poll = useRef<AbortController | undefined>(undefined), notified = useRef(''), changed = useRef(onChanged), mounted = useRef(true)
+  const pending = useRef<{ signature: string; id: string } | undefined>(undefined)
   changed.current = onChanged
   const base = `/lumo/api/acp/engines/${encodeURIComponent(engineId)}/installation`
   const accept = (value: CliToolView) => {

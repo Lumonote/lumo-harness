@@ -15,7 +15,7 @@ export const EngineModelPicker = ({ engineId, identity, available, cwd, setCwd, 
   configModel?: ToolConfigModelLike | undefined
 }) => {
   const [models, setModels] = useState<SessionModels | null>(), [busy, setBusy] = useState(false), [error, setError] = useState('')
-  const request = useRef<AbortController>()
+  const request = useRef<AbortController | undefined>(undefined)
   const autoLoadAttempted = useRef(false)
   const element = useRef<HTMLDivElement>(null)
   const reset = () => { request.current?.abort(); request.current = undefined; setModels(undefined); setBusy(false); setError('') }
