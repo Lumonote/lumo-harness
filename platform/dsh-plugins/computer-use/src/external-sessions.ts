@@ -5,6 +5,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type { ComputerUseCoordinator } from './coordinator.ts'
 
@@ -74,8 +75,14 @@ export class ExternalComputerSessions {
     const ctx = this.context()
     const assembly = await ctx.systemPrompt.assemble({ scope: agent })
     signal.throwIfAborted(); entry.controller.signal.throwIfAborted()
+    const registry = ctx.tools as unknown as {
+      definitions?: (scope: Agent) => readonly ToolDefinition[]
+      getAll?: (scope: Agent) => readonly ToolDefinition[]
+    }
+    const definitions = registry.definitions?.(agent) ?? registry.getAll?.(agent)
+    if (!definitions) throw Error('COMPUTER_USE_TOOLS_UNAVAILABLE')
     return { instructions: assembly.sections.filter(section => section.name.startsWith('computer-use:')).map(section => section.text).join('\n\n'),
-      tools: ctx.tools.getAll(agent).filter(tool => supported(tool.name)).map(tool => ({ name: tool.name, description: tool.description, parameters: tool.parameters })) }
+      tools: definitions.filter(tool => supported(tool.name)).map(tool => ({ name: tool.name, description: tool.description, parameters: tool.parameters })) }
   }
 
   async execute(id: string, name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<ExternalComputerResult> {
