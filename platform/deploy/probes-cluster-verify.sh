@@ -173,14 +173,24 @@ write_topology() {
   cat >"$path" <<YAML
 services:
   edge-gateway:
+    labels:
+      lumo.probe.targets: "edge-gateway:8080"
     ports: ["${edge_port}:8080"]
   ${terminal_name}:
+    labels:
+      lumo.probe.targets: "${terminal_name}:8090"
     ports: ["${terminal_port}:8090"]
   flows:
+    labels:
+      lumo.probe.targets: "flows:8087"
     ports: ["${flows_port}:8087"]
   scheduler-0:
+    labels:
+      lumo.probe.targets: "scheduler-0:8083"
     ports: ["${scheduler_port}:8083"]
   session-control:
+    labels:
+      lumo.probe.targets: "session-control:8092"
     ports: ["${session_port}:8092"]
 YAML
 }
@@ -370,8 +380,8 @@ fi
 # 期望值**写死、不从派生结果反推**（同 helm-verify.sh / preflight-deployment.sh 的规矩）：
 # 反推会让检查恒真，而它唯一要防的就是「列表自己腐烂」。
 #
-# 反向用例同样是必需的：如果派生对端口段完全不敏感（例如正则失效、恒返回全部服务），
-# 那么正向的两条照样绿。所以下面把 edge-gateway 的容器端口挪出控制面段，断言派生**跟着变**。
+# 反向用例同样是必需的：如果派生忽略显式探针目标与端口的对应关系（例如恒返回全部服务），
+# 那么正向的两条照样绿。所以下面把 edge-gateway 的容器端口改掉，断言派生**跟着变**。
 DERIVED=""
 # 末尾可跟一个「启用的 Compose profile 名」（如 cluster-compact），据此限定采集范围。
 # 派生的输入是**未渲染文本**，它按文本采集所有 profile 下的服务，这本身是对的
@@ -423,7 +433,7 @@ expect_derivation_differs() {
     return
   fi
   if [[ "$DERIVED" == "$CLUSTER_PINNED" ]]; then
-    fail "${name}：派生结果与改动前完全一样 —— 派生对容器端口段**不敏感**，等于没在看"
+    fail "${name}：派生结果与改动前完全一样 —— 派生对显式目标与端口映射**不敏感**，等于没在看"
     return
   fi
   ok "${name}"
@@ -473,13 +483,13 @@ expect_derivation "Cluster compact bundle 的探针目标 == 写死的 14 条" "
 expect_derivation "Standalone 共用 bundle 的探针目标 == 写死的 12 条" "$STANDALONE_PINNED" \
   "${SHARED_FILES[@]}" "$HERE/compose.standalone.yml"
 
-# 反向 1：把 edge-gateway 的容器端口挪出控制面段（8080 → 9080）→ 派生必须跟着变。
+# 反向 1：把 edge-gateway 的容器端口改到非声明端口（8080 → 9080）→ 派生必须跟着变。
 sed 's/"18080:8080"/"18080:9080"/' "$HERE/compose.cluster.yml" >"$WORK/port-moved.yml"
 if grep -q '"18080:9080"' "$WORK/port-moved.yml"; then
   # 同上：这条反向用例比对的基线是 compact 形态的 14 条，因此也要限定 profile，
   # 否则它只是因为「多了 cluster-full 那两条」而不等于基线 —— 那样这条用例
   # 会在被测服务根本没变的情况下变绿，等于什么都没验。
-  expect_derivation_differs "容器端口挪出控制面段 → 派生跟着变（不是恒返回全部）" \
+  expect_derivation_differs "容器端口改到非声明端口 → 派生跟着变（不是恒返回全部）" \
     "${SHARED_FILES[@]}" "$WORK/port-moved.yml" "$HERE/compose.cluster.compact.yml" cluster-compact
 else
   fail "反向用例：无法把 edge-gateway 的容器端口挪出控制面段（锚点失效？拓扑被改过？）"
@@ -488,10 +498,8 @@ fi
 # 反向 2：新增一个控制面服务 → 派生必须**自动多一条**（这正是「派生」相对「手写名单」
 # 的全部意义：漏掉它反而会红，而不是静默少查一个）。
 #
-# 容器端口必须落在控制面段（8091）——第一次写成 8111 时这条用例红了，而**派生是对的**：
-# 8111 不在 8080-8099 里，被正确排除。用例写错与实现写错在输出上长得一样，这是本仓库
-# 反复出现的一类误判，所以这条注释留在原地。
-sed 's/^  api-bundle:/  brand-new-service:\n    ports: ["18111:8091"]\n  api-bundle:/' \
+# 新目标同时需要资格标签和实际端口映射；只改端口、不声明探针不应被意外纳入。
+sed 's/^  api-bundle:/  brand-new-service:\n    labels:\n      lumo.probe.targets: "brand-new-service:8091"\n    ports: ["18111:8091"]\n  api-bundle:/' \
   "$HERE/compose.cluster.yml" >"$WORK/new-service.yml"
 if grep -q '^  brand-new-service:' "$WORK/new-service.yml"; then
   if derive_of "$WORK/new-service.yml" && grep -qF "brand-new-service	18111	8091" <<<"$DERIVED"; then
@@ -509,6 +517,8 @@ fi
 cat >"$WORK/long-syntax.yml" <<'YAML'
 services:
   edge-gateway:
+    labels:
+      lumo.probe.targets: "edge-gateway:8080"
     ports:
       - target: 8080
         published: "18080"

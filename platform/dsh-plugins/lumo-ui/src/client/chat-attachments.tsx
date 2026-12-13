@@ -15,7 +15,7 @@ const base64 = (file: File) => new Promise<string>((resolve, reject) => {
 })
 export function useChatAttachments(context: string) {
   const [files, setFiles] = useState<Draft[]>([]), [error, setError] = useState(''), [sending, setSending] = useState(false)
-  const drafts = useRef(files), generation = useRef(0), operation = useRef<AbortController>()
+  const drafts = useRef(files), generation = useRef(0), operation = useRef<AbortController | undefined>(undefined)
   const replace = (next: Draft[], persist = true) => { drafts.current = next; setFiles(next); if (persist) void saveAttachments(context, next).catch(() => { if (next.length && drafts.current === next) setError('附件草稿仅保留在当前窗口，刷新后可能丢失。') }) }
   const remove = (key: string) => {
     const file = drafts.current.find(f => f.key === key); if (file?.preview) URL.revokeObjectURL(file.preview)

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -40,6 +41,36 @@ class DevStackTests(unittest.TestCase):
         self.env.pop("LUMO_DEV_ENV_FILE", None)
         self.env.pop("LUMO_COMPOSE_EXTRA_FILES", None)
         self.env.pop("LUMO_MINIO_IMAGE", None)
+
+    def enable_smoke_mocks(self):
+        docker = self.bin / "docker"
+        docker.write_text(
+            docker.read_text(encoding="utf-8") +
+            "if os.getenv('DEV_STACK_MOCK_SMOKE'):\n"
+            "    args = sys.argv[1:]\n"
+            "    if 'config' in args and '--services' in args:\n"
+            "        print('api-bundle')\n"
+            "    elif 'config' in args and '--format' in args:\n"
+            "        print(open(os.environ['DEV_STACK_RENDERED_CONFIG'], encoding='utf-8').read())\n"
+            "    elif 'ps' in args and '-aq' in args:\n"
+            "        print('container-api-bundle')\n"
+            "    elif args[0] == 'inspect':\n"
+            "        fmt = args[args.index('--format') + 1]\n"
+            "        print('running' if 'State.Status' in fmt else 'none')\n",
+            encoding="utf-8",
+        )
+        docker.chmod(0o755)
+        fake_curl = self.bin / "curl"
+        fake_curl.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "with open(os.environ['DEV_STACK_CURL_CAPTURE'], 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "if '--write-out' in sys.argv:\n"
+            "    print('200', end='')\n",
+            encoding="utf-8",
+        )
+        fake_curl.chmod(0o755)
 
     def run_stack(self, action, *args, env=None):
         return subprocess.run(
@@ -118,6 +149,7 @@ class DevStackTests(unittest.TestCase):
         # used by the wrapper behavior tests above. `config` does not contact
         # the Docker daemon or start services.
         env = dict(self.env, PATH=os.environ["PATH"], LUMO_ENV_FILE=str(env_file),
+                   LUMO_STANDALONE_API_8080_HOST_PORT="28080",
                    LUMO_MINIO_IMAGE="minio/minio:RELEASE.2024-01-18T22-51-28Z")
         result = self.run_stack("config", "--format", "json", env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -138,6 +170,55 @@ class DevStackTests(unittest.TestCase):
             for port in service.get("ports", [])
         ]
         self.assertEqual(len(all_ports), len(set(all_ports)), "development host ports must not collide")
+        targets = subprocess.run(
+            [sys.executable, str(DEPLOY / "probe-targets.py")],
+            input=json.dumps(config), text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(targets.returncode, 0, targets.stderr)
+        rows = [line.split("\t") for line in targets.stdout.splitlines()]
+        self.assertEqual(len(rows), 12)
+        self.assertIn(["edge-gateway", "28080", "8080"], rows)
+        self.assertFalse(any(row[0] == "rocketmq" for row in rows))
+
+    def test_smoke_uses_rendered_port_overrides_and_only_declared_probe_targets(self):
+        self.enable_smoke_mocks()
+        env_file = self.directory / "smoke.env"
+        env_file.write_text("LUMO_CONTROL_PLANE_TOKEN=smoke-test-token\n", encoding="utf-8")
+        env_file.chmod(0o600)
+        rendered = self.directory / "rendered.json"
+        rendered.write_text(json.dumps({
+            "services": {
+                "api-bundle": {
+                    "labels": {"lumo.probe.targets": "edge-gateway:8080,scheduler-0:8083"},
+                    "ports": [
+                        {"target": 8080, "published": "28123", "protocol": "tcp"},
+                        {"target": 8083, "published": "28083", "protocol": "tcp"},
+                    ],
+                },
+                "rocketmq": {
+                    "labels": {},
+                    "ports": [{"target": 8081, "published": "20881", "protocol": "tcp"}],
+                },
+            }
+        }), encoding="utf-8")
+        curl_capture = self.directory / "curl-urls.jsonl"
+        env = dict(self.env, PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+                   LUMO_ENV_FILE=str(env_file), LUMO_STANDALONE_API_8080_HOST_PORT="28123",
+                   DEV_STACK_MOCK_SMOKE="1", DEV_STACK_RENDERED_CONFIG=str(rendered),
+                   DEV_STACK_CURL_CAPTURE=str(curl_capture))
+
+        result = self.run_stack("smoke", "--profile", "smoke-extra", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any(
+            any(call["args"][index:index + 3] == ["--profile", "smoke-extra", "config"]
+                for index in range(len(call["args"]) - 2))
+            for call in self.docker_calls()
+        ), "smoke Compose options should reach the shared renderer")
+        urls = [json.loads(line)[-1] for line in curl_capture.read_text().splitlines()]
+        self.assertEqual(urls, [
+            "http://127.0.0.1:28123/healthz",
+            "http://127.0.0.1:28083/healthz",
+        ])
 
     def test_invalid_project_name_fails_before_invoking_docker(self):
         env = dict(self.env, COMPOSE_PROJECT_NAME="Unsafe_Project")

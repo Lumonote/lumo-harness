@@ -15,7 +15,7 @@ export const useRoleRooms = () => {
   const [engines, setEngines] = useState<EngineProbeView[]>([]), [asks, setAsks] = useState<AskView[]>([])
   const [identity, setIdentity] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false), [ready, setReady] = useState(false)
   const selected = useRef(''), scope = useRef(''), alive = useRef(false), epoch = useRef(0), writing = useRef(false), reading = useRef(false)
-  const streamConnected = useRef(false), roomRef = useRef<RoomView>()
+  const streamConnected = useRef(false), roomRef = useRef<RoomView | undefined>(undefined)
   roomRef.current = room
   const queuedRead = useRef(false)
   const live = useRef(false), lastRead = useRef(0)

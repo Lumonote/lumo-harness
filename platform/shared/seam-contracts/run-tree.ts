@@ -41,6 +41,8 @@ export interface RunTreeState {
   sessions: Record<string, string>
   /** 进入 awaiting_ask 前的状态，Ask 结束后恢复 */
   resume: Record<string, RunTreeStatus>
+  /** Tombstones prevent an out-of-order pending event from resurrecting a resolved Ask. */
+  resolvedAsks: Record<string, true>
   /** 单调递增序号，增量订阅用 */
   seq: number
 }
@@ -63,11 +65,40 @@ export const RUN_TREE_ROUTES = {
 
 export const TERMINAL_STATUSES: readonly RunTreeStatus[] = ['succeeded', 'failed', 'cancelled']
 
-export function emptyRunTree(): RunTreeState { return { nodes: {}, sessions: {}, resume: {}, seq: 0 } }
+export function emptyRunTree(): RunTreeState { return { nodes: {}, sessions: {}, resume: {}, resolvedAsks: {}, seq: 0 } }
 
 export function subagentNodeId(childSessionId: string): string { return `subagent:${childSessionId}` }
 export function runNodeId(runId: string): string { return `run:${runId}` }
 export function taskNodeId(taskId: string): string { return `task:${taskId}` }
+
+function isTerminalStatus(status: RunTreeStatus | undefined): status is (typeof TERMINAL_STATUSES)[number] {
+  return status !== undefined && TERMINAL_STATUSES.includes(status)
+}
+
+/**
+ * Task/run links are periodically re-read from the control plane while dsh
+ * lifecycle events arrive over a different stream.  A stale link must not
+ * reopen a node whose terminal event has already been observed.  Terminal
+ * updates are also ordered by their end timestamp when both sides provide
+ * one; this keeps a delayed older failure from replacing a newer success.
+ */
+function mergeNode(old: RunTreeNode | undefined, patch: Partial<RunTreeNode> & Pick<RunTreeNode, 'id' | 'kind'>): RunTreeNode {
+  const incomingStatus = patch.status
+  if (old && isTerminalStatus(old.status)) {
+    if (incomingStatus !== undefined && !isTerminalStatus(incomingStatus)) return old
+    if (incomingStatus !== undefined && isTerminalStatus(incomingStatus)
+      && old.endedAt !== undefined && patch.endedAt === undefined) return old
+    if (incomingStatus !== undefined && isTerminalStatus(incomingStatus)
+    && old.endedAt !== undefined && patch.endedAt !== undefined
+      && patch.endedAt <= old.endedAt) return old
+  }
+  const merged: RunTreeNode = { ...(old ?? { status: 'pending', title: patch.id, askIds: [] }), ...patch }
+  // Once a node is terminal, an update without a newer end timestamp must not
+  // erase the terminal marker by omission.
+  if (old && isTerminalStatus(old.status) && isTerminalStatus(merged.status)
+    && old.endedAt !== undefined && merged.endedAt === undefined) merged.endedAt = old.endedAt
+  return merged
+}
 
 /** dsh SubagentStopReason → 树状态 */
 export function statusFromStopReason(reason: string): RunTreeStatus {
@@ -117,11 +148,11 @@ function findAskTarget(state: RunTreeState, runId?: string, sessionRef?: string)
 
 /** 纯 reducer：返回新 state（浅拷贝），不改入参。未知/不可定位事件原样返回但仍推进 seq。 */
 export function applyRunTreeEvent(prev: RunTreeState, event: RunTreeEvent): RunTreeState {
-  const state: RunTreeState = { nodes: { ...prev.nodes }, sessions: { ...prev.sessions }, resume: { ...prev.resume }, seq: prev.seq + 1 }
+  const state: RunTreeState = { nodes: { ...prev.nodes }, sessions: { ...prev.sessions }, resume: { ...prev.resume }, resolvedAsks: { ...prev.resolvedAsks }, seq: prev.seq + 1 }
   switch (event.type) {
     case 'node.upsert': {
       const old = state.nodes[event.node.id]
-      const merged: RunTreeNode = { ...(old ?? { status: 'pending', title: event.node.id, askIds: [] }), ...event.node }
+      const merged = mergeNode(old, event.node)
       // 正在等 Ask 时，治理面的 running 不覆盖 awaiting_ask
       if (old?.status === 'awaiting_ask' && merged.status === 'running') merged.status = 'awaiting_ask'
       if (merged.rootTaskId === undefined) merged.rootTaskId = merged.kind === 'task' ? merged.id : rootOf(state, merged.parentId)
@@ -133,12 +164,13 @@ export function applyRunTreeEvent(prev: RunTreeState, event: RunTreeEvent): RunT
       const id = subagentNodeId(event.childSessionId)
       const parentId = resolveParent(state, event.parentSessionId)
       const old = state.nodes[id]
-      state.nodes[id] = {
-        ...old, askIds: old?.askIds ?? [], id, kind: 'subagent', parentId, rootTaskId: rootOf(state, parentId),
+      const merged = mergeNode(old, {
+        id, kind: 'subagent', parentId, rootTaskId: old?.rootTaskId ?? rootOf(state, parentId),
         status: 'running', title: event.name ?? old?.title ?? event.provider, agent: event.provider,
         ...(event.model ? { model: event.model } : {}), sessionId: event.childSessionId,
         startedAt: old?.startedAt ?? event.at, endedAt: undefined, detail: `dsh-run:${event.runId}`,
-      }
+      })
+      state.nodes[id] = merged
       state.sessions[event.childSessionId] = id
       return state
     }
@@ -146,17 +178,19 @@ export function applyRunTreeEvent(prev: RunTreeState, event: RunTreeEvent): RunT
       const id = subagentNodeId(event.childSessionId)
       const old = state.nodes[id]
       const parentId = old?.parentId ?? resolveParent(state, event.parentSessionId)
-      state.nodes[id] = {
-        ...old, askIds: old?.askIds ?? [], title: old?.title ?? event.provider, id, kind: 'subagent', parentId,
+      const merged = mergeNode(old, {
+        askIds: old?.askIds ?? [], title: old?.title ?? event.provider, id, kind: 'subagent', parentId,
         rootTaskId: old?.rootTaskId ?? rootOf(state, parentId), agent: event.provider, sessionId: event.childSessionId,
         status: statusFromStopReason(event.stopReason), endedAt: event.at,
         detail: event.summary ? event.summary.slice(0, 2000) : (old?.detail ?? `dsh-run:${event.runId}`),
-      }
+      })
+      state.nodes[id] = merged
       delete state.resume[id]
       state.sessions[event.childSessionId] = id
       return state
     }
     case 'ask.pending': {
+      if (state.resolvedAsks[event.askId]) return state
       const target = findAskTarget(state, event.runId, event.sessionRef)
       if (target === undefined) return state
       const node = state.nodes[target]!
@@ -166,6 +200,9 @@ export function applyRunTreeEvent(prev: RunTreeState, event: RunTreeEvent): RunT
       return state
     }
     case 'ask.resolved': {
+      state.resolvedAsks[event.askId] = true
+      const resolvedIds = Object.keys(state.resolvedAsks)
+      if (resolvedIds.length > 5000) delete state.resolvedAsks[resolvedIds[0]!]
       const target = findAskTarget(state, event.runId, event.sessionRef)
         ?? Object.values(state.nodes).find(n => n.askIds.includes(event.askId))?.id
       if (target === undefined) return state

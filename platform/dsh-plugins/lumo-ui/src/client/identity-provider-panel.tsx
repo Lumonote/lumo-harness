@@ -9,7 +9,7 @@ interface IdentityProvider {
 export function IdentityProviderPanel({ request = api }: { request?: typeof api }) {
   const [provider, setProvider] = useState<IdentityProvider | null>(null)
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [revision, setRevision] = useState(0)
-  const active = useRef<AbortController>()
+  const active = useRef<AbortController | undefined>(undefined)
   useEffect(() => {
     const controller = new AbortController(); active.current = controller
     setBusy(true); setError(''); setProvider(null)

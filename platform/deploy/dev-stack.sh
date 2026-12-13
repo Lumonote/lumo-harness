@@ -10,12 +10,13 @@ if [[ $# -gt 0 ]]; then shift; fi
 
 usage() {
   cat >&2 <<'EOF'
-usage: platform/deploy/dev-stack.sh {up|ps|logs|config|down} [Compose options]
+usage: platform/deploy/dev-stack.sh {up|ps|logs|config|smoke|down} [Compose options]
 
 Examples:
   platform/deploy/dev-stack.sh up -d --build
   platform/deploy/dev-stack.sh logs -f dsh-node
   platform/deploy/dev-stack.sh down
+  platform/deploy/dev-stack.sh smoke  # check container health and rendered API ports
   platform/deploy/dev-stack.sh down --volumes  # deletes this dev stack's data
 EOF
   exit 64
@@ -102,6 +103,14 @@ case "$action" in
     # Reuse the established source-pin and build path; the only difference is
     # the isolated Compose project, credentials file, and host-port range.
     exec "$script_dir/up.sh" standalone "$@"
+    ;;
+  smoke)
+    command -v docker >/dev/null 2>&1 || { echo "dev-stack: docker is required" >&2; exit 127; }
+    command -v curl >/dev/null 2>&1 || { echo "dev-stack: curl is required" >&2; exit 127; }
+    command -v python3 >/dev/null 2>&1 || { echo "dev-stack: python3 is required" >&2; exit 127; }
+    # shellcheck source=lib/compose-smoke.sh
+    source "$script_dir/lib/compose-smoke.sh"
+    smoke_compose_stack "dev-stack" "${compose_args[@]}" "$@"
     ;;
   ps|status|logs|config|down|stop)
     [[ "$action" != "status" ]] || action=ps

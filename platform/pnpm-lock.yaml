@@ -25,7 +25,7 @@ importers:
         version: 6.0.3
       vitest:
         specifier: ^4.1.8
-        version: 4.1.11(@opentelemetry/api@1.9.1)(@types/node@26.2.0)(jsdom@29.1.1)(vite@8.2.2(@types/node@26.2.0)(esbuild@0.28.2)(tsx@4.23.12)(yaml@2.9.0))
+        version: 4.1.11(@opentelemetry/api@1.9.1)(@types/node@26.2.0)(esbuild@0.28.2)(jsdom@29.1.1)(tsx@4.22.4)(yaml@2.9.0)
 
   console: {}
 
@@ -391,7 +391,7 @@ importers:
         version: 2.42.1
       '@docx-editor.dev/react':
         specifier: 2.42.1
-        version: 2.42.1(@docx-editor.dev/core@2.42.1)(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+        version: 2.42.1(@docx-editor.dev/core@2.42.1)(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
       dompurify:
         specifier: 3.4.16
         version: 3.4.16
@@ -410,22 +410,22 @@ importers:
       parse5:
         specifier: 8.0.1
         version: 8.0.1
-      saxes:
-        specifier: 5.0.1
-        version: 5.0.1
       react:
         specifier: link:../../../deepseek-harness/packages/client/ui-jobs/node_modules/react
         version: link:../../../deepseek-harness/packages/client/ui-jobs/node_modules/react
       react-dom:
         specifier: link:../../../deepseek-harness/packages/client/ui-jobs/node_modules/react-dom
         version: link:../../../deepseek-harness/packages/client/ui-jobs/node_modules/react-dom
+      saxes:
+        specifier: 5.0.1
+        version: 5.0.1
     devDependencies:
       '@types/node':
         specifier: link:../../../deepseek-harness/node_modules/@types/node
         version: link:../../../deepseek-harness/node_modules/@types/node
       '@types/react':
-        specifier: ~18.3.1
-        version: 18.3.31
+        specifier: link:../../../deepseek-harness/node_modules/@types/react
+        version: link:../../../deepseek-harness/node_modules/@types/react
       '@types/react-dom':
         specifier: link:../../../deepseek-harness/node_modules/@types/react-dom
         version: link:../../../deepseek-harness/node_modules/@types/react-dom
@@ -570,7 +570,7 @@ importers:
         version: link:../../../deepseek-harness/packages/skill/skill
       ruflo:
         specifier: 3.38.20
-        version: 3.38.20(@modelcontextprotocol/sdk@1.30.0(zod@3.22.0))(@opentelemetry/api@1.9.1)(@ruvector/router@0.1.30)(@ruvector/ruvllm@2.6.2)(@types/node@26.2.0)(debug@4.4.3)(metaharness@0.4.2)
+        version: 3.38.20(@modelcontextprotocol/sdk@1.30.0(supports-color@7.1.0)(zod@4.5.2))(@opentelemetry/api@1.9.1)(@ruvector/router@0.1.30)(@ruvector/ruvllm@2.6.2)(@types/node@26.2.0)(debug@4.4.3(supports-color@7.1.0))(metaharness@0.4.2)(supports-color@7.1.0)
 
   dsh-plugins/seam-host:
     dependencies:
@@ -612,7 +612,7 @@ importers:
         version: link:../../../deepseek-harness/vendor/schemastery
       ioredis:
         specifier: ^5.4.0
-        version: 5.11.1
+        version: 5.11.1(supports-color@7.1.0)
       pg:
         specifier: ^8.13.0
         version: 8.23.0
@@ -3028,15 +3028,6 @@ packages:
   '@types/pg@8.23.1':
     resolution: {integrity: sha512-fKVHpikPdg4GKks3JuLEhvwSyvwzF23hnabPy6DD8ljVbC7+6J5dQzdv4arV6jqq57djnMgs1HKBxX4P8aBI3A==}
 
-  '@types/prop-types@15.7.15':
-    resolution: {integrity: sha512-F6bEyamV9jKGAFBEmlQnesRPGOQqS2+Uwi0Em15xenOxHaf2hv6L8YCVn3rPdPJOiJfPiCnLIRyvwVaqMY3MIw==}
-
-  '@types/react@18.3.31':
-    resolution: {integrity: sha512-vfEqpXTvwT91yhmwdfouStN2hSKwTvyRs8qpLfADyrq/kxDw0hZM7Wk9Ug1FELj8hIby+S/+kQCSRFF32nv2Qw==}
-
-  '@types/react@18.3.32':
-    resolution: {integrity: sha512-hKTeN+STHjfr2eS1uLImPsGpmIQD5SD8DUTQ+14zSne5CTwRpYh25ggOKG/pFIs2r0JmNYrSv4ZqIL07ipSvOA==}
-
   '@types/retry@0.12.0':
     resolution: {integrity: sha512-wWKOClTTiizcZhXnPY4wikVAwmdYHp8q6DmC+EJUzAMsycb7HB32Kh9RN4+0gExjmPmZSAQjgURXIGATPegAvA==}
 
@@ -3537,12 +3528,6 @@ packages:
     resolution: {integrity: sha512-X7sjQzceUhu1u7Y/ylrRZFU2FS6LRiFVp6rKLPg23y3x3c3DOKAwuXGDp+PAGjh6CSnCjYeAul8pcT8bAl+lSA==}
     engines: {node: ^10 || ^12.20.0 || ^14.13.0 || >=15.0.0}
 
-  csstype@3.2.3:
-    resolution: {integrity: sha512-z1HGKcYy2xA8AGQfwrn0PAy+PB7X/GSj3UVJW9qKyn43xWa+gl5nXmU4qqLMRzWVLFC8KusUX8T/0kCiOYpAIQ==}
-
-  csstype@3.2.4:
-    resolution: {integrity: sha512-PoKaoPzQapnEoqUSnHx1u6W6ku8CVEgKsnpmmzU3m1nwkidpPBQ8V/Zq2+bWNrsOKoKLwTGdbx6xF7BXP1zLVQ==}
-
   data-uri-to-buffer@4.0.0:
     resolution: {integrity: sha512-Vr3mLBA8qWmcuschSLAOogKgQ/Jwxulv3RNE4FXnYWRGujzrRWQI4m12fQqRkwX06C0KanhLr4hK+GydchZsaA==}
     engines: {node: '>= 12'}
@@ -4001,7 +3986,7 @@ packages:
 
   glob@7.2.3:
     resolution: {integrity: sha512-nFR0zLpU2YCaRxwoCJvL6UvCH2JFyFVIvwTLsIf21AuHlMskA1hhTdk+LlYJtOlYt9v6dvszD2BGRqBL+iQK9Q==}
-    deprecated: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+    deprecated: Glob versions prior to v9 are no longer supported
 
   global-agent@3.0.0:
     resolution: {integrity: sha512-PT6XReJ+D07JvGoxQMkT6qji/jVNfX/h364XHZOWeRzy64sSFr+xJ5OX7LI3b4MPQzdL4H8Y8M0xzPpsVMwA8Q==}
@@ -5210,9 +5195,6 @@ packages:
     resolution: {integrity: sha512-xAg7SOnEhrm5zI3puOOKyy1OMcMlIJZYNJY7xLBwSze0UjhPLnWfj2GF2EpT0jmzaJKIWKHLsaSSajf35bcYnA==}
     engines: {node: '>=v12.22.7'}
 
-  scheduler@0.28.0:
-    resolution: {integrity: sha512-juorfCmIkIw8tT+p5BXSm6PJjQF/ycEYmKyzURCIt/RaZIhL+PulbQ9Yu2z1HdOJDdqDTlxA1+xKBmHXJsczAw==}
-
   semver-compare@1.0.0:
     resolution: {integrity: sha512-YM3/ITh2MJ5MtzaM429anh+x2jiLVjqILF4m4oyQB18W7Ggea7BfqdH/wGMK7dDiMghv/6WG7znWMwUDzJiXow==}
 
@@ -5541,11 +5523,6 @@ packages:
     engines: {node: '>=18.0.0'}
     hasBin: true
 
-  tsx@4.23.12:
-    resolution: {integrity: sha512-FDf4L4sYzKtzWYhU/Xm0AQFdTjdIxNo9ElTf2mxXM6k8YMHXzYUe4yODVaXP4V9uMFbVg8c0qyBccK2OOxb45Q==}
-    engines: {node: '>=18.0.0'}
-    hasBin: true
-
   tunnel-agent@0.6.0:
     resolution: {integrity: sha512-McnNiV1l8RYeY8tBgEpuodCC1mLUdbSN+CYBL7kJsJNInOP8UjDDEwdk6Mw60vdLLrr5NHKZhMAOSrR2NZuQ+w==}
 
@@ -5732,7 +5709,6 @@ packages:
       '@vitest/ui': 4.1.11
       happy-dom: '*'
       jsdom: '*'
-      vite: ^6.0.0 || ^7.0.0 || ^8.0.0
     peerDependenciesMeta:
       '@edge-runtime/vm':
         optional: true
@@ -6066,10 +6042,10 @@ snapshots:
 
   '@claude-flow/cli-core@3.7.0-alpha.5': {}
 
-  '@claude-flow/cli@3.38.20(@modelcontextprotocol/sdk@1.30.0(zod@3.22.0))(@opentelemetry/api@1.9.1)(@ruvector/router@0.1.30)(@ruvector/ruvllm@2.6.2)(@types/node@26.2.0)(debug@4.4.3)(metaharness@0.4.2)':
+  '@claude-flow/cli@3.38.20(@modelcontextprotocol/sdk@1.30.0(supports-color@7.1.0)(zod@4.5.2))(@opentelemetry/api@1.9.1)(@ruvector/router@0.1.30)(@ruvector/ruvllm@2.6.2)(@types/node@26.2.0)(debug@4.4.3(supports-color@7.1.0))(metaharness@0.4.2)(supports-color@7.1.0)':
     dependencies:
       '@claude-flow/cli-core': 3.7.0-alpha.5
-      '@claude-flow/neural': 3.0.0-alpha.9(@types/node@26.2.0)(zod@3.22.0)
+      '@claude-flow/neural': 3.0.0-alpha.9(@types/node@26.2.0)(supports-color@7.1.0)(zod@4.5.2)
       '@claude-flow/shared': 3.0.0-alpha.7
       '@iarna/toml': 2.2.5
       '@noble/ed25519': 2.3.0
@@ -6079,8 +6055,8 @@ snapshots:
       chalk: 5.3.0
       commander: 12.0.0
       cors: 2.8.6
-      express: 5.2.1
-      express-rate-limit: 8.7.0(express@5.2.1)
+      express: 5.2.1(supports-color@7.1.0)
+      express-rate-limit: 8.7.0(express@5.2.1(supports-color@7.1.0))(supports-color@7.1.0)
       fast-uri: 3.1.5
       fs-extra: 11.4.0
       helmet: 7.2.0
@@ -6093,17 +6069,17 @@ snapshots:
       zod: 3.22.0
     optionalDependencies:
       '@agntcy/slim-bindings': 2.0.0-alpha.5
-      '@claude-flow/memory': 3.0.0-alpha.23(@types/node@26.2.0)(zod@3.22.0)
+      '@claude-flow/memory': 3.0.0-alpha.23(@types/node@26.2.0)(supports-color@7.1.0)(zod@4.5.2)
       '@metaharness/darwin': 0.9.3
       '@metaharness/flywheel': 0.1.10
       '@metaharness/radio': 0.1.0
       '@metaharness/turn-credit': 0.1.0
       '@napi-rs/keyring': 1.3.0
-      agentdb: 3.0.0-alpha.20(@types/node@26.2.0)(zod@3.22.0)
-      agentic-flow: 3.0.0-alpha.2(@modelcontextprotocol/sdk@1.30.0(zod@3.22.0))(@opentelemetry/api@1.9.1)(debug@4.4.3)
+      agentdb: 3.0.0-alpha.20(@types/node@26.2.0)(supports-color@7.1.0)(zod@4.5.2)
+      agentic-flow: 3.0.0-alpha.2(@modelcontextprotocol/sdk@1.30.0(supports-color@7.1.0)(zod@4.5.2))(@opentelemetry/api@1.9.1)(debug@4.4.3(supports-color@7.1.0))(supports-color@7.1.0)
       better-sqlite3: 12.11.1
       metaharness: 0.4.2
-      ruvector: 0.2.41(@ruvector/router@0.1.30)(@ruvector/ruvllm@2.6.2)(zod@3.22.0)
+      ruvector: 0.2.41(@ruvector/router@0.1.30)(@ruvector/ruvllm@2.6.2)(supports-color@7.1.0)(zod@4.5.2)
     transitivePeerDependencies:
       - '@cfworker/json-schema'
       - '@metaharness/kernel'
@@ -6124,10 +6100,10 @@ snapshots:
       - sury
       - utf-8-validate
 
-  '@claude-flow/memory@3.0.0-alpha.23(@types/node@26.2.0)(zod@3.22.0)':
+  '@claude-flow/memory@3.0.0-alpha.23(@types/node@26.2.0)(supports-color@7.1.0)(zod@4.5.2)':
     dependencies:
       '@claude-flow/security': 3.0.0-alpha.12
-      agentdb: 3.0.0-alpha.20(@types/node@26.2.0)(zod@3.22.0)
+      agentdb: 3.0.0-alpha.20(@types/node@26.2.0)(supports-color@7.1.0)(zod@4.5.2)
       sql.js: 1.14.2
     optionalDependencies:
       better-sqlite3: 12.11.1
@@ -6140,12 +6116,12 @@ snapshots:
       - supports-color
       - zod
 
-  '@claude-flow/neural@3.0.0-alpha.9(@types/node@26.2.0)(zod@3.22.0)':
+  '@claude-flow/neural@3.0.0-alpha.9(@types/node@26.2.0)(supports-color@7.1.0)(zod@4.5.2)':
     dependencies:
-      '@claude-flow/memory': 3.0.0-alpha.23(@types/node@26.2.0)(zod@3.22.0)
+      '@claude-flow/memory': 3.0.0-alpha.23(@types/node@26.2.0)(supports-color@7.1.0)(zod@4.5.2)
       '@ruvector/sona': 0.1.5
     optionalDependencies:
-      agentdb: 3.0.0-alpha.20(@types/node@26.2.0)(zod@3.22.0)
+      agentdb: 3.0.0-alpha.20(@types/node@26.2.0)(supports-color@7.1.0)(zod@4.5.2)
     transitivePeerDependencies:
       - '@cfworker/json-schema'
       - '@metaharness/kernel'
@@ -6210,11 +6186,11 @@ snapshots:
 
   '@docx-editor.dev/i18n@2.42.1': {}
 
-  '@docx-editor.dev/react@2.42.1(@docx-editor.dev/core@2.42.1)(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
+  '@docx-editor.dev/react@2.42.1(@docx-editor.dev/core@2.42.1)(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
     dependencies:
       '@docx-editor.dev/core': 2.42.1
       '@docx-editor.dev/i18n': 2.42.1
-      '@radix-ui/react-select': 2.4.1(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-select': 2.4.1(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
       class-variance-authority: 0.7.1
       clsx: 2.1.1
     optionalDependencies:
@@ -6348,14 +6324,14 @@ snapshots:
 
   '@floating-ui/utils@0.2.12': {}
 
-  '@google/genai@1.52.0(@modelcontextprotocol/sdk@1.30.0(zod@3.22.0))':
+  '@google/genai@1.52.0(@modelcontextprotocol/sdk@1.30.0(supports-color@7.1.0)(zod@4.5.2))(supports-color@7.1.0)':
     dependencies:
-      google-auth-library: 10.9.1
+      google-auth-library: 10.9.1(supports-color@7.1.0)
       p-retry: 4.6.2
       protobufjs: 7.6.6
       ws: 8.21.3
     optionalDependencies:
-      '@modelcontextprotocol/sdk': 1.30.0(zod@3.22.0)
+      '@modelcontextprotocol/sdk': 1.30.0(supports-color@7.1.0)(zod@4.5.2)
     transitivePeerDependencies:
       - bufferutil
       - supports-color
@@ -6739,7 +6715,7 @@ snapshots:
       zod: 4.5.2
     optional: true
 
-  '@modelcontextprotocol/sdk@1.30.0(zod@3.22.0)':
+  '@modelcontextprotocol/sdk@1.30.0(supports-color@7.1.0)(zod@3.25.76)':
     dependencies:
       '@hono/node-server': 2.1.1(hono@4.13.5)
       ajv: 8.20.0
@@ -6749,30 +6725,8 @@ snapshots:
       cross-spawn: 7.0.6
       eventsource: 3.0.2
       eventsource-parser: 3.1.1
-      express: 5.2.1
-      express-rate-limit: 8.7.0(express@5.2.1)
-      hono: 4.13.5
-      jose: 6.2.10
-      json-schema-typed: 8.0.2
-      pkce-challenge: 5.0.2
-      raw-body: 3.0.2
-      zod: 3.22.0
-      zod-to-json-schema: 3.25.2(zod@3.22.0)
-    transitivePeerDependencies:
-      - supports-color
-
-  '@modelcontextprotocol/sdk@1.30.0(zod@3.25.76)':
-    dependencies:
-      '@hono/node-server': 2.1.1(hono@4.13.5)
-      ajv: 8.20.0
-      ajv-formats: 3.0.1(ajv@8.20.0)
-      content-type: 1.0.5
-      cors: 2.8.6
-      cross-spawn: 7.0.6
-      eventsource: 3.0.2
-      eventsource-parser: 3.1.1
-      express: 5.2.1
-      express-rate-limit: 8.7.0(express@5.2.1)
+      express: 5.2.1(supports-color@7.1.0)
+      express-rate-limit: 8.7.0(express@5.2.1(supports-color@7.1.0))(supports-color@7.1.0)
       hono: 4.13.5
       jose: 6.2.10
       json-schema-typed: 8.0.2
@@ -6784,7 +6738,7 @@ snapshots:
       - supports-color
     optional: true
 
-  '@modelcontextprotocol/sdk@1.30.0(zod@4.5.2)':
+  '@modelcontextprotocol/sdk@1.30.0(supports-color@7.1.0)(zod@4.5.2)':
     dependencies:
       '@hono/node-server': 2.1.1(hono@4.13.5)
       ajv: 8.20.0
@@ -6794,8 +6748,8 @@ snapshots:
       cross-spawn: 7.0.6
       eventsource: 3.0.2
       eventsource-parser: 3.1.1
-      express: 5.2.1
-      express-rate-limit: 8.7.0(express@5.2.1)
+      express: 5.2.1(supports-color@7.1.0)
+      express-rate-limit: 8.7.0(express@5.2.1(supports-color@7.1.0))(supports-color@7.1.0)
       hono: 4.13.5
       jose: 6.2.10
       json-schema-typed: 8.0.2
@@ -6805,7 +6759,6 @@ snapshots:
       zod-to-json-schema: 3.25.2(zod@4.5.2)
     transitivePeerDependencies:
       - supports-color
-    optional: true
 
   '@modelcontextprotocol/server@2.0.0':
     dependencies:
@@ -7114,12 +7067,12 @@ snapshots:
       '@opentelemetry/semantic-conventions': 1.43.0
     optional: true
 
-  '@opentelemetry/instrumentation@0.218.0(@opentelemetry/api@1.9.1)':
+  '@opentelemetry/instrumentation@0.218.0(@opentelemetry/api@1.9.1)(supports-color@7.1.0)':
     dependencies:
       '@opentelemetry/api': 1.9.1
       '@opentelemetry/api-logs': 0.218.0
       import-in-the-middle: 3.3.3
-      require-in-the-middle: 8.0.1
+      require-in-the-middle: 8.0.1(supports-color@7.1.0)
     transitivePeerDependencies:
       - supports-color
     optional: true
@@ -7193,7 +7146,7 @@ snapshots:
       '@opentelemetry/resources': 2.7.1(@opentelemetry/api@1.9.1)
     optional: true
 
-  '@opentelemetry/sdk-node@0.218.0(@opentelemetry/api@1.9.1)':
+  '@opentelemetry/sdk-node@0.218.0(@opentelemetry/api@1.9.1)(supports-color@7.1.0)':
     dependencies:
       '@opentelemetry/api': 1.9.1
       '@opentelemetry/api-logs': 0.218.0
@@ -7211,7 +7164,7 @@ snapshots:
       '@opentelemetry/exporter-trace-otlp-http': 0.218.0(@opentelemetry/api@1.9.1)
       '@opentelemetry/exporter-trace-otlp-proto': 0.218.0(@opentelemetry/api@1.9.1)
       '@opentelemetry/exporter-zipkin': 2.7.1(@opentelemetry/api@1.9.1)
-      '@opentelemetry/instrumentation': 0.218.0(@opentelemetry/api@1.9.1)
+      '@opentelemetry/instrumentation': 0.218.0(@opentelemetry/api@1.9.1)(supports-color@7.1.0)
       '@opentelemetry/otlp-exporter-base': 0.218.0(@opentelemetry/api@1.9.1)
       '@opentelemetry/propagator-b3': 2.7.1(@opentelemetry/api@1.9.1)
       '@opentelemetry/propagator-jaeger': 2.7.1(@opentelemetry/api@1.9.1)
@@ -7288,215 +7241,215 @@ snapshots:
 
   '@radix-ui/primitive@1.2.0': {}
 
-  '@radix-ui/react-arrow@1.1.17(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
+  '@radix-ui/react-arrow@1.1.17(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
     dependencies:
-      '@radix-ui/react-primitive': 2.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-primitive': 2.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
       react-dom: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react-dom
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
       '@types/react-dom': link:../deepseek-harness/node_modules/@types/react-dom
 
-  '@radix-ui/react-collection@1.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
+  '@radix-ui/react-collection@1.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
     dependencies:
-      '@radix-ui/react-compose-refs': 1.1.5(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-context': 1.3.0(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-primitive': 2.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-slot': 1.5.0(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-compose-refs': 1.1.5(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-context': 1.3.0(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-primitive': 2.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-slot': 1.5.0(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
       react-dom: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react-dom
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
       '@types/react-dom': link:../deepseek-harness/node_modules/@types/react-dom
 
-  '@radix-ui/react-compose-refs@1.1.5(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
+  '@radix-ui/react-compose-refs@1.1.5(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
     dependencies:
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
 
-  '@radix-ui/react-context@1.3.0(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
+  '@radix-ui/react-context@1.3.0(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
     dependencies:
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
 
-  '@radix-ui/react-direction@1.2.0(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
+  '@radix-ui/react-direction@1.2.0(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
     dependencies:
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
 
-  '@radix-ui/react-dismissable-layer@1.2.1(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
+  '@radix-ui/react-dismissable-layer@1.2.1(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
     dependencies:
       '@radix-ui/primitive': 1.2.0
-      '@radix-ui/react-compose-refs': 1.1.5(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-primitive': 2.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-use-callback-ref': 1.1.5(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-use-effect-event': 0.0.5(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-compose-refs': 1.1.5(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-primitive': 2.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-use-callback-ref': 1.1.5(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-use-effect-event': 0.0.5(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
       react-dom: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react-dom
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
       '@types/react-dom': link:../deepseek-harness/node_modules/@types/react-dom
 
-  '@radix-ui/react-focus-guards@1.2.0(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
+  '@radix-ui/react-focus-guards@1.2.0(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
     dependencies:
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
 
-  '@radix-ui/react-focus-scope@1.3.1(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
+  '@radix-ui/react-focus-scope@1.3.1(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
     dependencies:
-      '@radix-ui/react-compose-refs': 1.1.5(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-primitive': 2.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-use-callback-ref': 1.1.5(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-compose-refs': 1.1.5(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-primitive': 2.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-use-callback-ref': 1.1.5(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
       react-dom: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react-dom
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
       '@types/react-dom': link:../deepseek-harness/node_modules/@types/react-dom
 
-  '@radix-ui/react-id@1.1.4(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
+  '@radix-ui/react-id@1.1.4(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
     dependencies:
-      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
 
-  '@radix-ui/react-popper@1.4.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
+  '@radix-ui/react-popper@1.4.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
     dependencies:
       '@floating-ui/react-dom': 2.1.9(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-arrow': 1.1.17(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-compose-refs': 1.1.5(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-context': 1.3.0(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-primitive': 2.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-use-callback-ref': 1.1.5(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-use-rect': 1.1.4(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-use-size': 1.1.5(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-arrow': 1.1.17(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-compose-refs': 1.1.5(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-context': 1.3.0(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-primitive': 2.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-use-callback-ref': 1.1.5(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-use-rect': 1.1.4(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-use-size': 1.1.5(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
       '@radix-ui/rect': 1.1.3
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
       react-dom: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react-dom
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
       '@types/react-dom': link:../deepseek-harness/node_modules/@types/react-dom
 
-  '@radix-ui/react-portal@1.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
+  '@radix-ui/react-portal@1.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
     dependencies:
-      '@radix-ui/react-primitive': 2.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-primitive': 2.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
       react-dom: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react-dom
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
       '@types/react-dom': link:../deepseek-harness/node_modules/@types/react-dom
 
-  '@radix-ui/react-presence@1.1.11(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
+  '@radix-ui/react-presence@1.1.11(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
     dependencies:
-      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
       react-dom: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react-dom
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
       '@types/react-dom': link:../deepseek-harness/node_modules/@types/react-dom
 
-  '@radix-ui/react-primitive@2.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
+  '@radix-ui/react-primitive@2.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
     dependencies:
-      '@radix-ui/react-slot': 1.5.0(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-slot': 1.5.0(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
       react-dom: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react-dom
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
       '@types/react-dom': link:../deepseek-harness/node_modules/@types/react-dom
 
-  '@radix-ui/react-select@2.4.1(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
+  '@radix-ui/react-select@2.4.1(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
     dependencies:
       '@radix-ui/number': 1.1.3
       '@radix-ui/primitive': 1.2.0
-      '@radix-ui/react-collection': 1.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-compose-refs': 1.1.5(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-context': 1.3.0(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-direction': 1.2.0(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-dismissable-layer': 1.2.1(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-focus-guards': 1.2.0(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-focus-scope': 1.3.1(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-id': 1.1.4(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-popper': 1.4.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-portal': 1.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-presence': 1.1.11(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-primitive': 2.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-slot': 1.5.0(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-use-callback-ref': 1.1.5(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-use-controllable-state': 1.3.0(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-visually-hidden': 1.2.13(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-collection': 1.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-compose-refs': 1.1.5(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-context': 1.3.0(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-direction': 1.2.0(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-dismissable-layer': 1.2.1(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-focus-guards': 1.2.0(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-focus-scope': 1.3.1(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-id': 1.1.4(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-popper': 1.4.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-portal': 1.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-presence': 1.1.11(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-primitive': 2.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-slot': 1.5.0(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-use-callback-ref': 1.1.5(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-use-controllable-state': 1.3.0(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-visually-hidden': 1.2.13(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
       aria-hidden: 1.2.6
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
       react-dom: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react-dom
-      react-remove-scroll: 2.7.2(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      react-remove-scroll: 2.7.2(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
       '@types/react-dom': link:../deepseek-harness/node_modules/@types/react-dom
 
-  '@radix-ui/react-slot@1.5.0(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
+  '@radix-ui/react-slot@1.5.0(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
     dependencies:
-      '@radix-ui/react-compose-refs': 1.1.5(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-compose-refs': 1.1.5(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
 
-  '@radix-ui/react-use-callback-ref@1.1.5(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
+  '@radix-ui/react-use-callback-ref@1.1.5(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
     dependencies:
-      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
 
-  '@radix-ui/react-use-controllable-state@1.3.0(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
+  '@radix-ui/react-use-controllable-state@1.3.0(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
     dependencies:
       '@radix-ui/primitive': 1.2.0
-      '@radix-ui/react-use-effect-event': 0.0.5(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-use-effect-event': 0.0.5(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
 
-  '@radix-ui/react-use-effect-event@0.0.5(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
+  '@radix-ui/react-use-effect-event@0.0.5(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
     dependencies:
-      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
 
-  '@radix-ui/react-use-layout-effect@1.1.4(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
+  '@radix-ui/react-use-layout-effect@1.1.4(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
     dependencies:
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
 
-  '@radix-ui/react-use-rect@1.1.4(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
+  '@radix-ui/react-use-rect@1.1.4(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
     dependencies:
       '@radix-ui/rect': 1.1.3
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
 
-  '@radix-ui/react-use-size@1.1.5(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
+  '@radix-ui/react-use-size@1.1.5(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
     dependencies:
-      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-use-layout-effect': 1.1.4(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
 
-  '@radix-ui/react-visually-hidden@1.2.13(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
+  '@radix-ui/react-visually-hidden@1.2.13(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)':
     dependencies:
-      '@radix-ui/react-primitive': 2.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@18.3.32)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      '@radix-ui/react-primitive': 2.2.0(@types/react-dom@deepseek-harness+node_modules+@types+react-dom)(@types/react@deepseek-harness+node_modules+@types+react)(react-dom@deepseek-harness+packages+client+ui-jobs+node_modules+react-dom)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
       react-dom: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react-dom
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
       '@types/react-dom': link:../deepseek-harness/node_modules/@types/react-dom
 
   '@radix-ui/rect@1.1.3': {}
@@ -7712,7 +7665,7 @@ snapshots:
   '@ruvector/ruvllm@2.6.2':
     dependencies:
       chalk: 4.1.2
-      commander: 12.0.0
+      commander: 12.1.0
       ora: 5.4.1
     optionalDependencies:
       '@ruvector/ruvllm-darwin-arm64': 2.0.1
@@ -7914,9 +7867,9 @@ snapshots:
       '@opentelemetry/api': 1.9.1
     optional: true
 
-  '@tokenizer/inflate@0.4.1':
+  '@tokenizer/inflate@0.4.1(supports-color@7.1.0)':
     dependencies:
-      debug: 4.4.3
+      debug: 4.4.3(supports-color@7.1.0)
       token-types: 6.1.2
     transitivePeerDependencies:
       - supports-color
@@ -7984,18 +7937,6 @@ snapshots:
       pg-protocol: 1.16.0
       pg-types: 2.2.0
 
-  '@types/prop-types@15.7.15': {}
-
-  '@types/react@18.3.31':
-    dependencies:
-      '@types/prop-types': 15.7.15
-      csstype: 3.2.3
-
-  '@types/react@18.3.32':
-    dependencies:
-      '@types/prop-types': 15.7.15
-      csstype: 3.2.4
-
   '@types/retry@0.12.0':
     optional: true
 
@@ -8051,13 +7992,13 @@ snapshots:
       chai: 6.2.2
       tinyrainbow: 3.1.1
 
-  '@vitest/mocker@4.1.11(vite@8.2.2(@types/node@26.2.0)(esbuild@0.28.2)(tsx@4.23.12)(yaml@2.9.0))':
+  '@vitest/mocker@4.1.11(vite@8.2.2(@types/node@26.2.0)(esbuild@0.28.2)(tsx@4.22.4)(yaml@2.9.0))':
     dependencies:
       '@vitest/spy': 4.1.11
       estree-walker: 3.0.3
       magic-string: 0.30.21
     optionalDependencies:
-      vite: 8.2.2(@types/node@26.2.0)(esbuild@0.28.2)(tsx@4.23.12)(yaml@2.9.0)
+      vite: 8.2.2(@types/node@26.2.0)(esbuild@0.28.2)(tsx@4.22.4)(yaml@2.9.0)
 
   '@vitest/pretty-format@4.1.11':
     dependencies:
@@ -8106,23 +8047,23 @@ snapshots:
   adm-zip@0.5.18:
     optional: true
 
-  agent-base@6.0.0:
+  agent-base@6.0.0(supports-color@7.1.0):
     dependencies:
-      debug: 4.4.3
+      debug: 4.4.3(supports-color@7.1.0)
     transitivePeerDependencies:
       - supports-color
     optional: true
 
-  agent-base@7.0.2:
+  agent-base@7.0.2(supports-color@7.1.0):
     dependencies:
-      debug: 4.4.3
+      debug: 4.4.3(supports-color@7.1.0)
     transitivePeerDependencies:
       - supports-color
     optional: true
 
-  agentdb@1.4.3:
+  agentdb@1.4.3(supports-color@7.1.0):
     dependencies:
-      '@modelcontextprotocol/sdk': 1.30.0(zod@3.25.76)
+      '@modelcontextprotocol/sdk': 1.30.0(supports-color@7.1.0)(zod@3.25.76)
       chalk: 5.3.0
       commander: 12.1.0
       sql.js: 1.14.2
@@ -8132,9 +8073,9 @@ snapshots:
       - supports-color
     optional: true
 
-  agentdb@3.0.0-alpha.20(@types/node@26.2.0)(zod@3.22.0):
+  agentdb@3.0.0-alpha.20(@types/node@26.2.0)(supports-color@7.1.0)(zod@4.5.2):
     dependencies:
-      '@modelcontextprotocol/sdk': 1.30.0(zod@3.22.0)
+      '@modelcontextprotocol/sdk': 1.30.0(supports-color@7.1.0)(zod@4.5.2)
       '@opentelemetry/api': 1.9.1
       '@ruvector/graph-transformer': 2.0.4
       ajv: 8.20.0
@@ -8143,7 +8084,7 @@ snapshots:
     optionalDependencies:
       '@huggingface/transformers': 4.2.0
       '@opentelemetry/resources': 1.30.1(@opentelemetry/api@1.9.1)
-      '@opentelemetry/sdk-node': 0.218.0(@opentelemetry/api@1.9.1)
+      '@opentelemetry/sdk-node': 0.218.0(@opentelemetry/api@1.9.1)(supports-color@7.1.0)
       '@opentelemetry/semantic-conventions': 1.43.0
       '@ruvector/attention': 0.1.32
       '@ruvector/gnn': 0.1.25
@@ -8161,7 +8102,7 @@ snapshots:
       commander: 12.1.0
       hnswlib-node: 3.0.0
       inquirer: 9.3.8(@types/node@26.2.0)
-      ruvector: 0.2.41(@ruvector/router@0.1.30)(@ruvector/ruvllm@2.6.2)(zod@3.22.0)
+      ruvector: 0.2.41(@ruvector/router@0.1.30)(@ruvector/ruvllm@2.6.2)(supports-color@7.1.0)(zod@4.5.2)
       ruvector-attention-wasm: 0.1.32
       ruvector-graph-transformer-wasm: 2.0.4
     transitivePeerDependencies:
@@ -8173,23 +8114,23 @@ snapshots:
       - supports-color
       - zod
 
-  agentic-flow@3.0.0-alpha.2(@modelcontextprotocol/sdk@1.30.0(zod@3.22.0))(@opentelemetry/api@1.9.1)(debug@4.4.3):
+  agentic-flow@3.0.0-alpha.2(@modelcontextprotocol/sdk@1.30.0(supports-color@7.1.0)(zod@4.5.2))(@opentelemetry/api@1.9.1)(debug@4.4.3(supports-color@7.1.0))(supports-color@7.1.0):
     dependencies:
       '@ai-sdk/google': 3.0.118(zod@3.25.76)
       '@anthropic-ai/claude-agent-sdk': 0.1.77(zod@3.25.76)
       '@anthropic-ai/sdk': 0.65.0(zod@3.25.76)
-      '@google/genai': 1.52.0(@modelcontextprotocol/sdk@1.30.0(zod@3.22.0))
+      '@google/genai': 1.52.0(@modelcontextprotocol/sdk@1.30.0(supports-color@7.1.0)(zod@4.5.2))(supports-color@7.1.0)
       '@octokit/rest': 21.1.1
       '@ruvector/graph-node': 2.1.0
       '@supabase/supabase-js': 2.112.4(@opentelemetry/api@1.9.1)
       '@types/validator': 13.15.10
       '@xenova/transformers': 2.17.2
-      agentdb: 1.4.3
-      axios: 1.20.0(debug@4.4.3)
+      agentdb: 1.4.3(supports-color@7.1.0)
+      axios: 1.20.0(debug@4.4.3(supports-color@7.1.0))(supports-color@7.1.0)
       dotenv: 16.4.5
-      express: 5.2.1
-      fastmcp: 3.35.0
-      http-proxy-middleware: 3.0.7
+      express: 5.2.1(supports-color@7.1.0)
+      fastmcp: 3.35.0(supports-color@7.1.0)
+      http-proxy-middleware: 3.0.7(supports-color@7.1.0)
       sql.js: 1.14.2
       tiktoken: 1.0.22
       ulid: 3.0.2
@@ -8330,11 +8271,11 @@ snapshots:
     dependencies:
       possible-typed-array-names: 1.1.0
 
-  axios@1.20.0(debug@4.4.3):
+  axios@1.20.0(debug@4.4.3(supports-color@7.1.0))(supports-color@7.1.0):
     dependencies:
-      follow-redirects: 1.16.0(debug@4.4.3)
+      follow-redirects: 1.16.0(debug@4.4.3(supports-color@7.1.0))
       form-data: 4.0.6
-      https-proxy-agent: 5.0.1
+      https-proxy-agent: 5.0.1(supports-color@7.1.0)
       proxy-from-env: 2.1.0
     transitivePeerDependencies:
       - debug
@@ -8406,11 +8347,11 @@ snapshots:
 
   bluebird@3.4.7: {}
 
-  body-parser@2.3.0:
+  body-parser@2.3.0(supports-color@7.1.0):
     dependencies:
       bytes: 3.1.2
       content-type: 2.1.0
-      debug: 4.4.3
+      debug: 4.4.3(supports-color@7.1.0)
       http-errors: 2.0.1
       iconv-lite: 0.7.3
       on-finished: 2.4.2
@@ -8637,10 +8578,6 @@ snapshots:
       mdn-data: 2.27.1
       source-map-js: 1.2.1
 
-  csstype@3.2.3: {}
-
-  csstype@3.2.4: {}
-
   data-uri-to-buffer@4.0.0:
     optional: true
 
@@ -8671,9 +8608,11 @@ snapshots:
 
   dayjs@1.11.23: {}
 
-  debug@4.4.3:
+  debug@4.4.3(supports-color@7.1.0):
     dependencies:
       ms: 2.1.3
+    optionalDependencies:
+      supports-color: 7.1.0
 
   decimal.js@10.6.0: {}
 
@@ -8956,28 +8895,28 @@ snapshots:
 
   expect-type@1.4.0: {}
 
-  express-rate-limit@8.7.0(express@5.2.1):
+  express-rate-limit@8.7.0(express@5.2.1(supports-color@7.1.0))(supports-color@7.1.0):
     dependencies:
-      debug: 4.4.3
-      express: 5.2.1
+      debug: 4.4.3(supports-color@7.1.0)
+      express: 5.2.1(supports-color@7.1.0)
       ip-address: 10.5.0
     transitivePeerDependencies:
       - supports-color
 
-  express@5.2.1:
+  express@5.2.1(supports-color@7.1.0):
     dependencies:
       accepts: 2.0.0
-      body-parser: 2.3.0
+      body-parser: 2.3.0(supports-color@7.1.0)
       content-disposition: 1.1.0
       content-type: 1.0.5
       cookie: 0.7.1
       cookie-signature: 1.2.2
-      debug: 4.4.3
+      debug: 4.4.3(supports-color@7.1.0)
       depd: 2.0.0
       encodeurl: 2.0.3
       escape-html: 1.0.3
       etag: 1.8.1
-      finalhandler: 2.1.1
+      finalhandler: 2.1.1(supports-color@7.1.0)
       fresh: 2.0.0
       http-errors: 2.0.1
       merge-descriptors: 2.0.0
@@ -8988,9 +8927,9 @@ snapshots:
       proxy-addr: 2.0.8
       qs: 6.15.3
       range-parser: 1.3.0
-      router: 2.3.0
-      send: 1.2.1
-      serve-static: 2.2.1
+      router: 2.3.0(supports-color@7.1.0)
+      send: 1.2.1(supports-color@7.1.0)
+      serve-static: 2.2.1(supports-color@7.1.0)
       statuses: 2.0.2
       type-is: 2.1.0
       vary: 1.1.2
@@ -9048,15 +8987,15 @@ snapshots:
       strnum: 2.5.1
       xml-naming: 0.3.1
 
-  fastmcp@3.35.0:
+  fastmcp@3.35.0(supports-color@7.1.0):
     dependencies:
-      '@modelcontextprotocol/sdk': 1.30.0(zod@4.5.2)
+      '@modelcontextprotocol/sdk': 1.30.0(supports-color@7.1.0)(zod@4.5.2)
       '@standard-schema/spec': 1.1.0
       execa: 9.6.1
-      file-type: 21.3.4
+      file-type: 21.3.4(supports-color@7.1.0)
       fuse.js: 7.5.0
       hono: 4.13.5
-      mcp-proxy: 6.7.11
+      mcp-proxy: 6.7.11(supports-color@7.1.0)
       strict-event-emitter-types: 2.0.0
       undici: 7.29.0
       uri-templates: 0.2.0
@@ -9094,9 +9033,9 @@ snapshots:
     dependencies:
       is-unicode-supported: 2.1.0
 
-  file-type@21.3.4:
+  file-type@21.3.4(supports-color@7.1.0):
     dependencies:
-      '@tokenizer/inflate': 0.4.1
+      '@tokenizer/inflate': 0.4.1(supports-color@7.1.0)
       strtok3: 10.3.5
       token-types: 6.1.2
       uint8array-extras: 1.5.0
@@ -9114,9 +9053,9 @@ snapshots:
 
   filter-obj@1.1.0: {}
 
-  finalhandler@2.1.1:
+  finalhandler@2.1.1(supports-color@7.1.0):
     dependencies:
-      debug: 4.4.3
+      debug: 4.4.3(supports-color@7.1.0)
       encodeurl: 2.0.3
       escape-html: 1.0.3
       on-finished: 2.4.2
@@ -9131,9 +9070,9 @@ snapshots:
   flatbuffers@25.9.23:
     optional: true
 
-  follow-redirects@1.16.0(debug@4.4.3):
+  follow-redirects@1.16.0(debug@4.4.3(supports-color@7.1.0)):
     optionalDependencies:
-      debug: 4.4.3
+      debug: 4.4.3(supports-color@7.1.0)
     optional: true
 
   for-each@0.3.5:
@@ -9200,18 +9139,18 @@ snapshots:
   fuse.js@7.5.0:
     optional: true
 
-  gaxios@7.3.1:
+  gaxios@7.3.1(supports-color@7.1.0):
     dependencies:
       extend: 3.0.2
-      https-proxy-agent: 7.0.1
+      https-proxy-agent: 7.0.1(supports-color@7.1.0)
       node-fetch: 3.3.2
     transitivePeerDependencies:
       - supports-color
     optional: true
 
-  gcp-metadata@8.1.2:
+  gcp-metadata@8.1.2(supports-color@7.1.0):
     dependencies:
-      gaxios: 7.3.1
+      gaxios: 7.3.1(supports-color@7.1.0)
       google-logging-utils: 1.2.0
       json-bigint: 1.0.0
     transitivePeerDependencies:
@@ -9284,12 +9223,12 @@ snapshots:
       define-properties: 1.2.1
       gopd: 1.2.0
 
-  google-auth-library@10.9.1:
+  google-auth-library@10.9.1(supports-color@7.1.0):
     dependencies:
       base64-js: 1.5.1
       ecdsa-sig-formatter: 1.0.11
-      gaxios: 7.3.1
-      gcp-metadata: 8.1.2
+      gaxios: 7.3.1(supports-color@7.1.0)
+      gcp-metadata: 8.1.2(supports-color@7.1.0)
       google-logging-utils: 1.1.3
       jws: 4.0.1
     transitivePeerDependencies:
@@ -9373,11 +9312,11 @@ snapshots:
       statuses: 2.0.2
       toidentifier: 1.0.1
 
-  http-proxy-middleware@3.0.7:
+  http-proxy-middleware@3.0.7(supports-color@7.1.0):
     dependencies:
       '@types/http-proxy': 1.17.17
-      debug: 4.4.3
-      http-proxy: 1.18.1(debug@4.4.3)
+      debug: 4.4.3(supports-color@7.1.0)
+      http-proxy: 1.18.1(debug@4.4.3(supports-color@7.1.0))
       is-glob: 4.0.3
       is-plain-object: 5.1.0
       micromatch: 4.0.8
@@ -9385,27 +9324,27 @@ snapshots:
       - supports-color
     optional: true
 
-  http-proxy@1.18.1(debug@4.4.3):
+  http-proxy@1.18.1(debug@4.4.3(supports-color@7.1.0)):
     dependencies:
       eventemitter3: 4.0.0
-      follow-redirects: 1.16.0(debug@4.4.3)
+      follow-redirects: 1.16.0(debug@4.4.3(supports-color@7.1.0))
       requires-port: 1.0.0
     transitivePeerDependencies:
       - debug
     optional: true
 
-  https-proxy-agent@5.0.1:
+  https-proxy-agent@5.0.1(supports-color@7.1.0):
     dependencies:
-      agent-base: 6.0.0
-      debug: 4.4.3
+      agent-base: 6.0.0(supports-color@7.1.0)
+      debug: 4.4.3(supports-color@7.1.0)
     transitivePeerDependencies:
       - supports-color
     optional: true
 
-  https-proxy-agent@7.0.1:
+  https-proxy-agent@7.0.1(supports-color@7.1.0):
     dependencies:
-      agent-base: 7.0.2
-      debug: 4.4.3
+      agent-base: 7.0.2(supports-color@7.1.0)
+      debug: 4.4.3(supports-color@7.1.0)
     transitivePeerDependencies:
       - supports-color
     optional: true
@@ -9491,11 +9430,11 @@ snapshots:
       hasown: 2.0.4
       side-channel: 1.1.1
 
-  ioredis@5.11.1:
+  ioredis@5.11.1(supports-color@7.1.0):
     dependencies:
       '@ioredis/commands': 1.10.0
       cluster-key-slot: 1.1.1
-      debug: 4.4.3
+      debug: 4.4.3(supports-color@7.1.0)
       denque: 2.1.0
       redis-errors: 1.2.0
       redis-parser: 3.0.0
@@ -9759,9 +9698,9 @@ snapshots:
   koa-compose@4.1.0:
     optional: true
 
-  koa-router@14.0.0:
+  koa-router@14.0.0(supports-color@7.1.0):
     dependencies:
-      debug: 4.4.3
+      debug: 4.4.3(supports-color@7.1.0)
       http-errors: 2.0.1
       koa-compose: 4.1.0
       path-to-regexp: 8.4.2
@@ -9926,11 +9865,11 @@ snapshots:
 
   math-intrinsics@1.1.0: {}
 
-  mcp-proxy@6.7.11:
+  mcp-proxy@6.7.11(supports-color@7.1.0):
     dependencies:
       '@modelcontextprotocol/client': 2.0.0
       '@modelcontextprotocol/server': 2.0.0
-      pipenet: 1.4.2
+      pipenet: 1.4.2(supports-color@7.1.0)
     transitivePeerDependencies:
       - supports-color
     optional: true
@@ -10245,13 +10184,13 @@ snapshots:
 
   picomatch@4.0.5: {}
 
-  pipenet@1.4.2:
+  pipenet@1.4.2(supports-color@7.1.0):
     dependencies:
-      axios: 1.20.0(debug@4.4.3)
-      debug: 4.4.3
+      axios: 1.20.0(debug@4.4.3(supports-color@7.1.0))(supports-color@7.1.0)
+      debug: 4.4.3(supports-color@7.1.0)
       human-readable-ids: 1.0.4
       koa: 3.2.1
-      koa-router: 14.0.0
+      koa-router: 14.0.0(supports-color@7.1.0)
       pump: 3.0.4
       tldjs: 2.3.2
       yargs: 18.1.0
@@ -10421,32 +10360,32 @@ snapshots:
       strip-json-comments: 2.0.1
     optional: true
 
-  react-remove-scroll-bar@2.3.8(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react):
+  react-remove-scroll-bar@2.3.8(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react):
     dependencies:
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
-      react-style-singleton: 2.2.3(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      react-style-singleton: 2.2.3(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
       tslib: 2.9.1
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
 
-  react-remove-scroll@2.7.2(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react):
+  react-remove-scroll@2.7.2(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react):
     dependencies:
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
-      react-remove-scroll-bar: 2.3.8(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      react-style-singleton: 2.2.3(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      react-remove-scroll-bar: 2.3.8(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      react-style-singleton: 2.2.3(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
       tslib: 2.9.1
-      use-callback-ref: 1.3.3(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
-      use-sidecar: 1.1.3(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      use-callback-ref: 1.3.3(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
+      use-sidecar: 1.1.3(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react)
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
 
-  react-style-singleton@2.2.3(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react):
+  react-style-singleton@2.2.3(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react):
     dependencies:
       get-nonce: 1.0.1
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
       tslib: 2.9.1
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
 
   readable-stream@2.3.8:
     dependencies:
@@ -10499,9 +10438,9 @@ snapshots:
 
   require-from-string@2.0.2: {}
 
-  require-in-the-middle@8.0.1:
+  require-in-the-middle@8.0.1(supports-color@7.1.0):
     dependencies:
-      debug: 4.4.3
+      debug: 4.4.3(supports-color@7.1.0)
       module-details-from-path: 1.0.4
     transitivePeerDependencies:
       - supports-color
@@ -10559,9 +10498,9 @@ snapshots:
       '@rolldown/binding-win32-arm64-msvc': 1.2.5
       '@rolldown/binding-win32-x64-msvc': 1.2.5
 
-  router@2.3.0:
+  router@2.3.0(supports-color@7.1.0):
     dependencies:
-      debug: 4.4.3
+      debug: 4.4.3(supports-color@7.1.0)
       depd: 2.0.0
       is-promise: 4.0.0
       parseurl: 1.3.3
@@ -10569,9 +10508,9 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  ruflo@3.38.20(@modelcontextprotocol/sdk@1.30.0(zod@3.22.0))(@opentelemetry/api@1.9.1)(@ruvector/router@0.1.30)(@ruvector/ruvllm@2.6.2)(@types/node@26.2.0)(debug@4.4.3)(metaharness@0.4.2):
+  ruflo@3.38.20(@modelcontextprotocol/sdk@1.30.0(supports-color@7.1.0)(zod@4.5.2))(@opentelemetry/api@1.9.1)(@ruvector/router@0.1.30)(@ruvector/ruvllm@2.6.2)(@types/node@26.2.0)(debug@4.4.3(supports-color@7.1.0))(metaharness@0.4.2)(supports-color@7.1.0):
     dependencies:
-      '@claude-flow/cli': 3.38.20(@modelcontextprotocol/sdk@1.30.0(zod@3.22.0))(@opentelemetry/api@1.9.1)(@ruvector/router@0.1.30)(@ruvector/ruvllm@2.6.2)(@types/node@26.2.0)(debug@4.4.3)(metaharness@0.4.2)
+      '@claude-flow/cli': 3.38.20(@modelcontextprotocol/sdk@1.30.0(supports-color@7.1.0)(zod@4.5.2))(@opentelemetry/api@1.9.1)(@ruvector/router@0.1.30)(@ruvector/ruvllm@2.6.2)(@types/node@26.2.0)(debug@4.4.3(supports-color@7.1.0))(metaharness@0.4.2)(supports-color@7.1.0)
     transitivePeerDependencies:
       - '@cfworker/json-schema'
       - '@metaharness/kernel'
@@ -10620,7 +10559,7 @@ snapshots:
   ruvector-graph-transformer-wasm@2.0.4:
     optional: true
 
-  ruvector@0.2.41(@ruvector/router@0.1.30)(@ruvector/ruvllm@2.6.2)(zod@3.22.0):
+  ruvector@0.2.41(@ruvector/router@0.1.30)(@ruvector/ruvllm@2.6.2)(supports-color@7.1.0)(zod@4.5.2):
     dependencies:
       '@metaharness/darwin': 0.8.0
       '@metaharness/flywheel': 0.1.7
@@ -10630,7 +10569,7 @@ snapshots:
       '@metaharness/weight-eft': 0.1.1
       '@metaharness/workspace-lens': 0.1.1
       '@metaharness/workspace-probe': 0.1.1
-      '@modelcontextprotocol/sdk': 1.30.0(zod@3.22.0)
+      '@modelcontextprotocol/sdk': 1.30.0(supports-color@7.1.0)(zod@4.5.2)
       '@ruvector/attention': 0.1.32
       '@ruvector/core': 0.1.32
       '@ruvector/gnn': 0.1.25
@@ -10695,8 +10634,6 @@ snapshots:
     dependencies:
       xmlchars: 2.2.0
 
-  scheduler@0.28.0: {}
-
   semver-compare@1.0.0:
     optional: true
 
@@ -10704,9 +10641,9 @@ snapshots:
 
   semver@7.8.5: {}
 
-  send@1.2.1:
+  send@1.2.1(supports-color@7.1.0):
     dependencies:
-      debug: 4.4.3
+      debug: 4.4.3(supports-color@7.1.0)
       encodeurl: 2.0.3
       escape-html: 1.0.3
       etag: 1.8.1
@@ -10725,12 +10662,12 @@ snapshots:
       type-fest: 0.13.1
     optional: true
 
-  serve-static@2.2.1:
+  serve-static@2.2.1(supports-color@7.1.0):
     dependencies:
       encodeurl: 2.0.3
       escape-html: 1.0.3
       parseurl: 1.3.3
-      send: 1.2.1
+      send: 1.2.1(supports-color@7.1.0)
     transitivePeerDependencies:
       - supports-color
 
@@ -11137,13 +11074,6 @@ snapshots:
     optionalDependencies:
       fsevents: 2.3.3
 
-  tsx@4.23.12:
-    dependencies:
-      esbuild: 0.28.2
-    optionalDependencies:
-      fsevents: 2.3.3
-    optional: true
-
   tunnel-agent@0.6.0:
     dependencies:
       safe-buffer: 5.2.1
@@ -11253,20 +11183,20 @@ snapshots:
   uri-templates@0.2.0:
     optional: true
 
-  use-callback-ref@1.3.3(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react):
+  use-callback-ref@1.3.3(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react):
     dependencies:
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
       tslib: 2.9.1
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
 
-  use-sidecar@1.1.3(@types/react@18.3.32)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react):
+  use-sidecar@1.1.3(@types/react@deepseek-harness+node_modules+@types+react)(react@deepseek-harness+packages+client+ui-jobs+node_modules+react):
     dependencies:
       detect-node-es: 1.1.0
       react: link:../deepseek-harness/packages/client/ui-jobs/node_modules/react
       tslib: 2.9.1
     optionalDependencies:
-      '@types/react': 18.3.32
+      '@types/react': link:../deepseek-harness/node_modules/@types/react
 
   utif2@4.1.0:
     dependencies:
@@ -11281,7 +11211,7 @@ snapshots:
 
   vary@1.1.2: {}
 
-  vite@8.2.2(@types/node@26.2.0)(esbuild@0.28.2)(tsx@4.23.12)(yaml@2.9.0):
+  vite@8.2.2(@types/node@26.2.0)(esbuild@0.28.2)(tsx@4.22.4)(yaml@2.9.0):
     dependencies:
       lightningcss: 1.33.0
       picomatch: 4.0.5
@@ -11292,13 +11222,13 @@ snapshots:
       '@types/node': 26.2.0
       esbuild: 0.28.2
       fsevents: 2.3.3
-      tsx: 4.23.12
+      tsx: 4.22.4
       yaml: 2.9.0
 
-  vitest@4.1.11(@opentelemetry/api@1.9.1)(@types/node@26.2.0)(jsdom@29.1.1)(vite@8.2.2(@types/node@26.2.0)(esbuild@0.28.2)(tsx@4.23.12)(yaml@2.9.0)):
+  vitest@4.1.11(@opentelemetry/api@1.9.1)(@types/node@26.2.0)(esbuild@0.28.2)(jsdom@29.1.1)(tsx@4.22.4)(yaml@2.9.0):
     dependencies:
       '@vitest/expect': 4.1.11
-      '@vitest/mocker': 4.1.11(vite@8.2.2(@types/node@26.2.0)(esbuild@0.28.2)(tsx@4.23.12)(yaml@2.9.0))
+      '@vitest/mocker': 4.1.11(vite@8.2.2(@types/node@26.2.0)(esbuild@0.28.2)(tsx@4.22.4)(yaml@2.9.0))
       '@vitest/pretty-format': 4.1.11
       '@vitest/runner': 4.1.11
       '@vitest/snapshot': 4.1.11
@@ -11315,14 +11245,25 @@ snapshots:
       tinyexec: 1.3.0
       tinyglobby: 0.2.17
       tinyrainbow: 3.1.1
-      vite: 8.2.2(@types/node@26.2.0)(esbuild@0.28.2)(tsx@4.23.12)(yaml@2.9.0)
+      vite: 8.2.2(@types/node@26.2.0)(esbuild@0.28.2)(tsx@4.22.4)(yaml@2.9.0)
       why-is-node-running: 2.3.0
     optionalDependencies:
       '@opentelemetry/api': 1.9.1
       '@types/node': 26.2.0
       jsdom: 29.1.1
     transitivePeerDependencies:
+      - '@vitejs/devtools'
+      - esbuild
+      - jiti
+      - less
       - msw
+      - sass
+      - sass-embedded
+      - stylus
+      - sugarss
+      - terser
+      - tsx
+      - yaml
 
   w3c-keyname@2.2.8: {}
 
@@ -11496,10 +11437,6 @@ snapshots:
       compress-commons: 4.1.2
       readable-stream: 3.6.2
 
-  zod-to-json-schema@3.25.2(zod@3.22.0):
-    dependencies:
-      zod: 3.22.0
-
   zod-to-json-schema@3.25.2(zod@3.25.76):
     dependencies:
       zod: 3.25.76
@@ -11508,12 +11445,10 @@ snapshots:
   zod-to-json-schema@3.25.2(zod@4.5.2):
     dependencies:
       zod: 4.5.2
-    optional: true
 
   zod@3.22.0: {}
 
   zod@3.25.76:
     optional: true
 
-  zod@4.5.2:
-    optional: true
+  zod@4.5.2: {}

@@ -9,7 +9,7 @@ function requests(value:unknown):RemoteComputerLocalRequest[]{
 }
 export function RemoteComputerPanel(){
  const [rows,setRows]=useState<RemoteComputerLocalRequest[]>([]),[error,setError]=useState(''),[busy,setBusy]=useState<string>(),[available,setAvailable]=useState(false)
- const generation=useRef(0),active=useRef(false),mutation=useRef(false),controller=useRef<AbortController>()
+ const generation=useRef(0),active=useRef(false),mutation=useRef(false),controller=useRef<AbortController | undefined>(undefined)
  const load=useCallback(async(id?:string,digest?:string,action?:'approve'|'deny'|'revoke')=>{
   if(mutation.current)return
   controller.current?.abort();const abort=new AbortController();controller.current=abort

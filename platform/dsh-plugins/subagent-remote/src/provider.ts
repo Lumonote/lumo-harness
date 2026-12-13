@@ -33,6 +33,7 @@ import type {
   SubagentRun,
 } from '@deepseek-ai/dsh-subagent'
 import { createHash, randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { Server } from 'node:http'
 
 import { createCallbackServer } from './callback.ts'
@@ -43,10 +44,12 @@ import {
   postChildStop,
   postPlacement,
   cancelPlacement,
+  findPlacement,
 } from './client.ts'
 import type { ChildParentDescriptor, StartChildRequest } from '../../../shared/seam-contracts/subagent-host.ts'
 import type { JobControlSeam } from '../../../shared/seam-contracts/job-virtualization.ts'
 import type { SessionMeterScope } from '../../../shared/seam-contracts/meter-attribution.ts'
+import { ReceiptConflictError } from '../../../shared/subagent-receipts.ts'
 import type { CallbackInbox } from '../../../shared/subagent-receipts.ts'
 import type { PlacementRecovery } from './placement-recovery.ts'
 import type { PlacementResult } from './client.ts'
@@ -111,6 +114,8 @@ export class RemoteSubagentProvider implements SubagentProvider {
   private closed = false
   private readonly shutdown = new AbortController()
   private readonly admissions = new Set<Promise<SubagentRun>>()
+  /** Same continuation request must share one durable child identity in this process. */
+  private readonly continuations = new Map<string, Promise<SubagentRun>>()
   private closing?: Promise<void>
 	private readonly scheduler: string
 	private readonly controlPlaneToken: string | undefined
@@ -132,7 +137,7 @@ export class RemoteSubagentProvider implements SubagentProvider {
     if (config.adapterId !== undefined && !/^[a-z0-9][a-z0-9._-]{0,63}$/u.test(config.adapterId)) throw new Error('Invalid remote adapter ID')
     if (config.requiredAdapterCapabilities && (!config.adapterId || config.requiredAdapterCapabilities.some(value => !(ADAPTER_CAPABILITIES as readonly string[]).includes(value)))) throw new Error('Invalid remote adapter capabilities')
     if (config.hungRetryLimit !== undefined && (!Number.isSafeInteger(config.hungRetryLimit) || config.hungRetryLimit < 0 || config.hungRetryLimit > 3)) throw new Error('hungRetryLimit must be an integer from 0 to 3')
-    if (config.adapterContinuable && (!config.adapterId || !receipts || !config.ownerUserId || config.isolation)) throw new Error('Continuable adapters require durable owner receipts and a stable bound workspace')
+    if (config.adapterContinuable && (!config.adapterId || !receipts?.reserveContinuation || !receipts.rotateContinuation || !config.placementRecovery || !config.ownerUserId || config.isolation)) throw new Error('Continuable adapters require durable continuation receipts, placement recovery and a stable bound workspace')
     this.projectBindings = parseProjectWorkspaceBindings(config.projectBindings ?? [])
     this.name = name
     this.pending = pending
@@ -184,17 +189,77 @@ export class RemoteSubagentProvider implements SubagentProvider {
 
   /** Explicit platform continuation; upstream one-shot providers remain truthful. */
   continueAdapter(childId: string, request: ResolvedSubagentStartRequest): Promise<SubagentRun> {
-    return this.admit(async () => {
+    const continuationKey = continuationRequestKey(childId, request, this.realm, this.config.adapterId, this.config.ownerUserId,
+      this.projectBindings, this.config.requiredAdapterCapabilities ?? [])
+    const active = this.continuations.get(continuationKey)
+    if (active) return active
+    const operation = this.admit(async () => {
       const prior = await this.receipts?.get(this.realm, childId)
       if (!this.config.adapterContinuable || !prior?.body?.adapterSession?.resumable || !prior.body.ok || prior.body.stopReason !== 'completed'
         || !prior.nodeId || prior.ownerUserId !== this.config.ownerUserId || prior.parentSessionId !== String(request.parent.session.header.id)) throw new RemoteSubagentError('No completed adapter session belongs to this parent', 'ADAPTER_NOT_CONTINUABLE')
-      return this.startRun({ ...request, signal: AbortSignal.any([request.signal, this.shutdown.signal]) }, undefined, undefined,
-        { sessionId: prior.body.adapterSession.id, nodeId: prior.nodeId })
+      const requestKey = continuationKey
+      let continuationId = await this.receipts!.reserveContinuation!(this.realm, requestKey,
+        continuationChildId(childId, request, this.realm, this.config.adapterId, this.config.ownerUserId, this.projectBindings,
+          this.config.requiredAdapterCapabilities ?? []))
+      // A retry after a parent restart reattaches to the durable operation ID.
+      // If cleanup conclusively ABORTED an unregistered placement, rotate that
+      // ID with a database CAS; Scheduler task IDs are intentionally sticky
+      // after cancellation and cannot be reused for a fresh attempt.
+      const existing = await this.receipts!.get(this.realm, continuationId)
+      if (existing) return this.recoverRun(continuationId, request.parent)
+      const priorPlacement = await findPlacement({ base: this.scheduler, realm: this.realm, childId: continuationId,
+        controlPlaneToken: this.controlPlaneToken, signal: AbortSignal.any([request.signal, this.shutdown.signal]) })
+      if (String(priorPlacement?.state).toUpperCase() === 'ABORTED') {
+        continuationId = await this.receipts!.rotateContinuation!(this.realm, requestKey, continuationId, randomUUID())
+        const rotatedReceipt = await this.receipts!.get(this.realm, continuationId)
+        if (rotatedReceipt) return this.recoverRun(continuationId, request.parent)
+      }
+      try {
+        return await this.startRun({ ...request, signal: AbortSignal.any([request.signal, this.shutdown.signal]) }, undefined, undefined,
+          { sessionId: prior.body.adapterSession.id, nodeId: prior.nodeId }, continuationId)
+      } catch (error) {
+        if (error instanceof ContinuationAlreadyClaimedError) return this.waitForContinuation(continuationId, request)
+        if (error instanceof ReceiptConflictError) {
+          // A different provider may have registered this deterministic ID
+          // after our read. Its immutable receipt owns the placement; attach
+          // to it instead of cancelling the task ID shared by both providers.
+          const existing = await this.receipts!.get(this.realm, continuationId)
+          if (existing?.attempt && existing.nodeId && existing.ownerUserId === this.config.ownerUserId
+            && existing.parentSessionId === String(request.parent.session.header.id)) return this.recoverRun(continuationId, request.parent)
+        }
+        throw error
+      }
     })
+    this.continuations.set(continuationKey, operation)
+    void operation.then(run => {
+      // Keep the identity reservation for the whole remote result lifetime;
+      // removing it when startRun() returns leaves a window where a retry can
+      // overwrite the same pending child before its first receipt arrives.
+      void run.result.finally(() => {
+        if (this.continuations.get(continuationKey) === operation) this.continuations.delete(continuationKey)
+      }).catch(() => {})
+    }, () => {
+      if (this.continuations.get(continuationKey) === operation) this.continuations.delete(continuationKey)
+    }).catch(() => {})
+    return operation
   }
 
-  private async startRun(request: ResolvedSubagentStartRequest, recoverySeed?: unknown[], avoidNodes?: string[], continuation?: { sessionId: string; nodeId: string }): Promise<SubagentRun> {
-    const childId = SessionId(randomUUID())
+  private async waitForContinuation(childId: string, request: ResolvedSubagentStartRequest): Promise<SubagentRun> {
+    const timeoutMs = this.config.placementTimeoutMs ?? 120_000
+    const deadline = Date.now() + timeoutMs
+    const signal = AbortSignal.any([request.signal, this.shutdown.signal, AbortSignal.timeout(timeoutMs)])
+    for (;;) {
+      signal.throwIfAborted()
+      const existing = await this.receipts!.get(this.realm, childId)
+      if (existing?.attempt && existing.nodeId) return this.recoverRun(childId, request.parent)
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) throw new RemoteSubagentError('Another provider is still establishing this adapter continuation; retry with the same request', 'REMOTE_CONTINUATION_IN_PROGRESS')
+      await delay(Math.min(100, remaining), undefined, { signal })
+    }
+  }
+
+  private async startRun(request: ResolvedSubagentStartRequest, recoverySeed?: unknown[], avoidNodes?: string[], continuation?: { sessionId: string; nodeId: string }, childIdOverride?: string): Promise<SubagentRun> {
+    const childId = SessionId(childIdOverride ?? randomUUID())
     // per-run 鉴权能力段(评审 Important):secret 随 callbackUrl 下达,承载节点
     // 原样 POST 回执即落地 —— 回调接口网络开放、无调用方认证,能力段即最小鉴权;
     // secret 每次 start 重新 mint(重放另一次 run 的 secret 无效)。
@@ -263,11 +328,31 @@ export class RemoteSubagentProvider implements SubagentProvider {
     // placement 是否已落 scheduler 账:201 之后失败必须回报终态(F1a),
     // 否则 PLACED 槽位无任务级 GC、永久泄漏;202/放置失败则从未占用,无需上报。
     let placement: PlacementResult | undefined
+    let placementOwnerToken: string | undefined
+    let placementRecoveryFinished = false
+    // If the durable claim could not be confirmed, cancellation is unsafe:
+    // this deterministic task ID may belong to another provider process.
+    let ownsPlacementRecovery = this.config.placementRecovery === undefined
     try {
-			await this.config.placementRecovery?.begin(childId, (this.config.placementTimeoutMs ?? 120_000) + 60_000)
+			if (this.config.placementRecovery) {
+        placementOwnerToken = await this.config.placementRecovery.begin(childId, (this.config.placementTimeoutMs ?? 120_000) + 60_000)
+        if (!placementOwnerToken) throw new ContinuationAlreadyClaimedError()
+        ownsPlacementRecovery = true
+      }
+      if (continuation) {
+        const existing = await this.receipts?.get(this.realm, childId)
+        if (existing) {
+          ownsPlacementRecovery = false
+          if (placementOwnerToken) await this.config.placementRecovery?.finish(childId, placementOwnerToken)
+          throw new ContinuationAlreadyClaimedError()
+        }
+      }
 			placement = await postPlacement({ base: this.scheduler, realm: this.realm, childId, clusterId: this.clusterId,
         controlPlaneToken: this.controlPlaneToken, signal: request.signal, requires: [...(project ? [{ key: projectWorkspaceCapability(project) }] : []), ...(this.config.isolation ? [{ key: 'isolation:worktree' }] : []), ...(this.config.adapterId ? [{ key: 'adapter.' + this.config.adapterId }, ...(this.config.requiredAdapterCapabilities ?? []).map(capability => ({ key: 'adapter.' + this.config.adapterId + '.' + capability }))] : [])],
         avoidNodes, requiredNodeId: continuation?.nodeId, placementTimeoutMs: this.config.placementTimeoutMs, pollIntervalMs: this.config.placementPollIntervalMs })
+		if (placementOwnerToken && !await this.config.placementRecovery?.recordPlacement(childId, placementOwnerToken, placement)) {
+        throw new RemoteSubagentError('Placement setup ownership was fenced before host start', 'REMOTE_PLACEMENT_FENCED')
+      }
 		pendingEntry.attempt = placement.attempt
       if (continuation && placement.nodeId !== continuation.nodeId) throw new Error('Scheduler changed the durable adapter host')
       pendingEntry.nodeId = placement.nodeId
@@ -291,9 +376,17 @@ export class RemoteSubagentProvider implements SubagentProvider {
       if (handoff) validateHandoff(handoff, { ...handoff.permissions, realm: this.realm, ownerUserId: meterAuthority!.attribution!.context.userId, tools: [] }, Date.now())
       await postChildStart({ base: nodeUrl.replace(/\/+$/, ''), realm: this.realm, token, signal: request.signal,
         request: { ...body, ...(meteringDelegation ? { meteringDelegation } : {}), schedulerAttempt: placement.attempt, schedulerNodeId: placement.nodeId } })
-      await this.config.placementRecovery?.finish(childId)
       // Disposal may overlap a successful response or its durable bookkeeping.
       // Let the catch path persist cancellation before the runtime closes its DB.
+      request.signal.throwIfAborted()
+      if (placementOwnerToken && !await this.config.placementRecovery?.finish(childId, placementOwnerToken)) {
+        throw new RemoteSubagentError('Placement setup ownership was fenced before handoff completed', 'REMOTE_PLACEMENT_FENCED')
+      }
+      placementRecoveryFinished = placementOwnerToken !== undefined
+      // finish() awaits PostgreSQL. Shutdown or caller cancellation can arrive
+      // while that DELETE is in flight, after which the original durable row is
+      // gone. Recheck at the handoff boundary so the catch path can recreate a
+      // cancellation claim before the provider closes its database pool.
       request.signal.throwIfAborted()
       const directStop = () => postChildStop({ base: nodeUrl.replace(/\/+$/, ''), realm: this.realm, token, childId,
         attempt: placement!.attempt, nodeId: placement!.nodeId })
@@ -318,10 +411,20 @@ export class RemoteSubagentProvider implements SubagentProvider {
       this.pending.delete(childId)
       // A timeout may mean the child actually started. Persist cancellation
       // before attempting it; never declare a live execution FAILED just to free capacity.
-      try {
-        if (this.config.placementRecovery) await this.config.placementRecovery.cancel(childId, placement)
-        else await cancelPlacement({ base: this.scheduler, realm: this.realm, childId, controlPlaneToken: this.controlPlaneToken, ...placement })
-      } catch { /* Durable recovery retries after connectivity returns. Preserve the start error. */ }
+      if (ownsPlacementRecovery && !(e instanceof ReceiptConflictError) && !(e instanceof ContinuationAlreadyClaimedError)) {
+        try {
+          if (this.config.placementRecovery && placementOwnerToken && placementRecoveryFinished) {
+            const cleanupOwner = await this.config.placementRecovery.begin(childId, (this.config.placementTimeoutMs ?? 120_000) + 60_000)
+            if (cleanupOwner) await this.config.placementRecovery.cancel(childId, placement, cleanupOwner)
+            else await cancelPlacement({ base: this.scheduler, realm: this.realm, childId, controlPlaneToken: this.controlPlaneToken, ...placement })
+          } else if (this.config.placementRecovery && placementOwnerToken) await this.config.placementRecovery.cancel(childId, placement, placementOwnerToken)
+          else await cancelPlacement({ base: this.scheduler, realm: this.realm, childId, controlPlaneToken: this.controlPlaneToken, ...placement })
+        } catch { /* Durable recovery retries after connectivity returns. Preserve the start error. */ }
+      } else if (ownsPlacementRecovery && e instanceof ReceiptConflictError) {
+        // Registration conflict proves another durable owner may be running
+        // this task ID. Release our setup marker without touching Scheduler.
+        try { if (placementOwnerToken) await this.config.placementRecovery?.finish(childId, placementOwnerToken) } catch { /* Keep the conflict as the causal error. */ }
+      }
       throw e
     }
   }
@@ -432,6 +535,9 @@ export class RemoteSubagentProvider implements SubagentProvider {
 	}
 }
 
+/** Internal signal that a duplicate continuation must wait for/attach to its owner. */
+class ContinuationAlreadyClaimedError extends Error {}
+
 /** 父侧本地真实采集(dsh 公开件):session header + agent options + 委派策略快照。 */
 function describeParent(parent: Agent): ChildParentDescriptor {
   const header = parent.session.header
@@ -473,6 +579,29 @@ function settleOf(
     if (body.code === 'AGENT_HUNG' && body.recovery) { reject(new HungSubagentError(body.recovery)); return }
     reject(new RemoteSubagentError(body.message ?? `子代理基础设施故障(runId=${childId})`, body.code ?? 'internal'))
   }
+}
+
+/**
+ * Continuation has no caller supplied request id, so derive one from the
+ * immutable request identity.  The UUID is stable across retries and process
+ * restarts, while different prompts/workspaces still create different child
+ * runs.  It is deliberately separate from the source child id.
+ */
+function continuationChildId(sourceChildId: string, request: ResolvedSubagentStartRequest, realm: string, adapterId?: string, ownerUserId?: string,
+  projectBindings: readonly ProjectWorkspaceBinding[] = [], requiredAdapterCapabilities: readonly AdapterCapability[] = []): string {
+  const digest = createHash('sha256').update(JSON.stringify([
+    'lumo-adapter-continuation-v1', realm, sourceChildId, String(request.parent.session.header.id), request.cwd,
+    request.label ?? '', request.prompt, adapterId ?? '', ownerUserId ?? '',
+    projectBindings.filter(binding => binding.realm === realm)
+      .map(({ realm, projectId, repository, revision, workspaceRoot }) => [realm, projectId, repository, revision, workspaceRoot]),
+    [...requiredAdapterCapabilities].sort(),
+  ])).digest('hex')
+  return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-4${digest.slice(13, 16)}-${((Number.parseInt(digest.slice(16, 18), 16) & 0x3f) | 0x80).toString(16).padStart(2, '0')}${digest.slice(18, 20)}-${digest.slice(20, 32)}`
+}
+
+function continuationRequestKey(sourceChildId: string, request: ResolvedSubagentStartRequest, realm: string, adapterId?: string,
+  ownerUserId?: string, projectBindings: readonly ProjectWorkspaceBinding[] = [], requiredAdapterCapabilities: readonly AdapterCapability[] = []): string {
+  return `${sourceChildId}:${continuationChildId(sourceChildId, request, realm, adapterId, ownerUserId, projectBindings, requiredAdapterCapabilities)}`
 }
 
 /** 远端执行句柄，dispose 幂等（与 subprocessRunHandle 同款记忆化）。 */

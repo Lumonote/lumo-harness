@@ -55,4 +55,44 @@ describe('run tree reducer', () => {
     applyRunTreeEvent(s0, { type: 'ask.pending', askId: 'q', sessionRef: 'c1' })
     expect(JSON.stringify(s0)).toBe(before)
   })
+
+  it('does not let a delayed control-plane link reopen a terminal run', () => {
+    let s = fold([
+      { type: 'node.upsert', node: { id: runNodeId('r-stale'), kind: 'run', status: 'running', startedAt: '2026-11-24T00:00:00Z' } },
+      { type: 'node.upsert', node: { id: runNodeId('r-stale'), kind: 'run', status: 'succeeded', endedAt: '2026-11-24T00:00:10Z' } },
+    ])
+    s = applyRunTreeEvent(s, { type: 'node.upsert', node: { id: runNodeId('r-stale'), kind: 'run', status: 'running' } })
+    expect(s.nodes[runNodeId('r-stale')]).toMatchObject({ status: 'succeeded', endedAt: '2026-11-24T00:00:10Z' })
+  })
+
+  it('keeps the newer terminal outcome when terminal links arrive out of order', () => {
+    let s = fold([{ type: 'node.upsert', node: { id: runNodeId('r-order'), kind: 'run', status: 'succeeded', endedAt: '2026-11-24T00:00:20Z' } }])
+    s = applyRunTreeEvent(s, { type: 'node.upsert', node: { id: runNodeId('r-order'), kind: 'run', status: 'failed', endedAt: '2026-11-24T00:00:10Z' } })
+    expect(s.nodes[runNodeId('r-order')]).toMatchObject({ status: 'succeeded', endedAt: '2026-11-24T00:00:20Z' })
+  })
+
+  it('does not let a delayed duplicate lifecycle start reopen a terminal child', () => {
+    let s = fold([
+      { type: 'subagent.start', runId: 'd-stale', childSessionId: 'c-stale', parentSessionId: 'unknown', provider: 'p', at: '2026-11-24T00:00:00Z' },
+      { type: 'subagent.end', runId: 'd-stale', childSessionId: 'c-stale', parentSessionId: 'unknown', provider: 'p', stopReason: 'completed', at: '2026-11-24T00:00:10Z' },
+    ])
+    s = applyRunTreeEvent(s, { type: 'subagent.start', runId: 'd-stale', childSessionId: 'c-stale', parentSessionId: 'unknown', provider: 'p', at: '2026-11-24T00:00:01Z' })
+    expect(s.nodes[subagentNodeId('c-stale')]).toMatchObject({ status: 'succeeded', endedAt: '2026-11-24T00:00:10Z' })
+  })
+
+  it('keeps the newest lifecycle terminal outcome when end events arrive out of order', () => {
+    let s = fold([
+      { type: 'subagent.start', runId: 'd-order', childSessionId: 'c-order', parentSessionId: 'unknown', provider: 'p', at: '2026-11-24T00:00:00Z' },
+      { type: 'subagent.end', runId: 'd-order', childSessionId: 'c-order', parentSessionId: 'unknown', provider: 'p', stopReason: 'completed', at: '2026-11-24T00:00:20Z' },
+    ])
+    s = applyRunTreeEvent(s, { type: 'subagent.end', runId: 'd-order', childSessionId: 'c-order', parentSessionId: 'unknown', provider: 'p', stopReason: 'error', at: '2026-11-24T00:00:10Z' })
+    expect(s.nodes[subagentNodeId('c-order')]).toMatchObject({ status: 'succeeded', endedAt: '2026-11-24T00:00:20Z' })
+  })
+
+  it('does not resurrect an Ask when resolved arrives before pending', () => {
+    let s = fold(base)
+    s = applyRunTreeEvent(s, { type: 'ask.resolved', askId: 'out-of-order', sessionRef: 'c1' })
+    s = applyRunTreeEvent(s, { type: 'ask.pending', askId: 'out-of-order', sessionRef: 'c1' })
+    expect(s.nodes[subagentNodeId('c1')]).toMatchObject({ status: 'running', askIds: [] })
+  })
 })

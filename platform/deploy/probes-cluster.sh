@@ -43,30 +43,42 @@
 # 用法：
 #   LUMO_ENV_FILE=platform/deploy/.env platform/deploy/probes-cluster.sh
 #
-# 依赖：bash、curl。不需要 python / docker / node。
+# 依赖：bash、curl、python3、Docker Compose。运行目标会从与部署相同的渲染拓扑读取。
 
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "$script_dir/lib/probe-profiles.sh"
 topology_label="${LUMO_PROBE_TOPOLOGY:-shared + control-plane bundle + cluster}"
 if [[ -n "${LUMO_PROBE_TOPOLOGY:-}" ]]; then
   topology_files=("$LUMO_PROBE_TOPOLOGY")
 else
+  cluster_topology="${LUMO_CLUSTER_TOPOLOGY:-compact}"
+  export LUMO_PROBE_PROFILES="$(cluster_probe_profile "$cluster_topology")"
   topology_files=(
     "$script_dir/compose.shared.yml"
     "$script_dir/compose.control-plane.bundle.yml"
     "$script_dir/compose.cluster.yml"
   )
-  if [[ "${LUMO_CLUSTER_TOPOLOGY:-compact}" == "compact" ]]; then
+  if [[ "$cluster_topology" == "compact" ]]; then
     topology_files+=("$script_dir/compose.cluster.compact.yml")
     topology_label+=" + compact overlay"
-  elif [[ "${LUMO_CLUSTER_TOPOLOGY:-compact}" == "single" ]]; then
+  elif [[ "$cluster_topology" == "single" ]]; then
     topology_files+=("$script_dir/compose.cluster.single.yml")
     topology_label+=" + single overlay"
-    export LUMO_PROBE_PROFILES=cluster-single
-  elif [[ "${LUMO_CLUSTER_TOPOLOGY:-compact}" != "full" ]]; then
-    echo "probes: LUMO_CLUSTER_TOPOLOGY must be compact, full, or single" >&2
-    exit 64
+  fi
+  if [[ -z "${LUMO_MINIO_IMAGE:-}" ]]; then
+    topology_files+=("$script_dir/compose.minio-source.yml")
+  fi
+  if [[ -n "${LUMO_COMPOSE_EXTRA_FILES:-}" ]]; then
+    IFS=':' read -r -a extra_files <<< "$LUMO_COMPOSE_EXTRA_FILES"
+    for extra_file in "${extra_files[@]}"; do
+      [[ -r "$extra_file" ]] || {
+        echo "probes: LUMO_COMPOSE_EXTRA_FILES contains an unreadable file: $extra_file" >&2
+        exit 66
+      }
+      topology_files+=("$extra_file")
+    done
   fi
 fi
 env_file="${LUMO_ENV_FILE:-$script_dir/.env}"
@@ -95,7 +107,18 @@ if [[ -z "$control_plane_token" ]]; then
   exit 64
 fi
 
-targets="$(derive_probe_targets "${topology_files[@]}")"
+if [[ -n "${LUMO_PROBE_TOPOLOGY:-}" ]]; then
+  targets="$(derive_probe_targets "${topology_files[@]}")"
+else
+  command -v docker >/dev/null 2>&1 || { echo "probes: 需要命令 docker" >&2; exit 127; }
+  command -v python3 >/dev/null 2>&1 || { echo "probes: 需要命令 python3" >&2; exit 127; }
+  compose=(docker compose)
+  if [[ -r "$env_file" ]]; then compose+=(--env-file "$env_file"); fi
+  for file in "${topology_files[@]}"; do compose+=(-f "$file"); done
+  compose+=(--profile "$LUMO_PROBE_PROFILES")
+  rendered_compose="$("${compose[@]}" config --format json)"
+  targets="$(printf '%s' "$rendered_compose" | python3 "$script_dir/probe-targets.py")"
+fi
 
 passed=0
 failed=0

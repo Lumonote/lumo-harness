@@ -104,6 +104,26 @@ const ISOLATED_BOOT = `      const create = async ({ id }: { readonly id: string
       await loader.await()
 `
 
+// Generation-aware carrier guard introduced upstream at 741a7ae1. Socket
+// loss must still wait for its replacement generation, while failures on a
+// live generation may use Lumo's bounded backoff.
+const GENERATION_AWARE_REMOTE_RETRY = `  signal.throwIfAborted()
+  const socketLoss = error instanceof RemoteStreamSocketLostError
+  const stale = socketLoss ? error.lostGeneration : undefined
+  const current = connection.generation.getSnapshot()
+  if (current !== undefined && current !== stale) {
+    if (socketLoss || attempt === 1) return
+    throw error
+  }
+`
+
+const LEGACY_REMOTE_RETRY = `  signal.throwIfAborted()
+  if (connection.generation.getSnapshot() !== undefined) {
+    if (attempt === 1) return
+    throw error
+  }
+`
+
 function modelFixture(layout: 'pinned' | 'addressed'): string {
   const addressed = layout === 'addressed'
   return `class ModelDirectory {
@@ -619,6 +639,35 @@ describe('applyLumoDshOverrides', () => {
     writeFileSync(target, source + `\n${other}`)
     expect(() => applyLumoDshOverrides(root)).toThrow(/remote-stream\.ts contains more than one supported upstream anchor/u)
     expect(diagnoseOverlayAnchors(root)).toEqual([expect.objectContaining({ file: relativePath, kind: 'ambiguous' })])
+  })
+
+  it('兼容上游 generation-aware 载波布局，同时拒绝未知或并存锚点', () => {
+    const relativePath = 'packages/api/gateway/src/client/remote-stream.ts'
+    const root = stagePristineUpstream('carrier-generation-layout')
+    const target = resolve(root, relativePath)
+    writeFileSync(target, `async function waitForRemoteStreamRetry(): Promise<void> {\n${GENERATION_AWARE_REMOTE_RETRY}}\n`)
+
+    expect(diagnoseOverlayAnchors(root)).toEqual([])
+    applyLumoDshOverrides(root)
+    const patched = read(root, relativePath)
+    expect(patched).toContain('if (socketLoss || attempt === 1) return\n    // LUMO_CARRIER_BACKOFF:')
+    expect(patched).toContain('const stale = socketLoss ? error.lostGeneration : undefined')
+    expect(patched).toContain('if (current !== undefined && current !== stale)')
+    applyLumoDshOverrides(root)
+    expect(read(root, relativePath)).toBe(patched)
+
+    const unknownRoot = stagePristineUpstream('carrier-generation-unknown')
+    const unknownTarget = resolve(unknownRoot, relativePath)
+    const unknownLayout = GENERATION_AWARE_REMOTE_RETRY.replace('if (socketLoss || attempt === 1) return', 'if (socketLoss) return')
+    writeFileSync(unknownTarget, `async function waitForRemoteStreamRetry(): Promise<void> {\n${unknownLayout}}\n`)
+    expect(() => applyLumoDshOverrides(unknownRoot)).toThrow(/remote-stream\.ts does not contain any expected upstream anchor/u)
+    expect(diagnoseOverlayAnchors(unknownRoot)).toEqual([expect.objectContaining({ file: relativePath, kind: 'missing' })])
+
+    const ambiguousRoot = stagePristineUpstream('carrier-generation-ambiguous')
+    const ambiguousTarget = resolve(ambiguousRoot, relativePath)
+    writeFileSync(ambiguousTarget, `async function waitForRemoteStreamRetry(): Promise<void> {\n${GENERATION_AWARE_REMOTE_RETRY}${LEGACY_REMOTE_RETRY}}\n`)
+    expect(() => applyLumoDshOverrides(ambiguousRoot)).toThrow(/remote-stream\.ts contains more than one supported upstream anchor/u)
+    expect(diagnoseOverlayAnchors(ambiguousRoot)).toEqual([expect.objectContaining({ file: relativePath, kind: 'ambiguous' })])
   })
 })
 

@@ -3,9 +3,14 @@ import { randomUUID } from 'node:crypto'
 import { cancelPlacement, type PlacementIdentity, type PlacementResult } from './client.ts'
 
 export interface PlacementRecovery {
-  begin(childId: string, timeoutMs: number): Promise<void>
-  finish(childId: string): Promise<void>
-  cancel(childId: string, placement?: PlacementResult): Promise<void>
+  /** Atomically reserves setup; undefined means another process owns or cleans it. */
+  begin(childId: string, timeoutMs: number): Promise<string | undefined>
+  /** Persist scheduler assignment only while this process still owns setup. */
+  recordPlacement(childId: string, ownerToken: string, placement: PlacementResult): Promise<boolean>
+  /** Only the current owner token may remove its setup reservation. */
+  finish(childId: string, ownerToken: string): Promise<boolean>
+  /** A stale owner cannot overwrite a successor/sweeper's cancellation claim. */
+  cancel(childId: string, placement: PlacementResult | undefined, ownerToken: string): Promise<void>
 }
 
 export const PLACEMENT_RECOVERY_DDL = `CREATE TABLE IF NOT EXISTS subagent_placement_cleanup (
@@ -24,21 +29,51 @@ export class PgPlacementRecovery implements PlacementRecovery {
       await client.query('BEGIN')
       await client.query('SELECT pg_advisory_xact_lock(671839417)')
       await client.query(PLACEMENT_RECOVERY_DDL)
+      // Older deployments may have created this table before claim fencing
+      // was introduced. Keep plugin startup safe without requiring a manual
+      // migration step.
+      await client.query('ALTER TABLE subagent_placement_cleanup ADD COLUMN IF NOT EXISTS claim_token TEXT')
       await client.query('COMMIT')
     } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
   }
 
-  async begin(childId: string, timeoutMs: number): Promise<void> {
-    await this.pool.query(`INSERT INTO subagent_placement_cleanup(realm,child_id,expires_at)
-      VALUES($1,$2,now()+$3 * interval '1 millisecond')`, [this.identity.realm, childId, timeoutMs])
+  async begin(childId: string, timeoutMs: number): Promise<string | undefined> {
+    const ownerToken = randomUUID()
+    const result = await this.pool.query(`INSERT INTO subagent_placement_cleanup(realm,child_id,expires_at,claim_token)
+      VALUES($1,$2,now()+$3 * interval '1 millisecond',$4) ON CONFLICT(realm,child_id) DO NOTHING
+      RETURNING child_id`, [this.identity.realm, childId, timeoutMs, ownerToken])
+    return result.rowCount === 1 ? ownerToken : undefined
   }
-  async finish(childId: string): Promise<void> {
-    await this.pool.query('DELETE FROM subagent_placement_cleanup WHERE realm=$1 AND child_id=$2', [this.identity.realm, childId])
+  async recordPlacement(childId: string, ownerToken: string, placement: PlacementResult): Promise<boolean> {
+    const result = await this.pool.query(`UPDATE subagent_placement_cleanup SET attempt=$4,node_id=$5
+      WHERE realm=$1 AND child_id=$2 AND claim_token=$3 AND cancellation_needed=false`,
+    [this.identity.realm, childId, ownerToken, placement.attempt, placement.nodeId])
+    return result.rowCount === 1
   }
-  async cancel(childId: string, placement?: PlacementResult): Promise<void> {
-    await this.pool.query(`UPDATE subagent_placement_cleanup SET cancellation_needed=true,attempt=$3,node_id=$4
-      WHERE realm=$1 AND child_id=$2`, [this.identity.realm, childId, placement?.attempt ?? null, placement?.nodeId ?? null])
-    if (await cancelPlacement({ ...this.identity, childId, ...placement })) await this.finish(childId)
+  async finish(childId: string, ownerToken: string): Promise<boolean> {
+    const result = await this.pool.query(`DELETE FROM subagent_placement_cleanup
+      WHERE realm=$1 AND child_id=$2 AND claim_token=$3 AND cancellation_needed=false`, [this.identity.realm, childId, ownerToken])
+    return result.rowCount === 1
+  }
+  async cancel(childId: string, placement: PlacementResult | undefined, ownerToken: string): Promise<void> {
+    const claimed = await this.pool.query(`UPDATE subagent_placement_cleanup SET cancellation_needed=true,attempt=$4,node_id=$5,
+      next_attempt_at=now()+interval '30 seconds'
+      WHERE realm=$1 AND child_id=$2 AND claim_token=$3 AND cancellation_needed=false RETURNING child_id`,
+    [this.identity.realm, childId, ownerToken, placement?.attempt ?? null, placement?.nodeId ?? null])
+    if (!claimed.rowCount) return
+    try {
+      if (await cancelPlacement({ ...this.identity, childId, ...placement })) {
+        await this.pool.query(`DELETE FROM subagent_placement_cleanup WHERE realm=$1 AND child_id=$2 AND claim_token=$3 AND cancellation_needed=true`,
+          [this.identity.realm, childId, ownerToken])
+      } else {
+        await this.pool.query(`UPDATE subagent_placement_cleanup SET claim_token=NULL,next_attempt_at=now()+interval '5 seconds'
+          WHERE realm=$1 AND child_id=$2 AND claim_token=$3`, [this.identity.realm, childId, ownerToken])
+      }
+    } catch (error) {
+      await this.pool.query(`UPDATE subagent_placement_cleanup SET claim_token=NULL,next_attempt_at=now()+interval '5 seconds'
+        WHERE realm=$1 AND child_id=$2 AND claim_token=$3`, [this.identity.realm, childId, ownerToken]).catch(() => {})
+      throw error
+    }
   }
   async sweep(): Promise<void> {
     const token = randomUUID()

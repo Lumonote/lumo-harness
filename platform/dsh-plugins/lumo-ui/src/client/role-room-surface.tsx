@@ -27,7 +27,7 @@ export const RoleRoomSurface = ({ onClose, initialArea = 'groups', embedded = fa
   return <AgentWorkbench key={state.identity} state={state} onClose={onClose} initialArea={initialArea} embedded={embedded} />
 }
 const AgentWorkbench = ({ state, onClose, initialArea, embedded }: { embedded: boolean; state: ReturnType<typeof useRoleRooms>; onClose(): void; initialArea: Area }) => {
-  const projectRequest = useRef<{ signature: string; id: string }>()
+  const projectRequest = useRef<{ signature: string; id: string } | undefined>(undefined)
   const [creating, setCreating] = useState(false), [area, setArea] = useConversationDraft<Area>(`${state.identity}:workspace`, 'area', initialArea)
   const [seed, setSeed] = useState<AgentSeed>(), [members, setMembers] = useState<AgentProfile[]>()
   const [newOpen, setNewOpen] = useState(false)

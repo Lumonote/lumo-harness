@@ -68,7 +68,7 @@ function ScopedComputerUsePanel({ services, selectedId, selectedTitle, onClose, 
   const [pending, setPending] = useState<'status' | 'enable' | 'stop' | null>('status')
   const active = useRef(false)
   const generation = useRef(0)
-  const request = useRef<AbortController>()
+  const request = useRef<AbortController | undefined>(undefined)
   const mutation = useRef(false)
   const refresh = useCallback(async (action: 'status' | 'enable' | 'stop' = 'status', sessionId?: string, controlRevision?: number): Promise<void> => {
     if (!active.current || (action === 'status' && (mutation.current || request.current !== undefined)) || (action === 'enable' && mutation.current)) return

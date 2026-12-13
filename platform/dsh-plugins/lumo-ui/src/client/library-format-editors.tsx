@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { DocxEditor, type DocxEditorRef } from '@docx-editor.dev/react'
+import type { ComponentType, RefAttributes } from 'react'
+import { DocxEditor, type DocxEditorProps, type DocxEditorRef } from '@docx-editor.dev/react'
 import zhCN from '@docx-editor.dev/i18n/zh-CN'
 // The React adapter stylesheet only forwards a package @import. Use the complete
 // public core stylesheet so the shell's inline-CSS bundle includes every rule.
@@ -11,12 +12,13 @@ import { cleanDocumentHtml, type EditableFormat } from './library-document-forma
 
 export interface DocumentEditorHandle { bytes(): Promise<Uint8Array<ArrayBuffer>> }
 interface Props { bytes: Uint8Array<ArrayBuffer>; format: EditableFormat; filename: string; disabled: boolean; onChange(): void; onReady(handle: DocumentEditorHandle): void; onSave(): void; onError(message: string): void }
+const TypedDocxEditor = DocxEditor as unknown as ComponentType<DocxEditorProps & RefAttributes<DocxEditorRef>>
 export function LibraryFormatEditor(props: Props) {
   return props.format === 'docx' ? <WordEditor {...props} /> : props.format === 'xlsx' ? <SheetEditor {...props} /> : <TextEditor {...props} />
 }
 function WordEditor({ bytes, filename, disabled, onChange, onReady, onSave, onError }: Props) {
   const ref = useRef<DocxEditorRef>(null), ready = useRef(false)
-  return <div className="lumo-word-editor"><p>支持 Word 正文和格式编辑；分页为估算，最终版式请在 Word 中核对。</p><DocxEditor ref={ref} document={bytes} title={filename} mode={disabled ? 'view' : 'edit'} i18n={zhCN} locale="zh-CN" colorMode="light" menu={false}
+  return <div className="lumo-word-editor"><p>支持 Word 正文和格式编辑；分页为估算，最终版式请在 Word 中核对。</p><TypedDocxEditor ref={ref} document={bytes} title={filename} mode={disabled ? 'view' : 'edit'} i18n={zhCN} locale="zh-CN" colorMode="light" menu={false}
     onReady={() => { ready.current = true; onReady({ async bytes() { const result = await ref.current?.save(); if (!result) throw new Error('Word 编辑器尚未就绪'); return new Uint8Array(result) } }) }}
     onChange={() => { if (ready.current) onChange() }} onSave={onSave} onOpen={() => onError('请先关闭编辑器，再从资料库选择其他文件。')} /></div>
 }

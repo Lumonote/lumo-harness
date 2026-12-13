@@ -49,6 +49,36 @@ describe('run-tree api', () => {
     store.apply({ type: 'node.upsert', node: { id: 'task:c', kind: 'task' } })
     expect(seen).toEqual([1, 2])
   })
+  it('publishes the current node for a stale Ask event after a client reconnects', () => {
+    const store = new RunTreeStore()
+    store.apply({ type: 'node.upsert', node: { id: 'subagent:c1', kind: 'subagent', sessionId: 'c1', status: 'running', title: 'worker' } })
+    store.apply({ type: 'ask.resolved', askId: 'q1', sessionRef: 'c1' })
+    let observed: unknown
+    store.subscribe(delta => { observed = delta.event })
+    store.apply({ type: 'ask.pending', askId: 'q1', sessionRef: 'c1' })
+    expect(observed).toMatchObject({ type: 'node.upsert', node: { id: 'subagent:c1', status: 'running', askIds: [] } })
+  })
+  it('prunes completed leaves without detaching an active descendant from its parent', () => {
+    const store = new RunTreeStore(undefined, 3)
+    store.apply({ type: 'subagent.start', runId: 'parent-run', childSessionId: 'parent', parentSessionId: 'root', provider: 'p', at: '2026-01-01T00:00:00Z' })
+    store.apply({ type: 'subagent.end', runId: 'parent-run', childSessionId: 'parent', parentSessionId: 'root', provider: 'p', stopReason: 'completed', at: '2026-01-01T00:00:01Z' })
+    store.apply({ type: 'subagent.start', runId: 'child-run', childSessionId: 'child', parentSessionId: 'parent', provider: 'p', at: '2026-01-01T00:00:02Z' })
+    store.apply({ type: 'subagent.start', runId: 'old-run', childSessionId: 'old', parentSessionId: 'root', provider: 'p', at: '2025-01-01T00:00:00Z' })
+    store.apply({ type: 'subagent.end', runId: 'old-run', childSessionId: 'old', parentSessionId: 'root', provider: 'p', stopReason: 'completed', at: '2025-01-01T00:00:01Z' })
+    store.apply({ type: 'subagent.start', runId: 'new-run', childSessionId: 'new', parentSessionId: 'root', provider: 'p', at: '2026-01-01T00:00:03Z' })
+    expect(store.snapshot().nodes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'subagent:parent', status: 'succeeded' }),
+      expect.objectContaining({ id: 'subagent:child', parentId: 'subagent:parent', status: 'running' }),
+    ]))
+    expect(store.snapshot().nodes.some(node => node.id === 'subagent:old')).toBe(false)
+  })
+  it('does not prune the node changed by the event that crosses the limit', () => {
+    const store = new RunTreeStore(undefined, 1)
+    store.apply({ type: 'subagent.start', runId: 'active-run', childSessionId: 'active', parentSessionId: 'root', provider: 'p', at: '2026-01-01T00:00:00Z' })
+    store.apply({ type: 'subagent.start', runId: 'new-run', childSessionId: 'new', parentSessionId: 'root', provider: 'p', at: '2026-01-01T00:00:01Z' })
+    store.apply({ type: 'subagent.end', runId: 'new-run', childSessionId: 'new', parentSessionId: 'root', provider: 'p', stopReason: 'completed', at: '2026-01-01T00:00:02Z' })
+    expect(store.snapshot().nodes).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'subagent:new', status: 'succeeded' })]))
+  })
   it('keeps SSE alive after request completion and cleans up on response close', async () => {
     vi.useFakeTimers()
     try {
