@@ -604,9 +604,6 @@ importers:
       '@deepseek-ai/dsh-session':
         specifier: link:../../../deepseek-harness/packages/core/session
         version: link:../../../deepseek-harness/packages/core/session
-      '@deepseek-ai/dsh-session-store':
-        specifier: link:../../../deepseek-harness/packages/core/session-store
-        version: link:../../../deepseek-harness/packages/core/session-store
       '@deepseek-ai/dsh-tools':
         specifier: link:../../../deepseek-harness/packages/core/tools
         version: link:../../../deepseek-harness/packages/core/tools
@@ -708,9 +705,6 @@ importers:
       '@deepseek-ai/dsh-session':
         specifier: link:../../../deepseek-harness/packages/core/session
         version: link:../../../deepseek-harness/packages/core/session
-      '@deepseek-ai/dsh-session-store':
-        specifier: link:../../../deepseek-harness/packages/core/session-store
-        version: link:../../../deepseek-harness/packages/core/session-store
       '@deepseek-ai/dsh-subagent':
         specifier: link:../../../deepseek-harness/packages/subagent/subagent
         version: link:../../../deepseek-harness/packages/subagent/subagent
