@@ -182,10 +182,10 @@ func (s *Store) SettleIntent(ctx context.Context, id string, override *Observati
 	}
 	defer tx.Rollback(ctx)
 	var raw, observed []byte
-	var phase, trace, logical, actual, deployment, requestID, scopeRef string
+	var phase, trace, logical, actual, deployment, requestID, scopeRef, realm string
 	var rateIn, rateOut *float64
 	var accountedTokens *int64
-	err = tx.QueryRow(ctx, `SELECT context,observed,phase,trace_id,logical_model,actual_model,deployment_id,upstream_request_id,rate_in,rate_out,coalesce(scope_ref,context->>'sessionRef'),accounted_tokens FROM llm_meter_intents WHERE id=$1 FOR UPDATE`, id).Scan(&raw, &observed, &phase, &trace, &logical, &actual, &deployment, &requestID, &rateIn, &rateOut, &scopeRef, &accountedTokens)
+	err = tx.QueryRow(ctx, `SELECT context,observed,phase,trace_id,logical_model,actual_model,deployment_id,upstream_request_id,rate_in,rate_out,coalesce(scope_ref,context->>'sessionRef'),accounted_tokens,realm FROM llm_meter_intents WHERE id=$1 FOR UPDATE`, id).Scan(&raw, &observed, &phase, &trace, &logical, &actual, &deployment, &requestID, &rateIn, &rateOut, &scopeRef, &accountedTokens, &realm)
 	if err != nil {
 		return false, err
 	}
@@ -196,6 +196,7 @@ func (s *Store) SettleIntent(ctx context.Context, id string, override *Observati
 	if err = json.Unmarshal(raw, &a); err != nil {
 		return false, err
 	}
+	a.Realm = realm
 	var o Observation
 	if override != nil {
 		o = *override

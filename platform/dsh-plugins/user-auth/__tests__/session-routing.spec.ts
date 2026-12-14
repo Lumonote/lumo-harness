@@ -106,3 +106,12 @@ describe('pinned current-node Session routing',()=>{
     for(const origin of ['http://b.example','https://user:secret@b.example','https://b.example/path','https://b.example?q=x','https://b.example#x'])expect(()=>trustedSessionRoutes({...config,routing:{routes:{'node-a':origin},transportSecurity:'tls'}})).toThrow()
   })
 })
+
+it('sends abort to the frozen source and rejects late recovery before contacting the target', async () => {
+  const f = fixture(true); f.owner.node_id = 'node-a'
+  const request = { sessionId: ref, migrationId: f.migration.id }
+  await expect(f.transport.execute(alice, 'abortMigration', request, new AbortController().signal, f.authority)).resolves.toEqual({local:true})
+  f.migration.state = 'expired'
+  await expect(f.transport.execute(alice, 'recover', request, new AbortController().signal, f.authority)).rejects.toMatchObject({code:'session_migration_invalid'})
+  expect(f.fetcher.mock.calls.every(([url])=>String(url).startsWith('https://authority.example'))).toBe(true)
+})

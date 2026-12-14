@@ -9,6 +9,7 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
@@ -36,7 +37,8 @@ type Options struct {
 	// Source 历史事件源，可为 nil（未配置 → WS 接入返回 503，绝不伪造空历史）。
 	Source events.EventSource
 	// Presence presence 存储；nil 时内部建默认（30s TTL）。
-	Presence *presence.Store
+	Presence   presence.Registry
+	CheckOwner CheckOwner
 	// Auth 敏感动作鉴权器（签名 + OPA）；nil 时任何敏感动作一律拒绝。
 	Auth *policy.Authorizer
 	// Logger 用于告警/错误日志；nil 回落 slog.Default。
@@ -81,18 +83,46 @@ func (s *Server) Routes(mux *http.ServeMux) {
 }
 
 func (s *Server) handleTerminal(w http.ResponseWriter, r *http.Request) {
-	rest := strings.TrimPrefix(r.URL.Path, "/v1/terminals/")
-	rest = strings.Trim(rest, "/")
-	if strings.HasSuffix(rest, "/presence") {
-		s.handlePresence(w, strings.TrimSuffix(rest, "/presence"))
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	s.handleWS(w, r, rest)
+	rest := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/terminals/"), "/")
+	ref, list := strings.CutSuffix(rest, "/presence")
+	if ref == "" || strings.Contains(ref, "/") || len(ref) > 512 {
+		http.NotFound(w, r)
+		return
+	}
+	id, valid := readIdentity(r, ref)
+	if !valid {
+		http.Error(w, "terminal_identity_required", http.StatusForbidden)
+		return
+	}
+	allowed, err := s.owner(r.Context(), id)
+	if err != nil {
+		http.Error(w, "session_access_unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if !allowed {
+		http.Error(w, "session_access_denied", http.StatusForbidden)
+		return
+	}
+	if list {
+		s.handlePresence(r.Context(), w, ref)
+		return
+	}
+	s.handleWS(w, r, id)
 }
 
-// handlePresence 只读查询某会话当前在线的 presence（已过滤过期）。
-func (s *Server) handlePresence(w http.ResponseWriter, sessionRef string) {
-	entries := s.opts.Presence.Snapshot(sessionRef)
+func (s *Server) handlePresence(ctx context.Context, w http.ResponseWriter, sessionRef string) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	entries, err := s.opts.Presence.List(ctx, sessionRef)
+	if err != nil {
+		http.Error(w, "presence_unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	out := make([]map[string]any, 0, len(entries))
 	for _, e := range entries {
 		out = append(out, map[string]any{
@@ -106,7 +136,8 @@ func (s *Server) handlePresence(w http.ResponseWriter, sessionRef string) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"session_ref": sessionRef, "presence": out})
 }
 
-func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, sessionRef string) {
+func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, id connectionIdentity) {
+	sessionRef := id.ref
 	// 未配置历史事件源 → 诚实 503，绝不伪造空历史让终端以为「这个会话本来就没有事件」
 	// （§8.2「未配置真实来源时要诚实」）。
 	if s.opts.Source == nil {
@@ -123,7 +154,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, sessionRef str
 		http.Error(w, "查询参数编码无效", http.StatusBadRequest)
 		return
 	}
-	var cursor int64
+	cursor := events.BeforeFirst
 	if values, supplied := query["cursor"]; supplied {
 		if len(values) != 1 {
 			http.Error(w, "cursor 只能指定一次", http.StatusBadRequest)
@@ -152,7 +183,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request, sessionRef str
 		s.log.Error("WebSocket 劫持失败", "session", sessionRef, "err", err)
 		return
 	}
-	s.serveConn(r.Context(), hj, sessionRef, cursor)
+	s.serveConn(r.Context(), hj, id, cursor)
 }
 
 func (s *Server) beginUpgrade() bool {
@@ -197,7 +228,8 @@ func (s *Server) DrainWebSockets(ctx context.Context) error {
 
 // serveConn 驱动一条已建立的 WebSocket 连接：读能力声明 → 注册 presence → 回协商结果 →
 // replay 历史 → 转 live，并负责读客户端帧（ping/pong、业务消息）。
-func (s *Server) serveConn(parent context.Context, hj *ws.Conn, sessionRef string, cursor int64) {
+func (s *Server) serveConn(parent context.Context, hj *ws.Conn, id connectionIdentity, cursor int64) {
+	sessionRef := id.ref
 	ctx, cancel := context.WithCancel(parent)
 	var senderDone chan struct{}
 	stopClose := context.AfterFunc(parent, func() { _ = hj.Close() })
@@ -210,19 +242,40 @@ func (s *Server) serveConn(parent context.Context, hj *ws.Conn, sessionRef strin
 		}
 	}()
 
+	if err := hj.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		return
+	}
 	decl, err := s.readCapabilities(hj)
 	if err != nil {
 		hj.CloseWith("无法解析终端能力声明: " + err.Error())
 		return
 	}
 	terminalID := decl.TerminalID
-	reg := s.opts.Presence.Register(presence.Entry{
+	id.terminal = terminalID
+	id.challenge = rand.Text()
+	if ok, err := s.owner(ctx, id); err != nil || !ok {
+		hj.CloseWith("会话访问已失效")
+		return
+	}
+	joinCtx, stopJoin := context.WithTimeout(ctx, 3*time.Second)
+	reg, err := s.opts.Presence.Join(joinCtx, presence.Entry{
 		SessionRef: sessionRef,
 		TerminalID: terminalID,
 		Kind:       decl.Cap.Kind,
 		Renderers:  decl.Cap.Renderers,
 	})
-	defer reg.Leave()
+	stopJoin()
+	if err != nil {
+		hj.CloseServerError("登记终端失败，请重连")
+		return
+	}
+	defer func() {
+		leaveCtx, stopLeave := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer stopLeave()
+		if err := reg.Release(leaveCtx); err != nil {
+			s.log.Warn("终端离线登记失败", "err", err)
+		}
+	}()
 
 	// 在订阅时确定回放终点，后续的新事件进入实时流。
 	// 协商帧发出之前订阅已就绪，因此客户端随即触发的新事件不会落入交接窗口。
@@ -236,6 +289,7 @@ func (s *Server) serveConn(parent context.Context, hj *ws.Conn, sessionRef strin
 	// 回协商结果，让终端知道它会被如何渲染。
 	neg, _ := json.Marshal(map[string]any{
 		"type":                  "capability_negotiated",
+		"control_challenge":     id.challenge,
 		"terminal_id":           terminalID,
 		"kind":                  string(decl.Cap.Kind),
 		"renderers":             decl.Cap.Renderers,
@@ -254,6 +308,9 @@ func (s *Server) serveConn(parent context.Context, hj *ws.Conn, sessionRef strin
 
 	// 主循环：处理客户端帧。
 	for {
+		if err := hj.SetReadDeadline(time.Now().Add(3 * s.opts.Presence.HeartbeatInterval())); err != nil {
+			return
+		}
 		f, err := hj.ReadFrame()
 		if err != nil {
 			if ctx.Err() == nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
@@ -261,18 +318,30 @@ func (s *Server) serveConn(parent context.Context, hj *ws.Conn, sessionRef strin
 			}
 			return
 		}
-		switch f.OpCode {
-		case ws.OpClose:
+		if f.OpCode == ws.OpClose {
 			return
+		}
+		if ok, err := s.owner(ctx, id); err != nil || !ok {
+			hj.CloseWith("会话访问已失效")
+			return
+		}
+		renewCtx, stopRenew := context.WithTimeout(ctx, 3*time.Second)
+		active, err := reg.Renew(renewCtx)
+		stopRenew()
+		if err != nil {
+			hj.CloseServerError("在线状态不可用，请重连")
+			return
+		}
+		switch f.OpCode {
 		case ws.OpPing:
-			reg.Refresh()
 			if err := hj.WriteFrame(ws.Frame{OpCode: ws.OpPong, Payload: f.Payload}); err != nil {
 				return
 			}
-		case ws.OpPong:
-			reg.Refresh()
 		case ws.OpText, ws.OpBinary:
-			s.handleClientMessage(ctx, hj, f.Payload, reg.Refresh())
+			s.handleClientMessage(ctx, hj, f.Payload, active, &id, reg)
+		}
+		if !active {
+			return
 		}
 	}
 }
@@ -344,6 +413,14 @@ type clientDecl struct {
 // readCapabilities 读首帧并解析能力声明。首帧必须是 text 的 JSON 能力声明。
 func (s *Server) readCapabilities(hj *ws.Conn) (clientDecl, error) {
 	f, err := hj.ReadFrame()
+	for err == nil && (f.OpCode == ws.OpPing || f.OpCode == ws.OpPong) {
+		if f.OpCode == ws.OpPing {
+			if err = hj.WriteFrame(ws.Frame{OpCode: ws.OpPong, Payload: f.Payload}); err != nil {
+				return clientDecl{}, err
+			}
+		}
+		f, err = hj.ReadFrame()
+	}
 	if err != nil {
 		return clientDecl{}, err
 	}
@@ -354,8 +431,16 @@ func (s *Server) readCapabilities(hj *ws.Conn) (clientDecl, error) {
 	if err := json.Unmarshal(f.Payload, &d); err != nil {
 		return clientDecl{}, err
 	}
-	if d.TerminalID == "" {
+	if strings.TrimSpace(d.TerminalID) == "" || len(d.TerminalID) > 256 {
 		return clientDecl{}, errors.New("缺少 terminal_id")
+	}
+	if len(d.Cap.Renderers) > 64 || len(d.Cap.Kind) > 64 {
+		return clientDecl{}, errors.New("终端声明太大")
+	}
+	for _, renderer := range d.Cap.Renderers {
+		if len(renderer) > 128 {
+			return clientDecl{}, errors.New("渲染器名称太长")
+		}
 	}
 	if d.Cap.Kind == "" {
 		return clientDecl{}, errors.New("缺少终端类型（kind）")
@@ -364,6 +449,9 @@ func (s *Server) readCapabilities(hj *ws.Conn) (clientDecl, error) {
 }
 
 type clientMessage struct {
+	TerminalID string `json:"terminal_id"`
+	Challenge  string `json:"control_challenge"`
+	IssuedAt   int64  `json:"issued_at"`
 	Action     string `json:"action"`
 	SessionRef string `json:"session_ref"`
 	Claimant   string `json:"claimant"`
@@ -377,7 +465,7 @@ type clientMessage struct {
 //   - action="heartbeat"：回应本连接是否仍持有终端的在线登记。
 //   - action="claim_control"：presence 相关敏感动作，走签名+OPA 校验（§8.2），结果回写。
 //   - 其它/未知 action：本网关只渲染视图、不实现控制状态机（§8.4.3），明确回绝而非静默落地。
-func (s *Server) handleClientMessage(ctx context.Context, hj *ws.Conn, body []byte, presenceActive bool) {
+func (s *Server) handleClientMessage(ctx context.Context, hj *ws.Conn, body []byte, presenceActive bool, id *connectionIdentity, reg presence.Lease) {
 	var msg clientMessage
 	if err := json.Unmarshal(body, &msg); err != nil {
 		hj.CloseWith("消息 JSON 非法")
@@ -387,20 +475,20 @@ func (s *Server) handleClientMessage(ctx context.Context, hj *ws.Conn, body []by
 	case "heartbeat":
 		s.writeJSON(hj, map[string]any{"type": "heartbeat_ack", "presence_active": presenceActive})
 	case "claim_control":
-		if s.opts.Auth == nil {
-			s.writeJSON(hj, map[string]any{"type": "control_claim_result", "allowed": false, "reason": "鉴权未配置（fail-closed）"})
-			return
+		claim, valid := id.claim(msg, presenceActive)
+		dec := policy.Decision{Reason: "会话、终端或连接凭据不匹配"}
+		if valid && s.opts.Auth != nil {
+			dec, _ = s.opts.Auth.AuthorizeControlClaim(ctx, claim)
+			// A new connection may have superseded this one while OPA was running.
+			if dec.Allow {
+				verifyCtx, stop := context.WithTimeout(ctx, 3*time.Second)
+				defer stop()
+				if current, err := reg.Renew(verifyCtx); err != nil || !current {
+					dec = policy.Decision{Reason: "终端连接已失效"}
+				}
+			}
 		}
-		claim := policy.ControlClaim{
-			SessionRef:    msg.SessionRef,
-			Claimant:      msg.Claimant,
-			CredentialKey: policy.CredentialKey{Realm: msg.Realm, Role: msg.Role, User: msg.User},
-			Signature:     msg.Signature,
-		}
-		dec, _ := s.opts.Auth.AuthorizeControlClaim(ctx, claim)
-		// 校验通过即「动作皆成 session 事件」（§8.2）：本视图网关只做准入判定与回执，
-		// 真实事件落库由 session-control 负责，故此处不自行写 session/event。
-		s.writeJSON(hj, map[string]any{"type": "control_claim_result", "allowed": dec.Allow, "reason": dec.Reason})
+		s.writeJSON(hj, map[string]any{"type": "control_claim_result", "allowed": dec.Allow, "reason": dec.Reason, "control_challenge": id.challenge})
 	default:
 		s.writeJSON(hj, map[string]any{
 			"type":    "error",

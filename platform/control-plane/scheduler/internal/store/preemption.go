@@ -19,6 +19,7 @@ import (
 
 // SlotReservation 一个为等待者腾出、尚未被它取走的槽位。
 type SlotReservation struct {
+	Realm          string
 	NodeID         string
 	WaiterTaskID   string
 	WaiterPriority int
@@ -40,10 +41,10 @@ func (s *Store) SlotReservations(ctx context.Context, hold time.Duration) ([]Slo
 		return nil, fmt.Errorf("scheduler: invalid reservation hold")
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT c.node_id, w.task_id, w.priority
+		SELECT c.node_id, w.task_id, w.priority, w.realm
 		FROM scheduler_control_commands c
 		JOIN scheduler_task_attempts a ON a.task_id = c.task_id AND a.attempt = c.attempt
-		JOIN scheduler_tasks w ON w.task_id = c.waiter_task_id
+		JOIN scheduler_tasks w ON w.task_id = c.waiter_task_id AND w.realm=a.realm
 		WHERE c.command = 'PREEMPT' AND c.waiter_task_id <> '' AND c.node_id <> ''
 		  AND a.state = ANY($1) AND a.updated_at > `+nowMS+` - $2
 		  AND w.state = 'PENDING' AND w.pending_reason IN ('no-capacity', 'awaiting-placement')
@@ -55,7 +56,7 @@ func (s *Store) SlotReservations(ctx context.Context, hold time.Duration) ([]Slo
 	var out []SlotReservation
 	for rows.Next() {
 		var r SlotReservation
-		if err := rows.Scan(&r.NodeID, &r.WaiterTaskID, &r.WaiterPriority); err != nil {
+		if err := rows.Scan(&r.NodeID, &r.WaiterTaskID, &r.WaiterPriority, &r.Realm); err != nil {
 			return nil, fmt.Errorf("scheduler: 扫描槽位预留失败: %w", err)
 		}
 		out = append(out, r)

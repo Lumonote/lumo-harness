@@ -128,6 +128,7 @@ export function apply(ctx: Context, config: MeteringConfig): void {
   })
 
   const context = {
+    ...(config.tenantId?.trim() ? { realm: config.tenantId.trim() } : {}),
     userId: config.userId, deptId: config.deptId, role: config.role,
     projectId: config.projectId, agentId: config.agentId,
     componentId: config.componentId, feature: config.feature, sessionRef: '',

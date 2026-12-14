@@ -69,7 +69,7 @@ export function DeviceActionsPanel({ initial, initialCalls }: { initial?: Device
   const waiting = calls.some(c => c.state === 'confirming' || c.state === 'running')
   useEffect(() => {
     if (!waiting) return
-    const timer = setInterval(() => { void api<{ calls: DeviceCall[] }>(`${BASE}/calls`).then(r => setCalls(r.calls ?? []), () => undefined) }, 3000)
+    const timer = setInterval(() => { if (!document.hidden) void api<{ calls: DeviceCall[] }>(`${BASE}/calls`).then(r => setCalls(r.calls ?? []), () => undefined) }, 3000)
     return () => clearInterval(timer)
   }, [waiting])
 

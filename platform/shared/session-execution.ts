@@ -125,12 +125,25 @@ export class SessionExecutionRuntime {
     const lease = this.leases.get(ref)!
     return { ...this.body(), writer_holder: lease.writer_holder, fencing_token: lease.fencing_token }
   }
-  /** Retire one frozen Session permanently in this process. Other Sessions
-   * keep their node heartbeat; this identity can never reopen the old Agent. */
+  /** Stop renewing the frozen writer. Other Sessions keep their node heartbeat. */
   async retire(ref: string): Promise<void> {
     this.retired.add(ref)
     await this.pending.get(ref)?.catch(() => {})
     this.leases.delete(ref)
+  }
+  /** Only a confirmed rollback can replace a retired writer. Keep the gate
+   * closed through acquisition, including on timeout or an ambiguous reply. */
+  async reopenAfterRollback(ref: string, sourceFence: number): Promise<void> {
+    if (!this.retired.has(ref)) return
+    if (!Number.isSafeInteger(sourceFence) || sourceFence < 1 || this.leases.size + this.pending.size >= 512) throw new SessionExecutionFencedError()
+    await this.check()
+    const l = (await this.client.call(`/sessions/${encodeURIComponent(ref)}/acquire`,
+      { ...this.body(), writer_holder: this.writerHolder, fencing_token: 0 }, this.signal)).lease as ExecutionLease
+    if (this.failed || !l || l.session_ref !== ref || l.realm !== this.realm || l.node_id !== this.nodeId || l.project_id !== this.projectId
+      || l.process_id !== this.processId || l.node_fence !== this.node?.fence || l.writer_holder !== this.writerHolder
+      || !Number.isSafeInteger(l.fencing_token) || l.fencing_token < sourceFence + 2) throw new SessionExecutionFencedError()
+    this.leases.set(ref, l)
+    this.retired.delete(ref)
   }
   /** Target-node capability used before a restored Session acquires ownership.
    * This secret proof is internal and must never be returned to a browser. */

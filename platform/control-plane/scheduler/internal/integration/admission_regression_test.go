@@ -150,7 +150,7 @@ func TestGlobalPlacementsRetainActualClusterForEveryFailover(t *testing.T) {
 		if p.AssignedClusterID != assignment.cluster {
 			t.Fatalf("wrong assigned cluster: %+v", p)
 		}
-		m, err := st.MigrateTask(ctx, store.MigrationRecord{TaskID: task.TaskID, Attempt: i + 1, Realm: "r1", FromClusterID: assignment.cluster, FromNodeID: assignment.node})
+		m, err := st.MigrateTask(ctx, l, store.MigrationRecord{TaskID: task.TaskID, Attempt: i + 1, Realm: "r1", FromClusterID: assignment.cluster, FromNodeID: assignment.node})
 		if err != nil || !m.Applied {
 			t.Fatalf("migration: %+v %v", m, err)
 		}
@@ -178,7 +178,7 @@ func TestPlacementPreservesRequestedClusterAndClearsBackoff(t *testing.T) {
 	if _, err := st.PlaceTask(ctx, lease, task, "N1"); err != nil {
 		t.Fatal(err)
 	}
-	m, err := st.MigrateTask(ctx, store.MigrationRecord{TaskID: task.TaskID, Realm: task.Realm, Attempt: 1, FromClusterID: "c1", FromNodeID: "N1"})
+	m, err := st.MigrateTask(ctx, lease, store.MigrationRecord{TaskID: task.TaskID, Realm: task.Realm, Attempt: 1, FromClusterID: "c1", FromNodeID: "N1"})
 	if err != nil || !m.Applied {
 		t.Fatalf("migration: %+v %v", m, err)
 	}

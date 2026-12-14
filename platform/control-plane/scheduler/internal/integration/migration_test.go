@@ -64,10 +64,11 @@ func migrationRecord(taskID string, attempt int) store.MigrationRecord {
 // 而 fencing 正靠这个）。
 func TestMigrateTaskReturnsTaskToGlobalQueue(t *testing.T) {
 	st := newStore(t)
+	lease := acquireGlobal(t, st)
 	ctx := context.Background()
 	insertMigratable(t, st, "moving", "cn-north", "RUNNING", "n1", 2, `["old-node"]`)
 
-	res, err := st.MigrateTask(ctx, migrationRecord("moving", 2))
+	res, err := st.MigrateTask(ctx, lease, migrationRecord("moving", 2))
 	if err != nil {
 		t.Fatalf("漂移失败: %v", err)
 	}
@@ -116,11 +117,12 @@ func TestMigrateTaskReturnsTaskToGlobalQueue(t *testing.T) {
 // 这种解释。
 func TestMigratedTaskRejectsTheOldNodesResult(t *testing.T) {
 	st := newStore(t)
+	lease := acquireGlobal(t, st)
 	ctx := context.Background()
 	insertMigratable(t, st, "moved", "cn-north", "RUNNING", "n1", 2, `[]`)
 	insertMigratable(t, st, "stayed", "cn-north", "RUNNING", "n1", 2, `[]`)
 
-	if res, err := st.MigrateTask(ctx, migrationRecord("moved", 2)); err != nil || !res.Applied {
+	if res, err := st.MigrateTask(ctx, lease, migrationRecord("moved", 2)); err != nil || !res.Applied {
 		t.Fatalf("漂移失败: applied=%v err=%v", res.Applied, err)
 	}
 
@@ -150,6 +152,7 @@ func TestMigratedTaskRejectsTheOldNodesResult(t *testing.T) {
 // 收割逻辑最常见的错法，而后果是不可逆的——台账与状态都不该动。
 func TestMigrateTaskIsConditional(t *testing.T) {
 	st := newStore(t)
+	lease := acquireGlobal(t, st)
 	ctx := context.Background()
 
 	insertMigratable(t, st, "newer", "cn-north", "RUNNING", "n1", 3, `[]`)         // ①代不符
@@ -166,7 +169,7 @@ func TestMigrateTaskIsConditional(t *testing.T) {
 		{"elsewhere", 1, "任务已不属于被判定失联的集群"},
 	}
 	for _, c := range cases {
-		res, err := st.MigrateTask(ctx, migrationRecord(c.taskID, c.attempt))
+		res, err := st.MigrateTask(ctx, lease, migrationRecord(c.taskID, c.attempt))
 		if err != nil {
 			t.Fatalf("%s: 漂移调用失败: %v", c.why, err)
 		}
@@ -195,10 +198,10 @@ func TestMigrateTaskIsConditional(t *testing.T) {
 	}
 
 	// 重复调用同一份观测：第一次生效、第二次什么都不做（幂等）。
-	if res, err := st.MigrateTask(ctx, migrationRecord("newer", 3)); err != nil || !res.Applied {
+	if res, err := st.MigrateTask(ctx, lease, migrationRecord("newer", 3)); err != nil || !res.Applied {
 		t.Fatalf("正确的一代应完成漂移: applied=%v err=%v", res.Applied, err)
 	}
-	if res, err := st.MigrateTask(ctx, migrationRecord("newer", 3)); err != nil || res.Applied {
+	if res, err := st.MigrateTask(ctx, lease, migrationRecord("newer", 3)); err != nil || res.Applied {
 		t.Fatalf("重复提交同一份观测应什么都不做: applied=%v err=%v", res.Applied, err)
 	}
 	if n := rowCount(t, st, `SELECT count(*) FROM scheduler_task_migrations`); n != 1 {
@@ -217,12 +220,13 @@ func TestMigrateTaskIsConditional(t *testing.T) {
 // state=PENDING），留着是安全的。
 func TestMigrateTaskVoidsUnclaimedDispatchOnly(t *testing.T) {
 	st := newStore(t)
+	lease := acquireGlobal(t, st)
 	ctx := context.Background()
 	insertMigratable(t, st, "moving", "cn-north", "RUNNING", "n1", 1, `[]`)
 	insertDispatch(t, st, "moving", 1, "n1", false) // 未认领：必须被删
 	insertDispatch(t, st, "moving", 1, "n1", true)  // 已认领：必须留着
 
-	res, err := st.MigrateTask(ctx, migrationRecord("moving", 1))
+	res, err := st.MigrateTask(ctx, lease, migrationRecord("moving", 1))
 	if err != nil {
 		t.Fatalf("漂移失败: %v", err)
 	}
@@ -247,12 +251,13 @@ func TestMigrateTaskVoidsUnclaimedDispatchOnly(t *testing.T) {
 // 就是这里——`scheduler_tasks.cluster_id` 已经被清空了。
 func TestMigrationRecordsTheEvidence(t *testing.T) {
 	st := newStore(t)
+	lease := acquireGlobal(t, st)
 	ctx := context.Background()
 	insertMigratable(t, st, "moved", "cn-north", "RUNNING", "n1", 4, `[]`)
 
 	rec := migrationRecord("moved", 4)
 	rec.Reason = "cluster_down: 所属集群超过自报阈值，任务漂回全局队列重放置"
-	if res, err := st.MigrateTask(ctx, rec); err != nil || !res.Applied {
+	if res, err := st.MigrateTask(ctx, lease, rec); err != nil || !res.Applied {
 		t.Fatalf("漂移失败: applied=%v err=%v", res.Applied, err)
 	}
 

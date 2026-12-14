@@ -1,3 +1,4 @@
+import { trustedWrite } from './write-origin.ts'
 import { NATIVE_COOKIE, nativeBridgeCookie, handleNativeAuth, handleSCIM, completeNativeBridge } from './native-auth.ts'
 import { SESSION_ATTACHMENT_PATH, SESSION_ATTACHMENT_RUNTIME_PATH, SESSION_ATTACHMENT_MAX_BYTES } from '../../../shared/seam-contracts/session-attachments.ts'
 import { attachmentName, attachmentMediaType } from './session-attachments.ts'
@@ -455,6 +456,11 @@ export function createAuthProxy(options: AuthProxyOptions): Server {
       if (url.pathname === PUBLIC_HEALTH_PATH) {
         if (url.search) { writeJson(res, 400, { error: 'invalid_health_request' }); return }
         proxyPublicHealth(req, res, options.upstreamPort); return
+      }
+      if ((url.pathname === '/auth/logout' || url.pathname === '/lumo/api' || url.pathname.startsWith('/lumo/api/')) &&
+          !trustedWrite(req, url.pathname, options.publicBaseUrl, options.secureCookie)) {
+        writeJson(res, 403, { error: 'same_origin_write_required' })
+        return
       }
       const requestCookies = parseCookies(req)
       const sessionToken = requestCookies.get(SESSION_COOKIE)

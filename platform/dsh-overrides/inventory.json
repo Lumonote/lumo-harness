@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "reviewedAt": "2026-11-28",
+  "reviewedAt": "2026-12-13",
   "policy": "历史隔离副本覆盖债务；不作为新增产品能力的默认扩展机制。上游工作区只读，发布升级需要兼容复核。",
   "packages": [
     {
@@ -51,29 +51,6 @@
       "exitPriority": 1,
       "replacement": "上游 session stream 恢复机制",
       "exitGate": "历史不消失、异常恢复和已释放会话不复活测试通过后删除补丁"
-    },
-    {
-      "path": "packages/client/modules",
-      "purpose": "旧版插件逐项创建失败隔离；新版仅检查原生实现锚点",
-      "files": [
-        "src/client/entries.ts"
-      ],
-      "mode": "conditional-native-boot",
-      "exitPriority": 0,
-      "replacement": "已在支持原生 requiredClientEntryNames 启动审计的版本复用上游行为",
-      "exitGate": "最低支持版本与发布pin都具备原生隔离后删除旧分支与包重建例外，保留黑盒启动回归"
-    },
-    {
-      "path": "packages/client/web",
-      "purpose": "旧版可选插件启动降级；新版仅检查原生必需插件审计",
-      "files": [
-        "src/boot-client.ts",
-        "src/boot.ts"
-      ],
-      "mode": "conditional-native-boot",
-      "exitPriority": 0,
-      "replacement": "已采用上游原生可选插件警告和必需插件失败阻断",
-      "exitGate": "最低支持版本具备原生审计且失败插件回归通过后删除兼容分支，保留产品级测试"
     }
   ],
   "rootFiles": [],

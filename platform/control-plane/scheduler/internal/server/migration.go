@@ -122,7 +122,11 @@ func (s *Server) RunClusterTaskMigrator(ctx context.Context, interval, grace tim
 
 // migrateOnce 跑一轮漂移。五道闸门，任何一道单独成立都不足以搬走一个任务。
 func (s *Server) migrateOnce(ctx context.Context, grace time.Duration) {
-	if s.elec == nil || !s.elec.IsLeader() {
+	if s.elec == nil {
+		return
+	}
+	lease := s.elec.Current()
+	if lease == nil {
 		return
 	}
 
@@ -174,7 +178,7 @@ func (s *Server) migrateOnce(ctx context.Context, grace time.Duration) {
 	// 那不是错误（同 stall.go 的 DeadLetter）。
 	migrated, skipped, voided := 0, 0, 0
 	for _, c := range candidates {
-		res, err := s.store.MigrateTask(ctx, store.MigrationRecord{
+		res, err := s.store.MigrateTask(ctx, lease, store.MigrationRecord{
 			TaskID: c.TaskID, Attempt: c.Attempt, Realm: c.Realm,
 			FromClusterID: c.ClusterID, FromNodeID: c.NodeID,
 			Reason:       migrationReasonClusterDown,

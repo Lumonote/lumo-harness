@@ -384,21 +384,13 @@ Cluster 全部容器启动后执行统一冒烟验收；脚本会等待全部服
 - **区分「服务没起来」与「服务起来了但行为不对」。** 前者是 curl 传输错误
   （exit 7/28/6），后者是 HTTP 2xx/4xx/5xx。两者退出码都非零，所以报出来的是**分类文案**
   而不是状态码本身——这是「容器 up 但接口答得不对」这类故障唯一能被看见的地方。
-- **探的是行为，不是存在性。** `edge-gateway → terminal-gateway` 端到端链路、
-  `/v1/routes` 路由表非空、`/v1/terminals/<ref>/presence` 返回 `presence` 键、以及
+- **探的是行为，不是存在性。** 终端路由的用户会话校验、
+  `/v1/routes` 路由表非空、`/v1/terminals/<ref>/presence` 拒绝缺少身份的请求、以及
   三个「装配证据」指标（`lumo_flow_lineage_projector_enabled` /
   `lumo_scheduler_task_migrations_total` / `lumo_session_control_forced_releases_total`）。
   指标要断言的是**序列存在**而不是取值——取值为 0 也可能是装配好了但还没触发，而不存在
   只可能是这份二进制没带上这个特性。
-- **「正确」可能不止一种形状，判据要写全。** 端到端链的终态取决于 terminal-gateway
-  有没有事件源：未配时回 `503 no_event_source`（诚实，不伪造空历史），已配时普通 GET
-  在 WebSocket 握手处被正确地拒为 `400`。两种都算通过；真正要抓的是**非 WS 请求拿到
-  2xx**——那才是 §8.2 禁止的「伪造空历史」。把判据写成「必须是 503」会让探针在**接线
-  推进的那一刻**对着一个正确的部署报红，而下一个人通常会把探针改坏而不是去查接线。
-
-  同一类「诚实不可用不算缺陷」还出现在 flows：未配血缘时读查询面回
-  `503 lineage_not_configured` 而不是用空列表冒充「没有血缘」——探针对此查的是
-  `/metrics` 里那条投影器序列在不在，而不是去要求它可用。
+- 默认探针要求 Edge 返回 `401 edge_identity`，直连终端服务仅携带控制面令牌时返回 `403 terminal_identity_required`。提供 `LUMO_PROBE_SESSION_TOKEN` 和 `LUMO_PROBE_SESSION_REF` 后，探针 1 会通过 Edge 查询该用户拥有的活动会话，核对会话 ID 和在线列表。默认结果不包含登录后的转发验收。
 
 可用 `LUMO_PROBE_TOPOLOGY` / `LUMO_PROBE_TIMEOUT_SECONDS` / `LUMO_PROBE_METRIC_ATTEMPTS`
 调整被测拓扑与等待。缺 `LUMO_CONTROL_PLANE_TOKEN` 时以退出码 64 点名缺失变量。
@@ -482,16 +474,20 @@ OpenDesign 提供 artifact-first 的设计/原型工作流；Archify 提供可�
 `platform/upstream/skill-sources.json`。这些适配器不会运行 `ruflo init`、修改仓库级指令文件，
 也不会在服务启动时下载上游代码。
 
+Edge 默认用直连地址限流和转发。经过反向代理时可将 `LUMO_TRUSTED_PROXIES` 设置为逗号分隔的代理 CIDR。网关从右向左核对转发链，遇到首个非代理地址即停止，格式错误时使用直连地址。
+
 ### 终端订阅、重连与在线心跳
 
-连接 `GET /v1/terminals/{session}` 并完成 WebSocket 升级后，终端先发送能力声明。
+通过 Edge 提交用户会话，网关按 `session_owners` 的活动状态、用户和租户校验事件流与在线列表。连接 `GET /v1/terminals/{session}` 并完成 WebSocket 升级后，终端先发送能力声明。
 在 `capability_negotiated` 响应中读取 `presence_heartbeat_ms`。默认在线有效期 30 秒，建议心跳间隔 10 秒。
 空闲的浏览器客户端可定期发送 `{"action":"heartbeat"}`。网关回复 `heartbeat_ack`，其中
 `presence_active` 表示当前连接是否仍持有这条在线记录。使用原生 WebSocket Ping 的客户端也可以续期。
-同一网关上，同一会话中的相同 `terminal_id` 以最后注册的连接为准。在线列表按网关实例维护。
+多个网关共用 PostgreSQL 在线列表，同一会话中相同 `terminal_id` 以最后注册的连接为准。过期或被替换的连接必须重新登记。分片消息的累计大小受 `LUMO_WS_MAX_FRAME` 限制，默认 1 MiB。
+
+`claim_control` 携带协商响应中的一次性 `control_challenge`、`terminal_id`、Unix 秒 `issued_at` 及原有身份和签名字段。每次尝试后使用 `control_claim_result` 返回的新挑战值，重连后重新协商。签名方按 `policy.Sign` 的 v2 JSON 数组顺序计算 HMAC-SHA256。签发时间最多早于网关 60 秒或晚 5 秒。声明人必须是该连接的会话所有者，角色须来自可信身份，OPA 仍须允许操作。
 
 客户端在处理完每条 `session_event` 后，按会话保存外层 `cursor` 字符串，重连时原样传入 `?cursor=`。
-`cursor` 是 `event.seq` 的精确十进制表示，浏览器可用它保存完整的 64 位序号。首次连接省略游标即可。
+`cursor` 是 `event.seq` 的精确十进制表示，浏览器可用它保存完整的 64 位序号。首次连接省略游标将包含序号 0，显式 `cursor=0` 只补发序号大于 0 的历史。
 生产网关从 PostgreSQL 按每页 256 条补发历史，直至订阅建立时已落盘的最大序号。
 超过 50,000 条的积压也能使用原游标恢复。回放期间可继续发心跳，新追加的事件在回放结束后按序推送。
 滚动重启时，网关停止接受新升级并关闭当前连接；排空期间发起的握手可能收到 HTTP 503。

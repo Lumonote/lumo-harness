@@ -75,11 +75,23 @@ test('release contract rejects missing CI dependency, independent master and fai
     release.replace('ref: ${{ needs.source-identity.outputs.upstream-sha }}', 'ref: master'),
     release.replace('sha256sum --check', 'true'),
     release.replace('bash platform/upstream/install-components.sh --snapshots-only', 'true'),
-    release.replace("  release:\n    if:", "  release:\n    continue-on-error: true\n    if:"),
+    release.replace(/^  release:$/mu, "  release:\n    continue-on-error: true"),
   ]) {
     assert.notEqual(mutation, release, 'negative fixture must change the workflow')
     assert.throws(() => releaseContract(mutation, ci, cluster))
   }
+})
+test('draft and publication serialize writes to the same tag and verify release metadata', () => {
+  const release = job(read('.github/workflows/release.yml'), 'release')
+  const draft = job(read('.github/workflows/changelog-release.yml'), 'release-notes')
+  for (const writer of [release, draft]) {
+    assert.ok(writer.includes('group: github-release-writer-$' + '{{ github.ref }}'))
+    assert.match(writer, /cancel-in-progress: false/u)
+    assert.ok(writer.includes('--verify-tag'))
+  }
+  assert.match(draft, /verify-release-version[.]mjs[\s\S]+gh release create[^\n]+--draft/u)
+  assert.doesNotMatch(draft, /--draft=false/u)
+  assert.match(release, /helm package platform\/deploy\/helm\/lumo-platform[\s\S]+sha256sum "\$chart"[\s\S]+[.]tgz[.]sha256/u)
 })
 test('Go CI supplies live gates, structured package coverage and concurrency checks', () => {
   const body = job(read('.github/workflows/ci.yml'), 'control-plane-go')

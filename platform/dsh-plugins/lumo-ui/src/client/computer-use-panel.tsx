@@ -110,7 +110,7 @@ function ScopedComputerUsePanel({ services, selectedId, selectedTitle, onClose, 
     active.current = true
     setLoaded(undefined); setVerified(false); setError('')
     void refresh()
-    const timer = window.setInterval(() => { void refresh() }, 2000)
+    const timer = window.setInterval(() => { if (!document.hidden) void refresh() }, 2000)
     return () => { active.current = false; generation.current++; request.current?.abort(); request.current = undefined; mutation.current = false; window.clearInterval(timer) }
   }, [refresh])
   const openPlugins = () => {

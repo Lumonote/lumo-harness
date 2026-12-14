@@ -20,17 +20,18 @@ import (
 
 // Options 装配网关所需的全部依赖与阈值。
 type Options struct {
-	Compiled     *routing.Compiled
-	ProxyClient  *http.Client // 注意：不应设整体 Timeout，否则会截断流式响应
-	Limiter      gate.RateLimiter
-	GlobalRPM    int   // 全局每客户端配额（0 = 不限）
-	FailOpen     bool  // 限流器不可用时是否放行（默认 false = fail-closed）
-	MaxBodyBytes int64 // 请求体上限（0 = 不限）
-	MaxConns     int64 // 全局在途连接数上限（0 = 不限）
-	CORSOrigins  []string
-	CORSMethods  string
-	WafRules     waf.Rules
-	Logger       *slog.Logger
+	Compiled       *routing.Compiled
+	TrustedProxies gate.TrustedProxies
+	ProxyClient    *http.Client // 注意：不应设整体 Timeout，否则会截断流式响应
+	Limiter        gate.RateLimiter
+	GlobalRPM      int   // 全局每客户端配额（0 = 不限）
+	FailOpen       bool  // 限流器不可用时是否放行（默认 false = fail-closed）
+	MaxBodyBytes   int64 // 请求体上限（0 = 不限）
+	MaxConns       int64 // 全局在途连接数上限（0 = 不限）
+	CORSOrigins    []string
+	CORSMethods    string
+	WafRules       waf.Rules
+	Logger         *slog.Logger
 
 	// SessionIdentity 用于 identity=session 的路由（见 routing.Route.Identity）；
 	// 为 nil 时这类路由一律 503（fail-closed）。
@@ -104,15 +105,16 @@ func (s *Server) buildHandler(cr *routing.CompiledRoute) http.Handler {
 		target := cr.SelectUpstream(r)
 		s.factory.For(target).ServeHTTP(w, r)
 	})
-	inner := gate.MaxBodyBytes(s.opts.MaxBodyBytes)(waf.Middleware(s.opts.WafRules)(proxyH))
+	var inner http.Handler = proxyH
 	if cr.Raw.Identity == "session" {
 		inner = sessionIdentity(s.opts.SessionIdentity)(inner)
 	}
+	inner = gate.MaxBodyBytes(s.opts.MaxBodyBytes)(waf.Middleware(s.opts.WafRules)(inner))
 	h := s.connLimit.Wrap(
 		gate.CORS(s.opts.CORSOrigins, s.opts.CORSMethods)(
 			gate.RateLimit(s.opts.Limiter, s.globalLimitOpts())(
 				gate.RateLimit(s.opts.Limiter, s.routeLimitOpts(cr))(inner))))
-	return h
+	return s.opts.TrustedProxies.Wrap(h)
 }
 
 // sessionIdentity 在未配置身份解析时 fail-closed：绝不把 identity=session 的路由

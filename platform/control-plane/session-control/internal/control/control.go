@@ -172,6 +172,7 @@ type Request struct {
 	Realm         string
 	Role          string
 	Actor         string
+	SessionOwners []string
 	Reason        string
 	CorrelationID string
 	// AskID（P0-1）：进入 awaiting-approval 时记下关联的统一 Ask；approve/reject 时
@@ -398,7 +399,7 @@ func (c *Controller) decide(ctx context.Context, req Request, row store.Row, reg
 		// policy 包不认识 state.Command（依赖方向：状态机是纯内层，策略是与 OPA 的
 		// 边界）。在这里显式转成字符串，而不是让 policy 反向 import state。
 		Command: string(req.Command), SessionRef: req.SessionRef,
-		Principal: policy.Principal{Realm: req.Realm, Role: req.Role, Subject: req.Actor},
+		Principal: policy.Principal{Realm: req.Realm, Role: req.Role, Subject: req.Actor, SessionOwners: req.SessionOwners},
 		Reason:    req.Reason, CorrelationID: req.CorrelationID,
 	})
 	if err != nil {

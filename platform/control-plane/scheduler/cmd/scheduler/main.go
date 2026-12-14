@@ -203,6 +203,12 @@ func main() {
 	// `PreparePlacement` / `PickPrepared`：放置决策必须在两条路径上共用同一份实现，
 	// 各拼一遍的漂移方向恰好是「drain 里漏掉了亲和输入」。
 	api := server.New(st, elec, cat, log, os.Getenv("LUMO_SUBAGENT_HOST_TOKEN"))
+	if raw, set := os.LookupEnv("LUMO_SUBAGENT_HOST_TOKENS"); set {
+		if err := api.SetControlTokens(raw); err != nil {
+			log.Error("LUMO_SUBAGENT_HOST_TOKENS 配置错误", "err", err)
+			os.Exit(2)
+		}
+	}
 	api.SetWorkerDirectory(workers)
 	api.SetPlacementWeights(weights)
 
@@ -236,13 +242,20 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if !elec.IsLeader() {
-					continue
-				}
-				if _, err := st.RequeueStaleDispatch(ctx, *ttlMs*2); err != nil {
+				lease := elec.Current()
+				if lease == nil {
+					lease = clusterElec.Current()
+					if lease == nil {
+						continue
+					}
+					// 全局租约存在时不做本地接续。TakePending/PlaceTask 仍在事务内再次校验。
+					if _, active, err := st.LeaderEndpoint(ctx); err != nil || active {
+						continue
+					}
+				} else if _, err := st.RequeueStaleDispatch(ctx, *ttlMs*2); err != nil {
 					log.Warn("回收过期派发失败", "err", err)
 				}
-				api.Drain(ctx, elec.Current(), server.DrainOptions{Batch: int(*drainBatch),
+				api.Drain(ctx, lease, server.DrainOptions{Batch: int(*drainBatch),
 					Backoff: time.Duration(*pendingBackoff) * time.Millisecond, MaxBackoff: time.Duration(*pendingBackoffMax) * time.Millisecond})
 			}
 		}

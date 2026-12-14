@@ -138,3 +138,18 @@ type recorder struct{ bytes.Buffer }
 
 func (r *recorder) Header() http.Header { return http.Header{} }
 func (r *recorder) WriteHeader(int)     {}
+
+func TestExpiredGenerationIsNeverRenewed(t *testing.T) {
+	s, clk := newStore(time.Second)
+	stale := s.Register(Entry{SessionRef: "s", TerminalID: "a"})
+	clk.advance(time.Second)
+	if stale.Refresh() || len(s.sessions) != 0 {
+		t.Fatal("stale generation revived")
+	}
+	s.Register(Entry{SessionRef: "s", TerminalID: "a"})
+	clk.advance(time.Second)
+	s.PublishMetrics()
+	if len(s.sessions) != 0 {
+		t.Fatal("missed disconnect was not collected")
+	}
+}

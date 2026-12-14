@@ -185,7 +185,7 @@ func TestRequiredNodeSurvivesQueueAndRejectsRebinding(t *testing.T) {
 	if err != nil || len(migrations) != 0 {
 		t.Fatal("pinned session is not migratable", migrations, err)
 	}
-	migrated, err := st.MigrateTask(ctx, store.MigrationRecord{TaskID: task.TaskID, Realm: "r1", Attempt: placed.Attempt, FromNodeID: "original", FromClusterID: "c1"})
+	migrated, err := st.MigrateTask(ctx, lease, store.MigrationRecord{TaskID: task.TaskID, Realm: "r1", Attempt: placed.Attempt, FromNodeID: "original", FromClusterID: "c1"})
 	if err != nil || migrated.Applied {
 		t.Fatal("direct migration bypass", migrated, err)
 	}

@@ -3,7 +3,7 @@
 # 与 release.yml 的分工：
 #   - 本 workflow 只把 CHANGELOG 同步到草稿或已有 Release 页面；
 #   - release.yml 在桌面构建及真实集群验收通过后上传产物并发布同一个 Release。
-# 两者都对「Release 已存在」做了幂等处理（更新 / 覆盖上传），所以先后顺序无所谓。
+# 两个写入任务共用按 tag 排队的并发组，避免同时创建 Release。
 # 正文抽取逻辑与 release.yml 共用 .github/scripts/release-notes.sh，保证两边一致。
 #
 # Only prepare a draft when the Release does not exist. release.yml publishes
@@ -21,12 +21,18 @@ permissions:
 
 jobs:
   release-notes:
+    concurrency:
+      group: github-release-writer-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
         with:
           # 回退分支要用 git describe 找上一个 tag，浅克隆拿不到。
           fetch-depth: 0
+
+      - name: Check tag and release metadata before writing a draft
+        run: node platform/tools/verify-release-version.mjs
 
       - name: Generate release notes from CHANGELOG
         run: |

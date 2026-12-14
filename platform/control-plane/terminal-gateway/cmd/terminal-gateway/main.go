@@ -133,17 +133,24 @@ func main() {
 		log.Info("事件源：PG 会话日志", "interval", pollInterval.String())
 	}
 
-	pres := presence.NewStore(*presenceTTL, nil)
+	initCtx, cancelInit := context.WithTimeout(ctx, 10*time.Second)
+	pres, err := presence.NewPG(initCtx, pool, *presenceTTL)
+	cancelInit()
+	if err != nil {
+		log.Error("初始化终端在线状态失败", "err", err)
+		os.Exit(1)
+	}
 	// NewAuthorizer 永远返回非 nil：OPA 未配置时 eval=nil，鉴权器仍可用，只是任何敏感动作
 	// 都会 fail-closed 拒绝（见 internal/policy）。
 	auth := policy.NewAuthorizer(*signSecret, *opaURL)
 
 	srv := server.New(server.Options{
-		Source:   source,
-		Presence: pres,
-		Auth:     auth,
-		Logger:   log,
-		MaxFrame: *maxFrame,
+		Source:     source,
+		Presence:   pres,
+		CheckOwner: server.PGOwner(pool),
+		Auth:       auth,
+		Logger:     log,
+		MaxFrame:   *maxFrame,
 	})
 	mux := http.NewServeMux()
 	srv.Routes(mux)
@@ -157,7 +164,11 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				pres.PublishMetrics()
+				sweepCtx, cancelSweep := context.WithTimeout(ctx, 5*time.Second)
+				if err := pres.Sweep(sweepCtx); err != nil && ctx.Err() == nil {
+					log.Warn("清理过期在线状态失败", "err", err)
+				}
+				cancelSweep()
 			}
 		}
 	}()
@@ -171,6 +182,7 @@ func main() {
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		Handler:           observability.Middleware(observability.RequireControlPlaneToken(os.Getenv("LUMO_CONTROL_PLANE_TOKEN"))(mux)),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second, MaxHeaderBytes: 64 << 10,
 	}
 	served := make(chan error, 1)
 	go func() { served <- observability.Serve(httpSrv) }()

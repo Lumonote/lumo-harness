@@ -46,8 +46,10 @@ vi.mock('../src/governed-run.ts', () => ({ startGovernedDispatch: () => ({
 vi.mock('../src/callback-outbox.ts', () => ({
   persistCallback: vi.fn(), startCallbackDelivery: () => ({ close: h.closeDelivery, wake() {} }),
 }))
-vi.mock('../src/run.ts', () => ({ runChild: (_ctx: unknown, _request: unknown, runs: Map<string, unknown>) => {
+vi.mock('../src/run.ts', () => ({ runChild: (_ctx: unknown, _request: unknown, runs: Map<string, unknown>,
+  _deliver: unknown, _before: unknown, options: import('../src/run.ts').ChildRunOptions) => {
   runs.set('live-child', { cancel: h.cancel })
+  options.registration!.ready()
   return h.execute()
 } }))
 vi.mock('../src/server.ts', async () => {
@@ -101,7 +103,7 @@ it.each(['listener', 'renewal'] as const)('fences all execution on %s failure an
     } })
   const host = h.options!
   expect(host.lifecycle!.admitting()).toBe(true)
-  host.start({ realm: 'realm', childId: 'child' } as StartChildRequest)
+  await host.start({ realm: 'realm', childId: 'child' } as StartChildRequest)
   await vi.advanceTimersByTimeAsync(10_000)
   expect(h.renew).toHaveBeenCalledOnce()
   if (source === 'listener') h.server!.emit('error', new Error('accept EMFILE'))

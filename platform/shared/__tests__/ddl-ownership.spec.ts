@@ -292,6 +292,11 @@ function tablesIn(ddl: string): string[] {
  */
 const SHAPE_CHECKS: Array<{ label: string; a: DdlSource; b: DdlSource; prerequisites?: DdlSource | DdlSource[] | (() => string) }> = [
   {
+    label: '终端在线状态（Go terminal-gateway ↔ 迁移 060）',
+    a: { files: [`${MIGRATION_DIR}/060_terminal_presence.sql`] },
+    b: { files: ['control-plane/terminal-gateway/internal/presence/pg.go'], constName: 'presenceDDL' },
+  },
+  {
     label: '资料正文历史版本（Knowledge Provider ↔ 迁移 054）',
     a: { files: [`${MIGRATION_DIR}/054_library_content_versions.sql`] },
     b: { files: ['dsh-plugins/knowledge/src/library-content-store.ts'], constName: 'LIBRARY_CONTENT_DDL' },
@@ -377,8 +382,8 @@ const SHAPE_CHECKS: Array<{ label: string; a: DdlSource; b: DdlSource; prerequis
     prerequisites: { files: ['control-plane/session-control/internal/store/session_owners.go'], constName: 'sessionOwnerDDL' },
   },
   {
-    label: '动态 Session explicit migration receipts（Go session-control ↔ 迁移 038）',
-    a: { files: [`${MIGRATION_DIR}/038_session_migrations.sql`] },
+    label: '动态 Session explicit migration receipts（Go session-control ↔ 迁移 038/061）',
+    a: { files: [`${MIGRATION_DIR}/038_session_migrations.sql`, `${MIGRATION_DIR}/061_session_migration_rollback.sql`] },
     b: { files: ['control-plane/session-control/internal/store/session_migrations.go'], constName: 'sessionMigrationDDL' },
     prerequisites: [
       { files: ['control-plane/session-control/internal/store/session_owners.go'], constName: 'sessionOwnerDDL' },
@@ -492,6 +497,10 @@ const SHAPE_CHECKS: Array<{ label: string; a: DdlSource; b: DdlSource; prerequis
   },
 ]
 
+SHAPE_CHECKS.push(
+  { label: '会话控制者授权（Go session-control ↔ 迁移 062）', a: { files: [MIGRATION_DIR + '/062_session_controller_acl.sql'] }, b: { files: ['control-plane/session-control/internal/store/session_owners.go'], constName: 'sessionControllerDDL' } },
+  { label: '会话控制者授权（TS control ↔ 迁移 062）', a: { files: [MIGRATION_DIR + '/062_session_controller_acl.sql'] }, b: { files: ['dsh-plugins/control/src/pg-control.ts'], constName: 'CONTROL_DDL' } },
+)
 SHAPE_CHECKS.push({
   label: '代码审阅评论与处理历史（TS session-log ↔ 迁移 058）',
   a: { files: [MIGRATION_DIR + '/058_diff_comment_states.sql'] },
@@ -529,7 +538,7 @@ const SHARED_WITHOUT_SHAPE_CHECK: Record<string, string> = {
     '两侧都不是手写列清单：TS 直接 import shared/manifests/usage-ledger.schema.json，' +
     'Go 在 control-plane/usage-ledger/internal/manifest 里 embed 同一份的副本。' +
     '漂移由两道既有锁看守——Go 的 manifest_test.go 与原件逐字节双向比对，' +
-    'TS 的 dsh-plugins/metering/__tests__/outbox.spec.ts 锁 19 列基线。' +
+    'TS 的 dsh-plugins/metering/__tests__/outbox.spec.ts 锁 20 列基线。' +
     '这里不加结构断言的原因是 Go 侧 DDL 由清单在**运行期**生成（manifest.LedgerDDL），' +
     '静态取不到；而在 TS 里把 Go 的生成规则重写一遍，等于用手抄的判据去测另一份手抄的判据。',
   lumo_service_heartbeats:
@@ -799,11 +808,12 @@ function targetTables(stmt: string): string[] {
   // This independent cursor sequence is created by every memory_sync_items owner.
   if (stmt === 'CREATE SEQUENCE IF NOT EXISTS memory_sync_seq') return ['memory_sync_items']
   if (/^DO\s+\$/iu.test(stmt)) {
-    const mutations = [...stmt.matchAll(/\b(?:ALTER\s+TABLE|UPDATE(?!\s+(?:OF|ON)\b)|INSERT\s+INTO|DELETE\s+FROM)\s+([A-Za-z_][A-Za-z0-9_]*)/giu)].map((m) => m[1]!)
+    const mutations = [...stmt.matchAll(/\b(?:ALTER\s+TABLE(?:\s+IF\s+EXISTS)?|UPDATE(?!\s+(?:OF|ON)\b)|INSERT\s+INTO|DELETE\s+FROM)\s+([A-Za-z_][A-Za-z0-9_]*)/giu)].map((m) => m[1]!)
     const triggers = [...stmt.matchAll(/\bCREATE\s+(?:OR\s+REPLACE\s+)?TRIGGER\s+\S+[\s\S]*?\bON\s+([A-Za-z_][A-Za-z0-9_]*)/giu)].map((m) => m[1]!)
-    return [...new Set([...mutations, ...triggers])]
+    const indexes = [...stmt.matchAll(/\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?\S+\s+ON\s+([A-Za-z_][A-Za-z0-9_]*)/giu)].map((m) => m[1]!)
+    return [...new Set([...mutations, ...triggers, ...indexes])]
   }
-  const mutation = /^(?:ALTER\s+TABLE|UPDATE|INSERT\s+INTO|DELETE\s+FROM)\s+([A-Za-z_][A-Za-z0-9_]*)/iu.exec(stmt)
+  const mutation = /^(?:ALTER\s+TABLE(?:\s+IF\s+EXISTS)?|UPDATE|INSERT\s+INTO|DELETE\s+FROM)\s+([A-Za-z_][A-Za-z0-9_]*)/iu.exec(stmt)
   if (mutation) return [mutation[1]!]
   const on = /\bON\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/iu.exec(stmt)
   return on ? [on[1]!] : []
@@ -875,6 +885,8 @@ describe('迁移 ↔ 服务 DDL 收敛（常跑，不依赖 DSN）', () => {
     expect(statementsOf(`${block}; ALTER TABLE audit DROP COLUMN IF EXISTS legacy;`)).toEqual([
       block, 'ALTER TABLE audit DROP COLUMN IF EXISTS legacy',
     ])
+    expect(targetTables('ALTER TABLE IF EXISTS state ADD COLUMN IF NOT EXISTS flag BOOLEAN')).toEqual(['state'])
+    expect(targetTables("DO $$ BEGIN IF to_regclass('state') IS NOT NULL THEN CREATE INDEX IF NOT EXISTS ix ON state (flag); CREATE UNIQUE INDEX iy ON audit (id); END IF; END $$")).toEqual(['state', 'audit'])
     expect(targetTables(block)).toEqual(['state', 'audit'])
     expect(targetTables('UPDATE scheduler_tasks t SET assigned_cluster_id=n.cluster_id FROM scheduler_nodes n')).toEqual(['scheduler_tasks'])
     expect(targetTables("DO $claims$ BEGIN INSERT INTO claims VALUES(1); CREATE OR REPLACE TRIGGER remember AFTER INSERT OR UPDATE OF realm,space_id ON spaces FOR EACH ROW EXECUTE FUNCTION record_claim(); END $claims$")).toEqual(['claims', 'spaces'])

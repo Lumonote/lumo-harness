@@ -34,7 +34,7 @@ func TestCostTypesInSync(t *testing.T) {
 	}
 }
 
-// 清单锁：19 列基线与 TS 侧 outbox.spec 的 USAGE_LEDGER_COLUMNS 基线一致。
+// 清单锁：20 列基线与 TS 侧 outbox.spec 的 USAGE_LEDGER_COLUMNS 基线一致。
 // 加列 → 此锁红 → 显式同步两侧（包括 TS 的批量 INSERT 参数数）。
 func TestColumnBaseline(t *testing.T) {
 	names, err := ColumnNames()
@@ -44,7 +44,7 @@ func TestColumnBaseline(t *testing.T) {
 	want := []string{
 		"id", "ts", "user_id", "dept_id", "role", "project_id", "agent_id",
 		"component_id", "feature", "session_ref", "model", "tokens",
-		"cost_type", "cost_usd", "trace_id", "emitter", "qty", "unit", "event_key",
+		"cost_type", "cost_usd", "trace_id", "emitter", "qty", "unit", "event_key", "realm",
 	}
 	if len(names) != len(want) {
 		t.Fatalf("列数不符: got %d want %d (%v)", len(names), len(want), names)
@@ -59,8 +59,8 @@ func TestColumnBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("INSERT 列解析失败: %v", err)
 	}
-	if len(ins) != 18 {
-		t.Fatalf("INSERT 列应为 18（排除自增主键）, got %d", len(ins))
+	if len(ins) != 19 {
+		t.Fatalf("INSERT 列应为 19（排除自增主键）, got %d", len(ins))
 	}
 	for _, n := range ins {
 		if n == "id" {

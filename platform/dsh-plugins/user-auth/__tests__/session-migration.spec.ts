@@ -54,6 +54,9 @@ async function fixture() {
     if (path.endsWith('/checkpoint')) {
       checkpoints++
       receipt = { ...body, session_ref: ref, realm: 'r', project_id: 'p', source_node_id: 'a', source_process_id: 'process-a', source_node_fence: 1, source_fencing_token: 1, state: 'checkpointed', created_at: '2026-11-08' }
+    } else if (path.endsWith('/abort')) {
+      expect(body).toEqual({ owner_user_id: 'alice', snapshot_sha256: receipt!.snapshot_sha256, execution: { node_id: 'a' } })
+      receipt!.state = 'aborted'
     } else if (path.endsWith('/activate')) {
       owner.node_id = 'b'; receipt!.state = 'activated'
       if (unknownActivation) { unknownActivation = false; throw Error('connection lost after commit') }
@@ -72,7 +75,7 @@ async function fixture() {
     const orphans = vi.fn(async () => [] as unknown[]); ctx.provide('recovery', { orphans } as never)
     let handle: AgentHandle | undefined
     const retired = vi.fn(async () => {})
-    const runtime = { signal: new AbortController().signal, check: async () => {}, ensure: vi.fn(async () => {}), proof: async () => ({ realm: 'r', node_id: id, project_id: 'p', process_id: 'process-' + id, endpoint: 'https://' + id + '.example', token: 's'.repeat(64), writer_holder: 'writer-' + id, fencing_token: 1 }), retire: retired, nodeProof: async () => ({ node_id: id }), } as unknown as SessionExecutionRuntime
+    const runtime = { signal: new AbortController().signal, check: async () => {}, ensure: vi.fn(async () => {}), proof: async () => ({ realm: 'r', node_id: id, project_id: 'p', process_id: 'process-' + id, endpoint: 'https://' + id + '.example', token: 's'.repeat(64), writer_holder: 'writer-' + id, fencing_token: 1 }), retire: retired, reopenAfterRollback: vi.fn(async () => {}), nodeProof: async () => ({ node_id: id }), } as unknown as SessionExecutionRuntime
     const config: SessionTransportConfig = { authorityUrl: 'https://authority.example', nodeId: id, projectId: 'p', workspaceRoot, provider: 'mock', model: 'mock', routing: { routes: { a: 'https://a.example', b: 'https://b.example' }, transportSecurity: 'tls' }, migration: { enabled: true } }
     const resume = vi.fn(async () => { handle = await ctx.agents.resume({ resumeSessionId: SessionId(ref), agentOptions: { provider: 'mock', model: 'mock' } }) })
     const host = {
@@ -290,4 +293,43 @@ it('retires one execution identity without stopping another Session or allowing 
   await expect(pending).rejects.toThrow(); await retirement
   await runtime.ensure('other'); await expect(runtime.ensure('retired')).rejects.toThrow()
   expect(runtime.signal.aborted).toBe(false); expect(stop).not.toHaveBeenCalled()
+})
+
+it.each(['expired', 'aborted'] as const)('reopens only the source and never imports a %s checkpoint', async state => {
+  const f = await fixture(), source = await f.node('a'); await source.create()
+  await source.migration.execute(alice, 'checkpoint', { sessionId: ref, targetNodeId: 'b' }, signal, authority)
+  const request = { sessionId: ref, migrationId: f.receipt().id }
+  const target = await f.node('b')
+  await expect(target.migration.execute(alice, 'abortMigration', request, signal, authority)).rejects.toMatchObject({ code: 'session_migration_invalid' })
+  await expect(source.migration.execute(alice, 'abortMigration', { ...request, migrationId: 'mig_' + 'e'.repeat(48) }, signal, authority)).rejects.toMatchObject({ code: 'session_migration_invalid' })
+  expect(f.receipt().state).toBe('checkpointed')
+  if (state === 'expired') {
+    f.receipt().state = 'expired'
+    await Promise.all([source.migration.beforeAccess(alice, ref, signal, authority), source.migration.beforeAccess(alice, ref, signal, authority)])
+  } else {
+    await expect(source.migration.execute(alice, 'abortMigration', request, signal, authority)).resolves.toMatchObject({ ready: true, migration: { state } })
+  }
+  await expect(source.migration.execute(alice, 'abortMigration', request, signal, authority)).resolves.toMatchObject({ ready: true, migration: { state } })
+  expect(source.runtime.reopenAfterRollback).toHaveBeenCalledExactlyOnceWith(ref, 1)
+  expect(() => source.migration.enter(ref)()).not.toThrow()
+  await expect(target.migration.execute(alice, 'recover', request, signal, authority)).rejects.toMatchObject({ code: 'session_migration_invalid' })
+  expect(target.resume).not.toHaveBeenCalled(); expect(f.owner.node_id).toBe('a')
+  expect(source.adapter.requests).toHaveLength(0); expect(target.adapter.requests).toHaveLength(0)
+})
+
+it('keeps the retired session closed until the authority returns a newer generation for the same writer', async () => {
+  let fence = 1
+  const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+    const path = new URL(String(url)).pathname, body = JSON.parse(String(init?.body))
+    return Response.json(path.includes('/nodes/') ? { node: { ...body, fence: 1 } } : { lease: { ...body, session_ref: ref, node_fence: 1, fencing_token: fence } })
+  })
+  const stop = vi.fn(), runtime = new SessionExecutionRuntime(new SessionExecutionClient('https://authority', 'service', fetcher), 'r', 'a', 'p', 'https://a', 'writer', stop)
+  closers.push(() => runtime.dispose()); await runtime.ensure(ref); await runtime.retire(ref)
+  fence = 2
+  await expect(runtime.reopenAfterRollback(ref, 1)).rejects.toThrow()
+  await expect(runtime.ensure(ref)).rejects.toThrow()
+  fence = 3
+  await runtime.reopenAfterRollback(ref, 1)
+  expect((await runtime.proof(ref)).fencing_token).toBe(3)
+  expect(stop).not.toHaveBeenCalled()
 })

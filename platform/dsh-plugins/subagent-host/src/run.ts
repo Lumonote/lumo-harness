@@ -34,6 +34,7 @@ import { SUBAGENT_DELEGATION_CONTEXT } from '@deepseek-ai/dsh-subagent/src/child
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import {
   childDepthOf,
+  childStateOf,
   assertRecoverySeed,
   runKeyOf,
   type StartChildRequest,
@@ -48,6 +49,8 @@ import type { SessionMeterScope } from '../../../shared/seam-contracts/meter-att
 
 /** 运行表条目:一个承载 child 的取消面。 */
 export interface RunCanceller {
+  readonly attempt?: number
+  readonly nodeId?: string
   /** 取消该运行(child.cancel({ kind: 'parent' }));重复调用按 dsh cancel 语义幂等。 */
   cancel(reason?: string): void
 }
@@ -65,6 +68,9 @@ export type RunRegistry = Map<string, RunCanceller>
 export type ResultDelivery = (request: StartChildRequest, body: ChildResultBody) => Promise<void>
 
 export interface ChildRunOptions {
+  cancelled?: boolean
+  /** The HTTP start response waits only for this boundary, never for a turn. */
+  registration?: { ready(): void; failed(error: unknown): void }
   /** A job-control command is acknowledged only after its stop intent is durable. */
   persistCancel?: () => Promise<void>
   resolveWorkspace?: () => Promise<string | undefined>
@@ -80,11 +86,13 @@ export async function runChild(ctx: Context, req: StartChildRequest, runs?: RunR
   let cancelRequested = false
   let child: Agent | undefined
   const entry: RunCanceller = {
+    attempt: req.schedulerAttempt, nodeId: req.schedulerNodeId,
     // 创建窗口没有 OS/Agent 句柄，但控制意图不能丢：job-control 注册的
     // cancel 会置位，create 成功后立即交给真实 child.cancel。
     cancel: () => { cancelRequested = true; cancellation.abort(); child?.cancel({ kind: 'parent' }) },
   }
   runs?.set(key, entry)
+  if (options.cancelled) entry.cancel()
   const jobStartedAt = Date.now()
   const jobLabel = req.label ?? 'remote subagent'
   const jobRuntime = (ctx as Context & { jobControlRuntime?: JobControlRuntime }).jobControlRuntime
@@ -114,8 +122,10 @@ export async function runChild(ctx: Context, req: StartChildRequest, runs?: RunR
         async (reason) => { entry.cancel(reason); await options.persistCancel?.() },
       )
     }
+    options.registration?.ready()
     if (cancelRequested) throw new CancelledBeforeRun()
     let cwd = await options.resolveWorkspace?.()
+    if (cancelRequested) throw new CancelledBeforeRun()
     if (req.isolation === 'worktree') {
       if (!worktrees || !req.project) throw new Error('Worktree isolation capability is unavailable')
       worktree = await worktrees.acquire({ realm: req.realm, taskId: req.childId, project: req.project,
@@ -193,6 +203,7 @@ export async function runChild(ctx: Context, req: StartChildRequest, runs?: RunR
     } else body = readChildResult(child, req.childId)
     }
   } catch (e) {
+    options.registration?.failed(e)
     if (cancelRequested || e instanceof CancelledBeforeRun) {
       body = { runId: req.childId, ok: true, output: [], stopReason: 'aborted' }
     } else {
@@ -215,7 +226,7 @@ export async function runChild(ctx: Context, req: StartChildRequest, runs?: RunR
     } catch {
       ctx.logger.warn('subagent-host: job settlement failed for %s', req.childId)
     }
-    runs?.delete(key)
+    if (runs?.get(key) === entry) runs.delete(key)
     try {
       if (worktree && worktrees) {
         const released = await worktrees.release(worktree)
@@ -224,12 +235,6 @@ export async function runChild(ctx: Context, req: StartChildRequest, runs?: RunR
       }
     } finally { await releaseMeter?.() }
   }
-}
-
-function childStateOf(reason: ChildResultBody['stopReason']): 'completed' | 'killed' | 'failed' {
-  if (reason === 'completed') return 'completed'
-  if (reason === 'aborted') return 'killed'
-  return 'failed'
 }
 
 async function settleJob(

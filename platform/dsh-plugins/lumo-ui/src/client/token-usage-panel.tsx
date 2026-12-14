@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react'
 export interface TokenUsagePanelProps {
   /** The parent must derive this from the authenticated account roles. */
   platformAdmin: boolean
+  realm?: string | undefined
 }
 
 interface UsageMeasure {
@@ -27,6 +28,7 @@ interface ProjectUsage extends UsageMeasure {
 }
 
 interface TokenUsageResponse {
+  realm?: string
   from: string
   to: string
   totals: UsageMeasure
@@ -229,19 +231,21 @@ const styles = `
 @media(max-width:620px){.lumo-token-usage-shell{padding:15px}.lumo-token-usage-metrics,.lumo-token-usage-charts,.lumo-token-usage-rankings{grid-template-columns:1fr}.lumo-token-usage-controls{display:grid;grid-template-columns:1fr 1fr}.lumo-token-usage-controls button{grid-column:1/-1}.lumo-token-usage-chart{height:125px}}
 `
 
-export function TokenUsagePanel({ platformAdmin }: TokenUsagePanelProps) {
+export function TokenUsagePanel({ platformAdmin, realm }: TokenUsagePanelProps) {
+  const allowed = platformAdmin || Boolean(realm)
+  const scope = platformAdmin ? '平台' : '本租户'
   const initial = useMemo(initialRange, [])
   const [draftFrom, setDraftFrom] = useState(initial.from)
   const [draftTo, setDraftTo] = useState(initial.to)
   const [requestRange, setRequestRange] = useState<DateRange>(initial)
   const [data, setData] = useState<TokenUsageResponse | null>(null)
-  const [loading, setLoading] = useState(platformAdmin)
+  const [loading, setLoading] = useState(allowed)
   const [error, setError] = useState('')
   const [rangeError, setRangeError] = useState('')
   const [refreshVersion, setRefreshVersion] = useState(0)
 
   useEffect(() => {
-    if (!platformAdmin) {
+    if (!allowed) {
       setLoading(false)
       setData(null)
       return
@@ -262,7 +266,8 @@ export function TokenUsagePanel({ platformAdmin }: TokenUsagePanelProps) {
       if (!response.ok) throw new Error(responseError(body, `用量查询失败 (${response.status})`))
       const parsed = tokenUsageResponse(body)
       if (parsed === undefined) throw new Error('用量接口返回了无效数据。')
-      setData(parsed)
+      if (!platformAdmin && parsed.realm !== realm) throw new Error('无法确认当前租户的用量范围。')
+      if (!controller.signal.aborted) setData(parsed)
     }).catch(reason => {
       if (controller.signal.aborted) return
       setError(reason instanceof Error ? reason.message : String(reason))
@@ -270,7 +275,7 @@ export function TokenUsagePanel({ platformAdmin }: TokenUsagePanelProps) {
       if (!controller.signal.aborted) setLoading(false)
     })
     return () => controller.abort()
-  }, [platformAdmin, requestRange, refreshVersion])
+  }, [allowed, realm, platformAdmin, requestRange, refreshVersion])
 
   const handleRefresh = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -285,30 +290,30 @@ export function TokenUsagePanel({ platformAdmin }: TokenUsagePanelProps) {
     <style>{styles}</style>
     <div className="lumo-token-usage-head">
       <div>
-        <span className="lumo-token-usage-kicker">平台用量监测</span>
+        <span className="lumo-token-usage-kicker">{scope}用量监测</span>
         <h2 id="lumo-token-usage-title">Token 用量</h2>
         <p>按模型、用户和项目查看 LLM token 消耗与估算费用。</p>
-        <span className="lumo-token-usage-scope"><i />平台全量统计 · UTC 日 · 最多 90 天</span>
+        <span className="lumo-token-usage-scope"><i />{scope}统计 · UTC 日 · 最多 90 天</span>
       </div>
       <form className="lumo-token-usage-controls" onSubmit={handleRefresh}>
-        <label>开始日期<input type="date" value={draftFrom} max={draftTo} disabled={!platformAdmin} onChange={event => setDraftFrom(event.currentTarget.value)} /></label>
-        <label>结束日期<input type="date" value={draftTo} min={draftFrom} disabled={!platformAdmin} onChange={event => setDraftTo(event.currentTarget.value)} /></label>
-        <button type="submit" disabled={!platformAdmin || loading}>{loading ? '正在读取…' : '刷新数据'}</button>
+        <label>开始日期<input type="date" value={draftFrom} max={draftTo} disabled={!allowed} onChange={event => setDraftFrom(event.currentTarget.value)} /></label>
+        <label>结束日期<input type="date" value={draftTo} min={draftFrom} disabled={!allowed} onChange={event => setDraftTo(event.currentTarget.value)} /></label>
+        <button type="submit" disabled={!allowed || loading}>{loading ? '正在读取…' : '刷新数据'}</button>
       </form>
     </div>
 
-    {!platformAdmin ? <div className="lumo-token-usage-alert info" role="status">此面板展示平台级用量，仅平台管理员可查看。</div> : null}
+    {!allowed ? <div className="lumo-token-usage-alert info" role="status">仅租户或平台管理员可查看用量。</div> : null}
     {rangeError ? <div className="lumo-token-usage-alert" role="alert">{rangeError}</div> : null}
     {error ? <div className="lumo-token-usage-alert" role="alert">{error}</div> : null}
 
-    {platformAdmin ? <>
+    {allowed ? <>
       <div className="lumo-token-usage-metrics" aria-live="polite">
         <article className="lumo-token-usage-metric"><span>区间 Tokens</span><strong>{loading && data === null ? '…' : formatTokens(data?.totals.tokens ?? 0)}</strong><small>{requestRange.from} 至 {requestRange.to}</small></article>
         <article className="lumo-token-usage-metric"><span>估算费用</span><strong>{loading && data === null ? '…' : formatUSD(data?.totals.cost_usd ?? 0)}</strong><small>按台账中的模型费率记录</small></article>
         <article className="lumo-token-usage-metric"><span>有用量日期</span><strong>{loading && data === null ? '…' : `${data?.daily.filter(day => day.tokens > 0).length ?? 0} 天`}</strong><small>展示范围内的 UTC 自然日</small></article>
       </div>
 
-      {loading && data === null ? <div className="lumo-token-usage-alert info" role="status">正在载入平台用量…</div> : null}
+      {loading && data === null ? <div className="lumo-token-usage-alert info" role="status">正在载入{scope}用量…</div> : null}
       {data !== null ? <>
         <div className="lumo-token-usage-charts">
           <TrendChart title="每日 Token" days={data.daily} valueOf={day => day.tokens} formatValue={formatCompact} tone="tokens" />
@@ -320,7 +325,7 @@ export function TokenUsagePanel({ platformAdmin }: TokenUsagePanelProps) {
           <TopList title="项目消耗" rows={data.top_projects} labelOf={row => row.project_id} />
         </div>
       </> : null}
-      <footer className="lumo-token-usage-foot">用户与项目榜单汇总平台全量台账记录；当前数据范围不按 realm 拆分。估算费用来自已入账的 usage_ledger 记录。</footer>
+      <footer className="lumo-token-usage-foot">{platformAdmin ? '平台统计包含未归属租户的历史记录。' : '仅统计归属当前租户的记录。'}估算费用来自已入账的模型用量。</footer>
     </> : null}
   </section>
 }

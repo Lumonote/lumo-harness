@@ -260,6 +260,22 @@ describe('ensureLibEntriesReexport', () => {
     expect(readFileSync(counter, 'utf8')).toHaveLength(runsAfterFirst)
   })
 
+  it('类型已就绪时恢复中断或空的入口，保留已经打包的文件', () => {
+    const { root, counter } = fakeDsh('interrupted')
+    ensureLibEntriesReexport(root)
+    const bundled = 'packages/util/brand/lib/index.js'
+    write(root, bundled, 'export const bundled = true')
+    write(root, 'vendor/sample/package.json', JSON.stringify({ type: 'module', module: './lib/index.mjs' }))
+    write(root, 'vendor/sample/lib/types/index.js', 'export default 12')
+    write(root, 'vendor/sample/lib/index.mjs', '')
+    ensureLibEntriesReexport(root)
+    for (const ext of ['js', 'mjs']) {
+      expect(readFileSync(resolve(root, 'vendor/sample/lib/index.' + ext), 'utf8')).toContain('export { default }')
+    }
+    expect(readFileSync(resolve(root, bundled), 'utf8')).toBe('export const bundled = true')
+    expect(readFileSync(counter, 'utf8')).toHaveLength(1)
+  })
+
   it('旧的 brand 空壳（缺 brandString 运行时导出）会被重跑 tsc 刷新', () => {
     const { root, counter } = fakeDsh('stale')
     // 先模拟「旧构建产物在位但缺少新导出」：只有核心探针文件，品牌仍缺 brandString。

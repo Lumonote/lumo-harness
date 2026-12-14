@@ -28,6 +28,9 @@ func (f *ownerFake) SessionOwner(context.Context, string, string) (store.Session
 func (f *ownerFake) SessionOwners(context.Context, string, string, string, string, int) ([]store.SessionOwner, error) {
 	return []store.SessionOwner{}, nil
 }
+func (f *ownerFake) ControlActors(context.Context, string, string, string) ([]string, error) {
+	return []string{"u"}, nil
+}
 func TestSessionOwnerRoutesCannotClaimAnExistingIdentity(t *testing.T) {
 	f := &ownerFake{}
 	mux := http.NewServeMux()

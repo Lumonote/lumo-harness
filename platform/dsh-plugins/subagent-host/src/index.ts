@@ -184,20 +184,25 @@ export async function registerSubagentHost(ctx: Context, config: SubagentHostCon
     runs,
     // 已发布会话 = 已结集(运行表条目已摘)或他处占用的幂等键:重放闸(见 server.ts)
     sessionExists: (childId) => ctx.agents.get(SessionId(childId)) !== undefined,
-    start: (req) => {
+    start: (req, cancelled) => {
       if (bootFailed) throw new HostBootLeaseError()
+      let registration!: { ready(): void; failed(error: unknown): void }
+      const registered = new Promise<void>((ready, failed) => { registration = { ready, failed } })
       const execution = runChild(ctx, req, runs, receipts ? async (request, body) => {
         await persistCallback(startGuard?.callbackStore(request) ?? receipts, request.realm, request.callbackUrl, body, persistence.signal,
           error => ctx.logger.warn('subagent-host: %s', error))
         delivery?.wake()
       } : undefined, startGuard ? () => startGuard.assertMayRun(req) : undefined, {
+        registration, cancelled,
         resolveWorkspace: () => resolveProjectWorkspace(req.realm, req.project, projectBindings),
         persistCancel: startGuard ? async () => { await startGuard.stop(req.realm, req.childId, req.schedulerAttempt, req.schedulerNodeId) } : undefined,
       }).catch((e: unknown) => {
+        registration.failed(e)
         ctx.logger.error('subagent-host: 子代理运行失败: %s', e)
       })
       executions.add(execution)
       void execution.finally(() => executions.delete(execution))
+      return registered
     },
     logger: {
       info: (format, ...args) => ctx.logger.info(format, ...args),

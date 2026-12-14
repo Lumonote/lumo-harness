@@ -6,7 +6,7 @@ import { ownedChatHtml, ownedChatScript } from '../src/owned-chat.ts'
 const sessionId = `session-${'a'.repeat(32)}`
 const migrationId = `mig_${'b'.repeat(48)}`
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
-type Receipt = { id: string; state: 'checkpointed' | 'activated'; source_node_id: string; target_node_id: string }
+type Receipt = { id: string; state: 'checkpointed' | 'activated' | 'aborted' | 'expired'; source_node_id: string; target_node_id: string }
 function mount(initial: Receipt | null = null, failCheckpoint = false) {
   let migration = initial, unavailable = false
   const fetcher = vi.fn(async (url: string, init: RequestInit) => {
@@ -21,6 +21,7 @@ function mount(initial: Receipt | null = null, failCheckpoint = false) {
       migration = { id: migrationId, source_node_id: 'node-a', target_node_id: 'node-b', state: 'checkpointed' }
       return new Response(JSON.stringify({ migration }))
     }
+    if (action === 'abortMigration') { expect(body).toEqual({ sessionId, migrationId }); migration!.state = 'aborted'; return Response.json({ migration, ready: true }) }
     if (action === 'recover') { expect(body).toEqual({ sessionId, migrationId }); migration!.state = 'activated'; return new Response(JSON.stringify({ migration, ready: true })) }
     if (action === 'models') return new Response('{"choices":[],"can_select":false}')
     if (action === 'events') return new Response('{"events":[]}')
@@ -75,4 +76,16 @@ it('keeps sending disabled after an unknown checkpoint response and an unavailab
   expect(byId<HTMLButtonElement>('send').disabled).toBe(true)
   expect(byId<HTMLButtonElement>('migration-refresh').disabled).toBe(false)
   expect(byId<HTMLTextAreaElement>('text').value).toBe('retain draft')
+})
+
+it('cancels a saved checkpoint without replaying the draft or continuing on the target', async () => {
+  const f = mount({ id: migrationId, state: 'checkpointed', source_node_id: 'node-a', target_node_id: 'node-b' }); await f.open()
+  fireEvent.change(byId('text'), { target: { value: 'unsent' } })
+  fireEvent.click(byId('migration-abort'))
+  await waitFor(() => expect(byId('migration-state').textContent).toContain('迁移已撤销'))
+  await waitFor(() => expect(byId<HTMLButtonElement>('send').disabled).toBe(false))
+  expect(byId('migration-abort').hidden).toBe(true)
+  expect(byId('migration-recover').hidden).toBe(true)
+  expect(byId<HTMLTextAreaElement>('text').value).toBe('unsent')
+  expect(f.fetcher.mock.calls.some(([url]) => /\/(prompt|recover)$/u.test(url))).toBe(false)
 })

@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS session_controllers (
   commands    TEXT[] NOT NULL,
   PRIMARY KEY (session_ref, user_id)
 );
+
 `
 
 /**
@@ -245,6 +246,7 @@ async function submit(plane: ControlPlane, request: ControlRequest): Promise<Con
       signal: AbortSignal.timeout(plane.timeoutMs),
       headers: {
         'content-type': 'application/json',
+        'X-Lumo-Realm': request.realm, 'X-Lumo-User': request.actor, 'X-Lumo-Roles': request.role,
         ...(plane.token ? { authorization: `Bearer ${plane.token}` } : {}),
       },
       body: JSON.stringify({

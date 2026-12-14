@@ -1,3 +1,4 @@
+import { visiblePoll } from './visible-poll.ts'
 export { TaskCollaboratorsPanel } from './task-collaborators-panel.tsx'
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { deriveThreadBoard, type ThreadFacts } from './thread-board.ts'
@@ -106,11 +107,7 @@ export function SchedulerClustersPanel({ request }: { request: Request }) {
       setLoading(false)
     }
   }, [request])
-  useEffect(() => {
-    void load()
-    const timer = window.setInterval(() => void load(), 15_000)
-    return () => window.clearInterval(timer)
-  }, [load])
+  useEffect(() => visiblePoll(load, 15_000), [load])
 
   const clusters = snapshot?.clusters ?? []
   const versionDeclared = snapshot?.version_declared_clusters ?? 0
@@ -210,7 +207,7 @@ export function ClusterNodesPanel({ request }: { request: Request }) {
       if (current === listSequence.current) { setNodes([]); setConfirmation(''); setError(message(reason)) }
     } finally { if (current === listSequence.current) setLoading(false) }
   }, [request])
-  useEffect(() => { void load(); const timer = window.setInterval(() => void load(), 30000); return () => { listSequence.current++; window.clearInterval(timer) } }, [load])
+  useEffect(() => { const stop = visiblePoll(load, 30_000); return () => { listSequence.current++; stop() } }, [load])
   const action = useAction(load)
   const visible = nodes.filter(node => (status === 'all' || node.status === status) && `${node.id} ${node.display_name} ${node.cluster_id} ${node.owner_user_id}`.toLowerCase().includes(filter.toLowerCase()))
   const update = async (id: string, state: string) => {

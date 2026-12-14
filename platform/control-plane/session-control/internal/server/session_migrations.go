@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"strings"
 
 	"github.com/lumo-harness/platform/session-control/internal/store"
 )
@@ -10,6 +11,7 @@ import (
 type SessionMigrationStore interface {
 	SessionMigration(context.Context, string, string, string) (store.SessionMigration, error)
 	CheckpointSessionMigration(context.Context, string, store.SessionMigrationCheckpoint) (store.SessionMigration, error)
+	AbortSessionMigration(context.Context, string, string, store.SessionMigrationActivation) (store.SessionMigration, error)
 	ActivateSessionMigration(context.Context, string, string, store.SessionMigrationActivation) (store.SessionMigration, error)
 }
 
@@ -32,7 +34,11 @@ func (s *Server) handleSessionMigration(w http.ResponseWriter, r *http.Request) 
 			ownerError(w, store.ErrOwnerInvalid)
 			return
 		}
-		m, err = st.ActivateSessionMigration(r.Context(), r.PathValue("ref"), r.PathValue("migrationID"), in)
+		finish := st.ActivateSessionMigration
+		if strings.HasSuffix(r.Pattern, "/abort") {
+			finish = st.AbortSessionMigration
+		}
+		m, err = finish(r.Context(), r.PathValue("ref"), r.PathValue("migrationID"), in)
 	default:
 		var in store.SessionMigrationCheckpoint
 		if decodeOwnerJSON(r, &in) != nil {

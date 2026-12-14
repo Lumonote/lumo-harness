@@ -23,7 +23,7 @@ export function RemoteComputerPanel(){
   }catch{if(active.current&&version===generation.current){setAvailable(false);setError(action?'决定的结果尚未确认，请刷新核对；不会自动再次执行。':'远程请求读取失败，请刷新。')}}
   finally{window.clearTimeout(deadline);if(active.current&&version===generation.current){mutation.current=false;setBusy(undefined)}}
  },[])
- useEffect(()=>{active.current=true;void load();const timer=window.setInterval(()=>{void load()},3000);return()=>{active.current=false;generation.current++;controller.current?.abort();window.clearInterval(timer)}},[load])
+ useEffect(()=>{active.current=true;void load();const timer=window.setInterval(()=>{if(!document.hidden)void load()},3000);return()=>{active.current=false;generation.current++;controller.current?.abort();window.clearInterval(timer)}},[load])
  if(!available&&!error)return null
  return <section className="lumo-computer-events lumo-remote-computer-events" aria-labelledby="remote-computer-title"><header><h2 id="remote-computer-title">远程操作请求</h2><button type="button" className="lumo-button lumo-secondary" disabled={busy!==undefined} onClick={()=>void load()}>刷新</button></header>
  {error?<p role="alert">{error}</p>:null}

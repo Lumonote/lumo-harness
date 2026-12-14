@@ -3,7 +3,7 @@ import { api } from './api.ts'
 import { Button, Input } from '@deepseek-ai/dsh-client-ui-primitives'
 import { BusyButton, Empty, Notice } from './surface-shell.tsx'
 import { ManagementHeader } from './management-navigation.tsx'
-import { managementEntries, managementGroups, type ManagementAccess, type ManagementEntry } from './management-catalog.ts'
+import { managementEntries, managementGroups, managementUnavailable, type ManagementAccess, type ManagementEntry } from './management-catalog.ts'
 import { RegistryPanel } from './registry-panel.tsx'
 import { OPERATIONS_TARGET_EVENT, peekOperationsTarget, takeOperationsTarget, type OperationsArea } from './operations-navigation.ts'
 import { EnvironmentPanel } from './environment-panel.tsx'
@@ -55,6 +55,12 @@ export function MarketSurface({ onClose, initialArea, renderOperations, renderSu
   }, [])
   const entries = access ? managementEntries(access) : []
   const current = entries.find(entry => entry.id === selected)
+  const blocked = access && selected && !current ? managementUnavailable(selected, access) : undefined
+  useEffect(() => {
+    if (!blocked) return
+    const target = peekOperationsTarget()
+    if (target && (target.kind === 'area' ? target.area : target.kind === 'task' ? 'delivery' : 'projects') === selected) takeOperationsTarget()
+  }, [blocked, selected])
   const groups = managementGroups.filter(group => entries.some(entry => entry.group === group.id))
   const filtered = entries.filter(entry => `${entry.title} ${entry.description}`.toLowerCase().includes(query.trim().toLowerCase()))
   const select = (entry?: ManagementEntry) => { setSelected(entry?.id ?? ''); setQuery('') }
@@ -78,6 +84,7 @@ export function MarketSurface({ onClose, initialArea, renderOperations, renderSu
         {!filtered.length ? <small>没有匹配的管理功能</small> : null}
       </aside>
       <div className="lumo-management-body">
+    {blocked ? <Notice error>{blocked}<BusyButton busy={loading} onClick={() => void load()}>重新检查</BusyButton></Notice> : null}
     {current ? <>
       <section className="lumo-management-content" aria-label={current.title} key={current.area ? 'operations' : current.id}>
         {current.id === 'connections' && deployment ? <EnvironmentPanel deployment={deployment} navigate={setSelected} refresh={() => void load()} loading={loading} /> : current.area ? renderOperations(current.area, setSelected) : current.id === 'registry' ? <RegistryPanel /> : current.surface ? renderSurface(current.surface) : null}

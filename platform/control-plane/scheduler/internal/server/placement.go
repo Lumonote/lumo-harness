@@ -213,7 +213,7 @@ const (
 func reservedView(task domain.Task, active map[string]int, reservations []store.SlotReservation, served map[string]struct{}) map[string]int {
 	var view map[string]int
 	for _, r := range reservations {
-		if r.WaiterTaskID == task.TaskID || task.Priority > r.WaiterPriority {
+		if r.Realm != task.Realm || r.WaiterTaskID == task.TaskID || task.Priority > r.WaiterPriority {
 			continue
 		}
 		if _, done := served[r.WaiterTaskID]; done {
@@ -268,6 +268,9 @@ func slotsReleased(prev, cur map[string]int) bool {
 //     排在前面的低优先级任务会先拿走这个槽（见 reservedView）；
 //   - **治理目录按 worker 记忆**：同一轮里同一 worker 只问一次。
 func (s *Server) Drain(ctx context.Context, lease *domain.Lease, opts DrainOptions) {
+	if lease == nil {
+		return
+	}
 	active, err := s.store.ActiveCounts(ctx)
 	if err != nil {
 		s.log.Error("活跃计数失败", "err", err)
@@ -280,7 +283,7 @@ func (s *Server) Drain(ctx context.Context, lease *domain.Lease, opts DrainOptio
 		s.drainActive[node] = n
 	}
 	s.drainMu.Unlock()
-	if released {
+	if released && lease.Scope == "" {
 		if err := s.store.WakeCapacityWaiters(ctx, opts.Batch); err != nil {
 			s.log.Warn("唤醒等容量任务失败", "err", err)
 		}
@@ -292,7 +295,7 @@ func (s *Server) Drain(ctx context.Context, lease *domain.Lease, opts DrainOptio
 	if err != nil {
 		s.log.Warn("读取槽位预留失败，本轮不做预留", "err", err)
 	}
-	if len(reservations) > 0 {
+	if len(reservations) > 0 && lease.Scope == "" {
 		waiters := make([]string, 0, len(reservations))
 		for _, r := range reservations {
 			waiters = append(waiters, r.WaiterTaskID)

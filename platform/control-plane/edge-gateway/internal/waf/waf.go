@@ -25,14 +25,11 @@ func DefaultRules() Rules {
 	return Rules{MaxPathLen: 2048, MaxQueryLen: 4096}
 }
 
-// hasControlByte 检测是否含控制字符（除常见空白 \t \n \r 外的 0x00-0x1F、及 0x7F）。
+// hasControlByte 检测是否含控制字符（0x00-0x1F、0x7F）。
 // 这些字符在 HTTP 路径/查询里没有合法用途，多是走私/注入的前奏。
 func hasControlByte(s string) bool {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if c == '\t' || c == '\n' || c == '\r' {
-			continue
-		}
 		if c < 0x20 || c == 0x7F {
 			return true
 		}
@@ -47,7 +44,7 @@ func Middleware(rules Rules) func(http.Handler) http.Handler {
 			path := r.URL.Path
 			query := r.URL.RawQuery
 
-			if rules.MaxPathLen > 0 && len(path) > rules.MaxPathLen {
+			if rules.MaxPathLen > 0 && len(r.URL.EscapedPath()) > rules.MaxPathLen {
 				http.Error(w, "path too long", http.StatusBadRequest)
 				return
 			}
@@ -55,18 +52,12 @@ func Middleware(rules Rules) func(http.Handler) http.Handler {
 				http.Error(w, "query too long", http.StatusBadRequest)
 				return
 			}
-			// 路径穿越：规范路径里不应出现 ".." 段。注意先 Decode 再判，否则
-			// 攻击者用 %2e%2e 即可绕过未解码的检查。
-			decoded := path
-			if unescaped, err := unescape(path); err == nil {
-				decoded = unescaped
-			}
-			if strings.Contains(decoded, "..") {
-				http.Error(w, "invalid path", http.StatusBadRequest)
-				return
-			}
-			if hasControlByte(path) || hasControlByte(query) {
-				http.Error(w, "invalid characters", http.StatusBadRequest)
+			// URL.Path is already decoded once by net/http. Check a second
+			// representation for upstreams that unescape path components again.
+			decoded, _ := url.PathUnescape(path)
+			q, err := url.QueryUnescape(query)
+			if err != nil || hasControlByte(q) || invalidPath(path) || invalidPath(decoded) {
+				http.Error(w, "invalid path or query", http.StatusBadRequest)
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -74,7 +65,14 @@ func Middleware(rules Rules) func(http.Handler) http.Handler {
 	}
 }
 
-// unescape 是 url.PathUnescape 的薄封装，便于将来替换/隔离。
-func unescape(s string) (string, error) {
-	return url.PathUnescape(s)
+func invalidPath(path string) bool {
+	if hasControlByte(path) {
+		return true
+	}
+	for _, part := range strings.Split(strings.ReplaceAll(path, `\`, "/"), "/") {
+		if part == ".." {
+			return true
+		}
+	}
+	return false
 }

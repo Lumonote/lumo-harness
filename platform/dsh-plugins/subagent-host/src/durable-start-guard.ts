@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 import { forbidden, invalid } from '../../../shared/seam-contracts/errors.ts'
 import { ReceiptConflictError } from '../../../shared/subagent-receipts.ts'
-import type { ChildResultBody, StartChildRequest } from '../../../shared/seam-contracts/subagent-host.ts'
+import { appendJobEvent } from '../../../shared/job-events.ts'
+import { childStateOf, type ChildResultBody, type StartChildRequest } from '../../../shared/seam-contracts/subagent-host.ts'
 import { assertAllowedCallback } from './callback-policy.ts'
 
 export const START_GUARD_DDL = `CREATE TABLE IF NOT EXISTS subagent_start_guard (
@@ -237,9 +238,40 @@ export class PgDurableStartGuard {
         }
         await client.query('UPDATE subagent_start_guard SET settled=true,updated_at=now() WHERE realm=$1 AND child_id=$2', [row.realm, row.child_id])
       }
+      // A crash can also fall between receipt commit and job settlement.
+      // Recover only the predecessor's exact JobRefs, including that window.
+      await this.finishAbandonedJobs(client, realms, this.boot)
       await client.query('COMMIT')
       return stale.rowCount ?? 0
     } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
+  }
+
+  private async finishAbandonedJobs(client: PoolClient, realms: readonly string[], boot: PgHostBootLease): Promise<void> {
+    // A standalone receipt store can be used without the job-control plugin.
+    const schema = await client.query("SELECT to_regclass('job_execution') AS jobs")
+    if (schema.rows[0]?.jobs == null) return
+    const jobs = await client.query<{ session_ref: string; job_id: string; payload: ChildResultBody }>(`
+      SELECT j.session_ref, j.job_id, o.payload FROM job_execution j
+      JOIN subagent_start_guard g ON g.child_id=j.job_id AND g.node_id=j.node_id
+        AND g.start_request #>> '{parent,sessionId}'=j.session_ref
+      JOIN subagent_callback_outbox o ON o.realm=g.realm AND o.run_id=g.child_id
+        AND o.callback_url=g.start_request->>'callbackUrl' AND o.payload->>'runId'=g.child_id
+      WHERE j.node_id=$1 AND g.realm=ANY($2::text[]) AND g.admitted AND g.settled
+        AND (g.boot_holder IS DISTINCT FROM $3 OR g.boot_token IS DISTINCT FROM $4::bigint)
+        AND g.start_request->>'realm'=g.realm AND g.start_request->>'childId'=g.child_id
+        AND g.start_request->>'schedulerNodeId'=g.node_id AND g.start_request->>'schedulerAttempt'=g.attempt::text
+        AND j.kind='subagent' AND j.status IN ('running','stopping') AND NOT j.finished_recorded
+      ORDER BY j.session_ref,j.job_id FOR UPDATE OF g,j`, [boot.nodeId, [...realms], boot.holder, boot.fencingToken])
+    for (const row of jobs.rows) {
+      const ref = { sessionRef: row.session_ref, node: boot.nodeId, jobId: row.job_id }
+      const status = childStateOf(row.payload.stopReason)
+      const detail = row.payload.diagnostic ?? row.payload.message
+      const finishedAt = Date.now()
+      const result = await client.query(`UPDATE job_execution SET status=$4,detail=$5,finished_at=$6,finished_recorded=true
+        WHERE session_ref=$1 AND node_id=$2 AND job_id=$3 AND NOT finished_recorded AND status IN ('running','stopping')`,
+      [ref.sessionRef, ref.node, ref.jobId, status, detail ?? null, finishedAt])
+      if (result.rowCount) await appendJobEvent(client, { type: 'job/finished', ref, status, detail, finishedAt })
+    }
   }
 
   private async enqueue(client: PoolClient, realm: string, url: string, body: ChildResultBody): Promise<void> {

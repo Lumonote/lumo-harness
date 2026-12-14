@@ -16,8 +16,25 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+// Only coalesce simultaneous, uncustomised reads. Never retain account data
+// after settlement or let a post-mutation refresh join an earlier request.
+const inFlight = new Map<string, Promise<unknown>>()
+export function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  if (init.method && init.method.toUpperCase() !== 'GET') {
+    inFlight.clear()
+    return request<T>(path, init).finally(() => inFlight.clear())
+  }
+  if (Object.keys(init).length || (path !== '/lumo/api/overview' && path !== '/lumo/api/capabilities')) return request<T>(path, init)
+  const pending = inFlight.get(path)
+  if (pending) return pending as Promise<T>
+  const result = request<T>(path, init).finally(() => { if (inFlight.get(path) === result) inFlight.delete(path) })
+  inFlight.set(path, result)
+  return result
+}
+
+async function request<T>(path: string, init: RequestInit): Promise<T> {
   const headers = new Headers(init.headers)
+  if (path.startsWith('/lumo/api/') && init.method && init.method.toUpperCase() !== 'GET') headers.set('X-Lumo-Api-Request', '1')
   if (init.body !== undefined && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
   const response = await fetch(path, {
     ...init,

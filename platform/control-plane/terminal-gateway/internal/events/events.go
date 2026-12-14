@@ -15,6 +15,9 @@ import (
 	"sync"
 )
 
+// BeforeFirst 仅用于服务内部，表示没有客户端游标或还没有已提交的事件。
+const BeforeFirst int64 = -1
+
 // Event 是 session/event 总线上的一个点。Seq 是会话内单调递增序号，作为 replay 游标。
 type Event struct {
 	Seq        int64           `json:"seq"`
@@ -25,7 +28,7 @@ type Event struct {
 }
 
 // Subscription 把回放的最后一个序号与随后的实时事件绑定到同一次订阅。
-// Through 为 0 也可表示空历史，Live 仍可投递其第一个事件。
+// Through == BeforeFirst 表示空历史，0 表示第一条事件已提交。
 type Subscription struct {
 	Through int64
 	Live    <-chan Event
@@ -82,7 +85,7 @@ func (m *MemoryEventSource) Append(sessionRef string, ev Event) (Event, error) {
 // History 返回 Seq > since 的事件（升序）。since<0 → 错误（游标非法）。
 //
 // 游标边界语义（要求逐条断言）：
-//   - since == 0      → 返回**全部**历史；
+//   - since == 0      → 返回首条序号 0 之后的历史；
 //   - since == latest → 返回空（恰好追上最新，转 live）；
 //   - since >  latest → 返回空（游标已越过最新，不报错、不 panic，直接转 live）；
 //   - since <  0      → 错误（上游不应传负值游标）。
@@ -105,8 +108,8 @@ func (m *MemoryEventSource) History(_ context.Context, sessionRef string, since 
 // Replay 取得追加日志当前的切片视图。后续 Append 只写入快照长度以外，
 // 因而等待终端接收时无需持锁，也无需复制整个历史。
 func (m *MemoryEventSource) Replay(ctx context.Context, sessionRef string, since, through int64, emit func(Event) error) error {
-	if since < 0 {
-		return errors.New("replay 游标不能为负")
+	if since < BeforeFirst || through < BeforeFirst {
+		return errors.New("无效的回放范围")
 	}
 	m.mu.Lock()
 	snapshot := m.bySession[sessionRef]
@@ -128,12 +131,12 @@ func (m *MemoryEventSource) Replay(ctx context.Context, sessionRef string, since
 
 func lastSeq(events []Event) int64 {
 	if len(events) == 0 {
-		return 0
+		return BeforeFirst
 	}
 	return events[len(events)-1].Seq
 }
 
-// LatestSeq 返回该会话当前最大 Seq（无事件为 0）。
+// LatestSeq 返回该会话当前最大 Seq（无事件为 BeforeFirst）。
 func (m *MemoryEventSource) LatestSeq(_ context.Context, sessionRef string) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

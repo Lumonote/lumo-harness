@@ -110,6 +110,14 @@ func LedgerDDL() (string, error) {
 // LedgerIndexes 台账索引（与 TS 侧 METERING_MIGRATIONS 的既有动作对齐；
 // event_key 唯一索引是幂等键的执法者）。
 const LedgerIndexes = `
+ALTER TABLE IF EXISTS usage_ledger ADD COLUMN IF NOT EXISTS realm TEXT;
+DO $$
+BEGIN
+  IF to_regclass('usage_ledger') IS NOT NULL THEN
+    CREATE INDEX IF NOT EXISTS usage_ledger_realm_tokens_ts_idx
+      ON usage_ledger (realm, ts DESC) WHERE cost_type = 'llm.tokens';
+  END IF;
+END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS usage_ledger_event_key_idx ON usage_ledger (event_key);
 CREATE INDEX IF NOT EXISTS usage_ledger_trace_idx ON usage_ledger (trace_id);
 CREATE INDEX IF NOT EXISTS usage_ledger_type_ts_idx ON usage_ledger (cost_type, ts DESC);

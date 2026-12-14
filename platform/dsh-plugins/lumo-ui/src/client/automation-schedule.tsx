@@ -95,7 +95,7 @@ export function AutomationScheduleStatus({ request, projectID, automations }: { 
       } catch (reason) { if (active) setError(reason instanceof Error ? reason.message : String(reason)) } finally { pending = false }
     }
     if (version) void read()
-    const timer = setInterval(() => { if (version) void read() }, 30000)
+    const timer = setInterval(() => { if (version && !document.hidden) void read() }, 30000)
     return () => { active = false; controller.abort(); clearInterval(timer) }
   }, [projectID, request, version])
   return <div aria-label="调度状态与最近结果">{error ? <p role="alert">{error}</p> : null}{items.map(item => {
