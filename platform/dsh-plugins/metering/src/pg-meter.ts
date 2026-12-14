@@ -130,6 +130,14 @@ ALTER TABLE budget_trees ADD COLUMN IF NOT EXISTS budget_total BIGINT;
 ALTER TABLE budget_trees ADD COLUMN IF NOT EXISTS soft_limit   BIGINT;
 ALTER TABLE budget_trees ADD COLUMN IF NOT EXISTS overdraft    BIGINT;
 
+ALTER TABLE IF EXISTS usage_ledger ADD COLUMN IF NOT EXISTS realm TEXT;
+DO $$
+BEGIN
+  IF to_regclass('usage_ledger') IS NOT NULL THEN
+    CREATE INDEX IF NOT EXISTS usage_ledger_realm_tokens_ts_idx
+      ON usage_ledger (realm, ts DESC) WHERE cost_type = 'llm.tokens';
+  END IF;
+END $$;
 -- 事件幂等键（设计说明 2026-08-26 §2）：存量行 NULL 不迁移——历史行不用假数据回填；
 -- UNIQUE 允许多个 NULL，既有行不受约束。unique index 而非列级 UNIQUE，便于
 -- ON CONFLICT (event_key) 唯一地命中。
@@ -669,7 +677,7 @@ export class PgMeteringSeam implements MeteringSeam, ScopeCapSeam {
 
 /** `usage_ledger` 的原始行形状。 */
 interface LedgerRow {
-  user_id: string; dept_id: string; role: string; project_id: string
+  realm: string | null; user_id: string; dept_id: string; role: string; project_id: string
   agent_id: string; component_id: string; feature: string; session_ref: string
   model: string | null; tokens: number | string | null
   cost_type: string; cost_usd: number | string
@@ -697,16 +705,7 @@ async function batchInsertLedger(
   const values: string[] = []
   const params: unknown[] = []
   for (const { e, eventKey, ts } of rows) {
-    values.push(
-      `($${params.length + 1},$${params.length + 2},$${params.length + 3},$${params.length + 4},` +
-      `$${params.length + 5},$${params.length + 6},$${params.length + 7},$${params.length + 8},` +
-      `$${params.length + 9},$${params.length + 10},$${params.length + 11},$${params.length + 12},` +
-      `$${params.length + 13},$${params.length + 14},$${params.length + 15},$${params.length + 16},` +
-      `$${params.length + 17},$${params.length + 18})`,
-    )
-    // 每一行固定 18 个参数：列数每变一次，这里必须有意识改一次（生成列数与
-    // this push 数不符会在插入时以「参数数量不匹配」响亮失败——不会被静默错过）
-    params.push(
+    const row = [
       ts,   // 事件时刻（outbox.ts），不是投影时刻（不变式②）
       e.context.userId, e.context.deptId, e.context.role, e.context.projectId,
       e.context.agentId, e.context.componentId, e.context.feature, e.context.sessionRef,
@@ -714,8 +713,11 @@ async function batchInsertLedger(
       // 非 token 类型的 tokens 列写 0 而不是 NULL：既有的 SUM(tokens) 报表遇到 NULL
       // 会得到 NULL 而不是原来的数，那是一次静默的报表回归
       e.tokens ?? 0,
-      e.costType, e.costUsd, e.traceId, e.emitter, e.qty, e.unit, eventKey,
-    )
+      e.costType, e.costUsd, e.traceId, e.emitter, e.qty, e.unit, eventKey, e.context.realm ?? null,
+    ]
+    if (row.length !== USAGE_LEDGER_COLUMNS.length - 1) throw new Error('用量台账列与参数数量不一致')
+    values.push('(' + row.map((_, i) => '$' + (params.length + i + 1)).join(',') + ')')
+    params.push(...row)
   }
   await client.query(
     `INSERT INTO usage_ledger
@@ -783,6 +785,7 @@ function rowToEvent(r: LedgerRow): CostEvent {
   }
   const e: CostEvent = {
     context: {
+      ...(r.realm ? { realm: r.realm } : {}),
       userId: r.user_id, deptId: r.dept_id, role: r.role, projectId: r.project_id,
       agentId: r.agent_id, componentId: r.component_id, feature: r.feature,
       sessionRef: r.session_ref,

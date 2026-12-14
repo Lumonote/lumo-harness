@@ -113,14 +113,17 @@ export const overriddenPackageDirectories = [
   // （服务端 WS mux 背压、客户端载波退避、Session 事件流自动重开）。
   'packages/api/gateway',
   'packages/api/session-controller',
-  // Initial plugin creation and the Web activation audit must isolate failures.
-  'packages/client/modules',
-  // LUMO_BEST_EFFORT_BOOT: 单个插件未激活不阻止可用界面启动。
-  'packages/client/web',
+]
+
+// Read-only compatibility inputs. Native startup is checked, never rebuilt as an overlay.
+export const nativeBootFiles = [
+  'packages/client/web/src/boot-client.ts',
+  'packages/client/modules/src/client/entries.ts',
+  'packages/client/web/src/boot.ts',
 ]
 
 /**
- * Apply the existing overlay inventory (6 package scopes). This must
+ * Apply the existing overlay inventory (4 package scopes). This must
  * only be called for an isolated checkout/copy, never the upstream worktree.
  */
 export function applyLumoDshOverrides(root) {
@@ -373,15 +376,17 @@ export function applyLumoDshOverrides(root) {
     ],
   ], 'LUMO_STREAM_RESILIENCE')
 
-  const bootAuditFile = 'packages/client/web/src/boot-client.ts'
+  verifyNativeBoot(root)
+}
+
+function verifyNativeBoot(root) {
+  const [bootAuditFile, entriesFile, bootFile] = nativeBootFiles
   const bootAuditSource = readFileSync(resolve(root, bootAuditFile), 'utf8')
   if (bootAuditSource.includes('const requiredClientEntryNames = new Set<string>([')) {
     // fcc0ad46 upstream now owns optional-entry isolation and the required-entry
     // boot gate. Keep those sources intact; these no-op anchors still reject
     // unknown layouts instead of silently bypassing compatibility diagnostics.
-    const bootFile = 'packages/client/web/src/boot.ts'
     const bootSource = readFileSync(resolve(root, bootFile), 'utf8')
-    const entriesFile = 'packages/client/modules/src/client/entries.ts'
     const entriesSource = readFileSync(resolve(root, entriesFile), 'utf8')
     // 2e39e704 also requires session-status and passes the local module loader.
     const sessionStatusEntry = "  '@deepseek-ai/dsh-client-ui-session-status',\n"
@@ -447,98 +452,8 @@ export function applyLumoDshOverrides(root) {
     }
     return
   }
-  // A fiber starts PENDING and emits internal/status only on transitions. The
-  // activation audit owns the final states; an event ledger can miss a plugin
-  // that never receives a required service such as settingsScope.
-  patchFile(root, 'packages/client/web/src/boot-client.ts', [
-    [
-      "import { STATE_LABELS } from './loader-status.ts'\n",
-      "import { STATE_LABELS } from './loader-status.ts'\n\n"
-        + "/** LUMO_CLIENT_ACTIVATION_ERROR: settled per-plugin failures, independent of bootstrap errors. */\n"
-        + "export class ClientActivationError extends Error {\n"
-        + "  constructor(readonly failures: readonly string[]) {\n"
-        + "    super(`web boot: ${String(failures.length)} entr${failures.length === 1 ? 'y' : 'ies'} did not activate\\n${failures.join('\\n')}`)\n"
-        + "    this.name = 'ClientActivationError'\n"
-        + "  }\n"
-        + "}\n",
-    ],
-    [
-      "    throw new Error(`web boot: ${String(failures.length)} entr${failures.length === 1 ? 'y' : 'ies'} did not activate\\n${failures.join('\\n')}`)\n",
-      "    throw new ClientActivationError(failures)\n",
-    ],
-  ], 'LUMO_CLIENT_ACTIVATION_ERROR')
-
-  // Invalid plugin exports can reject loader.create() after its entry has been
-  // inserted. Retain the entry for retry and settle the other creations before
-  // auditing; a single rejection must not abort the rest of the roster.
-  patchFile(root, 'packages/client/modules/src/client/entries.ts', [[
-    `      await Promise.all(this.desired.plugins.map(async ({ id }) => {
-        await this.create(loader, id)
-      }))
-      await loader.await()
-`,
-    `      // LUMO_INITIAL_ENTRY_ISOLATION: each rejected creation remains diagnosable and retryable.
-      const failures: { id: string; message: string }[] = []
-      await Promise.all(manifest.plugins.map(async ({ id }) => {
-        try {
-          await this.create(loader, id)
-        } catch (error) {
-          failures.push({ id, message: String(error) })
-          console.warn('client-modules: initial plugin creation failed', id, error)
-        }
-      }))
-      await loader.await()
-      this.publish({ syncing: false, failures })
-`,
-  ]], 'LUMO_INITIAL_ENTRY_ISOLATION')
-
-  // Only the typed activation audit is recoverable. Manifest/transport/kernel
-  // failures still reach the boot failure page, as does an unavailable renderer.
-  // Pending entries stay in the page controller so later service arrival or a
-  // plugin retry can activate them without changing Host enablement.
-  patchFile(root, 'packages/client/web/src/boot.ts', [
-    [
-      "import { bootClient } from './boot-client.ts'\n",
-      "import { bootClient, ClientActivationError } from './boot-client.ts'\n",
-    ],
-    [
-      "   * Load and activate every client entry, then hand the mount point to the\n"
-        + "   * UI renderer. Plugin failures remain visible on the boot page.\n",
-      "   * Activate available entries and mount the UI renderer. Individual plugin\n"
-        + "   * failures are logged; bootstrap and renderer failures remain fatal.\n",
-    ],
-    [
-    `      await bootClient({
-        ctx,
-        modules: this.modules,
-        manifest: this.manifest,
-        onEntryState: (name, state) => {
-          if (onFailure === undefined || state !== 'failed') this.page.setState(name, state)
-        },
-      })
-`,
-    `      // LUMO_BEST_EFFORT_BOOT: use the authoritative audit, including fibers that never emit a status change.
-      try {
-        await bootClient({
-          ctx,
-          modules: this.modules,
-          manifest: this.manifest,
-          onEntryState: (name, state) => {
-            if (state !== 'failed') this.page.setState(name, state)
-          },
-        })
-      } catch (bootFailure) {
-        if (!(bootFailure instanceof ClientActivationError)) throw bootFailure
-        for (const failure of bootFailure.failures) {
-          console.warn('dsh web: 插件未能激活，已跳过；工作台继续启动：', failure)
-        }
-      }
-      if (ctx.get('uiRenderer') === undefined) {
-        throw new Error('无法启动工作台：界面渲染服务未就绪。请重启应用或检查插件配置。')
-      }
-`,
-    ],
-  ], 'LUMO_BEST_EFFORT_BOOT')
+  const anchor = 'const requiredClientEntryNames = new Set<string>(['
+  replaceExactlyOnce(bootAuditSource, anchor, anchor, bootAuditFile)
 }
 
 /**

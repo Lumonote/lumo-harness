@@ -17,10 +17,7 @@
  * 用假控制面而不是 mock `fetch`：这些断言的宾语是**线上真的会发出去的东西**
  * （路径、方法、头、body），mock 掉 fetch 就等于把待测对象换成自己的期望。
  */
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import type { AddressInfo } from 'node:net'
-
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { PgControlSeam } from '../src/pg-control.ts'
 import { RbacControlPolicy } from '../src/policy.ts'
@@ -40,56 +37,52 @@ interface Captured {
   url: string
   authorization: string | undefined
   contentType: string | undefined
+  realm: string | null
+  user: string | null
+  roles: string | null
   body: unknown
 }
+interface FakeResponse { writeHead(status: number, headers?: Record<string,string>): void; end(body?: string): void }
+type FakeRequest = { method: string; url: string; headers: Record<string,string|undefined> }
+type PlaneHandler = (req: FakeRequest, res: FakeResponse, body: unknown) => void
+interface FakePlane { baseUrl: string; captured: Captured[]; close(): Promise<void> }
 
-interface FakePlane {
-  baseUrl: string
-  captured: Captured[]
-  close(): Promise<void>
-}
-
-/** 起一个只回固定应答的假控制面。handler 可以按请求决定状态码与响应体。 */
-async function startFakePlane(
-  handler: (req: IncomingMessage, res: ServerResponse, body: unknown) => void,
-): Promise<FakePlane> {
+async function startFakePlane(handler: PlaneHandler): Promise<FakePlane> {
   const captured: Captured[] = []
-  const server: Server = createServer((req, res) => {
-    const chunks: Buffer[] = []
-    req.on('data', (chunk: Buffer) => chunks.push(chunk))
-    req.on('end', () => {
-      const raw = Buffer.concat(chunks).toString('utf8')
-      let body: unknown
-      try {
-        body = JSON.parse(raw)
-      } catch {
-        body = raw
+  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url)
+    const headers = new Headers(init?.headers)
+    const raw = typeof init?.body === 'string' ? init.body : ''
+    let body: unknown = raw
+    try { body = raw ? JSON.parse(raw) : undefined } catch { /* preserve non-JSON body */ }
+    captured.push({ method: init?.method ?? 'GET', url: url.pathname + url.search,
+      authorization: headers.get('authorization') ?? undefined, contentType: headers.get('content-type') ?? undefined,
+      realm: headers.get('x-lumo-realm'), user: headers.get('x-lumo-user'), roles: headers.get('x-lumo-roles'), body })
+    return await new Promise<Response>((resolve, reject) => {
+      const signal = init?.signal
+      const onAbort = () => reject(signal?.reason ?? new DOMException('Request aborted', 'AbortError'))
+      if (signal?.aborted) { onAbort(); return }
+      signal?.addEventListener('abort', onAbort, { once: true })
+      let status = 200
+      const response: FakeResponse = {
+        writeHead(code) { status = code },
+        end(text = '') {
+          signal?.removeEventListener('abort', onAbort)
+          resolve(new Response(text, { status }))
+        },
       }
-      captured.push({
-        method: req.method ?? '',
-        url: req.url ?? '',
-        authorization: req.headers.authorization,
-        contentType: req.headers['content-type'],
-        body,
-      })
-      handler(req, res, body)
+      handler({ method: init?.method ?? 'GET', url: url.pathname + url.search,
+        headers: { authorization: headers.get('authorization') ?? undefined, 'content-type': headers.get('content-type') ?? undefined } }, response, body)
     })
   })
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const { port } = server.address() as AddressInfo
-  return {
-    baseUrl: `http://127.0.0.1:${port}`,
-    captured,
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
-  }
+  return { baseUrl: 'http://session-control.test', captured, close: async () => {} }
+}
+function answerOutcome(res: FakeResponse, status: number, result: Record<string, unknown>): void {
+  res.writeHead(status)
+  res.end(JSON.stringify(result))
 }
 
-/** 应答一个控制面结论。字段名与 Go 侧 `control.Result` 的 json tag 对齐。 */
-function answerOutcome(res: ServerResponse, status: number, result: Record<string, unknown>): void {
-  const payload = JSON.stringify(result)
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
-  res.end(payload)
-}
+afterEach(() => { vi.unstubAllGlobals() })
 
 const allowAll: ControlPolicy = { evaluate: () => ({ allowed: true }) }
 const denyAll: ControlPolicy = { evaluate: () => ({ allowed: false, reason: 'not-authorized' }) }
@@ -104,18 +97,7 @@ const REQUEST: ControlRequest = {
   correlationId: 'ctl-test-1',
 }
 
-const planes: FakePlane[] = []
-async function fakePlane(
-  handler: (req: IncomingMessage, res: ServerResponse, body: unknown) => void,
-): Promise<FakePlane> {
-  const plane = await startFakePlane(handler)
-  planes.push(plane)
-  return plane
-}
-
-afterEach(async () => {
-  while (planes.length > 0) await planes.pop()!.close()
-})
+async function fakePlane(handler: PlaneHandler): Promise<FakePlane> { return startFakePlane(handler) }
 
 describe('dispatch → 控制面（提交面）', () => {
   it('把控制面确立的结论带回来（applied）', async () => {
@@ -152,6 +134,9 @@ describe('dispatch → 控制面（提交面）', () => {
     expect(seen!.url).toBe('/v1/sessions/sess-1/control')
     expect(seen!.contentType).toBe('application/json')
     expect(seen!.authorization).toBe('Bearer tok-1')
+    expect(seen!.realm).toBe('dev')
+    expect(seen!.user).toBe('alice')
+    expect(seen!.roles).toBe('operator')
     // 六个键一个不多一个不少。多一个键本身无害，但它意味着这边以为对面有那个字段；
     // 少一个键会让 Go 侧读到空串，而空的 realm/actor 会被 OPA 判成「主体不完整」。
     expect(seen!.body).toEqual({

@@ -6,6 +6,8 @@
 import type { BudgetLimits, BudgetState } from './budget-policy.ts'
 
 export interface MeterContext {
+  /** Authenticated billing realm. Unattributed legacy events remain platform-only. */
+  realm?: string
   userId: string
   deptId: string
   role: string

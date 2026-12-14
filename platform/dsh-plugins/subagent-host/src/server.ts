@@ -72,12 +72,12 @@ export interface SubagentHostOptions {
    */
   sessionExists: (childId: string) => boolean
   /** 启动一个通过校验的子代理 run(后台生命周期,完成/失败经回执送达父侧)。 */
-  start: (req: StartChildRequest) => void
+  start: (req: StartChildRequest, cancelled?: boolean) => void | Promise<void>
   logger: SubagentHostLogger
 }
 
 export function createSubagentHost(options: SubagentHostOptions): Server {
-  const admitting = new Set<string>()
+  const admitting = new Map<string, Admission>()
   const server = createServer((req, res) => {
     void handle(req, res, options, admitting).catch((e: unknown) => {
       // 兜底:handle 内部已把所有可预期错误转成响应,走到这里说明是写响应本身失败
@@ -89,7 +89,9 @@ export function createSubagentHost(options: SubagentHostOptions): Server {
   return server
 }
 
-async function handle(req: IncomingMessage, res: ServerResponse, options: SubagentHostOptions, admitting: Set<string>): Promise<void> {
+interface Admission { request: StartChildRequest; cancelled: boolean }
+
+async function handle(req: IncomingMessage, res: ServerResponse, options: SubagentHostOptions, admitting: Map<string, Admission>): Promise<void> {
   const url = new URL(req.url ?? '/', 'http://subagent-host.invalid')
   if (req.method === 'GET' && url.pathname === '/healthz') { respond(res, 200, { ok: true }); return }
   if (req.method === 'GET' && url.pathname === '/readyz') {
@@ -159,12 +161,14 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: Subage
         throw invalid(`subagent-host: childId ${payload.childId} 已在运行(幂等键冲突)`)
       }
       const finishAdmission = options.lifecycle?.beginAdmission()
-      admitting.add(key)
+      const admission = { request: payload as StartChildRequest, cancelled: false }
+      admitting.set(key, admission)
       try {
         await options.admit?.(payload as StartChildRequest)
-        // This request entered before drain. Count it until its execution has
-        // been synchronously registered, so drain cannot return prematurely.
-        options.start(payload as StartChildRequest)
+        // Keep drain and duplicate admission fenced until job-control can
+        // receive a kill. The child itself continues in the background.
+        // An admitted child needs a receipt even if stopped before registration.
+        await options.start(admission.request, admission.cancelled)
       } finally { admitting.delete(key); finishAdmission?.() }
       respondOk(res, { ok: true, childId: payload.childId })
       return
@@ -178,9 +182,16 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: Subage
     const nodeId = payload['nodeId']
     if (attempt !== undefined && (!Number.isSafeInteger(attempt) || Number(attempt) < 1)) throw invalid('attempt must be a positive integer')
     if (nodeId !== undefined && (typeof nodeId !== 'string' || !nodeId)) throw invalid('nodeId must be a nonempty string')
-    const stopped = await options.persistStop?.(caller.realm,childId,attempt as number | undefined,nodeId as string | undefined)
+    if ((attempt === undefined) !== (nodeId === undefined)) throw invalid('attempt and nodeId must be provided together')
+    const stopped = await options.persistStop?.(caller.realm, childId, attempt as number | undefined, nodeId as string | undefined)
     if (stopped?.applied !== false) {
-      options.runs.get(runKeyOf(caller.realm, childId))?.cancel()
+      const key = runKeyOf(caller.realm, childId)
+      const admission = admitting.get(key)
+      if (admission && (attempt === undefined || admission.request.schedulerAttempt === attempt && admission.request.schedulerNodeId === nodeId)) {
+        admission.cancelled = true
+      }
+      const run = options.runs.get(key)
+      if (run && (attempt === undefined || run.attempt === attempt && run.nodeId === nodeId)) run.cancel()
       options.stopGoverned?.(caller.realm, childId)
     }
     respondOk(res, { ok: true, ...(stopped ? { never_started: stopped.neverStarted } : {}) })

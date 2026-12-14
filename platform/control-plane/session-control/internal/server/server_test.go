@@ -47,33 +47,49 @@ type fakeQueueView struct{ snapshot queue.Snapshot }
 func (f fakeQueueView) Snapshot(string) queue.Snapshot { return f.snapshot }
 
 // newTestServer 起一个 httptest 服务。execute 可为 nil（测未装配路径）。
-func newTestServer(t *testing.T, execute func(context.Context, control.Request) (control.Result, error), reader StateReader) *httptest.Server {
+func newTestServer(t *testing.T, execute func(context.Context, control.Request) (control.Result, error), reader StateReader) http.Handler {
 	t.Helper()
-	srv := New(Options{
-		Execute: execute,
-		Store:   reader,
-		Queue:   fakeQueueView{},
-	})
+	srv := New(Options{Execute: execute, Store: reader, Queue: fakeQueueView{}, Owners: testControlOwners{}})
 	mux := http.NewServeMux()
 	srv.Routes(mux)
-	ts := httptest.NewServer(mux)
-	t.Cleanup(ts.Close)
-	return ts
+	return mux
 }
 
-func doJSON(t *testing.T, ts *httptest.Server, method, path, body string) (*http.Response, map[string]any) {
+type testControlOwners struct{}
+
+func (testControlOwners) ReserveSessionOwner(context.Context, store.ReserveSessionOwner) (store.SessionOwner, string, error) {
+	return store.SessionOwner{}, "", nil
+}
+func (testControlOwners) ActivateSessionOwner(context.Context, string, string, string) (store.SessionOwner, error) {
+	return store.SessionOwner{}, nil
+}
+func (testControlOwners) SessionOwner(context.Context, string, string) (store.SessionOwner, error) {
+	return store.SessionOwner{}, store.ErrNotFound
+}
+func (testControlOwners) SessionOwners(context.Context, string, string, string, string, int) ([]store.SessionOwner, error) {
+	return nil, nil
+}
+func (testControlOwners) ControlActors(context.Context, string, string, string) ([]string, error) {
+	return []string{"u-7"}, nil
+}
+
+func doJSON(t *testing.T, handler http.Handler, method, path, body string) (*http.Response, map[string]any) {
+	if method == http.MethodPost && strings.HasSuffix(path, "/control") {
+		return doJSONHeaders(t, handler, method, path, body, map[string]string{"X-Lumo-Realm": "dev", "X-Lumo-User": "u-7", "X-Lumo-Roles": "operator,approver,admin,realm_admin,platform_admin"})
+	}
+	return doJSONHeaders(t, handler, method, path, body, nil)
+}
+func doJSONHeaders(t *testing.T, handler http.Handler, method, path, body string, headers map[string]string) (*http.Response, map[string]any) {
 	t.Helper()
-	req, err := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
-	if err != nil {
-		t.Fatalf("构造请求失败: %v", err)
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("请求失败: %v", err)
-	}
-	t.Cleanup(func() { _ = res.Body.Close() })
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, req)
+	res := recorder.Result()
 	var decoded map[string]any
-	if err := json.NewDecoder(res.Body).Decode(&decoded); err != nil {
+	if err := json.NewDecoder(recorder.Body).Decode(&decoded); err != nil {
 		t.Fatalf("响应不是 JSON: %v", err)
 	}
 	return res, decoded
@@ -147,6 +163,31 @@ func TestWritePathCarriesIdentityAndSessionRef(t *testing.T) {
 	}
 	if body["outcome"] != string(control.OutcomeApplied) || body["to_state"] != string(state.StatePaused) {
 		t.Fatalf("响应体不符：%v", body)
+	}
+}
+
+func TestWritePathUsesTrustedGatewayIdentityAndSessionACL(t *testing.T) {
+	var got control.Request
+	execute := func(_ context.Context, req control.Request) (control.Result, error) {
+		got = req
+		return control.Result{Outcome: control.OutcomeApplied}, nil
+	}
+	handler := newTestServer(t, execute, &fakeReader{})
+	headers := map[string]string{"X-Lumo-Realm": "dev", "X-Lumo-User": "u-7", "X-Lumo-Roles": "operator"}
+	res, _ := doJSONHeaders(t, handler, http.MethodPost, "/v1/sessions/s1/control", `{"command":"pause","realm":"evil","role":"operator","actor":"root"}`, headers)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("trusted identity request status=%d", res.StatusCode)
+	}
+	if got.Realm != "dev" || got.Actor != "u-7" || got.Role != "operator" || len(got.SessionOwners) != 1 || got.SessionOwners[0] != "u-7" {
+		t.Fatalf("caller-controlled identity escaped: %+v", got)
+	}
+	res, _ = doJSONHeaders(t, handler, http.MethodPost, "/v1/sessions/s1/control", `{"command":"pause","realm":"dev","role":"admin","actor":"u-7"}`, headers)
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("untrusted body role status=%d", res.StatusCode)
+	}
+	res, _ = doJSONHeaders(t, handler, http.MethodPost, "/v1/sessions/s1/control", `{"command":"pause","role":"operator"}`, nil)
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("missing trusted identity status=%d", res.StatusCode)
 	}
 }
 
@@ -373,12 +414,10 @@ func TestRoutingRejectsUnknownPathsAndMethods(t *testing.T) {
 }
 
 func TestHealthzAndMetricsAreExposed(t *testing.T) {
-	ts := newTestServer(t, nil, &fakeReader{})
-	res, err := http.Get(ts.URL + "/healthz")
-	if err != nil {
-		t.Fatalf("healthz 请求失败: %v", err)
-	}
-	defer res.Body.Close()
+	handler := newTestServer(t, nil, &fakeReader{})
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	res := recorder.Result()
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("healthz 期望 200，实际 %d", res.StatusCode)
 	}
@@ -419,14 +458,12 @@ func (f *fakeReviews) ActionReviews(_ context.Context, realm, sessionRef string,
 	return f.rows, nil
 }
 
-func newReviewServer(t *testing.T, store StateReader, reviews ReviewStore) *httptest.Server {
+func newReviewServer(t *testing.T, store StateReader, reviews ReviewStore) http.Handler {
 	t.Helper()
 	srv := New(Options{Store: store, Reviews: reviews, Queue: fakeQueueView{}})
 	mux := http.NewServeMux()
 	srv.Routes(mux)
-	ts := httptest.NewServer(mux)
-	t.Cleanup(ts.Close)
-	return ts
+	return mux
 }
 
 func legalReviewBody() string {

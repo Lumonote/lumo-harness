@@ -2,13 +2,7 @@
 // （crypto/sha1 + base64 握手、net.Conn hijack、帧编解码），不引入任何第三方 websocket
 // 依赖——本仓库目前零 websocket 依赖，而 §12.2 的取向是自研（TLS/熔断/mTLS 都自己写）。
 //
-// 明确边界（见各函数注释，凡放宽都会变成静默半实现）：
-//  1. 只支持「单帧完整可用」的帧——即一帧 payload 在硬上限内、不跨多帧拼接。我们不实现
-//     分片消息（continuation / FIN=0）：收到分片帧按协议关闭，并在 close reason 写明
-//     「不支持分片」，而不是静默拼回一个完整消息。
-//  2. 客户端→服务端帧**必须**带掩码（RFC 6455 §5.1）；缺掩码按协议拒绝，而非宽容放行。
-//  3. 支持 text / binary / ping / pong / close 五种 opcode，其余（含 continuation=0）不支持。
-//  4. 帧大小有硬上限（maxFrameSize），超限立即拒绝，绝不分配未知长度缓冲。
+// 一条连接可有一条未完成的数据消息，控制帧允许穿插。单帧及重组后的消息共用大小上限。
 package ws
 
 import (
@@ -25,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // maxFrameSizeDefault 是单帧 payload 的硬上限（1 MiB）。超出直接拒绝——防止一个超大
@@ -38,7 +33,7 @@ const frameWriteTimeout = 15 * time.Second
 // handshakeMagic 是 RFC 6455 §1.3 规定的握手魔法串，拼在客户端 key 后面做 SHA1。
 const handshakeMagic = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
-// OpCode 帧类型。本实现只承认下列几种；continuation(0) 明确不支持（见 ReadFrame）。
+// OpCode 帧类型。continuation 只用于接续尚未结束的数据消息。
 const (
 	OpContinuation = 0x0
 	OpText         = 0x1
@@ -52,8 +47,8 @@ const (
 var (
 	// ErrUnmaskedFrame：客户端帧未带掩码，违反 RFC 6455 §5.1，属协议违规。
 	ErrUnmaskedFrame = errors.New("客户端帧未掩码（协议要求掩码）")
-	// ErrFragmented：收到分片帧（FIN=0 或 continuation），本实现明确不支持。
-	ErrFragmented = errors.New("不支持分片帧（FIN=0 / continuation）")
+	// ErrFragmented：分片序列不合法。
+	ErrFragmented = errors.New("分片顺序或控制帧无效")
 	// ErrServerMasked：服务端帧不应带掩码（RFC 6455 §5.1 禁止服务端掩码）。
 	ErrServerMasked = errors.New("服务端帧不应带掩码")
 )
@@ -72,10 +67,11 @@ type Frame struct {
 // 否则两个 goroutine 并发 WriteFrame 会交错写出损坏的帧。读路径（bufio.Reader）与写路径
 // （bufio.Writer）相互独立，读不需要这把锁。
 type Conn struct {
-	conn net.Conn
-	rw   *bufio.ReadWriter
-	max  int
-	wmu  sync.Mutex
+	conn    net.Conn
+	rw      *bufio.ReadWriter
+	max     int
+	wmu     sync.Mutex
+	partial Frame // 只由连接的读循环持有。
 }
 
 // ComputeAccept 计算 RFC 6455 §1.3 的 Sec-WebSocket-Accept：SHA1(key+magic) 后 base64。
@@ -103,8 +99,9 @@ func ValidateUpgrade(r *http.Request) error {
 	if !hasUpgrade {
 		return errors.New("Connection 头必须包含 upgrade")
 	}
-	if r.Header.Get("Sec-WebSocket-Key") == "" {
-		return errors.New("缺少 Sec-WebSocket-Key")
+	key, err := base64.StdEncoding.DecodeString(r.Header.Get("Sec-WebSocket-Key"))
+	if r.Method != http.MethodGet || len(r.Header.Values("Sec-WebSocket-Key")) != 1 || err != nil || len(key) != 16 {
+		return errors.New("无效的 WebSocket 握手或 Sec-WebSocket-Key")
 	}
 	if r.Header.Get("Sec-WebSocket-Version") != "13" {
 		return errors.New("仅支持 WebSocket 协议版本 13")
@@ -142,20 +139,52 @@ func Hijack(w http.ResponseWriter, r *http.Request, maxFrameSize int) (*Conn, er
 	return &Conn{conn: conn, rw: brw, max: maxFrameSize}, nil
 }
 
-// ReadFrame 读一帧。expectMasked=true 表示对端是客户端、必须带掩码（服务端读客户端帧）；
-// false 表示对端是服务端、不得带掩码（客户端读服务端帧）。本实现**不跨 TCP 段重组半帧**：
-// 依赖 bufio.Reader 透明地把分散到达的字节拼成完整帧；一旦帧头表明 payload 超过 max，
-// 立即拒绝（不分配、不读取未知长度的流）。
+// SetReadDeadline 约束整个握手或下一条完整消息，空分片不能无限延长连接。
+func (c *Conn) SetReadDeadline(t time.Time) error { return c.conn.SetReadDeadline(t) }
+
+// ReadFrame 返回完整数据消息或一个控制帧。心跳不会清空接收中的分片。
 func (c *Conn) ReadFrame() (Frame, error) {
-	return readFrame(c.rw.Reader, c.max, true)
+	for {
+		f, err := readFrame(c.rw.Reader, c.max, true, len(c.partial.Payload))
+		if err != nil {
+			return Frame{}, err
+		}
+		if isControl(f.OpCode) {
+			return f, nil
+		}
+		if f.OpCode == OpContinuation {
+			if c.partial.OpCode == 0 {
+				return Frame{}, ErrFragmented
+			}
+			c.partial.Payload = append(c.partial.Payload, f.Payload...)
+			if !f.Fin {
+				continue
+			}
+			f = c.partial
+			f.Fin = true
+			c.partial = Frame{}
+		} else {
+			if c.partial.OpCode != 0 {
+				return Frame{}, ErrFragmented
+			}
+			if !f.Fin {
+				c.partial = f
+				continue
+			}
+		}
+		if f.OpCode == OpText && !utf8.Valid(f.Payload) {
+			return Frame{}, errors.New("文本消息不是 UTF-8")
+		}
+		return f, nil
+	}
 }
 
-// ReadFrameFrom 供测试/客户端侧使用：从任意 bufio.Reader 读一帧。expectMasked 含义同上。
+// ReadFrameFrom 读取单个物理帧，供测试和客户端使用。
 func ReadFrameFrom(br *bufio.Reader, max int, expectMasked bool) (Frame, error) {
-	return readFrame(br, max, expectMasked)
+	return readFrame(br, max, expectMasked, 0)
 }
 
-func readFrame(br *bufio.Reader, max int, expectMasked bool) (Frame, error) {
+func readFrame(br *bufio.Reader, max int, expectMasked bool, buffered int) (Frame, error) {
 	b0, err := br.ReadByte()
 	if err != nil {
 		return Frame{}, err
@@ -166,6 +195,15 @@ func readFrame(br *bufio.Reader, max int, expectMasked bool) (Frame, error) {
 	}
 	fin := b0&0x80 != 0
 	opcode := b0 & 0x0f
+	if b0&0x70 != 0 || (opcode != OpText && opcode != OpBinary && opcode != OpContinuation && !isControl(opcode)) {
+		return Frame{}, errors.New("不支持的 WebSocket 帧头")
+	}
+	if isControl(opcode) && (!fin || b1&0x7f > 125) {
+		return Frame{}, ErrFragmented
+	}
+	if !isControl(opcode) {
+		max -= buffered
+	}
 	masked := b1&0x80 != 0
 	length := int(b1 & 0x7f)
 	if length == 126 {
@@ -173,11 +211,17 @@ func readFrame(br *bufio.Reader, max int, expectMasked bool) (Frame, error) {
 		if err != nil {
 			return Frame{}, err
 		}
+		if ext < 126 {
+			return Frame{}, errors.New("非最短的帧长度编码")
+		}
 		length = int(ext)
 	} else if length == 127 {
 		ext, err := readUint64(br)
 		if err != nil {
 			return Frame{}, err
+		}
+		if ext < 65536 {
+			return Frame{}, errors.New("非最短的帧长度编码")
 		}
 		if ext > uint64(max) { // 顺手挡掉 64 位长度里藏着的超大值
 			return Frame{}, fmt.Errorf("帧长度 %d 超过上限 %d", ext, max)
@@ -217,14 +261,6 @@ func readFrame(br *bufio.Reader, max int, expectMasked bool) (Frame, error) {
 	}
 
 	f := Frame{Fin: fin, OpCode: opcode, Masked: masked, Payload: payload}
-	// 3) 分片帧（FIN=0）与 continuation 一律不支持。
-	if opcode == OpContinuation || !fin {
-		return Frame{}, ErrFragmented
-	}
-	// 4) 控制帧（close/ping/pong）payload 不得超过 125 字节（RFC 6455 §5.5）。
-	if isControl(opcode) && length > 125 {
-		return Frame{}, errors.New("控制帧 payload 超过 125 字节")
-	}
 	return f, nil
 }
 
@@ -372,7 +408,7 @@ func CloseReason(err error) string {
 	case errors.Is(err, ErrUnmaskedFrame):
 		return "客户端帧未掩码，按协议关闭"
 	case errors.Is(err, ErrFragmented):
-		return "不支持分片帧（FIN=0 / continuation）"
+		return "分片顺序或控制帧无效"
 	case errors.Is(err, ErrServerMasked):
 		return "服务端帧不应带掩码"
 	default:

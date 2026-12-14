@@ -198,6 +198,14 @@ func main() {
 						"held", forced.Held.String(), "maxHold", maxHold.String())
 				}
 				control.PublishMetrics(pulses.Totals)
+				deadline, cancel := context.WithTimeout(ctx, 3*time.Second)
+				expired, err := persistence.ExpireSessionMigrations(deadline)
+				cancel()
+				if err != nil && ctx.Err() == nil {
+					log.Warn("过期迁移回收失败", "err", err)
+				} else if expired > 0 {
+					log.Info("过期迁移已撤销", "count", expired)
+				}
 			}
 		}
 	}()

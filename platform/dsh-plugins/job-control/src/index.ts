@@ -38,19 +38,20 @@ export const Config: z<JobControlConfig> = z.object({
   allowedRoles: z.array(z.string()),
 }) as unknown as z<JobControlConfig>
 
-export function apply(ctx: Context, config: JobControlConfig): void {
+export async function apply(ctx: Context, config: JobControlConfig): Promise<void> {
   if (!config.nodeId) throw new Error('job-control: nodeId 不能为空')
   const seam = new PgJobControlSeam(config.connectionString, new RoleJobControlPolicy(config.allowedRoles))
   const executor = new JobControlExecutor(config.nodeId, adaptDshJobs(ctx.jobs), seam)
   const interval = config.pollIntervalMs ?? 250
 
+  // Durable subagent recovery queries job_execution before admission opens.
+  // Complete schema initialization before this provider is considered ready.
+  await seam.init()
   ctx.provide('jobControl', seam)
   ctx.provide('jobControlRuntime', executor)
-  void seam.init().then(() => {
-    return executor.drainOnce()
-  }).catch((error: unknown) => {
-    ctx.logger.error('lumo/job-control: 初始化失败: %s', error instanceof Error ? error.message : String(error))
-  })
+  try { await executor.drainOnce() } catch (error: unknown) {
+    ctx.logger.warn('lumo/job-control: 首次消费控制信号失败: %s', error instanceof Error ? error.message : String(error))
+  }
 
   // Controller and event subscription are dsh effect-scoped.
   observeDshJobs(ctx.jobs, executor, (error) => {

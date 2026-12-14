@@ -46,6 +46,7 @@ type Server struct {
 	catalog      catalog.Catalog
 	log          *slog.Logger
 	controlToken string
+	nodeTokens   map[string]map[string]string
 	workers      catalog.WorkerDirectory
 
 	// nodeMu / nodeSnap 缓存目录里的节点快照。见 metrics.go 的包注释：
@@ -307,6 +308,11 @@ func (s *Server) handlePlace(w http.ResponseWriter, r *http.Request) {
 	if ahead, err := s.store.CapacityWaiterAhead(r.Context(), task); err == nil && ahead {
 		s.queueAndMaybePreempt(w, r, raw, lease, task, nodes)
 		return
+	}
+	if reservations, err := s.store.SlotReservations(r.Context(), slotReservationHold); err == nil {
+		active = reservedView(task, active, reservations, nil)
+	} else {
+		s.log.Warn("读取槽位预留失败", "err", err)
 	}
 	s.PreparePlacement(r.Context(), []*domain.Task{&task})
 	n := s.PickPrepared(r.Context(), task, nodes, active)
@@ -670,10 +676,19 @@ func (s *Server) requestStop(parent context.Context, node domain.Node, realm, ta
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Lumo-Realm", realm)
-	if s.controlToken != "" {
-		req.Header.Set("X-Lumo-Seam-Token", s.controlToken)
+	token := s.controlToken
+	if s.nodeTokens != nil {
+		token = s.nodeTokens[realm][node.NodeID]
+		if token == "" || node.Realm != realm {
+			return false, errors.New("missing realm/node control credential")
+		}
 	}
-	res, err := observability.ConfiguredHTTPClient(10 * time.Second).Do(req)
+	if token != "" {
+		req.Header.Set("X-Lumo-Seam-Token", token)
+	}
+	client := *observability.ConfiguredHTTPClient(10 * time.Second)
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := client.Do(req)
 	if err != nil {
 		return false, err
 	}

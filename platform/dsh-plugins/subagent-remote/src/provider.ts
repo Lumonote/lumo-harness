@@ -1,3 +1,4 @@
+import { SeamError } from '../../../shared/seam-contracts/errors.ts'
 import { adapterPermissionResponder } from './adapter-permissions.ts'
 import { ADAPTER_CAPABILITIES, type AdapterCapability } from '../../../shared/seam-contracts/adapter-manifest.ts'
 import { handoffFromPrompt, validateHandoff } from '../../../shared/seam-contracts/context-handoff.ts'
@@ -388,8 +389,18 @@ export class RemoteSubagentProvider implements SubagentProvider {
       // gone. Recheck at the handoff boundary so the catch path can recreate a
       // cancellation claim before the provider closes its database pool.
       request.signal.throwIfAborted()
-      const directStop = () => postChildStop({ base: nodeUrl.replace(/\/+$/, ''), realm: this.realm, token, childId,
-        attempt: placement!.attempt, nodeId: placement!.nodeId })
+      const { attempt } = placement
+      const directStop = async () => {
+        try {
+          await postChildStop({ base: nodeUrl.replace(/\/+$/, ''), realm: this.realm, token, childId, attempt, nodeId })
+        } catch (error) {
+          // A timeout has an unknown outcome. Repeat through the durable
+          // Scheduler authority for this exact assignment only. A denial is final.
+          if (!(error instanceof SeamError) || !['timeout', 'unavailable'].includes(error.code)) throw error
+          await cancelPlacement({ base: this.scheduler, realm: this.realm, childId, attempt, nodeId, controlPlaneToken: this.controlPlaneToken })
+        }
+      }
+      const correlationId = randomUUID()
       const stop = this.config.jobControl === undefined
         ? directStop
         : async () => {
@@ -397,7 +408,7 @@ export class RemoteSubagentProvider implements SubagentProvider {
             ref: { sessionRef: String(parent.sessionId), node: nodeId, jobId: String(childId) },
             command: 'kill', actor: this.config.controlActor ?? 'subagent-parent',
             role: this.config.controlRole ?? 'operator', reason: 'parent disposed',
-            correlationId: randomUUID(),
+            correlationId,
           })
           if (!decision.allowed) {
             throw new RemoteSubagentError(`远端子代理取消被控制通道拒绝: ${decision.reason}`, 'CONTROL_DENIED')
@@ -611,7 +622,9 @@ function remoteRunHandle(id: string, result: Promise<SubagentResult>, stop: () =
     id: SessionId(id),
     result,
     dispose(): Promise<void> {
-      return (disposal ??= stop())
+      // Share concurrent attempts and cache success. Failed transmission may
+      // be retried against the same assignment and correlation ID.
+      return (disposal ??= stop().catch(error => { disposal = undefined; throw error }))
     },
   }
 }

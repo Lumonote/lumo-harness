@@ -10,7 +10,7 @@ import (
 func seed(t *testing.T, m *MemoryEventSource, sess string, n int) {
 	t.Helper()
 	for i := 1; i <= n; i++ {
-		m.Append(sess, Event{
+		m.Append(sess, Event{Seq: int64(i),
 			Type:     "step",
 			NodeKind: "cost_breakdown",
 			Payload:  json.RawMessage(`{"i":` + itoa(i) + `}`),
@@ -95,8 +95,8 @@ func TestHistory_EmptySession(t *testing.T) {
 	if err != nil || len(out) != 0 {
 		t.Fatalf("空会话应返回空历史，得到 %d, err=%v", len(out), err)
 	}
-	if latest, _ := m.LatestSeq(ctx, "nope"); latest != 0 {
-		t.Fatalf("空会话 latest 应为 0，得到 %d", latest)
+	if latest, _ := m.LatestSeq(ctx, "nope"); latest != BeforeFirst {
+		t.Fatalf("空会话 latest 应为 BeforeFirst，得到 %d", latest)
 	}
 }
 
@@ -131,7 +131,7 @@ func TestSlowMemorySubscriberCanResumeFromLastDeliveredEvent(t *testing.T) {
 	fast, _ := m.Subscribe(ctx, "s1")
 	n := cap(slow.Live) + 3
 	for i := 1; i <= n; i++ {
-		m.Append("s1", Event{Type: "step"})
+		m.Append("s1", Event{Seq: int64(i), Type: "step"})
 		if got := <-fast.Live; got.Seq != int64(i) {
 			t.Fatalf("active subscriber got seq %d, want %d", got.Seq, i)
 		}
@@ -200,5 +200,34 @@ func TestMemoryReplayWithSparseSequences(t *testing.T) {
 		}
 	default:
 		t.Fatal("new event was not delivered")
+	}
+}
+
+func TestReplayFromZero(t *testing.T) {
+	m := NewMemory()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	empty, _ := m.Subscribe(ctx, "s")
+	if empty.Through != BeforeFirst {
+		t.Fatal(empty.Through)
+	}
+	m.Append("s", Event{})
+	m.Append("s", Event{})
+	if got := <-empty.Live; got.Seq != 0 {
+		t.Fatal(got)
+	}
+	sub, _ := m.Subscribe(ctx, "s")
+	for cursor, want := range map[int64]int{BeforeFirst: 2, 0: 1, 1: 0} {
+		n := 0
+		err := m.Replay(ctx, "s", cursor, sub.Through, func(e Event) error {
+			n++
+			if e.Seq != cursor+int64(n) {
+				t.Fatal(e)
+			}
+			return nil
+		})
+		if err != nil || n != want {
+			t.Fatal(cursor, n, err)
+		}
 	}
 }

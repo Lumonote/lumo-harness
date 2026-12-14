@@ -12,8 +12,10 @@
  * 重复注册会抛错（Cordis 标准行为，这里正是我们想要的响亮失败）。
  */
 import { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-tools'
 import z from '@deepseek-ai/schemastery'
 
+import { watchSeamEndpoints, type SeamDiscovery } from './discovery.ts'
 import { SeamProxyClient } from './client.ts'
 import { assertSeamsRemotable } from './gate.ts'
 import { createRemoteGraph, createRemoteKnowledge } from './remote-seams.ts'
@@ -30,12 +32,14 @@ export interface SeamProxyPluginConfig {
   mode?: 'local' | 'remote'
   /** 远端 seam host 地址（remote 模式必填；生产由 Nacos 下发后 setEndpoints 热更新） */
   endpoints?: string[]
+  discovery?: SeamDiscovery
   realm: string
   userId?: string
   /** 签名运行身份可代表的角色；与 Host 端声明校验配对使用。 */
   roles?: string[]
   /** 共享的短时身份声明密钥；应通过部署密钥注入而非提交到配置仓库。 */
   identityAssertionSecret?: string
+  identityAssertionKid?: string
   tls?: MutualTLSFileConfig
   /** 本 realm 的 seam 共享令牌（远端 host 配了 tokens 时必填） */
   token?: string
@@ -75,10 +79,15 @@ export const Config: z<SeamProxyPluginConfig> = z.object({
   // 装配模式：local（进程内直连，Local-lite/单机）| remote（经 SeamProxy 过网，集群）
   mode: z.union(['local', 'remote'] as const),
   endpoints: z.array(z.string()),
+  discovery: z.object({
+    baseUrl: z.string().required(), serviceName: z.string().required(),
+    groupName: z.string().required(), clusterId: z.string().required(),
+  }),
   realm: z.string(),
   userId: z.string(),
   roles: z.array(z.string()),
   identityAssertionSecret: z.string(),
+  identityAssertionKid: z.string(),
   tls: z.object({
     caFile: z.string().required(),
     certFile: z.string().required(),
@@ -126,6 +135,7 @@ export function apply(ctx: Context, config: SeamProxyPluginConfig): void {
     userId: config.userId,
     roles: config.roles,
     identityAssertionSecret: config.identityAssertionSecret,
+    identityAssertionKid: config.identityAssertionKid,
     tls: config.tls,
     token: config.token,
     timeoutMs: config.timeoutMs,
@@ -142,6 +152,19 @@ export function apply(ctx: Context, config: SeamProxyPluginConfig): void {
     },
   })
   ctx.provide('seamProxy', client)
+  ctx.effect(() => () => client.close())
+  if (config.discovery) {
+    const protocol = endpoints.some(url => new URL(url).protocol === 'https:') ? 'https:' : 'http:'
+    ctx.effect(() => watchSeamEndpoints(config.discovery!, config.realm, protocol,
+      urls => client.setEndpoints(urls), reason => ctx.logger.warn('seam-proxy: Nacos 刷新失败 %s', reason)))
+  }
+  ctx.on('tools/execute', async (execution, next) => {
+    const session = execution.agent?.session
+    const boundary = session && ctx.agents.turnBoundaryOf(session)
+    const turn = session && boundary && boundary.openTurnStartSeq !== null
+      ? JSON.stringify([session.id, boundary.lastTurn]) : ''
+    return client.runWithTurn(turn, next, execution.signal, session)
+  })
 
   if (seams.includes('knowledge')) {
     ctx.provide('knowledge', createRemoteKnowledge(client))

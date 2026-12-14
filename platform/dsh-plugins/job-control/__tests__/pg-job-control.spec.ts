@@ -5,7 +5,7 @@ import pg from 'pg'
 import { PgJobControlSeam } from '../src/pg-job-control.ts'
 import { schemaDsn } from '../../session-log/__tests__/pg-schema.ts'
 
-const DSN = process.env['JOB_CONTROL_TEST_DSN'] ?? process.env['SESSION_LOG_TEST_DSN'] ?? process.env['METERING_TEST_DSN']
+const DSN = process.env['JOB_CONTROL_TEST_DSN'] ?? process.env['LUMO_TEST_PG_DSN'] ?? process.env['SESSION_LOG_TEST_DSN'] ?? process.env['METERING_TEST_DSN']
 const t = DSN ? it : it.skip
 const suffix = DSN ? '已设置' : '未设置 → 跳过，非通过'
 const ref = { sessionRef: 'sess-1', node: 'node-1', jobId: 'bash-1' }
@@ -46,6 +46,7 @@ describe(`job-control —— 对真 PG（需 JOB_CONTROL_TEST_DSN，当前${suff
       await seam.record({
         ref, kind: 'bash', label: 'sleep 60', status: 'killed', detail: 'cancel', startedAt: 100, finishedAt: 200,
       })
+      await seam.record({ ref, kind: 'bash', label: 'sleep 60', status: 'running', startedAt: 100 })
       expect(await seam.events('sess-1')).toEqual([
         { type: 'job/started', seq: 1, ref, kind: 'bash', label: 'sleep 60', startedAt: 100 },
         { type: 'job/finished', seq: 2, ref, status: 'killed', detail: 'cancel', finishedAt: 200 },

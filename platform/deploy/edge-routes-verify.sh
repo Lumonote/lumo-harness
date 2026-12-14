@@ -211,6 +211,13 @@ print(" ".join(sorted(r["prefix"] for r in t["table"])))
 
 check_coverage() {
   local label="$1" file="$2" actual dangling
+  if python3 -c 'import json, sys
+routes = json.load(open(sys.argv[1]))["routes"]
+assert [r.get("identity") for r in routes if r["prefix"] == "/v1/terminals/"] == ["session"]' "$file"; then
+    ok "${label}：终端路由启用用户会话校验"
+  else
+    fail "${label}：终端路由身份策略缺失"
+  fi
   actual="$(prefixes_of "$file")"
   if [ "$actual" = "$expected_prefixes" ]; then
     ok "${label}：覆盖面与预期一致（9 条：${expected_prefixes}）"

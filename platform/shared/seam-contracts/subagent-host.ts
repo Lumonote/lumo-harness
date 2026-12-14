@@ -376,3 +376,10 @@ export function assertRecoverySeed(value: unknown): asserts value is unknown[] {
   if (!Array.isArray(value) || value.length > 4096 || Buffer.byteLength(JSON.stringify(value)) > 512 * 1024) throw invalid('recovery history exceeds its bound')
   if (value.some((event, seq) => !event || typeof event !== 'object' || event.seq !== seq || typeof event.type !== 'string' || !Number.isSafeInteger(event.time))) throw invalid('recovery history must contain contiguous Session events')
 }
+
+/** Both live settlement and crash recovery must project the same immutable receipt. */
+export function childStateOf(reason: ChildResultBody['stopReason']): 'completed' | 'killed' | 'failed' {
+  if (reason === 'completed') return 'completed'
+  if (reason === 'aborted') return 'killed'
+  return 'failed'
+}

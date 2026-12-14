@@ -16,6 +16,7 @@ import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { isIP } from 'node:net'
 
+import { startNacosRegistration, type NacosRegistration, type NacosRegistrationOptions } from '../../../shared/nacos-registration.ts'
 import { createSeamHost } from './server.ts'
 import {
   assertIdentityAssertionConfig,
@@ -27,12 +28,15 @@ export interface SeamHostConfig {
   /** 监听地址。默认回环 —— 对外暴露必须是显式动作 */
   host?: string
   port?: number
+  discovery?: Pick<NacosRegistrationOptions, 'baseUrl' | 'serviceName' | 'groupName' | 'clusterId' | 'nodeId' | 'realm' | 'host'>
   /** 单请求体上限字节（默认 8 MiB；ingest 会很大，但不能无上限） */
   maxBodyBytes?: number
   /** realm → 共享令牌。缺省即无认证，此时只允许绑回环 */
   tokens?: Record<string, string>
   /** 与 seam-proxy 配对的短时身份声明密钥；启用后拒绝普通身份头。 */
   identityAssertionSecret?: string
+  identityAssertionKid?: string
+  identityAssertionPrevious?: { secret: string; kid?: string }
   /** CA、节点证书和私钥的绝对 PEM 文件路径；启用后 listener 强制校验客户端证书。 */
   tls?: MutualTLSFileConfig
   /** 显式承认「本端口无认证」。绑非回环地址时该开关无效（见下） */
@@ -43,9 +47,15 @@ export interface SeamHostConfig {
 export const Config: z<SeamHostConfig> = z.object({
   host: z.string(),
   port: z.number(),
+  discovery: z.object({
+    baseUrl: z.string().required(), serviceName: z.string().required(), groupName: z.string().required(),
+    clusterId: z.string().required(), nodeId: z.string().required(), realm: z.string().required(), host: z.string().required(),
+  }),
   maxBodyBytes: z.number(),
   tokens: z.dict(z.string()),
   identityAssertionSecret: z.string(),
+  identityAssertionKid: z.string(),
+  identityAssertionPrevious: z.object({ secret: z.string().required(), kid: z.string() }),
   tls: z.object({
     caFile: z.string().required(),
     certFile: z.string().required(),
@@ -94,6 +104,8 @@ export function apply(ctx: Context, config: SeamHostConfig): void {
     maxBodyBytes: config.maxBodyBytes ?? DEFAULT_MAX_BODY,
     tokens,
     identityAssertionSecret,
+    identityAssertionKid: config.identityAssertionKid,
+    identityAssertionPrevious: config.identityAssertionPrevious,
     tls: config.tls,
     // 惰性解析：Provider 可能比 host 晚挂载；缺失时按 capability_unavailable 拒绝，
     // 而不是让 host 起不来 —— 一个只提供图能力的节点也该能正常服务
@@ -126,15 +138,25 @@ export function apply(ctx: Context, config: SeamHostConfig): void {
       // 端口占用等致命错误：必须响亮，否则节点看着活着却没有对外能力
       ctx.logger.error('seam-host: 监听 %s:%d 失败: %s', host, port, e)
     })
+    let discovery: NacosRegistration | undefined
+    let closed = false
     server.listen(port, host, () => {
+      if (closed) return
+      if (config.discovery) {
+        discovery = startNacosRegistration({ ...config.discovery, port, capacity: 1, capabilities: ['seam'], residency: '' },
+          { warn: message => ctx.logger.warn('%s', message) },
+          async () => server.listening && !!(ctx.get('knowledge') || ctx.get('knowledgeGraph')))
+      }
       const authentication = identityAssertionSecret !== undefined
         ? `signed-identity${tokens.size > 0 ? ` + tokens[${[...tokens.keys()].join(',')}]` : ''}`
         : tokens.size > 0 ? `tokens[${[...tokens.keys()].join(',')}]` : 'anonymous'
       ctx.logger.info('seam-host: 监听 %s:%d（认证=%s，传输=%s）', host, port, authentication,
         config.tls === undefined ? 'http-compat' : 'mTLS')
     })
-    return () => {
+    return async () => {
+      closed = true
       if (rotationTimer !== undefined) clearInterval(rotationTimer)
+      await discovery?.close()
       server.closeAllConnections?.()
       server.close()
     }

@@ -94,6 +94,11 @@ func main() {
 		log.Error("路由表路径未配置（--routes 或 LUMO_EDGE_ROUTES）", "err", "missing routes")
 		os.Exit(2)
 	}
+	trustedProxies, err := gate.ParseTrustedProxies(splitCSV(os.Getenv("LUMO_TRUSTED_PROXIES")))
+	if err != nil {
+		log.Error("LUMO_TRUSTED_PROXIES 无效", "err", err)
+		os.Exit(2)
+	}
 	table, err := routing.LoadPath(*routesPath)
 	if err != nil {
 		log.Error("加载路由表失败", "path", *routesPath, "err", err)
@@ -154,17 +159,18 @@ func main() {
 	proxyClient := &http.Client{Transport: proxyTransport}
 
 	srv := server.New(server.Options{
-		Compiled:     compiled,
-		ProxyClient:  proxyClient,
-		Limiter:      limiter,
-		GlobalRPM:    *globalRPM,
-		FailOpen:     *failOpen,
-		MaxBodyBytes: *maxBody,
-		MaxConns:     *maxConns,
-		CORSOrigins:  splitCSV(*corsOrigins),
-		CORSMethods:  *corsMethods,
-		WafRules:     waf.DefaultRules(),
-		Logger:       log,
+		Compiled:       compiled,
+		TrustedProxies: trustedProxies,
+		ProxyClient:    proxyClient,
+		Limiter:        limiter,
+		GlobalRPM:      *globalRPM,
+		FailOpen:       *failOpen,
+		MaxBodyBytes:   *maxBody,
+		MaxConns:       *maxConns,
+		CORSOrigins:    splitCSV(*corsOrigins),
+		CORSMethods:    *corsMethods,
+		WafRules:       waf.DefaultRules(),
+		Logger:         log,
 
 		SessionIdentity: sessionIdentityFromEnv(log),
 	})

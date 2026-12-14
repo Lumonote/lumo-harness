@@ -35,12 +35,20 @@ export function clusterWiring(env: Environment, mode: string, role: string) {
     tls = { caFile, certFile, keyFile, serverName: env['LUMO_SEAM_TLS_SERVER_NAME'] || undefined }
     if (endpoints.some(endpoint => !endpoint.startsWith('https://'))) throw new Error('Seam mTLS requires HTTPS endpoints')
   }
+  const seamService = env['LUMO_NACOS_SEAM_SERVICE']
+  if (seamService && (!env['LUMO_NACOS_ADDR'] || seamService === (env['LUMO_NACOS_SERVICE'] || 'lumo-dsh-node'))) {
+    throw new Error('LUMO_NACOS_SEAM_SERVICE requires Nacos and a dedicated service name')
+  }
+  const discovery = seamService ? { baseUrl: env['LUMO_NACOS_ADDR']!, serviceName: seamService,
+    groupName: env['LUMO_NACOS_GROUP'] || 'DEFAULT_GROUP', clusterId: env['LUMO_CLUSTER_ID'] || 'default' } : undefined
+  const budgetMode = env['LUMO_SEAM_BUDGET_MODE'] || 'warn'
+  if (!['warn', 'enforce'].includes(budgetMode)) throw new Error('LUMO_SEAM_BUDGET_MODE must be warn or enforce')
   const ledgerTransport = env['LUMO_LEDGER_TRANSPORT'] || (cluster ? 'rmq' : 'local')
   if (!['local', 'rmq'].includes(ledgerTransport)) throw new Error('LUMO_LEDGER_TRANSPORT must be local or rmq')
   const port = Number(env['LUMO_SEAM_PORT'] || 8090)
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid LUMO_SEAM_PORT')
   return {
-    seamMode, endpoints, tls, port, ledgerTransport,
+    seamMode, endpoints, tls, port, ledgerTransport, discovery, budgetMode,
     seamHost: env['LUMO_SEAM_BIND'] || '127.0.0.1',
     opaUrl: env['LUMO_OPA_ADDR'] || '',
     opaToken: env['LUMO_OPA_TOKEN'] || '',

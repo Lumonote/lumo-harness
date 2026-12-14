@@ -196,14 +196,20 @@ if (workerBinding && (threadExecution as { agentId?: unknown } | undefined)?.age
   throw new Error('Thread text execution requires a dedicated Agent; it cannot share the governed Worker concurrency budget')
 }
 const seamToken = process.env['LUMO_SEAM_TOKEN'] || controlPlaneToken
+const identityAssertionKid = process.env['LUMO_SEAM_IDENTITY_KID'] || undefined
+const previousSeamSecret = process.env['LUMO_SEAM_IDENTITY_PREVIOUS_SECRET']
 const seamRows = cluster.seamMode === 'disabled' ? '' : `    - id: lumo-seam-${cluster.seamMode}
       name: ${JSON.stringify(cluster.seamMode === 'proxy' ? seamProxyEntry : seamHostEntry)}
       config: ${JSON.stringify(cluster.seamMode === 'proxy' ? {
         mode: 'remote', endpoints: cluster.endpoints, realm: platformRealm, userId: userID,
-        roles: [userRole], token: seamToken, identityAssertionSecret, tls: cluster.tls,
+        roles: [userRole], token: seamToken, identityAssertionSecret, identityAssertionKid, tls: cluster.tls,
+        discovery: cluster.discovery, budgetMode: cluster.budgetMode,
       } : {
         host: cluster.seamHost, port: cluster.port, tokens: { [platformRealm]: seamToken },
-        identityAssertionSecret, tls: cluster.tls,
+        identityAssertionSecret, identityAssertionKid, tls: cluster.tls,
+        identityAssertionPrevious: previousSeamSecret ? { secret: previousSeamSecret, kid: process.env['LUMO_SEAM_IDENTITY_PREVIOUS_KID'] || undefined } : undefined,
+        discovery: cluster.discovery && { ...cluster.discovery, nodeId: jobControlNodeId, realm: platformRealm,
+          host: process.env['LUMO_NODE_ADVERTISE_HOST'] || hostname() },
       })}
 `
 // `pnpm --filter ... start -- <args>` keeps the separator in argv. The DSH
@@ -333,7 +339,7 @@ const resilienceRows = `    - id: lumo-runtime-resilience
 const roleRows = resilienceRows + (localMode ? '' : role === 'node'
   ? `    - id: lumo-subagent-host
       name: ${JSON.stringify(subagentHostEntry)}
-      inject: [agents, jobControl, workingDirectory, subagents, sessionLogReplication, runtimeHealth, powerEvent]
+      inject: [agents, jobControl, jobControlRuntime, workingDirectory, subagents, sessionLogReplication, runtimeHealth, powerEvent]
       config:
         host: ${JSON.stringify(hostBind)}
         port: ${hostPort}

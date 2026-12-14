@@ -150,6 +150,16 @@ func (s *Store) SessionExecutionLease(ctx context.Context, ref string, in Execut
 	if err != nil {
 		return ExecutionLease{}, err
 	}
+	// Serialize the ownership check with checkpoint/activation. An eligible
+	// rollback can reopen only the exact frozen generation, once.
+	if _, err = tx.Exec(ctx, `SELECT 1 FROM session_execution_leases WHERE session_ref=$1 FOR UPDATE`, ref); err != nil {
+		return ExecutionLease{}, err
+	}
+	if mode == "acquire" {
+		if _, err = tx.Exec(ctx, expireSessionMigration, in.Realm, ref); err != nil {
+			return ExecutionLease{}, err
+		}
+	}
 	var ownerOK bool
 	err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM session_owners WHERE session_ref=$1 AND realm=$2 AND node_id=$3 AND project_id=$4 AND state IN ('reserved','active') AND NOT EXISTS(SELECT 1 FROM session_migrations WHERE session_ref=$1 AND state='checkpointed'))`, ref, in.Realm, in.NodeID, in.ProjectID).Scan(&ownerOK)
 	if err != nil {
@@ -163,15 +173,17 @@ func (s *Store) SessionExecutionLease(ctx context.Context, ref string, in Execut
 		l, err = scanExecutionLease(tx.QueryRow(ctx, `INSERT INTO session_execution_leases(session_ref,realm,node_id,project_id,process_id,node_fence,fencing_token,writer_holder,expires_at)
  VALUES($1,$2,$3,$4,$5,$6,1,$7,clock_timestamp()+interval '10 seconds')
  ON CONFLICT(session_ref) DO UPDATE SET process_id=EXCLUDED.process_id,node_fence=EXCLUDED.node_fence,
- fencing_token=CASE WHEN session_execution_leases.process_id=EXCLUDED.process_id THEN session_execution_leases.fencing_token ELSE session_execution_leases.fencing_token+1 END,
+ fencing_token=CASE WHEN session_execution_leases.process_id=EXCLUDED.process_id AND session_execution_leases.expires_at>clock_timestamp() THEN session_execution_leases.fencing_token ELSE session_execution_leases.fencing_token+1 END,
  writer_holder=EXCLUDED.writer_holder,expires_at=clock_timestamp()+interval '10 seconds'
  WHERE session_execution_leases.realm=EXCLUDED.realm AND session_execution_leases.node_id=EXCLUDED.node_id AND session_execution_leases.project_id=EXCLUDED.project_id AND (
  (session_execution_leases.process_id=EXCLUDED.process_id AND session_execution_leases.node_fence=EXCLUDED.node_fence AND session_execution_leases.writer_holder=EXCLUDED.writer_holder AND session_execution_leases.expires_at>clock_timestamp())
-		 OR (session_execution_leases.process_id<>EXCLUDED.process_id AND (session_execution_leases.expires_at<=clock_timestamp() OR session_execution_leases.node_fence<EXCLUDED.node_fence))) RETURNING `+executionLeaseColumns, ref, in.Realm, in.NodeID, in.ProjectID, in.ProcessID, n.Fence, in.WriterHolder))
+		 OR (session_execution_leases.process_id<>EXCLUDED.process_id AND (session_execution_leases.expires_at<=clock_timestamp() OR session_execution_leases.node_fence<EXCLUDED.node_fence))
+ OR (session_execution_leases.process_id=EXCLUDED.process_id AND session_execution_leases.node_fence=EXCLUDED.node_fence
+ AND session_execution_leases.writer_holder=EXCLUDED.writer_holder AND session_execution_leases.expires_at<=clock_timestamp()
+ AND EXISTS(SELECT 1 FROM session_migrations m WHERE m.session_ref=session_execution_leases.session_ref AND m.realm=session_execution_leases.realm
+ AND m.source_node_id=session_execution_leases.node_id AND m.source_process_id=session_execution_leases.process_id AND m.source_node_fence=session_execution_leases.node_fence
+ AND m.source_fencing_token+1=session_execution_leases.fencing_token AND m.state IN ('aborted','expired')))) RETURNING `+executionLeaseColumns, ref, in.Realm, in.NodeID, in.ProjectID, in.ProcessID, n.Fence, in.WriterHolder))
 	} else {
-		if _, err = scanExecutionLease(tx.QueryRow(ctx, `SELECT `+executionLeaseColumns+` FROM session_execution_leases WHERE session_ref=$1 FOR UPDATE`, ref)); err != nil {
-			return ExecutionLease{}, err
-		}
 		l, err = scanExecutionLease(tx.QueryRow(ctx, `UPDATE session_execution_leases SET expires_at=CASE WHEN $9 THEN clock_timestamp() ELSE clock_timestamp()+interval '10 seconds' END
  WHERE session_ref=$1 AND realm=$2 AND node_id=$3 AND project_id=$4 AND process_id=$5 AND node_fence=$6 AND writer_holder=$7 AND fencing_token=$8 AND expires_at>clock_timestamp() RETURNING `+executionLeaseColumns, ref, in.Realm, in.NodeID, in.ProjectID, in.ProcessID, n.Fence, in.WriterHolder, in.FencingToken, mode == "release"))
 	}

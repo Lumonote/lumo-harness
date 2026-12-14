@@ -17,6 +17,7 @@ type SessionOwnerStore interface {
 	ActivateSessionOwner(context.Context, string, string, string) (store.SessionOwner, error)
 	SessionOwner(context.Context, string, string) (store.SessionOwner, error)
 	SessionOwners(context.Context, string, string, string, string, int) ([]store.SessionOwner, error)
+	ControlActors(context.Context, string, string, string) ([]string, error)
 }
 
 func ownerJSON(w http.ResponseWriter, status int, v any) {

@@ -212,7 +212,7 @@ type outboxEvent struct {
 	Tokens   *int64  `json:"tokens"`
 	Model    string  `json:"model"`
 	Context  struct {
-		UserID, DeptID, Role, ProjectID, AgentID, ComponentID, Feature, SessionRef string
+		Realm, UserID, DeptID, Role, ProjectID, AgentID, ComponentID, Feature, SessionRef string
 	} `json:"context"`
 }
 
@@ -274,7 +274,7 @@ func TestChatNonStreamMeters(t *testing.T) {
 	if e.CostUSD < 0.000269 || e.CostUSD > 0.000271 {
 		t.Fatalf("费率算出 costUsd: %v", e.CostUSD)
 	}
-	if e.Context.UserID != "u1" || e.Context.ProjectID != "p1" || e.Context.Feature != "kb:qa" ||
+	if e.Context.Realm != "r1" || e.Context.UserID != "u1" || e.Context.ProjectID != "p1" || e.Context.Feature != "kb:qa" ||
 		e.Context.SessionRef != "s9" || e.Context.ComponentID != "llm-gateway" || e.Context.AgentID != "system" {
 		t.Fatalf("归因: %+v", e.Context)
 	}

@@ -357,11 +357,13 @@ export function createSessionTransport(ctx: Context, config: SessionTransportCon
     ...(runtime ? { runtime } : {}),
     ...(attachments ? {
       async uploadAttachment(principal: Principal, ref: string, metadata: SessionAttachmentUpload, source: AsyncIterable<Uint8Array>, signal: AbortSignal, authority?: SessionAuthority) {
+        await migration?.beforeAccess(principal, ref, signal, authority)
         const leave = migration?.enter(ref)
         const authorize = async () => { signal.throwIfAborted(); if (!authority) throw new Error('Attachment upload requires current login'); await authority(); await authorizeProject(principal); await own(principal, ref) }
         try { return await attachments.upload(principal, ref, metadata, source, signal, authorize) } finally { leave?.() }
       },
       async readAttachment(principal: Principal, ref: string, receiptID: string, signal: AbortSignal, authority?: SessionAuthority) {
+        await migration?.beforeAccess(principal, ref, signal, authority)
         const authorize = async () => { signal.throwIfAborted(); if (!authority) throw new Error('Attachment read requires current login'); await authority(); await authorizeProject(principal); await own(principal, ref) }
         return attachments.download(principal, ref, receiptID, signal, authorize)
       },
@@ -376,7 +378,9 @@ export function createSessionTransport(ctx: Context, config: SessionTransportCon
         }
         return migration.execute(principal, action, request, signal, authority)
       }
-      const leave = migration && action !== 'create' && action !== 'list' ? migration.enter(target(request)) : undefined
+      const managed = migration && action !== 'create' && action !== 'list' ? target(request) : undefined
+      if (managed) await migration!.beforeAccess(principal, managed, signal, authority)
+      const leave = managed ? migration!.enter(managed) : undefined
       let admittedAttachment: string | undefined
       try {
       if (attachments && (action === 'prompt' || action === 'retireAttachment')) {
@@ -411,6 +415,7 @@ export function createSessionTransport(ctx: Context, config: SessionTransportCon
       }
       if (!unary.has(action) && !['models', 'selectModel', 'interactionList', 'interactionAnswer', 'connectorInspect', 'connectorQuery', 'connectorInvestigate', 'attachmentList', 'attachmentInventory', 'retireAttachment'].includes(action)) throw new Error('Session action is not available in the authenticated text profile')
       const ref = target(request)
+      await migration?.beforeAccess(principal, ref, signal, authority)
       await own(principal, ref)
       if (action === 'connectorInspect' || action === 'connectorQuery' || action === 'connectorInvestigate') {
         if (!authority?.credential || !connectors || !runtime) throw new SessionRequestError('session_connector_denied')
@@ -509,6 +514,7 @@ export function createSessionTransport(ctx: Context, config: SessionTransportCon
       await authorizeProject(principal)
       if (!streams.has(action)) throw new Error('Session stream is not available')
       const ref = target(request)
+      await migration?.beforeAccess(principal, ref, signal, authority)
       await own(principal, ref)
       if (authority) await authority()
       signal = runtime ? AbortSignal.any([signal, runtime.signal]) : signal

@@ -13,7 +13,7 @@ export type ManagementEntry = {
   id: string; title: string; description: string
   group: typeof managementGroups[number]['id']
   surface?: Surface; area?: OperationsArea
-  mode?: 'local' | 'server'; cluster?: boolean; admin?: boolean; platform?: boolean
+  mode?: 'local' | 'server'; cluster?: boolean; admin?: boolean; usage?: boolean
 }
 
 const entries: ManagementEntry[] = [
@@ -30,7 +30,7 @@ const entries: ManagementEntry[] = [
   { id: 'operations', area: 'operations', group: 'runtime', mode: 'server', title: '集群与服务', description: '节点、调度与服务健康' },
   { id: 'recovery', area: 'recovery', group: 'runtime', mode: 'server', cluster: true, admin: true, title: '恢复审批', description: '审批、执行与回执核对' },
   { id: 'storage', area: 'storage', group: 'runtime', mode: 'server', cluster: true, admin: true, title: '存储配额', description: '租户与项目的容量上限' },
-  { id: 'token-usage', area: 'token-usage', group: 'runtime', mode: 'server', platform: true, title: 'Token 用量', description: '模型部署、用量、费用与待结算核对' },
+  { id: 'token-usage', area: 'token-usage', group: 'runtime', mode: 'server', usage: true, title: 'Token 用量', description: '用量、费用与待结算核对' },
   { id: 'skills', surface: 'skills', group: 'capabilities', title: '技能管理', description: '已安装技能的版本与调用策略' },
   { id: 'skillhub', surface: 'skillhub', group: 'capabilities', title: '技能中心', description: '添加专家或安装单项技能' },
   { id: 'connectors', surface: 'connectors', group: 'capabilities', mode: 'server', title: '连接器', description: '能力清单、凭证与审批' },
@@ -42,7 +42,16 @@ const entries: ManagementEntry[] = [
   { id: 'permissions', area: 'permissions', group: 'account', mode: 'server', cluster: true, title: '权限诊断', description: '当前身份的有效权限与判定原因' },
 ]
 
-export const managementEntries = (access: ManagementAccess): ManagementEntry[] => entries.filter(entry =>
-  (!entry.mode || entry.mode === (access.local ? 'local' : 'server')) &&
-  (!entry.cluster || access.clusterReady) && (!entry.admin || access.organization) && (!entry.platform || access.platformAdmin),
-)
+export function managementUnavailable(id: string, access: ManagementAccess): string | undefined {
+  const entry = entries.find(item => item.id === id)
+  if (!entry) return '找不到该管理页面，请重新选择。'
+  if (entry.mode === 'server' && access.local) return '此功能需要连接服务器。请在「服务器连接」中登录后再试。'
+  if (entry.mode === 'local' && !access.local) return '此功能仅在本机可用，请返回本地工作区。'
+  if (entry.cluster && !access.clusterReady) return '此功能需要已就绪的集群，请检查当前连接。'
+  if (entry.usage && !access.platformAdmin && !access.organization) return '用量报表仅对租户或平台管理员开放。'
+  if (entry.admin && !access.organization) return '此功能需要组织管理权限。'
+  return undefined
+}
+
+export const managementEntries = (access: ManagementAccess): ManagementEntry[] =>
+  entries.filter(entry => !managementUnavailable(entry.id, access))

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { diagnoseOverlayAnchors, overriddenPackageDirectories } from './apply.mjs'
+import { diagnoseOverlayAnchors, nativeBootFiles, overriddenPackageDirectories } from './apply.mjs'
 import { git } from './assert-pristine.mjs'
 import { validateOverlayInventory, snapshotOverlayFiles, auditOverlayEffects } from './inventory.mjs'
 
@@ -12,7 +12,7 @@ export function checkOverlayCompatibility(sourceRoot) {
   validateOverlayInventory(overriddenPackageDirectories)
   const root = mkdtempSync(resolve(tmpdir(), 'lumo-overlay-check-'))
   try {
-    const files = git(sourceRoot, ['ls-tree', '-rz', '--name-only', 'HEAD', '--', 'tsdown.config.ts', ...overriddenPackageDirectories], null)
+    const files = git(sourceRoot, ['ls-tree', '-rz', '--name-only', 'HEAD', '--', 'tsdown.config.ts', ...overriddenPackageDirectories, ...nativeBootFiles], null)
       .toString().split('\0').filter(Boolean)
     for (const file of files) {
       const target = resolve(root, file)

@@ -30,6 +30,7 @@ type Event struct {
 
 // Attribution 归因维度（与 usage_ledger 列一致，缺一即拒绝）。
 type Attribution struct {
+	Realm       string `json:"realm,omitempty"`
 	UserID      string `json:"userId"`
 	DeptID      string `json:"deptId"`
 	Role        string `json:"role"`
@@ -142,7 +143,10 @@ func BatchInsert(ctx context.Context, pool *pgxpool.Pool, rows []Row) error {
 	args := make([]any, 0, len(rows)*len(cols))
 	for _, r := range rows {
 		tokens := int64(0)
-		var model any
+		var model, realm any
+		if r.E.Context.Realm != "" {
+			realm = r.E.Context.Realm
+		}
 		if r.E.Tokens != nil {
 			tokens = *r.E.Tokens
 		}
@@ -154,7 +158,7 @@ func BatchInsert(ctx context.Context, pool *pgxpool.Pool, rows []Row) error {
 			r.E.Context.UserID, r.E.Context.DeptID, r.E.Context.Role, r.E.Context.ProjectID,
 			r.E.Context.AgentID, r.E.Context.ComponentID, r.E.Context.Feature, r.E.Context.SessionRef,
 			model, tokens,
-			r.E.CostType, r.E.CostUSD, r.E.TraceID, r.E.Emitter, r.E.Qty, r.E.Unit, r.EventKey,
+			r.E.CostType, r.E.CostUSD, r.E.TraceID, r.E.Emitter, r.E.Qty, r.E.Unit, r.EventKey, realm,
 		)
 	}
 	_, err = pool.Exec(ctx, sql, args...)

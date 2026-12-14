@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/lumo-harness/platform/usage-ledger/internal/analytics"
 	"github.com/lumo-harness/platform/usage-ledger/internal/ledger"
 	"github.com/lumo-harness/platform/usage-ledger/internal/manifest"
 )
@@ -199,5 +200,36 @@ func TestInitIdempotent(t *testing.T) {
 	}
 	if !strings.Contains(ddl, "event_key TEXT") || strings.Count(ddl, "\n") < 19 {
 		t.Fatalf("DDL 形状异常: %s", ddl)
+	}
+}
+
+func TestUsageRealmAllDimensions(t *testing.T) {
+	ctx := context.Background()
+	pool := newPool(t, "ledger_scoped_tokens")
+	if err := ledger.Init(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "TRUNCATE usage_ledger"); err != nil {
+		t.Fatal(err)
+	}
+	for _, realm := range []string{"r1", "r2", ""} {
+		row := mkRow("key-"+realm, time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC))
+		row.E.Context.Realm = realm
+		if err := ledger.BatchInsert(ctx, pool, []ledger.Row{row, row}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for realm, want := range map[string]int64{"r1": 12, "r2": 12, "": 36, "absent": 0} {
+		out, err := analytics.NewPgSource(pool).AggregateTokens(ctx, "2026-03-01", "2026-03-02", realm)
+		if err != nil || len(out.Daily) != 2 || out.Daily[0].Tokens != 0 || out.Daily[1].Tokens != want {
+			t.Fatalf("scope %q: %+v %v", realm, out, err)
+		}
+		if want == 0 {
+			if len(out.TopModels)+len(out.TopUsers)+len(out.TopProjects) != 0 {
+				t.Fatal("unexpected ranking")
+			}
+		} else if len(out.TopModels) != 1 || len(out.TopUsers) != 1 || len(out.TopProjects) != 1 || out.TopModels[0].Tokens != want || out.TopUsers[0].Tokens != want || out.TopProjects[0].Tokens != want {
+			t.Fatalf("scope %q: %+v", realm, out)
+		}
 	}
 }

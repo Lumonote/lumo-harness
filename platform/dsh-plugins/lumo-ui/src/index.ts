@@ -1,3 +1,4 @@
+import { trustedWrite } from '../../user-auth/src/write-origin.ts'
 import { registerCreativeLifecycle, type CreativeLifecycle } from './creative-lifecycle.ts'
 import { handleCreativeLifecycleRoute } from './creative-lifecycle-routes.ts'
 import { handleAutomationManagementRoute, type AutomationManagementService } from './automation-management-routes.ts'
@@ -711,7 +712,9 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
   }
 
   if (req.method === 'GET' && pathname === '/lumo/api/ops/token-usage') {
-    if (!isPlatformAdmin(identity)) { writeJson(res, 403, { error: '平台 Token 用量仅对平台管理员开放' }); return }
+    const platform = isPlatformAdmin(identity)
+    if (!isRealmAdmin(identity) || !identity.realm?.trim()) { writeJson(res, 403, { error: '仅租户或平台管理员可查看用量' }); return }
+    if (!platform && !requireClusterReady(config, res)) return
     if ((config.usageLedgerUrl ?? '').trim() === '') { writeJson(res, 503, { error: 'usage-ledger 服务未配置，暂时无法读取 Token 用量' }); return }
     const params = new URL(req.url ?? '/', 'http://lumo.local').searchParams
     const fromValues = params.getAll('from')
@@ -733,7 +736,12 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
     const days = Math.floor((end - start) / (24 * 60 * 60 * 1000)) + 1
     if (days < 1 || days > 90) { writeJson(res, 400, { error: 'Token 用量查询范围需为 1–90 天' }); return }
     const query = new URLSearchParams({ from, to })
-    writeUpstream(res, await upstream(config, identity, 'usage-ledger', `/v1/usage/tokens?${query.toString()}`, req))
+    const report = await upstream(config, identity, 'usage-ledger', `/v1/usage/tokens?${query.toString()}`, req)
+    // During rolling upgrades an old ledger can only return platform totals.
+    if (report.ok && !platform && (!report.data || typeof report.data !== 'object' || !('realm' in report.data) || report.data.realm !== identity.realm)) {
+      writeJson(res, 503, { error: '台账服务尚未确认当前租户的用量范围' }); return
+    }
+    writeUpstream(res, report)
     return
   }
 
@@ -2442,7 +2450,12 @@ export function apply(ctx: Context, config: Config): void {
     runtimeCtx.effect(() => {
       // Local services can become available after the web server starts.
       const disposeApi = runtimeCtx.webServer.register({
-        kind: 'prefix', path: '/lumo/api', handler: (req, res) => api(
+        kind: 'prefix', path: '/lumo/api', handler: (req, res) => {
+          if (!trustedWrite(req, new URL(req.url ?? '/', 'http://lumo.local').pathname, undefined, 'encrypted' in req.socket && req.socket.encrypted === true)) {
+            writeJson(res, 403, { error: 'same_origin_write_required' })
+            return
+          }
+          return api(
           config,
           runtimeCtx.get('knowledge') as KnowledgeQueryService | undefined,
           runtimeCtx.get('skills') as SkillRegistryService | undefined,
@@ -2468,7 +2481,8 @@ export function apply(ctx: Context, config: Config): void {
           runtimeCtx.logger?.error?.('lumo-api unhandled error: %s', error)
           if (!res.headersSent) writeJson(res, 500, { error: 'internal_error' })
           else if (!res.writableEnded) res.end()
-        }),
+        })
+        },
       })
       const disposeOps = runtimeCtx.webServer.register({ kind: 'exact', path: '/lumo/ops', handler: ops })
       return () => { disposeApi(); disposeOps() }

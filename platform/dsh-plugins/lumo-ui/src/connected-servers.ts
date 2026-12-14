@@ -1,3 +1,5 @@
+import { fetch, type RequestInit, type Response } from 'undici'
+import { connectionDispatcher, connectionScope } from './connection-network.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
@@ -12,13 +14,23 @@ const ownerKey = (identity: RequestIdentity) => JSON.stringify([identity.realm, 
 const idPattern = /^[A-Za-z0-9_.:-]{1,160}$/u
 const accountKey = (account: ServerAccount) => JSON.stringify([account.realm, account.userId])
 
-export function connectedOrigin(value: unknown): string {
+function parseOrigin(value: unknown): string {
   if (typeof value !== 'string' || value.length > 512 || /[\\\s]/u.test(value)) throw new ConnectionError(422, '服务器地址无效')
   let url: URL
   try { url = new URL(value) } catch { throw new ConnectionError(422, '服务器地址无效') }
   const loopback = ['localhost', '[::1]'].includes(url.hostname) || /^127\.(?:\d{1,3}\.){2}\d{1,3}$/u.test(url.hostname)
   if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new ConnectionError(422, '使用 HTTPS 服务器或本机 HTTP 隧道地址')
   return url.origin
+}
+function allowedScope(origin: string) {
+  const scope = connectionScope(new URL(origin))
+  if (!scope) throw new ConnectionError(403, '该服务器地址不在允许的网络范围内')
+  return scope
+}
+export function connectedOrigin(value: unknown): string {
+  const origin = parseOrigin(value)
+  allowedScope(origin)
+  return origin
 }
 function account(value: unknown): ServerAccount {
   const v = value as Record<string, unknown> | null
@@ -53,7 +65,7 @@ export class ConnectedServers {
   constructor(private readonly path: string, private readonly request: typeof fetch = fetch) {
     if (existsSync(path)) {
       const data: unknown = JSON.parse(readFileSync(path, 'utf8'))
-      if (!Array.isArray(data) || data.length > 100 || data.some(v => !v || typeof v.id !== 'string' || !idPattern.test(v.id) || typeof v.owner !== 'string' || typeof v.name !== 'string' || connectedOrigin(v.origin) !== v.origin || (v.cookie !== undefined && !/^lumo_auth_session=[A-Za-z0-9_-]{16,512}$/u.test(v.cookie)))) throw new Error('服务器连接存储损坏，已保留原文件')
+      if (!Array.isArray(data) || data.length > 100 || data.some(v => !v || typeof v.id !== 'string' || !idPattern.test(v.id) || typeof v.owner !== 'string' || typeof v.name !== 'string' || parseOrigin(v.origin) !== v.origin || (v.cookie !== undefined && !/^lumo_auth_session=[A-Za-z0-9_-]{16,512}$/u.test(v.cookie)))) throw new Error('服务器连接存储损坏，已保留原文件')
       this.records = data.map(value => ({ ...value, ...(value.account ? { account: storedAccount(value.account) } : {}), authenticated: Boolean(value.cookie) }))
       if (this.records.some(value => value.cookie && !value.account) || new Set(this.records.map(value => JSON.stringify([value.owner, value.id]))).size !== this.records.length) throw new Error('服务器连接存储损坏，已保留原文件')
       chmodSync(path, 0o600)
@@ -74,7 +86,10 @@ export class ConnectedServers {
   }
   private invalidate(record: StoredConnection) { delete record.cookie; record.authenticated = false; this.save() }
   private async call(origin: string, path: string, init: RequestInit = {}): Promise<Response> {
-    return this.request(`${origin}${path}`, { ...init, redirect: 'manual', signal: init.signal ?? AbortSignal.timeout(20_000), headers: { accept: 'application/json', origin, ...init.headers } })
+    // Reapply policy to persisted records too, without making a previously
+    // configured private server prevent the entire address book from opening.
+    const transport = { dispatcher: connectionDispatcher(allowedScope(origin)) }
+    return this.request(`${origin}${path}`, { ...init, ...transport, redirect: 'manual', signal: init.signal ?? AbortSignal.timeout(20_000), headers: { accept: 'application/json', origin, ...init.headers } })
   }
   async challenge(identity: RequestIdentity, input: { origin?: unknown; name?: unknown }) {
     const origin = connectedOrigin(input.origin)

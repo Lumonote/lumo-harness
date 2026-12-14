@@ -43,8 +43,8 @@ export class DurableMeter {
         }
       }
       const id = randomUUID()
-      await client.query(`INSERT INTO llm_meter_intents(id,context,trace_id,logical_model,actual_model,deployment_id,rate_in,rate_out,strict,reserved_tokens,reserved_cents,scope_ref)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, [id, JSON.stringify(ctx), input.traceId, input.logicalModel, input.actualModel, input.deploymentId, input.rateIn ?? null, input.rateOut ?? null, strict, strict ? tokens : 0, cents, scopeRef])
+      await client.query(`INSERT INTO llm_meter_intents(id,context,trace_id,logical_model,actual_model,deployment_id,rate_in,rate_out,strict,reserved_tokens,reserved_cents,scope_ref,realm)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`, [id, JSON.stringify(ctx), input.traceId, input.logicalModel, input.actualModel, input.deploymentId, input.rateIn ?? null, input.rateOut ?? null, strict, strict ? tokens : 0, cents, scopeRef, ctx.realm ?? ''])
       await client.query('COMMIT')
       return { approved: true, reason: 'ok', state, ledgerRef: id }
     } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e } finally { client.release() }
@@ -58,8 +58,8 @@ export class DurableMeter {
     const client = await this.pool.connect()
     try {
       await client.query('BEGIN')
-      await client.query(`INSERT INTO llm_meter_intents(id,context,trace_id,logical_model,actual_model,deployment_id,phase,usage_state,observed,scope_ref,accounted_tokens)
-        VALUES($1,$2,$3,$4,$4,$5,'pending',$6,$7,$8,$9)`, [randomUUID(), JSON.stringify(record.context), record.traceId ?? 'legacy-llm-cross-section', record.model, `legacy:${record.model}`, observed.state, JSON.stringify(observed), record.context.budgetScopeRef ?? record.context.sessionRef, tokens])
+      await client.query(`INSERT INTO llm_meter_intents(id,context,trace_id,logical_model,actual_model,deployment_id,phase,usage_state,observed,scope_ref,accounted_tokens,realm)
+        VALUES($1,$2,$3,$4,$4,$5,'pending',$6,$7,$8,$9,$10)`, [randomUUID(), JSON.stringify(record.context), record.traceId ?? 'legacy-llm-cross-section', record.model, `legacy:${record.model}`, observed.state, JSON.stringify(observed), record.context.budgetScopeRef ?? record.context.sessionRef, tokens, record.context.realm ?? ''])
       for (const [kind, owner] of [['user', record.context.userId], ['project', record.context.projectId]]) await client.query('UPDATE budget_trees SET budget=budget-$3 WHERE kind=$1 AND id=$2', [kind, owner, tokens])
       await client.query('COMMIT')
     } catch (error) { await client.query('ROLLBACK').catch(() => {}); throw error } finally { client.release() }
@@ -108,7 +108,9 @@ export class DurableMeter {
       if (![inputTokens, outputTokens].every(n => valid(n) && Number.isSafeInteger(n))) throw new Error('invalid known usage')
       const tokens = inputTokens! + outputTokens!
       if (!Number.isSafeInteger(tokens)) throw new Error('invalid settlement amount')
-      const ctx = intent.context as MeterContext
+      const ctx: MeterContext = { ...intent.context }
+      if (intent.realm) ctx.realm = intent.realm
+      else delete ctx.realm
       const delta = tokens - Number(intent.accounted_tokens ?? 0)
       for (const [kind, owner] of [['user', ctx.userId], ['project', ctx.projectId]]) await client.query('UPDATE budget_trees SET budget=budget-$3 WHERE kind=$1 AND id=$2', [kind, owner, delta])
       await client.query(`UPDATE llm_meter_intents SET accounted_tokens=$2,observed=$3,usage_state='known',updated_at=now() WHERE id=$1`, [id, tokens, JSON.stringify(observation)])

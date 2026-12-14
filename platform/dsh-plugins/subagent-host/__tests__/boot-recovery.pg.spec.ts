@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
+import { JOB_CONTROL_DDL } from '../../job-control/src/pg-job-control.ts'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { PgDurableStartGuard, PgHostBootLease, HostBootLeaseError } from '../src/durable-start-guard.ts'
 import { PgSubagentReceipts, ReceiptConflictError } from '../../../shared/subagent-receipts.ts'
@@ -22,9 +23,10 @@ describe.skipIf(!dsn)('execution host process lease and crash receipts', () => {
     await pool.query('CREATE TABLE scheduler_tasks(task_id TEXT PRIMARY KEY,realm TEXT,node_id TEXT,attempt INTEGER,state TEXT)')
     await new PgDurableStartGuard(pool, 'N1').init()
     await receipts.init()
+    await pool.query(JOB_CONTROL_DDL)
   })
   beforeEach(async () => {
-    await pool.query('TRUNCATE scheduler_tasks,subagent_start_guard,subagent_host_boot,subagent_callback_outbox,subagent_callback_inbox')
+    await pool.query('TRUNCATE job_result_event,job_event_seq,job_execution,scheduler_tasks,subagent_start_guard,subagent_host_boot,subagent_callback_outbox,subagent_callback_inbox')
     await pool.query("INSERT INTO scheduler_tasks VALUES('child','realm','N1',1,'PLACED')")
   })
   afterAll(async () => { await pool.end(); await admin.query('DROP SCHEMA ' + schema + ' CASCADE'); await admin.end() })
@@ -37,6 +39,26 @@ describe.skipIf(!dsn)('execution host process lease and crash receipts', () => {
     await pool.query("UPDATE subagent_host_boot SET expires_at=clock_timestamp()-interval '1 second' WHERE node_id=$1", [nodeId])
   }
   async function outbox() { return (await pool.query('SELECT run_id,payload,callback_url FROM subagent_callback_outbox ORDER BY run_id')).rows }
+
+  it.each(['failed', 'completed', 'killed'] as const)('settles the exact orphaned execution once as %s from its receipt', async status => {
+    const previous = await owner()
+    await previous.guard.admit(request)
+    await pool.query(`INSERT INTO job_execution(session_ref,node_id,job_id,kind,label,status,started_at,started_recorded) VALUES
+      ('parent','N1','child','subagent','work','stopping',1,true),('parent','N1','unrelated','subagent','work','running',1,true),
+      ('parent','N2','child','subagent','work','running',1,true),('other','N1','child','subagent','work','running',1,true)`)
+    await pool.query("INSERT INTO job_event_seq VALUES ('parent', 9)")
+    if (status !== 'failed') await previous.guard.callbackStore(request).enqueue('realm', request.callbackUrl, { ...result, stopReason: status === 'killed' ? 'aborted' : 'completed' })
+    await expire()
+    const next = await owner()
+    await Promise.all([next.guard.recoverAbandoned(['realm'], origins), next.guard.recoverAbandoned(['realm'], origins)])
+    await next.guard.recoverAbandoned(['realm'], origins)
+    const jobs = await pool.query('SELECT session_ref,node_id,job_id,status,finished_recorded FROM job_execution')
+    expect(jobs.rows.filter(row => row.status !== 'running')).toEqual([
+      { session_ref: 'parent', node_id: 'N1', job_id: 'child', status, finished_recorded: true },
+    ])
+    expect((await pool.query('SELECT seq,event_type,status,job_id FROM job_result_event')).rows)
+      .toEqual([{ seq: '8', event_type: 'job/finished', status, job_id: 'child' }])
+  })
 
   it('admits one of concurrent boot acquisitions and never displaces a live owner', async () => {
     const candidates = Array.from({ length: 6 }, () => new PgHostBootLease(pool, 'N1'))

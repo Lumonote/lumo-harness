@@ -15,21 +15,13 @@
 #   `transport:0`），以及 `metric_value` 只认带标签的序列行（无标签的 gauge 一律被判成
 #   「没装配」）——两条都**只在假服务上才暴露得出来**，而两条都会让结论指向反方向。
 #
-# 覆盖：
-#   依赖 1 条 + 正向 2 条（全绿 / 「已配事件源」的 400 也算通过）
-#   + 反向 11 条（8 类行为错 + 2 条自身守卫 + 缺令牌）+ 派生对照 5 条
-#
-# 正向为什么要两条：**「正确」不止一种形状**。terminal-gateway 对普通 GET 的正确回答
-# 取决于事件源配没配（未配 503+no_event_source / 已配在握手处 400，见 `server.go:106-127`），
-# 而「已配事件源」正是 C4 清单上那条**排期中的**接线。只钉住 503 这一种，探针就会在
-# 接线推进的那一刻对着一个正确的部署报红——那比不报还坏：下一个人会把探针改坏。
-# 所以两个形状各有一条正向用例。
-#
+# 未登录请求只能得到明确的身份拒绝。另以用户会话校验完整的在线列表转发。
 # 依赖：bash、curl、python3（只用标准库）。**不需要** docker / 集群 / docker 守护进程。
 #
 # 用法：platform/deploy/probes-cluster-verify.sh
 
 set -euo pipefail
+unset LUMO_PROBE_SESSION_TOKEN LUMO_PROBE_SESSION_REF
 
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROBE="$HERE/probes-cluster.sh"
@@ -122,16 +114,15 @@ def handler_for(service):
                         return send(self, 401, {"error": "unauthorized"})
                     if SCENARIO == "terminal-fabricates":
                         return send(self, 200, {"session_ref": "x", "events": []})
-                    if SCENARIO == "terminal-configured":
-                        return send(self, 400, b"missing Sec-WebSocket-Key", "text/plain")
-                    return send(self, 503, {"error": "no_event_source",
-                                            "message": "终端网关未配置 session/event 历史源"})
+                    if self.headers.get("Authorization") == "Bearer test-session" and path == "/v1/terminals/s1/presence":
+                        return send(self, 200, {"session_ref": "s1", "presence": []})
+                    return send(self, 401, {"error": "edge_identity"})
                 return send(self, 404, {"error": "not found"})
             if service == "terminal":
                 if path.endswith("/presence"):
                     if SCENARIO == "presence-shape":
                         return send(self, 200, {"items": []})
-                    return send(self, 200, {"session_ref": "x", "presence": []})
+                    return send(self, 403, b"terminal_identity_required", "text/plain")
                 return send(self, 503, {"error": "no_event_source"})
             if path == "/metrics":
                 # 刻意两种序列形态各用一次：带标签（`name{...} 0`）与不带标签（`name 0`）。
@@ -281,19 +272,7 @@ if start_server good; then
 fi
 
 if start_server terminal-configured; then
-  # 「正确」的第二种形状：事件源配好了的部署，普通 GET 在握手处被拒（400）。
-  # 这一条防的是探针**在接线推进之后变成假警报**——期望值写成「必须 503」时，
-  # 一个接线更完整的部署反而会红。
-  run_probe "$TOPOLOGY"
-  if [[ "$PROBE_RC" -ne 0 ]]; then
-    fail "terminal 已配事件源（400）：本该通过，实际退出码 ${PROBE_RC}"
-    sed 's/^/    /' "$WORK/probe.out" >&2
-  elif grep -qF "已配事件源" "$WORK/probe.out"; then
-    ok "terminal 已配事件源 → 400 也算通过（探针不把「接线更完整」报成故障）"
-  else
-    fail "terminal 已配事件源（400）：退出了 0，但输出里没有说明这是哪种形状"
-    sed 's/^/    /' "$WORK/probe.out" >&2
-  fi
+  LUMO_PROBE_SESSION_TOKEN=test-session LUMO_PROBE_SESSION_REF=s1 expect_pass "已登录终端转发" "用户会话经 Edge" "$TOPOLOGY"
 fi
 
 # ---------------------------------------------------------------------------

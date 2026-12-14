@@ -134,6 +134,7 @@ func (s *Server) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/session-execution/sessions/{ref}/{operation}", s.handleExecutionLease)
 	mux.HandleFunc("GET /v1/session-migrations/{ref}", s.handleSessionMigration)
 	mux.HandleFunc("POST /v1/session-migrations/{ref}/checkpoint", s.handleSessionMigration)
+	mux.HandleFunc("POST /v1/session-migrations/{ref}/{migrationID}/abort", s.handleSessionMigration)
 	mux.HandleFunc("POST /v1/session-migrations/{ref}/{migrationID}/activate", s.handleSessionMigration)
 }
 
@@ -327,6 +328,41 @@ type controlRequest struct {
 	AskID         string `json:"ask_id,omitempty"`
 }
 
+type controlIdentity struct {
+	realm, user string
+	roles       map[string]bool
+}
+
+func trustedControlIdentity(r *http.Request) (controlIdentity, bool) {
+	var out controlIdentity
+	readOne := func(name string) (string, bool) {
+		values := r.Header.Values(name)
+		if len(values) != 1 || values[0] == "" || strings.TrimSpace(values[0]) != values[0] {
+			return "", false
+		}
+		return values[0], true
+	}
+	var ok bool
+	if out.realm, ok = readOne("X-Lumo-Realm"); !ok {
+		return out, false
+	}
+	if out.user, ok = readOne("X-Lumo-User"); !ok {
+		return out, false
+	}
+	roles, ok := readOne("X-Lumo-Roles")
+	if !ok {
+		return out, false
+	}
+	out.roles = make(map[string]bool)
+	for _, role := range strings.Split(roles, ",") {
+		if role == "" || strings.TrimSpace(role) != role {
+			return controlIdentity{}, false
+		}
+		out.roles[role] = true
+	}
+	return out, true
+}
+
 func (s *Server) handleControl(w http.ResponseWriter, r *http.Request, sessionRef string) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
@@ -338,6 +374,34 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request, sessionRe
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
+	identity, ok := trustedControlIdentity(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "identity_required", "控制指令需要可信的 realm、user 与 roles 网关头")
+		return
+	}
+	role := in.Role
+	if role == "" {
+		for _, candidate := range []string{"platform_admin", "realm_admin", "admin", "approver", "operator"} {
+			if identity.roles[candidate] {
+				role = candidate
+				break
+			}
+		}
+	}
+	if role == "" || !identity.roles[role] {
+		writeError(w, http.StatusForbidden, "role_not_granted", "请求角色不在网关确认的角色集合中")
+		return
+	}
+	if s.opts.Owners == nil {
+		writeError(w, http.StatusServiceUnavailable, "owner_store_unavailable", "控制授权依赖的会话所有者存储未装配")
+		return
+	}
+	actors, err := s.opts.Owners.ControlActors(r.Context(), sessionRef, identity.realm, in.Command)
+	if err != nil {
+		s.log.Error("读取会话控制授权失败", "session", sessionRef, "realm", identity.realm, "err", err)
+		writeError(w, http.StatusServiceUnavailable, "owner_store_unavailable", "读取会话控制授权失败")
+		return
+	}
 	if s.opts.Execute == nil {
 		// 裁决器没装配 = 服务没接线，不能回「已生效」。
 		writeError(w, http.StatusServiceUnavailable, "no_executor", "控制面未装配裁决器")
@@ -346,8 +410,8 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request, sessionRe
 
 	res, err := s.opts.Execute(r.Context(), control.Request{
 		SessionRef: sessionRef, Command: state.Command(in.Command),
-		Realm: in.Realm, Role: in.Role, Actor: in.Actor,
-		Reason: in.Reason, CorrelationID: in.CorrelationID, AskID: in.AskID,
+		Realm: identity.realm, Role: role, Actor: identity.user,
+		SessionOwners: actors, Reason: in.Reason, CorrelationID: in.CorrelationID, AskID: in.AskID,
 	})
 	if err != nil {
 		if errors.Is(err, control.ErrInvalidRequest) {

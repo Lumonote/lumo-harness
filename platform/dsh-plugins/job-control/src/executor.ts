@@ -58,9 +58,17 @@ export class JobControlExecutor {
     cancel: (reason?: string) => void | Promise<void>,
   ): Promise<JobRef> {
     const ref: JobRef = { ...partial, node: this.nodeId }
-    this.external.set(formatJobRef(ref), { cancel })
-    await this.inbox.record({ ref, ...snapshot })
-    return ref
+    const key = formatJobRef(ref)
+    if (this.external.has(key)) throw new Error('job-control: job is already registered')
+    const entry = { cancel }
+    this.external.set(key, entry)
+    try {
+      await this.inbox.record({ ref, ...snapshot })
+      return ref
+    } catch (error) {
+      if (this.external.get(key) === entry) this.external.delete(key)
+      throw error
+    }
   }
 
   async settle(ref: JobRef, snapshot: LocalJobRegistration): Promise<void> {

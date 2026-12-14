@@ -347,6 +347,9 @@ func (s *Store) Init(ctx context.Context) error {
 	if _, err := s.pool.Exec(ctx, sessionOwnerDDL); err != nil {
 		return fmt.Errorf("建 session_owners 表失败: %w", err)
 	}
+	if _, err := s.pool.Exec(ctx, sessionControllerDDL); err != nil {
+		return fmt.Errorf("initialize session controller ACL: %w", err)
+	}
 	if _, err := s.pool.Exec(ctx, sessionExecutionDDL); err != nil {
 		return fmt.Errorf("initialize Session execution leases: %w", err)
 	}

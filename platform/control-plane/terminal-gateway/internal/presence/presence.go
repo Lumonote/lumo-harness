@@ -8,6 +8,7 @@
 package presence
 
 import (
+	"context"
 	"sort"
 	"sync"
 	"time"
@@ -24,6 +25,22 @@ type Entry struct {
 	Renderers  []capability.RendererKey
 	LastSeen   time.Time
 }
+
+// Registry uses one live generation per session and terminal across replicas.
+type Registry interface {
+	Join(context.Context, Entry) (Lease, error)
+	List(context.Context, string) ([]Entry, error)
+	HeartbeatInterval() time.Duration
+}
+type Lease interface {
+	Renew(context.Context) (bool, error)
+	Release(context.Context) error
+}
+
+func (s *Store) Join(_ context.Context, e Entry) (Lease, error)      { return s.Register(e), nil }
+func (s *Store) List(_ context.Context, ref string) ([]Entry, error) { return s.Snapshot(ref), nil }
+func (r *Registration) Renew(context.Context) (bool, error)          { return r.Refresh(), nil }
+func (r *Registration) Release(context.Context) error                { r.Leave(); return nil }
 
 // Clock 用于注入可控时间，便于测试过期逻辑。默认 time.Now。
 type Clock func() time.Time
@@ -78,7 +95,12 @@ func (r *Registration) Refresh() bool {
 	if s.sessions[r.entry.SessionRef][r.entry.TerminalID] != r {
 		return false
 	}
-	r.entry.LastSeen = s.clock()
+	now := s.clock()
+	if now.Sub(r.entry.LastSeen) >= s.ttl {
+		s.remove(r)
+		return false
+	}
+	r.entry.LastSeen = now
 	return true
 }
 
@@ -86,6 +108,11 @@ func (r *Registration) Leave() {
 	s := r.store
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.remove(r)
+}
+
+// Caller holds s.mu.
+func (s *Store) remove(r *Registration) {
 	ref, id := r.entry.SessionRef, r.entry.TerminalID
 	if m := s.sessions[ref]; m[id] == r {
 		delete(m, id)
@@ -96,7 +123,7 @@ func (r *Registration) Leave() {
 }
 
 // Snapshot 返回某会话当前**未过期**的 presence 列表，按 TerminalID 排序以稳定输出。
-// 过期的判定只看 (now - LastSeen) <= ttl，故进程被杀而回调不到的条目会随真实时间被过滤掉。
+// 过期的判定只看 (now - LastSeen) < ttl，故进程被杀而回调不到的条目会随真实时间被过滤掉。
 func (s *Store) Snapshot(sessionRef string) []Entry {
 	now := s.clock()
 	s.mu.Lock()
@@ -105,8 +132,10 @@ func (s *Store) Snapshot(sessionRef string) []Entry {
 	out := make([]Entry, 0, len(src))
 	for _, r := range src {
 		e := r.entry
-		if now.Sub(e.LastSeen) <= s.ttl {
+		if now.Sub(e.LastSeen) < s.ttl {
 			out = append(out, e)
+		} else {
+			s.remove(r)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].TerminalID < out[j].TerminalID })
@@ -126,8 +155,10 @@ func (s *Store) PublishMetrics() {
 	for sess, m := range s.sessions {
 		n := 0
 		for _, r := range m {
-			if now.Sub(r.entry.LastSeen) <= s.ttl {
+			if now.Sub(r.entry.LastSeen) < s.ttl {
 				n++
+			} else {
+				s.remove(r)
 			}
 		}
 		if n > 0 {
@@ -136,6 +167,10 @@ func (s *Store) PublishMetrics() {
 	}
 	s.mu.Unlock()
 
+	publishCounts(counts)
+}
+
+func publishCounts(counts map[string]float64) {
 	points := make([]observability.GaugePoint, 0, len(counts))
 	for sess, n := range counts {
 		points = append(points, observability.GaugePoint{

@@ -510,39 +510,14 @@ describe('applyLumoDshOverrides', () => {
     expect(originals[2]).not.toContain('ClientActivationError')
   })
 
-  it('旧版web启动仍兼容原有逐插件失败隔离', () => {
+  it('不再改写缺少原生启动审计的旧版本', () => {
     const root = stagePristineUpstream('legacy-boot')
-    writeFileSync(resolve(root, 'packages/client/web/src/boot-client.ts'),
-      "import { STATE_LABELS } from './loader-status.ts'\n"
-        + "    throw new Error(`web boot: ${String(failures.length)} entr${failures.length === 1 ? 'y' : 'ies'} did not activate\\n${failures.join('\\n')}`)\n")
-    writeFileSync(resolve(root, 'packages/client/modules/src/client/entries.ts'),
-      "      await Promise.all(this.desired.plugins.map(async ({ id }) => {\n"
-        + "        await this.create(loader, id)\n"
-        + "      }))\n"
-        + "      await loader.await()\n")
-    writeFileSync(resolve(root, 'packages/client/web/src/boot.ts'),
-      "import { bootClient } from './boot-client.ts'\n"
-        + "   * Load and activate every client entry, then hand the mount point to the\n"
-        + "   * UI renderer. Plugin failures remain visible on the boot page.\n"
-        + "      await bootClient({\n"
-        + "        ctx,\n"
-        + "        modules: this.modules,\n"
-        + "        manifest: this.manifest,\n"
-        + "        onEntryState: (name, state) => {\n"
-        + "          if (onFailure === undefined || state !== 'failed') this.page.setState(name, state)\n"
-        + "        },\n"
-        + "      })\n"
-        + "      await mountClient(ctx, this.container)\n")
-    applyLumoDshOverrides(root)
-    const source = read(root, 'packages/client/web/src/boot.ts')
-    const audit = read(root, 'packages/client/web/src/boot-client.ts')
-    expect(source).toContain('LUMO_BEST_EFFORT_BOOT')
-    expect(source).toMatch(/try \{\n\s+await bootClient\(\{/u)
-    expect(source).not.toContain('entryStates')
-    expect(audit).toContain('throw new ClientActivationError(failures)')
-    expect(source).toContain('if (!(bootFailure instanceof ClientActivationError)) throw bootFailure')
-    expect(source).toContain("if (ctx.get('uiRenderer') === undefined)")
-    expect(source).toMatch(/for \(const failure of bootFailure.failures\)[^]*await mountClient\(ctx, this\.container\)/u)
+    const file = 'packages/client/web/src/boot-client.ts'
+    const legacy = 'export async function bootClient() {}'
+    writeFileSync(resolve(root, file), legacy)
+    expect(() => applyLumoDshOverrides(root)).toThrow(/boot-client\.ts/u)
+    expect(diagnoseOverlayAnchors(root)).toEqual([expect.objectContaining({ file, kind: 'missing' })])
+    expect(read(root, file)).toBe(legacy)
   })
 
   it('原生启动的未知关键插件失败处理仍会报锚点失配', () => {
@@ -560,12 +535,14 @@ describe('applyLumoDshOverrides', () => {
     // 只让快照自己重编这些包。补丁打在没登记的包上 = 改了源码但产物仍是旧的
     // （上一轮 ui-sidebar 插槽缺失就是这么安静漏出去的），因此逐个核对。
     // 根级文件（tsdown.config.ts）不属于任何包，按定义没有可登记的目录。
-    const directories = new Set(PATCHED
+    const root = stagePristineUpstream('rebuilt')
+    const originals = new Map(PATCHED.map(file => [file, read(root, file)]))
+    applyLumoDshOverrides(root)
+    const directories = new Set(PATCHED.filter(file => originals.get(file) !== read(root, file))
       .map(path => /^(packages\/[^/]+\/[^/]+)\//u.exec(path)?.[1])
       .filter((directory): directory is string => directory !== undefined))
     expect(directories.size).toBeGreaterThan(0)
     for (const directory of directories) {
-      if (['packages/client/ui-conversation', 'packages/client/ui-sidebar', 'packages/client/ui-workspace'].includes(directory)) continue
       expect(overriddenPackageDirectories, `${directory} 未登记,补丁不会进产物`).toContain(directory)
     }
   })

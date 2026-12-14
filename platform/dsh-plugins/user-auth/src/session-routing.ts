@@ -9,7 +9,7 @@ import { SessionRequestError, sessionUpstreamError, publicSessionRequestError } 
 import { SessionMigrationClient, SessionMigrationError, migrationActions } from './session-migration.ts'
 
 const streams = new Set(['follow','observeState','observeEvent','observeProjections'])
-const unary = new Set(['fork','state','wait','events','page','projections','rename','prompt','cancel','updateQueue','models','selectModel','interactionList','interactionAnswer','connectorInspect','connectorQuery','connectorInvestigate','attachmentList','attachmentInventory','retireAttachment','checkpoint','recover'])
+const unary = new Set(['fork','state','wait','events','page','projections','rename','prompt','cancel','updateQueue','models','selectModel','interactionList','interactionAnswer','connectorInspect','connectorQuery','connectorInvestigate','attachmentList','attachmentInventory','retireAttachment','checkpoint','recover','abortMigration'])
 export const SESSION_RUNTIME_PATH = '/lumo/runtime/session'
 /** Origins are deployment configuration, never browser input or registration
  * data. A current authority fact must agree with the pinned origin as well. */
@@ -53,16 +53,19 @@ export function routeSessionTransport(local: AuthenticatedSessionTransport,confi
     await authority();await authorizeProject(principal)
     const owner=await owners.get(realm,refOf(request))
     if(owner.state!=='active'||owner.owner_user_id!==principal.user_id||owner.project_id!==config.projectId) throw new SessionExecutionFencedError()
-    if(config.migration&&action!=='recover') {
+    if(config.migration&&action!=='recover'&&action!=='abortMigration') {
       const receipt=await migrations.get(realm,owner.session_ref,undefined,signal)
       if(receipt?.state==='checkpointed')throw new SessionMigrationError('session_migration_frozen')
     }
     let destinationNode=owner.node_id
-    if(action==='recover') {
+    if(action==='recover'||action==='abortMigration') {
       if(!config.migration||typeof request.migrationId!=='string')throw new SessionMigrationError('session_migration_invalid')
       const receipt=await migrations.get(realm,owner.session_ref,request.migrationId,signal)
       if(!receipt||receipt.realm!==realm||receipt.owner_user_id!==principal.user_id||receipt.project_id!==config.projectId)throw new SessionMigrationError('session_migration_invalid')
-      destinationNode=receipt.target_node_id
+      if(action==='recover') {
+        if(!['checkpointed','activated'].includes(receipt.state) || owner.node_id!==(receipt.state==='activated'?receipt.target_node_id:receipt.source_node_id))throw new SessionMigrationError('session_migration_invalid')
+        destinationNode=receipt.target_node_id
+      } else if(receipt.state==='activated'||owner.node_id!==receipt.source_node_id)throw new SessionMigrationError('session_migration_invalid')
     }
     if(destinationNode===config.nodeId) return undefined
     const origin=routes.get(destinationNode)

@@ -162,6 +162,7 @@ export async function postChildStop(opts: {
  * 通不过边界校验的宿主在 `codeOf` 内被归为 `internal`(未知状态一律当作 internal,不猜)。
  */
 function codeOf(wireCode: string | undefined, status: number): SeamErrorCode {
+  if (status === 401 || status === 403) return 'forbidden'
   const mapped = wireCode ?? codeForStatus(status)
   if (mapped === 'forbidden' || mapped === 'invalid' || mapped === 'unavailable'
     || mapped === 'timeout' || mapped === 'internal' || mapped === 'capability_unavailable') {

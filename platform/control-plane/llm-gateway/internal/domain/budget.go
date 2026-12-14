@@ -132,6 +132,7 @@ type CostEvent struct {
 
 // Attribution 归因八维（缺一即拒绝入账——与 ledger.Attribution 同构）。
 type Attribution struct {
+	Realm       string `json:"realm,omitempty"`
 	UserID      string `json:"userId"`
 	DeptID      string `json:"deptId"`
 	Role        string `json:"role"`

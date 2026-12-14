@@ -20,6 +20,21 @@ class FakeInbox implements JobControlInbox {
 }
 
 describe('JobControlExecutor', () => {
+  it('releases failed registrations without overwriting a live cancellation handle', async () => {
+    const inbox = new FakeInbox()
+    const executor = new JobControlExecutor('node', { list: () => [], kill: () => 'requested' }, inbox)
+    const partial = { sessionRef: 'parent', jobId: 'child' }
+    const snapshot = { kind: 'subagent', label: 'work', status: 'running' as const, startedAt: 1 }
+    const cancel = vi.fn()
+    vi.spyOn(inbox, 'record').mockRejectedValueOnce(new Error('commit failed'))
+    await expect(executor.register(partial, snapshot, vi.fn())).rejects.toThrow('commit failed')
+    const ref = await executor.register(partial, snapshot, cancel)
+    await expect(executor.register(partial, snapshot, vi.fn())).rejects.toThrow('already registered')
+    inbox.pending = [{ correlationId: 'stop', ref, command: 'kill', reason: 'requested' }]
+    await executor.drainOnce()
+    expect(cancel).toHaveBeenCalledExactlyOnceWith('requested')
+  })
+
   it('exports only session-owned jobs as node-addressed JobRefs', async () => {
     const inbox = new FakeInbox()
     const registry = {

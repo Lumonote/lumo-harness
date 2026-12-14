@@ -36,6 +36,8 @@ allow if {
   input.realm != ""
   input.actor != ""
   input.sessionRef != ""
+  input.sessionOwners
+  input.actor in input.sessionOwners
   input.command in commands[input.role]
 }
 

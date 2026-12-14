@@ -275,7 +275,11 @@ func (s *Server) RunStallReaper(ctx context.Context, interval, maxStall time.Dur
 
 // reapStalled 跑一轮收割。
 func (s *Server) reapStalled(ctx context.Context, maxStall time.Duration) {
-	if s.elec == nil || !s.elec.IsLeader() {
+	if s.elec == nil {
+		return
+	}
+	lease := s.elec.Current()
+	if lease == nil {
 		return
 	}
 	snap := s.snapshot()
@@ -313,7 +317,7 @@ func (s *Server) reapStalled(ctx context.Context, maxStall time.Duration) {
 
 	dead := 0
 	for _, c := range candidates {
-		ok, err := s.store.DeadLetter(ctx, store.DeadLetterRecord{
+		ok, err := s.store.DeadLetter(ctx, lease, store.DeadLetterRecord{
 			TaskID: c.row.TaskID, Attempt: c.row.Attempt, Realm: c.row.Realm,
 			ClusterID: c.row.ClusterID, NodeID: c.row.NodeID,
 			Reason: c.reason, StalledMS: c.stalled.Milliseconds(),

@@ -404,6 +404,9 @@ importers:
       fflate:
         specifier: 0.8.3
         version: 0.8.3
+      ipaddr.js:
+        specifier: 2.5.0
+        version: 2.5.0
       marked:
         specifier: 17.0.1
         version: 17.0.1
@@ -419,6 +422,9 @@ importers:
       saxes:
         specifier: 5.0.1
         version: 5.0.1
+      undici:
+        specifier: 7.29.0
+        version: 7.29.0
     devDependencies:
       '@types/node':
         specifier: link:../../../deepseek-harness/node_modules/@types/node
@@ -589,6 +595,9 @@ importers:
       '@deepseek-ai/cordis':
         specifier: link:../../../deepseek-harness/vendor/cordis
         version: link:../../../deepseek-harness/vendor/cordis
+      '@deepseek-ai/dsh-tools':
+        specifier: link:../../../deepseek-harness/packages/core/tools
+        version: link:../../../deepseek-harness/packages/core/tools
       '@deepseek-ai/schemastery':
         specifier: link:../../../deepseek-harness/vendor/schemastery
         version: link:../../../deepseek-harness/vendor/schemastery

@@ -135,13 +135,13 @@ func TestPgLatestSeqTracksMax(t *testing.T) {
 	ctx := context.Background()
 	ref := "sess-head-" + time.Now().Format("150405.000000")
 
-	// 未知会话必须是 0，不是错误：终端问一个还没有事件的会话是正常路径。
+	// 未知会话必须是 BeforeFirst，不是错误：终端问一个还没有事件的会话是正常路径。
 	seq, err := src.LatestSeq(ctx, ref)
 	if err != nil {
 		t.Fatalf("未知会话不应报错: %v", err)
 	}
-	if seq != 0 {
-		t.Fatalf("未知会话的水位应为 0，实得 %d", seq)
+	if seq != BeforeFirst {
+		t.Fatalf("未知会话的水位应为 BeforeFirst，实得 %d", seq)
 	}
 
 	seedLog(t, pool, ref, 1, 3)
@@ -382,4 +382,38 @@ func countRows(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) int64 
 		t.Fatalf("计数失败: %v", err)
 	}
 	return n
+}
+
+func TestPgZeroSequenceReplayAndLive(t *testing.T) {
+	pool := testPool(t)
+	src, _ := NewPg(Options{Pool: pool, Interval: 10 * time.Millisecond})
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	ref := "zero-" + time.Now().Format("150405.000000")
+	sub, err := src.Subscribe(ctx, ref)
+	if err != nil || sub.Through != BeforeFirst {
+		t.Fatal(sub, err)
+	}
+	seedLog(t, pool, ref, 0, 0)
+	select {
+	case e, ok := <-sub.Live:
+		if !ok || e.Seq != 0 {
+			t.Fatal(e, ok)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	for cursor, want := range map[int64]int{BeforeFirst: 1, 0: 0} {
+		n := 0
+		err := src.Replay(ctx, ref, cursor, 0, func(e Event) error {
+			n++
+			if e.Seq != 0 {
+				t.Fatal(e)
+			}
+			return nil
+		})
+		if err != nil || n != want {
+			t.Fatal(cursor, n, err)
+		}
+	}
 }
