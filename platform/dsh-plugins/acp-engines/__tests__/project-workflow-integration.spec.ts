@@ -82,6 +82,21 @@ function fixture(options: { review?: string; failCheck?: boolean; suggest?: Proj
 }
 
 describe('project practice in real isolated repositories (model transport fixture)', () => {
+  it('locks local execution before handoff, survives restart and fences conflicting destinations', async () => {
+    const f=fixture();await f.prepare()
+    const draft=f.current(), target={realm:'r',user:'u',project:'p',connection:''}
+    const submit={action:'handoff',runId:draft.id,expected:draft.updatedAt,handoff:{...target,payload:'{"title":"release"}'}}
+    await expect(f.rooms.workflow('room',{...submit,expected:'stale'},scope)).rejects.toThrow('变化')
+    await f.rooms.workflow('room',submit,scope)
+    await expect(f.action('run')).rejects.toThrow('项目管理')
+    const restarted=new RoleRooms(f.host,new RoleRoomStore(f.file))
+    try {
+      await expect(restarted.workflow('room',{...submit,handoff:{...target,project:'other',plan:'p2'}},scope)).rejects.toThrow('更换')
+      await restarted.workflow('room',{...submit,handoff:{...target,plan:'plan-1'}},scope)
+      expect(restarted.view('room',scope).workflows![0]?.handoff).toEqual({...target,plan:'plan-1'})
+      expect(f.prompts).toHaveLength(0)
+    } finally {restarted.dispose()}
+  })
   it('loads each saved expert Skill into planning, implementation and independent review', async () => {
     const f = fixture({ roleSkills: true }); await f.prepare(); await f.action('suggest')
     expect((await f.finish()).state).toBe('draft')

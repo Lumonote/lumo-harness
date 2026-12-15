@@ -80,7 +80,7 @@ it('uses server filters across pages and preserves full authorized totals', asyn
 })
 
 it('filters progress by project on the server and restarts pagination', async () => {
- const full = { ...page, summary_scope: 'filtered_scope', summary: { ...page.summary, total: 12, at_risk: 0 }, next_cursor: 'next' }
+ const full = { ...page, items: page.items.map(item=>({...item,task:{...item.task,project_id:'project-a'}})), summary_scope: 'filtered_scope', summary: { ...page.summary, total: 12, at_risk: 0 }, next_cursor: 'next' }
  const request = vi.fn().mockImplementation((path: string) => Promise.resolve(path === '/auth/account' ? { roles: ['realm_admin'] } : full))
  render(<WorkforceProgressPanel request={request} />); await screen.findByText('合同审查')
  fireEvent.click(screen.getByRole('button', { name: '下一页' })); await screen.findByText('第 2 页 · 1 / 1 项')

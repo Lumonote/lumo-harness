@@ -28,6 +28,104 @@ beforeEach(() => { localStorage.clear(); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe('project workflow editing and evidence', () => {
+  it('requires consent, locks the source, and retries a lost handoff acknowledgement without duplicating a plan', async () => {
+    const writes: string[] = []
+    let revoked = true
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      const path = String(url)
+      if (path.endsWith('/capabilities')) return Response.json({ clusterReady: true })
+      if (path.endsWith('/scheduler/clusters')) return Response.json({ clusters: [] })
+      if (path.endsWith('/projects/p1/plans?defaults=1')) return Response.json({ realm:'local', user:'owner', project:'p1',
+        defaults:{ worker:'dev', reviewer:'alice', revision:1, reminder_hours:12 } })
+      if (path.includes('/projects/directory?')) return Response.json({ viewer: identity, projects: [
+        { id: 'p1', name: '发布', status: 'active', yourRole: 'editor' },
+        { id: 'p2', name: '其他项目', status: 'active', yourRole: 'viewer' },
+      ] })
+      if (path.endsWith('/projects/p1/plans') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body))
+        if (body.action === 'preflight') {
+          return Response.json({ realm: 'local', user: revoked ? 'other' : 'owner', project: 'p1', valid: true })
+        }
+        if (body.action === 'preview') {
+          expect(body).toEqual({ action: 'preview', expected_user: 'owner', expected_realm: 'local', spec: {
+            nodes: [{ instruction: '增加搜索接口', skills: ['frontend'] }], person_limit: 0,
+          } })
+          return Response.json({ realm: 'local', user: 'owner', project: 'p1', candidates: [
+            { worker_id: 'user:dev', display_name: '小李', eligible: true, active_tasks: 2, reason: '' },
+            { worker_id: 'agent:build', display_name: '构建', eligible: false, active_tasks: 0, reason: 'Agent 暂无可用节点' },
+          ] })
+        }
+        writes.push(String(init.body))
+        if (writes.length === 1) throw new Error('连接已断开')
+        return Response.json({ id: 'plan-one', project: 'p1' })
+      }
+      throw new Error(path)
+    }))
+    const action = vi.fn(async (_body: Record<string, unknown>) => true)
+    const panel = (r: RoomView) => <ProjectWorkflowPanel room={r} action={action} busy={false} stop={vi.fn()} inspect={vi.fn()} />
+    const view = render(panel(initial()))
+    fireEvent.click(screen.getByRole('button', { name: '转为项目计划' }))
+    await screen.findByRole('option', { name: '发布 · p1' })
+    expect(screen.queryByText(/其他项目/)).toBeNull()
+    fireEvent.change(screen.getByLabelText('目标项目'), { target: { value: 'p1' } })
+    expect((await screen.findByLabelText('评审联系人') as HTMLInputElement).value).toBe('alice')
+    expect(enabled('确认转入项目')).toBe(false)
+    expect(screen.queryByRole('button', { name: '匹配资源' })).toBeNull()
+    fireEvent.click(screen.getByRole('checkbox', { name: /确认向项目成员共享/ }))
+    fireEvent.click(screen.getByRole('button', { name: '匹配资源' }))
+    await screen.findByRole('option', { name: '小李 · 在办 2' })
+    expect((screen.getByRole('option', { name: /暂无可用节点/ }) as HTMLOptionElement).disabled).toBe(true)
+    fireEvent.change(screen.getByLabelText('最大并发'), { target: { value: '66' } })
+    fireEvent.click(screen.getByRole('button', { name: '确认转入项目' }))
+    await screen.findByText(/并发应为/)
+    expect(action).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText('最大并发'), { target: { value: '2' } })
+    fireEvent.click(screen.getByRole('button', { name: '确认转入项目' }))
+    await screen.findByText(/账号或项目已变化/)
+    expect(action).not.toHaveBeenCalled()
+    expect(writes).toEqual([])
+    revoked = false
+    fireEvent.click(screen.getByRole('button', { name: '确认转入项目' }))
+    await screen.findByText(/连接已断开/)
+    const locked = action.mock.calls[0]![0]
+    expect(locked).toMatchObject({ action: 'handoff', runId: 'run', expected: now, handoff: { project: 'p1', user: 'owner', realm: 'local' } })
+    expect(writes[0]).not.toMatch(/AGENTS.md|运行真实测试|npm|\/project/)
+    expect(JSON.parse(writes[0]!).spec).toMatchObject({ reviewer: 'alice', reminder_hours: 12, nodes: [{worker:'user:dev'}] })
+    const snapshot = initial()
+    snapshot.workflows[0] = { ...run, state: 'managed', handoff: locked.handoff as NonNullable<ProjectWorkflow['handoff']> }
+    view.rerender(panel(snapshot))
+    fireEvent.click(screen.getByRole('button', { name: '核对并重试移交' }))
+    await waitFor(() => expect(action).toHaveBeenCalledTimes(2))
+    expect(writes).toHaveLength(2)
+    expect(writes[0]).toBe(writes[1])
+    expect(action.mock.calls[1]![0]).toMatchObject({ handoff: { project: 'p1', plan: 'plan-one' } })
+  })
+
+  it('locates the managed handoff instead of presenting idle local progress', () => {
+    const workflow: ProjectWorkflow = { ...run, state: 'managed', handoff: { connection: '', realm: 'local', user: 'owner', project: 'p1', plan: 'plan-one' } }
+    render(<RoleRoomConversation room={{ ...room, workflows: [workflow] }} asks={[]} busy={false} send={vi.fn()} action={vi.fn()} answer={vi.fn()} workflowAction={vi.fn()} />)
+    expect(screen.queryByText(/0\/1/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '轨迹' }))
+    const timeline = within(screen.getByLabelText('轨迹时间线'))
+    fireEvent.click(timeline.getByRole('button', { name: /移交项目/ }))
+    expect(document.activeElement?.textContent).toContain('查看项目进度')
+  })
+
+  it('links project checks and independent reviews from the group trajectory to their evidence', () => {
+    const workflow: ProjectWorkflow = { ...run, state: 'ready', results: [{ ...run.checks[0]!, state: 'passed', exitCode: 0, output: '42 passed', truncated: false, commit: 'abc', startedAt: now, finishedAt: now }],
+      review: { verdict: 'approved', roleId: 'reviewer', findings: [], summary: '验收结论符合预期', commit: 'abc' } }
+    render(<RoleRoomConversation room={{ ...room, workflows: [workflow] }} asks={[]} busy={false} send={vi.fn()} action={vi.fn()} answer={vi.fn()} workflowAction={vi.fn()} />)
+    const trace = () => fireEvent.click(screen.getByRole('button', { name: '轨迹' }))
+    trace()
+    const timeline = within(screen.getByLabelText('轨迹时间线'))
+    expect(timeline.getByRole('button', { name: /npm test/ }).textContent).toContain('通过')
+    fireEvent.click(timeline.getByRole('button', { name: /独立评审/ }))
+    expect(document.activeElement?.textContent).toContain('验收结论符合预期')
+    trace()
+    fireEvent.click(within(screen.getByLabelText('轨迹时间线')).getByRole('button', { name: /npm test/ }))
+    expect(document.activeElement?.textContent).toContain('42 passed')
+  })
+
   it('prepares a scoped draft with selected context and keeps the request id on retry', async () => {
     const action = vi.fn(async () => false)
     render(<ProjectWorkflowPanel room={room} busy={false} action={action} stop={vi.fn()} inspect={vi.fn()} initialGoal="实现搜索" context={{ files: ['src/app.ts'], skills: ['review'] }} />)

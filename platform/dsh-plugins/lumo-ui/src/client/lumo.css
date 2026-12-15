@@ -21,9 +21,8 @@
    新增圆角时请照做：`border-radius: 50%; corner-shape: round;`
    --------------------------------------------------------------------------- */
 
-:root, .lumo-click-spark {
-  /* The Lumo surfaces consume the shared DSW theme contract. The fallbacks
-     keep the plugin usable when it is previewed outside the host shell. */
+:root, .lumo-click-spark, .lumo-native-agent-panel, .lumo-conversation-catalog {
+  /* Host colors are scoped to body, below :root. */
   --lumo-bg: var(--dsw-alias-bg-base, #0b0e11);
   --lumo-bg-deep: var(--dsw-alias-bg-base, #0b0e11);
   --lumo-rail: var(--dsw-specific-sidebar-fill, #10151b);
@@ -66,14 +65,18 @@
   /* 圆角、字族、表面、强调、特效强度均由主题身份 token 驱动；此处只作宿主外的回退值。 */
   --lumo-radius: 14px;
   --lumo-radius-sm: 8px;
-  /* 原为 `var(--lumo-heading)` 自引用：自定义属性引用自身会让该值成为
-     guaranteed-invalid，凡是把它写进 `font:` 简写的规则整条被丢弃。
-     主题在 body 上注入真正的标题字族，这里退回正文字族即可。 */
+  /* 标题字体由主题覆盖，默认使用正文。 */
   --lumo-heading: var(--lumo-body);
   --lumo-body: "Avenir Next", Avenir, "Noto Sans SC", "PingFang SC", ui-sans-serif, sans-serif;
   --lumo-surface-tint: 0.06;
   --lumo-mono: var(--ds-font-family-code, "SFMono-Regular", "Cascadia Mono", "Roboto Mono", ui-monospace, monospace);
-  font-family: var(--lumo-body);
+}
+:root, .lumo-click-spark { font-family: var(--lumo-body); }
+:root {
+  --lumo-control-size: 38px;
+  --lumo-control-radius: 8px;
+  --lumo-control-gap: 8px;
+  --lumo-control-type: 13px;
 }
 
 /* ---------------------------------------------------------------------------

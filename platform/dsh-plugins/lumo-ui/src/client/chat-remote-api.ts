@@ -8,7 +8,7 @@ export interface ExecutionCluster { cluster_id: string; realm: string; state: st
 export interface ExecutionCandidate { worker_id: string; user_id?: string; worker_kind?: string; display_name: string; eligible: boolean; rationale: string[]; active_tasks?: number }
 export interface ExecutionTask { id: string; title: string; intent: string; project_id?: string; state: string; business_state?: string; assigned_node_id?: string; assignee_worker_id?: string; last_error?: string }
 export interface ExecutionRun { id: string; task_id?: string; attempt: number; state: string; worker_id?: string; assigned_node_id?: string; session_ref?: string; last_error?: string }
-export interface ExecutionArtifact { id: string; name: string; content_type?: string; size_bytes?: number }
+export interface ExecutionArtifact { id: string; name: string; content_type?: string; size_bytes?: number; sha256?: string }
 export interface ExecutionSnapshot {
   task: ExecutionTask; runs: ExecutionRun[]; run?: ExecutionRun; result?: TaskResultFacts; artifacts: ExecutionArtifact[]
   control?: SessionControlFacts; resultError: string; artifactError: string; controlError: string
@@ -119,7 +119,7 @@ export async function readExecution(request: RemoteRequest, taskId: string, sele
   return snapshot
 }
 
-const states: Record<string, string> = { ASSIGNED: '已分派', QUEUED: '排队中', RUNNING: '执行中', CANCELLING: '等待停止确认', COMPLETED: '已完成', FAILED: '失败', CANCELLED: '已取消', BLOCKED: '受阻', paused: '已暂停', 'awaiting-approval': '等待审批', stopped: '已停止', aborted: '已中止', running: '执行中' }
+const states: Record<string, string> = { ASSIGNED: '已分派', QUEUED: '排队中', RUNNING: '执行中', CANCELLING: '等待停止确认', COMPLETED: '执行结束', FAILED: '失败', CANCELLED: '已取消', BLOCKED: '受阻', paused: '已暂停', 'awaiting-approval': '等待审批', stopped: '已停止', aborted: '已中止', running: '执行中' }
 export function executionState(snapshot: ExecutionSnapshot): string {
   const state = snapshot.run?.state ?? snapshot.task.state
   if (state !== 'CANCELLING' && ['ASSIGNED', 'QUEUED', 'RUNNING'].includes(state) && snapshot.control?.registered && snapshot.control.state && snapshot.control.state !== 'running') return states[snapshot.control.state] ?? snapshot.control.state

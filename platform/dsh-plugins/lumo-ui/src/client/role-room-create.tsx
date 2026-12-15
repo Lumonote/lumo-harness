@@ -16,7 +16,7 @@ import type { AgentSkill } from '../../../acp-engines/src/prompt-context.ts'
 import { EngineModelPicker } from './engine-model-picker.tsx'
 
 const defaultScenario = ROOM_SCENARIOS.find(scenario => scenario.id === 'development')!
-export const RoleRoomCreate = ({ engines, busy, create, initialAgents, recentProjects = [], refreshEngines, manageTools, identity }: { identity?: string; recentProjects?: string[]; engines: EngineProbeView[]; initialAgents?: AgentProfile[] | undefined; busy: boolean; create(config: RoomConfig): Promise<boolean>; refreshEngines?(): void; manageTools?(): void }) => {
+export const RoleRoomCreate = ({ engines, engineNotice, busy, create, initialAgents, recentProjects = [], refreshEngines, manageTools, identity }: { identity?: string; recentProjects?: string[]; engines: EngineProbeView[]; engineNotice?: string; initialAgents?: AgentProfile[] | undefined; busy: boolean; create(config: RoomConfig): Promise<boolean>; refreshEngines?(): void; manageTools?(): void }) => {
   const available = engines.filter(engine => engine.available)
   const [scenarioId, setScenarioId] = useState<RoomScenarioID | 'custom'>(initialAgents?.length ? 'custom' : 'development')
   const scenario = ROOM_SCENARIOS.find(item => item.id === scenarioId)
@@ -55,7 +55,7 @@ export const RoleRoomCreate = ({ engines, busy, create, initialAgents, recentPro
     return () => { clearTimeout(timer); controller.abort() }
   }, [identity, cwd, scenarioId, skillRevision])
   const chooseScenario = (id: RoomScenarioID | 'custom') => {
-    setScenarioId(id); setError('')
+    setScenarioId(id)
     const next = ROOM_SCENARIOS.find(item => item.id === id)
     if (!next) return
     automaticSkills.current.clear(); customizedSkills.current.clear()
@@ -63,7 +63,6 @@ export const RoleRoomCreate = ({ engines, busy, create, initialAgents, recentPro
     setRoles(nextRoles); setCoordinator(nextRoles[0]!.id); setName(next.name); setDeliverables(next.deliverables)
   }
   const [appearance, setAppearance] = useState(DEFAULT_APPEARANCE)
-  const [error, setError] = useState('')
   const request = useRef<{ signature: string; id: string } | undefined>(undefined)
   const update = (id: string, key: 'name' | 'engineId', value: string) => setRoles(rows => rows.map(r => {
     if (r.id !== id) return r
@@ -71,22 +70,33 @@ export const RoleRoomCreate = ({ engines, busy, create, initialAgents, recentPro
     if (key === 'engineId') delete next.modelId
     return next
   }))
+  const validationMessage = () => {
+    if (!cwd.trim()) return '请选择协作工作区目录'
+    if (!name.trim()) return '请填写团队名称'
+    if (scenario && (!goal.trim() || !deliverables.trim())) return '请填写协作目标和交付要求'
+    for (const [index, role] of roles.entries()) {
+      const member = `角色 ${index + 1}`
+      if (!role.name.trim() || !role.instruction.trim()) return `请在高级配置中填写${member}的${!role.name.trim() ? '名称' : '职责'}`
+      const engine = available.find(e => e.id === role.engineId)
+      if (!engine || missingAdapterCapabilities(role.requiredAdapterCapabilities, engine.adapterCapabilities).length) return `请在高级配置中为${member}选择兼容的工具`
+    }
+    if (new Set(roles.map(r => r.name.trim())).size !== roles.length) return '请在高级配置中为每个角色设置不同的名称'
+    return ''
+  }
+  const issue = validationMessage()
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (busy) return
-    if (scenario && (!goal.trim() || !deliverables.trim())) { setError('请填写协作目标和交付要求。'); return }
+    if (busy || issue) return
     const brief = scenario ? { scenario: scenario.id, goal: goal.trim(), inputs: inputs.trim(), deliverables: deliverables.trim() } : undefined
     const config = { name, cwd, coordinatorId, roles, appearance, ...(brief ? { brief } : {}) }
     const signature = JSON.stringify(config)
-    if (new Set(roles.map(r => r.name.trim())).size !== roles.length) { setError('请为每个角色设置不同的名称。'); return }
-    if (roles.some(r => !engines.some(e => e.id === r.engineId && e.available))) { setError('请为每个角色选择已检测到入口的引擎。'); return }
-    const incompatible = roles.find(role => missingAdapterCapabilities(role.requiredAdapterCapabilities, engines.find(engine => engine.id === role.engineId)?.adapterCapabilities).length)
-    if (incompatible) { setError(`${incompatible.name} 所选引擎缺少必要能力，请重新选择。`); return }
     if (request.current?.signature !== signature) request.current = { signature, id: crypto.randomUUID() }
-    setError(''); await create({ id: request.current.id, ...config })
+    await create({ id: request.current.id, ...config })
   }
   return <form className="lumo-role-create" onSubmit={event => void submit(event)}>
-    <h2>新建协作群组</h2>
+    <header><h2>新建协作群组</h2><p>创建时仅保存配置，发送第一条消息后才启动工具。</p></header>
+    <div className="lumo-role-fields"><label>团队名称<input aria-label="团队名称" value={name} disabled={busy} required maxLength={80} onChange={e => setName(e.target.value)} /></label>
+      <AgentProjectPicker value={cwd} onChange={setCwd} recent={recentProjects} label="协作工作区目录" disabled={busy} /></div>
     <fieldset className="lumo-room-scenario" disabled={busy}><legend>选择协作场景</legend>
       <label>业务场景<select aria-label="协作场景" value={scenarioId} onChange={event => chooseScenario(event.target.value as RoomScenarioID | 'custom')}><option value="custom">自定义团队</option>{ROOM_SCENARIOS.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
       {scenario ? <><p>{scenario.description}</p><label>协作目标<textarea aria-label="协作目标" required maxLength={1800} rows={3} value={goal} onChange={event => setGoal(event.target.value)} placeholder="说明要解决的问题、面向谁，以及成功的标准" /></label>
@@ -94,14 +104,13 @@ export const RoleRoomCreate = ({ engines, busy, create, initialAgents, recentPro
         <label>交付与验收<textarea aria-label="协作交付物" required maxLength={1800} rows={3} value={deliverables} onChange={event => setDeliverables(event.target.value)} /></label>
         <p>协作顺序：{roles.map(role => role.name).join(' → ')}。创建后可检查首轮任务，再发送执行。</p></> : <p>保留自定义成员和职责，在创建后发起任务。</p>}
     </fieldset>
-    <div className="lumo-role-fields"><label>团队名称<input aria-label="团队名称" value={name} disabled={busy} required maxLength={80} onChange={e => setName(e.target.value)} /></label>
-      <AgentProjectPicker value={cwd} onChange={setCwd} recent={recentProjects} label="协作工作区目录" disabled={busy} /></div>
-    <div className="lumo-role-toolbar"><small role="status">{engines.length ? `${available.length} / ${engines.length} 个工具已检测到启动入口` : '正在读取开发工具…'}</small>
-      {refreshEngines ? <ChatButton type="button" variant="ghost" disabled={busy} aria-label="重新检测群组工具" title="重新检测工具" onClick={refreshEngines}><RefreshIcon size={15} /></ChatButton> : null}
+    <div className="lumo-role-toolbar"><small role="status">{engines.length ? `${available.length} / ${engines.length} 个工具已检测到启动入口` : engineNotice}</small>
+      {refreshEngines ? <ChatButton type="button" variant="ghost" className="lumo-chat-icon-button" disabled={busy} aria-label="重新检测群组工具" title="重新检测工具" onClick={refreshEngines}><RefreshIcon size={15} /></ChatButton> : null}
       {manageTools ? <ChatButton type="button" variant="ghost" onClick={manageTools}>工具与模型</ChatButton> : null}</div>
     {roles.some(role => !role.engineId && role.requiredAdapterCapabilities?.length) ? <p role="status">部分角色缺少具备必要能力的引擎，请安装或配置兼容工具后重新检测。</p> : null}
     {skillNotice ? <p className="lumo-muted" role="status">{skillNotice}</p> : null}
     {identity && scenario ? <ChatButton type="button" variant="ghost" disabled={busy || !cwd.trim()} onClick={() => setSkillRevision(value => value + 1)}>重新匹配场景技能</ChatButton> : null}
+    <div className="lumo-new-members" aria-label="群组成员预览">{roles.map(role => <span key={role.id}><EngineLogo engineId={role.engineId} small /><span>{role.name || '未命名角色'}{role.id === coordinatorId ? ' · 主导' : ''}<small>{engines.find(e => e.id === role.engineId)?.label ?? (role.engineId || '请选择工具')}</small></span></span>)}</div>
     <details className="lumo-room-advanced" open={scenarioId === 'custom' ? true : undefined}><summary>高级配置：成员、工具与外观</summary>
     <RoomAppearanceFields value={appearance} onChange={setAppearance} engines={roles.map(r => r.engineId)} disabled={busy} />
     <div className="lumo-role-cards">{roles.map((role, index) => <fieldset key={role.id} disabled={busy}>
@@ -112,18 +121,17 @@ export const RoleRoomCreate = ({ engines, busy, create, initialAgents, recentPro
         <optgroup label="已检测到入口">{available.map(engine => <option key={engine.id} value={engine.id}>{engine.label}{engine.launchKind === 'on-demand' ? '（按需启动）' : ''}</option>)}</optgroup>
         {engines.some(e => !e.available) ? <optgroup label="未就绪">{engines.filter(e => !e.available).map(engine => <option key={engine.id} value={engine.id} disabled title={engine.reason}>{engine.label} · {engine.reason || '未检测到启动入口'}</option>)}</optgroup> : null}
       </select></label>
+      {identity ? <EngineModelPicker key={role.engineId} identity={identity} engineId={role.engineId} available={available.some(engine => engine.id === role.engineId)} configModel={available.find(engine => engine.id === role.engineId)?.configModel} cwd={cwd} setCwd={setCwd} hideWorkspace label={`角色 ${index + 1} 模型`} modelId={role.modelId} disabled={busy} setModelId={modelId => setRoles(rows => rows.map(row => { if (row.id !== role.id) return row; const next = { ...row }; if (modelId) next.modelId = modelId; else delete next.modelId; return next }))} /> : null}
       {role.engineId && !available.some(e => e.id === role.engineId) ? <small role="status">{engines.find(e => e.id === role.engineId)?.reason ?? '所选工具未就绪，请在工具与模型中检查。'}</small> : null}
       {role.requiredAdapterCapabilities?.length ? <small role="status">需要：{role.requiredAdapterCapabilities.map(key => adapterCapabilityLabels[key]).join('、')} · {missingAdapterCapabilities(role.requiredAdapterCapabilities, engines.find(engine => engine.id === role.engineId)?.adapterCapabilities).length ? '所选引擎尚未声明所需能力，不能提交' : '已匹配；执行前将再次校验实际握手'}</small> : null}
-      <small>模型：{role.modelId ?? '工具默认模型'} · 可在连接后调整</small>
-      {identity ? <EngineModelPicker key={role.engineId} identity={identity} engineId={role.engineId} available={available.some(engine => engine.id === role.engineId)} configModel={available.find(engine => engine.id === role.engineId)?.configModel} cwd={cwd} setCwd={setCwd} hideWorkspace label={`角色 ${index + 1} 模型`} modelId={role.modelId} disabled={busy} setModelId={modelId => setRoles(rows => rows.map(row => { if (row.id !== role.id) return row; const next = { ...row }; if (modelId) next.modelId = modelId; else delete next.modelId; return next }))} /> : null}
+      {!identity ? <small>模型：{role.modelId ?? '工具默认模型'} · 可在连接后调整</small> : null}
       <RoleResponsibilitiesEditor label={`角色 ${index + 1}`} value={role} library={identity ? { identity, engineId: role.engineId, name: role.name, modelId: role.modelId } : undefined} options={roles.flatMap(row => row.capabilities ?? [])} disabled={busy} onChange={patch => { if (JSON.stringify(patch.skills ?? []) !== JSON.stringify(role.skills ?? [])) { automaticSkills.current.delete(role.id); customizedSkills.current.add(role.id) }; setRoles(rows => rows.map(row => row.id === role.id ? { ...row, ...patch } : row)) }} />
       <ChatButton type="button" variant="ghost" disabled={roles.length <= 2} onClick={() => { const rest = roles.filter(r => r.id !== role.id); setRoles(rest); if (coordinatorId === role.id) setCoordinator(rest[0]!.id) }}>移除角色 {index + 1}</ChatButton>
     </fieldset>)}</div>
     <div className="lumo-role-toolbar"><ChatButton type="button" disabled={busy || roles.length >= 6} onClick={() => setRoles([...roles, { id: crypto.randomUUID(), name: '', instruction: '', engineId: available[roles.length % available.length]?.id ?? '' }])}>添加角色</ChatButton>
       <label>协调助理<select aria-label="协调助理" value={coordinatorId} onChange={e => setCoordinator(e.target.value)}>{roles.map(r => <option key={r.id} value={r.id}>{r.name || '未命名角色'}</option>)}</select></label>
     </div></details>
-    <ChatButton type="submit" variant="primary" disabled={busy || !cwd.trim() || !!scenario && (!goal.trim() || !deliverables.trim()) || roles.some(role => !available.some(e => e.id === role.engineId) || missingAdapterCapabilities(role.requiredAdapterCapabilities, available.find(e => e.id === role.engineId)?.adapterCapabilities).length > 0)}>创建协作房间</ChatButton>
-    <p className="lumo-muted">创建时保存角色配置。发送消息后启动对应引擎，使用各引擎现有登录与权限确认。可让多个角色使用同一引擎。</p>
-    {error ? <p role="alert">{error}</p> : null}
+    <footer className="lumo-create-footer"><ChatButton type="submit" variant="primary" disabled={busy || !!issue}>创建协作房间</ChatButton>
+      <small role="status">{issue || `已选 ${roles.length} 位成员`}</small></footer>
   </form>
 }

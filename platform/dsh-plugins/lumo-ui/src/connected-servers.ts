@@ -183,6 +183,7 @@ export function allowedConnectedPath(path: string, method: string): boolean {
   const url = new URL(path, 'http://local')
   if (url.pathname !== path.split('?')[0] || /%(?:25|2f|5c|2e)/iu.test(url.pathname)) return false
   const root = url.pathname.slice('/lumo/api/'.length)
+  if (method === 'POST' && /^projects\/[A-Za-z0-9_.:-]{1,160}\/plans$/u.test(root)) return true
   if (method === 'POST' && /^tasks\/[A-Za-z0-9_.:-]+\/runs\/[A-Za-z0-9_.:-]+\/artifacts$/u.test(root)) return true
   if (method === 'GET' && /^(?:capabilities|projects(?:\/.*)?|workers(?:\/.*)?|agent-presets(?:\/.*)?|organization|scheduler\/clusters|delegations(?:\/.*)?|tasks(?:\/.*)?|sessions\/[^/]+\/control|collaboration(?:\/.*)?|knowledge(?:\/.*)?)$/u.test(root)) return true
   if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && /^(?:delegations(?:\/.*)?|tasks\/[^/]+\/runs\/[^/]+\/(?:review-tasks|reviews|memory-candidates)|sessions\/[^/]+\/control|collaboration\/.*|projects\/[^/]+\/memories(?:\/.*)?|knowledge\/memory(?:\/.*)?)$/u.test(root)) return true

@@ -12,7 +12,7 @@ const props = { engineId: 'codex', identity: scopeKey(identity), available: true
 it('offers an actionable model control before discovery and enables the returned choices', async () => {
   const request = vi.fn(async () => Response.json({ identity, models })), choose = vi.fn()
   vi.stubGlobal('fetch', request)
-  render(<EngineModelPicker {...props} setModelId={choose} />)
+  const view=render(<EngineModelPicker {...props} setModelId={choose} />)
   const trigger = screen.getByRole('button', { name: '选择模型' }) as HTMLButtonElement
   expect(trigger.disabled).toBe(false)
   expect(request).not.toHaveBeenCalled()
@@ -22,6 +22,10 @@ it('offers an actionable model control before discovery and enables the returned
   expect(select.options.length).toBe(3)
   fireEvent.change(select, { target: { value: 'large' } })
   expect(choose).toHaveBeenCalledWith('large')
+  view.rerender(<EngineModelPicker {...props} modelId="large" setModelId={choose} />)
+  expect(select.title).toBe('Thorough · large')
+  fireEvent.click(screen.getByRole('button',{name:'跟随工具当前模型'}))
+  expect(choose).toHaveBeenLastCalledWith('')
   expect(request.mock.calls[0]).toMatchObject(['/lumo/api/acp/engines/codex/models', { method: 'POST', body: JSON.stringify({ cwd: '/workspace' }) }])
 })
 

@@ -45,6 +45,7 @@ async function mount(status = 'active', options: {
     if (path === '/lumo/api/users') return json({ users: [] })
     if (path === '/lumo/api/agent-presets') return json({ agent_presets: [] })
     if (path === '/lumo/api/workers') return json({ workers: [] })
+    if (path === '/lumo/api/projects/project-a/plans?offset=0') return json({project:project.id,realm:project.realm,user:'owner',role:'owner',plans:[],more:false})
     if (path === '/lumo/api/projects/project-a/dashboard') {
       dashboardReads++
       return failRefresh ? json({ message: '项目详情刷新不可用' }, 503) : json({ project: { ...project, status }, yourRole: 'owner', members: [], spaces: [], artifacts: [], automations: [], usage: [] })
@@ -132,6 +133,8 @@ describe('project operations parent callbacks', () => {
 
   it.each(['settings', 'spaces'])('reports a saved %s mutation separately from failed parent refresh', async action => {
     const f = await mount()
+    expect(f.sheet().getByRole('region', { name: '项目工作台' })).toBeTruthy()
+    fireEvent.click(f.sheet().getByRole('button', { name: '项目配置' }))
     f.failRefresh()
     if (action === 'settings') {
       fireEvent.change(f.sheet().getByRole('textbox', { name: '项目名称' }), { target: { value: '更新名称' } })

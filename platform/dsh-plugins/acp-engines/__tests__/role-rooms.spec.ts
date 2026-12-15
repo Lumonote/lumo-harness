@@ -24,7 +24,7 @@ const config = (cwd: string, id = 'room') => ({ id, name: '我的团队', cwd, c
   { id: 'engineer', name: '工程师', engineId: 'codex', instruction: '实现并测试' },
   { id: 'reviewer', name: '评审', engineId: 'claude-code', instruction: '审查正确性' },
 ] })
-function fixture(options: { skills?: AgentSkills; permission?: boolean; hold?: boolean; fail?: boolean; long?: boolean; tools?: boolean; store?: (file: string) => RoleRoomStore } = {}) {
+function fixture(options: { skills?: AgentSkills; permission?: boolean; hold?: boolean; fail?: boolean; long?: boolean; tools?: boolean; usage?: Record<string, unknown>[]; store?: (file: string) => RoleRoomStore } = {}) {
   const cwd = mkdtempSync(join(tmpdir(), 'lumo-roles-')); cleanups.push(() => rmSync(cwd, { recursive: true, force: true }))
   const asks = new SessionAskBroker(0), prompts: Array<{ engine: string; prompt: string; session: string; blocks: ContentBlock[] }> = []
   let connections = 0
@@ -45,6 +45,7 @@ function fixture(options: { skills?: AgentSkills; permission?: boolean; hold?: b
         rpc.notify(ACP_METHODS.sessionUpdate, { sessionId: p.sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed', content: [{ type: 'diff', path, oldText: 'a\nb\nc', newText: 'a\nb\nc\nd\ne' }], rawOutput: { exitCode: 0, stdout: '24 passed' } } })
       }
       update('agent_thought_chunk', 'private-thought-must-not-leak')
+      for (const usage of options.usage ?? []) rpc.notify(ACP_METHODS.sessionUpdate, { sessionId: p.sessionId, update: { sessionUpdate: 'usage_update', ...usage } })
       update('agent_message_chunk', options.long ? 'a'.repeat(ROOM_LIMITS.output + 100) : `answer-${engine.definition.id}-${prompts.length}`)
       if (options.permission) await rpc.request(ACP_METHODS.requestPermission, { sessionId: p.sessionId, toolCall: { toolCallId: 't', title: '编辑文件' }, options: [{ optionId: 'yes', name: '允许一次', kind: 'allow_once' }] }, 0)
       if (options.hold) { await new Promise<void>(r => { release = r }); return { stopReason: 'cancelled' } }
@@ -61,6 +62,22 @@ function fixture(options: { skills?: AgentSkills; permission?: boolean; hold?: b
 }
 
 describe('roles coordinate existing engine sessions', () => {
+  it('streams only reported context occupancy for the active member, persists it and excludes telemetry from later prompts', async () => {
+    const usage = [{ used: 0, size: 8192 }, { used: 2048, size: 8192, other: 'not part of usage' }, { used: -1, size: 120 }, { used: 1, size: 0 }, { used: '23', size: 100 }]
+    const { rooms, file, prompts } = fixture({ usage })
+    const events: import('../src/role-room-events.ts').RoomEvent[] = []
+    const stop = rooms.subscribe('room', scope, undefined, event => events.push(event))
+    rooms.send('room', { id: 'first', text: '检查', mode: 'direct', targetRoleId: 'engineer' }, scope)
+    await until(() => !rooms.view('room', scope).busy)
+    stop()
+    expect(events.some(event => event.type === 'room.changed' && event.change.turn?.steps[0]?.contextUsage?.used === 2048)).toBe(true)
+    expect(new RoleRoomStore(file).get('room')!.turns[0]!.steps[0]!.contextUsage).toEqual({ used: 2048, size: 8192 })
+    usage.length = 0
+    rooms.send('room', { id: 'second', text: '继续', mode: 'direct', targetRoleId: 'engineer' }, scope)
+    await until(() => !rooms.view('room', scope).busy)
+    expect(rooms.view('room', scope).turns[1]!.steps[0]!.contextUsage).toBeUndefined()
+    expect(prompts[1]!.prompt).not.toContain('8192')
+  })
   it('persists the business brief and supplies it to every real member prompt', async () => {
     const { rooms, cwd, file, prompts } = fixture()
     const brief = { scenario: 'research', goal: '比较市场机会', inputs: 'sources.md v3', deliverables: '结论报告、可追溯证据与反例' }

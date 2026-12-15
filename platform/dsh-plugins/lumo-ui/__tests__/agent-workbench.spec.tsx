@@ -26,6 +26,126 @@ beforeEach(() => { localStorage.clear(); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); takeAgentRoom(key); vi.unstubAllGlobals() })
 
 describe('development tools, real model choices and reusable agents', () => {
+  it('distinguishes a pending tool catalog from an empty result and a failed refresh', async () => {
+    let finish!: (res: Response) => void
+    vi.stubGlobal('fetch', vi.fn((path: string) => path.endsWith('/engines') ? new Promise<Response>(resolve => { finish = resolve }) : Promise.resolve(response({ identity, rooms: [] }))))
+    await act(async () => root.render(<RoleRoomSurface embedded onClose={vi.fn()} />))
+    await act(async () => button('工具与模型').click())
+    expect(container.textContent).toContain('正在读取开发工具')
+    await act(async () => finish(response({ engines: [] })))
+    expect(container.textContent).toContain('暂无开发工具')
+    await act(async () => button('新建群组').click())
+    expect(container.textContent).toContain('暂无开发工具')
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="重新检测群组工具"]')!.click())
+    await act(async () => finish(response({ error: '工具目录不可用' }, 503)))
+    expect(container.textContent).toContain('工具目录不可用')
+    expect(container.textContent).not.toContain('正在读取开发工具')
+    expect(container.textContent).not.toContain('暂无开发工具')
+  })
+
+  it('stops retrying when the room detail belongs to a different scope and reconnects on demand', async () => {
+    const room = { ...identity, id: 'review', name: '评审团队', cwd: '/repo', roles: agents, sessionStates: {}, turns: [], coordinatorId: 'helper', busy: false }
+    let lists = 0, recovered = false
+    vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+      if (path.endsWith('/engines')) return response({ engines })
+      if (path.includes('/asks')) return response({ asks: [] })
+      if (path.endsWith('/rooms/review')) return response({ identity: recovered ? identity : { ...identity, projectId: 'other' }, room })
+      if (++lists > 1 && !recovered) return response({ error: '多余的请求' }, 503)
+      return response({ identity, rooms: [room] })
+    }))
+    await act(async () => root.render(<RoleRoomSurface embedded onClose={vi.fn()} />))
+    expect(lists).toBe(1)
+    expect(container.textContent).toContain('身份已变化')
+    expect(container.textContent).not.toContain(room.name)
+    recovered = true
+    await act(async () => button('重新连接').click())
+    expect(container.querySelector('.lumo-chat-header')?.textContent).toContain(room.name)
+    expect(button('重新连接')).toBeUndefined()
+  })
+
+  it('retries a failed room read, then opens the group directory from the standalone workbench', async () => {
+    const room = { ...identity, id: 'review', name: '评审团队', cwd: '/repo', roles: agents, sessionStates: {}, turns: [], coordinatorId: 'helper', busy: false }
+    let attempts = 0
+    vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+      if (path.endsWith('/engines')) return response({ engines })
+      if (path.endsWith('/sessions')) return response({ identity, sessions: [] })
+      if (path.includes('/asks')) return response({ asks: [] })
+      if (path.endsWith('/rooms/review')) return ++attempts === 1 ? response({ error: '群组读取超时' }, 503) : response({ room, identity })
+      return response({ identity, rooms: [room] })
+    }))
+    await act(async () => root.render(<RoleRoomSurface onClose={vi.fn()} />))
+    expect(container.textContent).toContain('群组读取超时')
+    expect(button('重新连接')).toBeDefined()
+    await act(async () => button('重新连接').click())
+    expect(container.textContent).not.toContain('群组读取超时')
+    expect(container.querySelector('.lumo-chat-header')?.textContent).toContain(room.name)
+    await act(async () => button('会话与群组').click())
+    expect(container.querySelector('[aria-label="群组列表"]')?.textContent).toContain(room.name)
+  })
+
+  it('keeps room members visible while the saved directory is unavailable and refreshes both independently', async () => {
+    const room = { ...identity, id: 'review', name: '评审团队', cwd: '/repo', roles: agents, sessionStates: {}, turns: [], coordinatorId: 'helper', busy: false }
+    let ready = false
+    vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+      if (path.endsWith('/engines')) return response({ engines })
+      if (path.endsWith('/rooms/review')) return response({ identity, room })
+      if (path.includes('/asks')) return response({ asks: [] })
+      if (path.endsWith('/agents')) return ready ? response({ identity, agents }) : response({ error: '通讯录暂不可用' }, 503)
+      return response({ identity, rooms: [room] })
+    }))
+    await act(async () => root.render(<RoleRoomSurface embedded onClose={vi.fn()} />))
+    await act(async () => button('Agent 通讯录').click())
+    expect(container.textContent).toContain('通讯录暂不可用')
+    const members = container.querySelector('[aria-label="当前群组成员"]')!
+    expect(members.textContent).toContain('汇总证据')
+    expect(button('另存为 Agent').disabled).toBe(true)
+    ready = true
+    await act(async () => button('刷新通讯录').click())
+    expect(container.textContent).not.toContain('通讯录暂不可用')
+    expect(container.querySelectorAll('.lumo-agent-check')).toHaveLength(2)
+    await change('搜索 Agent', '实现与测试')
+    expect(members.textContent).not.toContain('助理')
+    expect(members.textContent).toContain('开发')
+  })
+
+  it('opens existing groups and reuses current members even when the saved directory is empty', async () => {
+    const rooms = ['设计团队', '开发团队'].map((name, i) => ({ id: `team${i}`, name, cwd: '/project', busy: false }))
+    const request = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path.endsWith('/engines')) return response({ engines })
+      if (path.endsWith('/sessions')) return response({ sessions: [], identity })
+      if (path.endsWith('/agents')) return response({ agents: [], identity })
+      if (path.includes('/asks')) return response({ asks: [] })
+      const match = rooms.find(r => path.endsWith('/' + r.id))
+      if (match) return response({ identity, room: { ...identity, ...match, roles: agents, sessionStates: {}, turns: [], coordinatorId: 'helper' } })
+      return response({ rooms, identity })
+    })
+    vi.stubGlobal('fetch', request)
+    await act(async () => root.render(<RoleRoomSurface embedded onClose={vi.fn()} />))
+    await act(async () => button('群组').click())
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="切换到开发团队"]')!.click())
+    expect(container.querySelector('.lumo-chat-header')?.textContent).toContain('开发团队')
+    await act(async () => button('Agent 通讯录').click())
+    const roster = container.querySelector('[aria-label="当前群组成员"]')!
+    expect(roster.textContent).toContain('助理')
+    await act(async () => button('另存为 Agent').click())
+    expect(container.querySelector<HTMLInputElement>('[aria-label="Agent 名称"]')?.value).toBe('助理')
+    expect(request.mock.calls.every(([, init]) => init?.method !== 'POST')).toBe(true)
+    await act(async () => button('返回对话').click())
+    expect(container.querySelector('.lumo-chat-header')?.textContent).toContain('开发团队')
+  })
+  it('preserves the unfinished group while checking tools and filters tool details with the list', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (path: string) => response(path.endsWith('/engines') ? { engines } : { rooms: [], sessions: [], identity })))
+    await act(async () => root.render(<RoleRoomSurface embedded onClose={vi.fn()} />))
+    await act(async () => button('新建群组').click())
+    await change('团队名称', '交付小组')
+    await act(async () => button('工具与模型').click())
+    await change('搜索开发工具', 'gemini')
+    expect(container.querySelector('.lumo-dev-detail')?.textContent).toContain('Gemini CLI')
+    await change('搜索开发工具', 'not-found')
+    expect(container.querySelector('.lumo-dev-detail')).toBeNull()
+    await act(async () => button('返回建群').click())
+    expect(container.querySelector<HTMLInputElement>('[aria-label="团队名称"]')?.value).toBe('交付小组')
+  })
   it('selects asynchronously detected tools and carries the chosen model to both entry points', async () => {
     const request = vi.fn(async () => response({ models, identity })), create = vi.fn(), session = vi.fn()
     vi.stubGlobal('fetch', request)

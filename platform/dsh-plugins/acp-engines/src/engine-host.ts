@@ -2,7 +2,7 @@ import { handshakeManifest } from './adapter-discovery.ts'
 import { WorkspaceLeases } from './workspace-leases.ts'
 import { SqliteConversationStore } from './sqlite-conversation-store.ts'
 import type { ConversationStore, HistoryPage, PromptReceipt, StoredEvent } from './conversation-store.ts'
-import { sessionCommands, sessionModes, toolDetail, planEntries, type SessionCommand, type SessionModes, type ToolDetail, type PlanEntry } from './session-protocol.ts'
+import { contextUsage, sessionCommands, sessionModes, toolDetail, planEntries, type ContextUsage, type SessionCommand, type SessionModes, type ToolDetail, type PlanEntry } from './session-protocol.ts'
 import type { PromptContext } from './prompt-context.ts'
 import type { ChatAttachment } from './chat-attachments.ts'
 /**
@@ -28,7 +28,7 @@ import { ACP_METHODS, ACP_PROTOCOL_VERSION, textOf, type ContentBlock, type Init
 import { registerNativeInteractions } from './native-interactions.ts'
 import { bridgeCodexToAcp } from './codex-bridge.ts'
 import { EngineRegistry, engineEnv, type EngineProbe, type ResolvedEngine } from './registry.ts'
-import { toolConfigEnv } from './tool-config-model.ts'
+import { toolConfigEnv, toolConfigModel } from './tool-config-model.ts'
 import { SessionAskBroker, permissionWithToolContext, type PermissionContext } from './permission-asks.ts'
 import { AcpRunTreeRecorder, type RunTreeSink } from './run-tree-link.ts'
 import { spawnStdioTransport, type Spawner, type SpawnSpec } from './stdio.ts'
@@ -38,6 +38,7 @@ export type SessionEvent =
   | { type: 'session.commands'; sessionId: string; commands: SessionCommand[]; at: string }
   | { type: 'session.modes'; sessionId: string; modes: SessionModes; at: string }
   | { type: 'session.models'; sessionId: string; models: SessionModels; at: string }
+  | { type: 'session.usage'; sessionId: string; usage: ContextUsage; at: string }
   | { type: 'session.started'; sessionId: string; engineId: string; engineSessionId: string; at: string }
   | ({ type: 'message.chunk'; sessionId: string; role: 'agent' | 'user' | 'thought'; text: string; attachments?: ChatAttachment[]; at: string } & PromptContext)
   | ({ type: 'tool.call'; sessionId: string; toolCallId: string; title?: string; kind?: string; status?: string; at: string } & ToolDetail)
@@ -357,8 +358,11 @@ export class EngineHost {
         summary.modes = sessionModes(created)
       }
       active()
-      if (input.modelId) {
-        summary.models = await changeSessionModel(rpc, summary.engineSessionId, summary.models, input.modelId)
+      // Only follow the desktop preference for new, unpinned WorkBuddy sessions.
+      const preferred = input.engineId === 'workbuddy' && !saved && !input.modelId ? toolConfigModel('workbuddy')?.modelId : undefined
+      const selected = input.modelId ?? summary.models?.availableModels.find(model => model.id === preferred)?.id
+      if (selected) {
+        summary.models = await changeSessionModel(rpc, summary.engineSessionId, summary.models, selected)
         active()
       }
       if (summary.models?.currentModelId) summary.modelId = summary.models.currentModelId
@@ -572,6 +576,11 @@ export class EngineHost {
     const id = live.summary.id
     const u = n.update as Record<string, unknown> & { sessionUpdate: string }
     switch (u.sessionUpdate) {
+      case 'usage_update': {
+        const usage = contextUsage(u)
+        if (usage) this.push(live, { type: 'session.usage', sessionId: id, usage, at: now() })
+        return
+      }
       case 'available_commands_update':
         live.summary.commands = sessionCommands(u.availableCommands)
         this.push(live, { type: 'session.commands', sessionId: id, commands: live.summary.commands, at: now() })

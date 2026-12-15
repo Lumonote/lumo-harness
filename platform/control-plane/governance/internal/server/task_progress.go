@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -8,6 +9,28 @@ import (
 	"github.com/lumo-harness/platform/governance/internal/domain"
 	"github.com/lumo-harness/platform/governance/internal/store"
 )
+
+// Reuse only common facts within one read, never across requests. Task ACLs
+// were evaluated by the snapshot query; OPA still sees each individual ID.
+func (s *Server) taskPageAccess(ctx context.Context, c caller) (func(string, string) (bool, error), error) {
+	roles, err := s.resolveRolePolicy(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	projects := make(map[string]*bool)
+	return func(project, task string) (bool, error) {
+		if projects[project] == nil && strings.TrimSpace(project) != "" {
+			allowed, err := s.store.PermissionProjectAccess(ctx, c.realm, project, c.userID, isRealmAdmin(c))
+			if err != nil {
+				return false, err
+			}
+			projects[project] = &allowed
+		}
+		resource := domain.PermissionResource{Realm: c.realm, ProjectID: project, Kind: "task", ID: task}
+		decision, err := s.permissionWithFacts(ctx, c, actionDelegate, resource, roles, projects[project], nil)
+		return decision.Allowed, err
+	}, nil
+}
 
 func (s *Server) taskProgress(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCluster(w) {
@@ -127,27 +150,32 @@ func (s *Server) workforceProgress(w http.ResponseWriter, r *http.Request) {
 		s.respondStoreError(w, err)
 		return
 	}
-	items, err := s.store.WorkforceProgressSnapshot(r.Context(), c.realm, c.userID, all, department, isRealmAdmin(c))
+	items, err := s.store.WorkforceProgressSnapshot(r.Context(), c.realm, c.userID, all, department, isRealmAdmin(c), filter.ProjectID)
 	if err != nil {
 		s.respondStoreError(w, err)
 		return
 	}
-	visible := make([]domain.WorkforceProgressItem, 0, len(items))
+	allowed, err := s.taskPageAccess(r.Context(), c)
+	if err != nil {
+		s.respondStoreError(w, err)
+		return
+	}
+	visible := items[:0]
 	for _, item := range items {
 		if !filter.Matches(item) {
 			continue
 		}
 		task := item.Task
-		decision, err := s.permissionDecision(r.Context(), c, actionDelegate, domain.PermissionResource{Kind: "task", ID: task.ID, ProjectID: task.ProjectID})
+		ok, err := allowed(task.ProjectID, task.ID)
 		if err != nil {
 			s.respondStoreError(w, err)
 			return
 		}
-		if decision.Allowed {
+		if ok {
 			visible = append(visible, item)
 		}
 	}
-	writeJSON(w, http.StatusOK, store.BuildWorkforceProgressPage(visible, filter, limit, after, encode))
+	writeJSON(w, http.StatusOK, store.BuildWorkforceProgressPage(visible, domain.WorkforceProgressFilter{Risk: "all", WorkerKind: "all"}, limit, after, encode))
 }
 
 func (s *Server) runtimeTaskProgress(w http.ResponseWriter, r *http.Request) {

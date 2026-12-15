@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { ROOM_LIMITS, RoomError, roomConfig, turnInput, planRoomTurn, type RoleRoom, type RoomSummary, type StepState } from './role-room-model.ts'
 import { decodeProjectWorkflow, workflowActive, workflowSessions } from './project-workflow-model.ts'
 import { ROOM_TOOL_LIMIT, type RoomTool } from './room-tools.ts'
+import { contextUsage } from './session-protocol.ts'
 
 const MAX_BYTES = 32 * 1024 * 1024
 const states: StepState[] = ['pending', 'running', 'completed', 'failed', 'cancelled', 'interrupted', 'skipped']
@@ -60,11 +61,13 @@ export const decodeRoom = (raw: RoleRoom): RoleRoom => {
     if (!states.includes(t.state) || !validText(t.createdAt, 64) || !Number.isFinite(Date.parse(t.createdAt))
       || !Array.isArray(t.steps) || t.steps.length !== planned.length || (t.error !== undefined && !validText(t.error, 2000))) throw new Error('协作回合记录无效')
     const steps = t.steps.map((s, i) => {
+      const usage = contextUsage(s.contextUsage)
       if (s.roleId !== planned[i]!.roleId || s.purpose !== planned[i]!.purpose || !states.includes(s.state)
         || !validText(s.text, ROOM_LIMITS.output) || (s.error !== undefined && !validText(s.error, 2000))) throw new Error('角色回复记录无效')
       if ((s.startedAt !== undefined && !validTime(s.startedAt)) || (s.endedAt !== undefined && !validTime(s.endedAt))
         || (s.tools !== undefined && (!Array.isArray(s.tools) || s.tools.length > ROOM_TOOL_LIMIT))) throw new Error('角色回复记录无效')
       return { ...planned[i]!, state: s.state, text: s.text, ...(s.truncated ? { truncated: true } : {}), ...(s.error ? { error: s.error } : {}),
+        ...(usage ? { contextUsage: usage } : {}),
         ...(s.tools?.length ? { tools: s.tools.map(decodeTool) } : {}), ...(s.startedAt ? { startedAt: s.startedAt } : {}), ...(s.endedAt ? { endedAt: s.endedAt } : {}) }
     })
     return { ...input, state: t.state, createdAt: t.createdAt, steps, ...(t.error ? { error: t.error } : {}) }

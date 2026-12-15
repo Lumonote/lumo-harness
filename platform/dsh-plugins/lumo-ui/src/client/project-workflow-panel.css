@@ -12,7 +12,7 @@
 .lumo-workflow-section { border-top: 1px solid var(--lumo-line); padding-top: 10px; }
 .lumo-project-workflow summary { cursor: pointer; overflow-wrap: anywhere; }
 .lumo-project-workflow h4 { margin: 0 0 8px; font-size: 12px; font-weight: 600; }
-.lumo-project-workflow pre { overflow: auto; max-height: 230px; white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px; border-radius: 6px; background: var(--dsw-alias-bg-layer-2,var(--lumo-panel)); font-size: 11px; line-height: 1.55; }
+.lumo-project-workflow pre, .lumo-workflow-checks pre { overflow: auto; max-height: 230px; white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px; border-radius: 6px; background: var(--dsw-alias-bg-layer-2,var(--lumo-panel)); font-size: 11px; line-height: 1.55; }
 .lumo-project-workflow .lumo-workflow-code-input { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; }
 .lumo-workflow-task { border-bottom: 1px solid var(--lumo-line); padding: 8px 0; }
 .lumo-workflow-task > summary { display: flex; gap: 8px; align-items: baseline; list-style: none; }

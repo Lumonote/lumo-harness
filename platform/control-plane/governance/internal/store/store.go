@@ -727,6 +727,10 @@ func (s *Store) ListUserProfiles(ctx context.Context, realm, projectID, query st
 	if err != nil {
 		return nil, err
 	}
+	return s.userProfiles(ctx, realm, projectID, users)
+}
+
+func (s *Store) userProfiles(ctx context.Context, realm, projectID string, users []domain.User) ([]domain.UserProfile, error) {
 	profiles := make([]domain.UserProfile, 0, len(users))
 	for _, user := range users {
 		tags, err := s.ListUserTags(ctx, realm, user.ID)
@@ -894,7 +898,11 @@ func (s *Store) ListWorkerProfiles(ctx context.Context, realm, projectID, query 
 	if err != nil {
 		return nil, err
 	}
-	out := append([]domain.UserProfile(nil), humans...)
+	return s.workerProfiles(ctx, realm, projectID, query, humans, false)
+}
+
+func (s *Store) workerProfiles(ctx context.Context, realm, projectID, query string, humans []domain.UserProfile, planOnly bool) ([]domain.UserProfile, error) {
+	out := append([]domain.UserProfile{}, humans...)
 	presets, err := s.ListAgentPresets(ctx, realm)
 	if err != nil {
 		return nil, err
@@ -928,6 +936,11 @@ func (s *Store) ListWorkerProfiles(ctx context.Context, realm, projectID, query 
 	}
 	rows.Close()
 	for _, workerID := range workerIDs {
+		workerRef := strings.TrimPrefix(workerID, "agent:")
+		preset, managed := presetByID[workerRef]
+		if planOnly && (!managed || preset.Status != "active" || preset.ProjectID != "" && preset.ProjectID != projectID) {
+			continue
+		}
 		var runtimeMaxConcurrency int
 		var runtimeTrustLevel, runtimeResidency, runtimeStatus string
 		var runtimeUpdatedAt time.Time
@@ -939,8 +952,6 @@ func (s *Store) ListWorkerProfiles(ctx context.Context, realm, projectID, query 
 		} else if err != nil {
 			return nil, err
 		}
-		workerRef := strings.TrimPrefix(workerID, "agent:")
-		preset, managed := presetByID[workerRef]
 		if managed {
 			var total, active int
 			var latest *time.Time
@@ -2334,6 +2345,9 @@ func (s *Store) createNextTaskRun(ctx context.Context, realm, taskID string, run
 			run.State, run.SchedulerTaskID, run.AssignedNodeID, run.LastError); err != nil {
 			return domain.TaskRun{}, err
 		}
+	}
+	if err := checkPlanRecovery(ctx, tx, task, run, assignment); err != nil {
+		return domain.TaskRun{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return domain.TaskRun{}, err

@@ -15,8 +15,19 @@ export interface ProjectTask extends ProjectTaskInput {
   roleId: string; routingReason: string; assignment?: 'auto' | 'manual'; state: 'pending' | 'running' | 'completed' | 'failed' | 'blocked' | 'interrupted'
   sessionId?: string; workspace?: ProjectWorktree; changes?: ProjectChanges; reply?: string; error?: string
 }
-export type ProjectWorkflowState = 'draft' | 'planning' | 'running' | 'validating' | 'reviewing' | 'ready' | 'merging' | 'merged' | 'failed' | 'cancelled' | 'interrupted'
+export type ProjectWorkflowState = 'draft' | 'managed' | 'planning' | 'running' | 'validating' | 'reviewing' | 'ready' | 'merging' | 'merged' | 'failed' | 'cancelled' | 'interrupted'
+export interface PlanHandoff { project: string; realm: string; user: string; connection: string; payload?: string; plan?: string }
+export function parseHandoff(input: unknown): PlanHandoff {
+  const v = object(input)
+  schema(v, ['project','realm','user','connection','payload','plan'], '项目移交')
+  const key = (s: unknown) => typeof s === 'string' && /^[a-zA-Z0-9_.:-]{1,160}$/u.test(s) && s !== '.' && s !== '..'
+  if (!key(v.project) || !text(v.realm, 200) || !text(v.user, 200) || (v.connection !== '' && !key(v.connection))
+    || (v.plan !== undefined ? !key(v.plan) || v.payload !== undefined : !text(v.payload, 200000) || bytes(v.payload) > 220000)) throw new Error('项目移交目标或计划无效')
+  if (typeof v.payload === 'string') object(JSON.parse(v.payload))
+  return structuredClone(v) as unknown as PlanHandoff
+}
 export interface ProjectWorkflow {
+  handoff?: PlanHandoff
   id: string; goal: string; state: ProjectWorkflowState; createdAt: string; updatedAt: string; requestDigest?: string
   repository: ProjectRepository; rules: ProjectRulesSnapshot; tasks: ProjectTask[]; checks: ProjectCheck[]; results: ProjectCheckResult[]
   reviewerId: string; maxParallel: number; skills?: string[]; files?: string[]; contextDigest?: string; sessionHistory?: string[]
@@ -151,9 +162,11 @@ function checkResult(value: unknown, checks: ProjectCheck[], currentCommit: unkn
 /** Persisted state is read as data. Runtime capabilities and Git ownership are rechecked before execution. */
 export function decodeProjectWorkflow(value: unknown): ProjectWorkflow {
   const v = object(value)
-  schema(v, ['id', 'goal', 'state', 'createdAt', 'updatedAt', 'requestDigest', 'repository', 'rules', 'tasks', 'checks', 'results', 'reviewerId', 'maxParallel',
+  schema(v, ['id', 'goal', 'state', 'handoff', 'createdAt', 'updatedAt', 'requestDigest', 'repository', 'rules', 'tasks', 'checks', 'results', 'reviewerId', 'maxParallel',
     'skills', 'files', 'contextDigest', 'sessionHistory', 'plannerSessionId', 'plannerWorkspace', 'plannerReply', 'reviewSessionId', 'reviewWorkspace', 'reviewReply', 'review', 'integration', 'commit', 'conflicts', 'error', 'mergedAt', 'previousEvidence'], '项目流程记录')
-  if (!workflowIdentifier(v.id) || !text(v.goal, 6000) || !['draft', ...WORKFLOW_ACTIVE, 'ready', 'merged', 'failed', 'cancelled', 'interrupted'].includes(v.state as string)
+  if (v.state === 'managed') parseHandoff(v.handoff)
+  else if (v.handoff !== undefined) throw new Error('非受管流程不能包含移交记录')
+  if (!workflowIdentifier(v.id) || !text(v.goal, 6000) || !['draft', 'managed', ...WORKFLOW_ACTIVE, 'ready', 'merged', 'failed', 'cancelled', 'interrupted'].includes(v.state as string)
     || !date(v.createdAt) || !date(v.updatedAt)
     || !workflowIdentifier(v.reviewerId) || !Number.isInteger(v.maxParallel) || (v.maxParallel as number) < 1 || (v.maxParallel as number) > 3) throw new Error('项目流程记录无效')
   const parsed = parseProjectTasks(v.tasks), checks = parseProjectChecks(v.checks)
