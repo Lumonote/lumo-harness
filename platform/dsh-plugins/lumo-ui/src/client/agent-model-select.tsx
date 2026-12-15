@@ -7,8 +7,8 @@ export const AgentModelSelect = ({ models, value, disabled, allowDefault = false
   const selected = allowDefault ? value ?? '' : models?.currentModelId ?? value ?? ''
   const current = models?.availableModels.find(model => model.id === selected)
   return <label className={`lumo-agent-model${compact ? ' lumo-agent-model-compact' : ''}`}><span>{label}</span>
-    {models === undefined && load ? <button type="button" aria-label={`选择${label}`} aria-busy={loading} disabled={disabled || loading} onClick={load}>{loading ? '正在读取模型…' : selected || '选择模型'}<span aria-hidden="true"> ▾</span></button>
-      : <select aria-label={label} value={selected} disabled={disabled || (!models?.availableModels.length && !(allowDefault && selected))} onChange={e => onChange(e.target.value)}>
+    {models === undefined && load ? <button type="button" className="lumo-model-load" title={selected || `选择${label}`} aria-label={`选择${label}`} aria-busy={loading} disabled={disabled || loading} onClick={load}>{loading ? '正在读取模型…' : selected || '选择模型'}</button>
+      : <select aria-label={label} title={current && current.name !== selected ? `${current.name} · ${selected}` : selected || undefined} value={selected} disabled={disabled || (!models?.availableModels.length && !(allowDefault && selected))} onChange={e => onChange(e.target.value)}>
       {allowDefault || !selected ? <option value="">使用工具默认模型</option> : null}
       {selected && !models?.availableModels.some(m => m.id === selected) ? <option value={selected}>{selected}（当前配置）</option> : null}
       {models?.availableModels.map(model => <option key={model.id} value={model.id} title={model.description}>{model.name === model.id ? model.id : `${model.name} · ${model.id}`}{model.id === 'default' && model.description ? ` · ${model.description}` : ''}</option>)}

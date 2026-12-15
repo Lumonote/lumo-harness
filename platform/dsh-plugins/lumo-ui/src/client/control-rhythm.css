@@ -1,0 +1,227 @@
+/* Shared geometry for Lumo forms. Message renderers, the composer, swatches,
+   navigational rows and native listboxes keep their own interaction sizes. */
+@media (pointer: coarse), (max-width: 600px) {
+  :root { --lumo-control-size: 44px; --lumo-control-type: 16px; }
+}
+
+:is(.pm-work, .pm-editor, .lumo-sheet, .lumo-cluster-panel, .lumo-management-page,
+    .lumo-workforce-progress, .lumo-task-progress, .lumo-workspace-page, .lumo-stacked-form,
+    .lumo-role-create, .lumo-agent-editor, .lumo-directory, .lumo-dev-detail, .lumo-role-toolbar,
+    .lumo-agent-project-picker, .lumo-agent-model:not(.lumo-agent-model-compact), .lumo-dock-settings,
+    .lumo-trace-controls, .lumo-room-role-editor, .lumo-room-engine-settings, .lumo-capability-add,
+    .lumo-diff-review, .lumo-flow-form, .lumo-delegation-form, .lumo-organization-controls, .lumo-search-form,
+    .lumo-inline-form, .lumo-server-form, .lumo-device-form, .lumo-acp-toolbar,
+    .lumo-project-workflow, .lumo-team-launcher, .lumo-chat-main.is-settings, .lumo-workbench form,
+    .lumo-remote-form, .lumo-project-directory, .lumo-user-security, .lumo-automation-management)
+    :is(input:not([type=checkbox],[type=radio],[type=file],[type=range],[type=color],[type=hidden],[type=button],[type=submit]),
+        select:not([multiple]):is(:not([size]),[size='1']), textarea, button.lumo-model-load):not(:where(.lumo-native-content *, .lumo-chat-composer *, .lumo-agent-model-compact *, .lumo-theme-picker *, .lumo-command-search *, .lumo-native-button *)),
+:is(.lumo-chat-remote, .lumo-connected-panel).lumo-native-content :is(select:not([multiple]),textarea,.lumo-agent-project-picker input,span:has(> input:not([type=checkbox],[type=radio]))) {
+    box-sizing: border-box;
+    min-width: 0;
+    max-width: 100%;
+    height: var(--lumo-control-size);
+    min-height: var(--lumo-control-size);
+    padding: 0 11px;
+    border: 1px solid color-mix(in srgb, var(--lumo-ink) 17%, transparent);
+    border-radius: var(--lumo-control-radius);
+    background-color: color-mix(in srgb, var(--lumo-panel) 70%, var(--lumo-bg));
+    color: var(--lumo-ink);
+    font-family: inherit;
+    font-size: var(--lumo-control-type);
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.4;
+    letter-spacing: 0;
+    transition: border-color .14s, background-color .14s, box-shadow .14s;
+    &::placeholder { color: var(--lumo-faint); opacity: 1; }
+    &:hover:not(:disabled,:focus) { border-color: color-mix(in srgb, var(--lumo-ink) 34%, transparent); }
+    &:is(:focus,span:focus-within) { outline: 2px solid transparent; border-color: var(--lumo-cyan); box-shadow: 0 0 0 3px color-mix(in srgb, var(--lumo-cyan) 14%, transparent); }
+    &:is(:user-invalid,[aria-invalid=true]) { border-color: var(--lumo-danger); }
+    &:disabled { color: var(--lumo-muted); background-color: var(--lumo-panel-soft); cursor: not-allowed; }
+    &:is(textarea) { height: auto; min-height: 76px; line-height: 1.6; padding-block: 9px; resize: vertical; }
+    &.lumo-workflow-code-input { font-family: var(--lumo-mono); }
+    &:is(select, .lumo-model-load) {
+      appearance: none;
+      padding-inline-end: 32px;
+      text-overflow: ellipsis;
+      background-image: linear-gradient(45deg, transparent 50%, var(--lumo-muted) 50%), linear-gradient(135deg, var(--lumo-muted) 50%, transparent 50%);
+      background-position: right 16px center, right 11px center;
+      background-size: 5px 5px;
+      background-repeat: no-repeat;
+      &:enabled { cursor: pointer; }
+      &:dir(rtl) { background-position: left 11px center, left 16px center; }
+      & :is(option,optgroup) { background: var(--lumo-panel); color: var(--lumo-ink); }
+      @media (forced-colors: active) {
+        appearance: auto; background-image: none;
+        &.lumo-model-load::after { content: '▾'; float: inline-end; }
+      }
+    }
+}
+:is(.lumo-chat-remote,.lumo-connected-panel).lumo-native-content span:has(> input:not([type=checkbox],[type=radio])) {
+  width: 100%;
+  & > input { font: inherit; color: inherit; }
+}
+:is(.pm-work, .pm-editor, .lumo-sheet, .lumo-cluster-panel, .lumo-management-page, .lumo-workspace-page,
+    .lumo-workforce-progress, .lumo-task-progress, .lumo-stacked-form, .lumo-role-create, .lumo-agent-editor,
+    .lumo-directory, .lumo-project-workflow, .lumo-chat-main.is-settings, .lumo-workbench form, .lumo-room-role-editor,
+    .lumo-remote-form, .lumo-user-security, .lumo-automation-management) {
+  & input:is([type=checkbox],[type=radio]):not(:where(.lumo-native-content *)) {
+    flex: none; width: 16px; height: 16px; min-height: 0; margin: 0; padding: 0; accent-color: var(--lumo-cyan);
+  }
+}
+
+:is(.lumo-cluster-form, .lumo-governance-form, .lumo-cluster-toolbar, .lumo-stacked-form,
+    .lumo-progress-form, .lumo-workforce-toolbar, .lumo-role-create, .lumo-role-toolbar,
+    .lumo-dev-detail, .lumo-agent-editor, .pm-work, .lumo-project-workflow, .lumo-remote-form,
+    .lumo-dock-settings, .lumo-room-role-editor, .lumo-room-engine-settings,
+    .lumo-flow-form, .lumo-placement-form, .lumo-delegation-form, .lumo-search-form, .lumo-organization-controls,
+    .lumo-device-form, .lumo-server-form, .lumo-diff-review, .lumo-inline-form, .lumo-chat-remote, .lumo-connected-panel,
+    .lumo-project-directory-filters, .lumo-profile-form) label:has(> :is(input,select,textarea), > span > input):not(.lumo-agent-model-compact),
+.lumo-agent-project-picker > label, label.lumo-agent-model:not(.lumo-agent-model-compact) {
+  display: grid; grid-template-columns: minmax(0,1fr); align-content: end; gap: 6px; min-width: 0;
+  font-size: 12px; line-height: 1.45; color: var(--lumo-muted); overflow-wrap: anywhere;
+  & > :is(input:not([type=color],[type=checkbox],[type=radio],[type=range],[type=file]),textarea,select) { width: 100%; }
+  &:has(> input:is([type=radio],[type=checkbox])) { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+}
+
+/* Command rows share a baseline, including mixed native and Lumo buttons. */
+:is(.lumo-form-actions, .lumo-surface-actions, .lumo-sheet-actions, .lumo-workflow-actions, .lumo-role-toolbar,
+    .lumo-inline-form, .lumo-cluster-toolbar, .lumo-workforce-pages, .lumo-dock-member-actions, .pm-actions,
+    .lumo-settings-actions, .lumo-room-member-order, .lumo-conversation-management-actions,
+    .lumo-user-form-actions, .lumo-flow-actions, .lumo-market-actions, .lumo-workspace-toolbar, .lumo-search-controls, .lumo-model-actions,
+    .lumo-automation-actions,.lumo-role-library-actions,.lumo-remote-actions,.lumo-user-security-session-toolbar) {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--lumo-control-gap); min-width: 0;
+  &:has(> label) { align-items: end; }
+  & > label:has(select) { flex: 1 1 164px; min-width: 0; }
+  & > :is(button,a[download]) { flex: 0 0 auto; }
+}
+:is(.lumo-form-actions, .lumo-sheet-actions, .lumo-surface-actions, .lumo-workflow-actions, .lumo-role-toolbar,
+    .lumo-inline-form, .lumo-create-footer, .lumo-dock-member-actions, .lumo-directory-member, .lumo-workforce-pages,
+    .lumo-model-actions, .lumo-role-skills, .lumo-role-template-preview, .lumo-capability-add, .lumo-agent-project-picker > div,
+    .lumo-trace-controls, .lumo-settings-actions, .lumo-settings-section, .lumo-room-member-order, .lumo-conversation-management,
+    .lumo-conversation-management-actions, .lumo-room-engine-settings, .lumo-role-cards > fieldset,
+    .lumo-user-form-actions, .lumo-flow-actions, .lumo-market-actions, .lumo-workspace-toolbar, .lumo-search-controls,
+    .lumo-flow-form, .lumo-organization-controls, .lumo-delegation-form, .lumo-placement-form, .lumo-profile-form,
+    .lumo-workflow-heading, .lumo-role-create, .lumo-acp-toolbar, .lumo-diff-comment-actions, .lumo-user-security-actions,
+    .lumo-chat-remote-toolbar, .lumo-chat-remote-controls, .lumo-chat-remote form, .lumo-connected-panel form,
+    .lumo-connected-panel form > div:not(.lumo-connection-captcha), .lumo-connected-panel > header, .lumo-device-actions, .lumo-server-form,
+    .lumo-automation-actions, .lumo-role-library-actions, .lumo-remote-actions, .lumo-remote-toolbar,
+    .lumo-project-directory-filters, .lumo-user-security-session-toolbar, .lumo-user-security-pagination,
+    .lumo-management-search, .lumo-management-sections, .lumo-workforce-toolbar, .lumo-team-launcher, .pm-actions, .pm-line) > :is(button,a[download]):not(.pm-entry,.lumo-settings-disclosure),
+:is(.lumo-sheet, .lumo-workbench .lumo-cluster-panel, .lumo-workforce-progress, .lumo-task-progress, .lumo-stacked-form) button.lumo-button,
+.lumo-workspace-page :is(form, .lumo-form-actions, .lumo-user-form-actions, .lumo-section-actions) button.lumo-button:not(.lumo-quiet),
+.pm-work :is(button,a[download]):not(:where(.pm-tabs *, .pm-kpis *, .pm-entry, .pm-gantt, .lumo-native-content *)) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; box-sizing: border-box;
+  min-height: var(--lumo-control-size); height: auto; max-width: 100%; padding: 6px 12px;
+  border-radius: var(--lumo-control-radius); font-family: inherit; font-size: 13px;
+  font-weight: 500; line-height: 1.4; letter-spacing: 0; text-align: center; white-space: normal; overflow-wrap: anywhere;
+  & > svg { flex: none; width: 16px; height: 16px; }
+  &:disabled { cursor: not-allowed; }
+  &:is(.lumo-quiet, .pm-icon, .lumo-settings-icon, .lumo-chat-icon-button) {
+    width: var(--lumo-control-size); min-width: var(--lumo-control-size); padding-inline: 0;
+  }
+}
+.lumo-sheet .lumo-sheet-actions button.lumo-quiet { font-size: 20px; line-height: 1; padding: 0; }
+.lumo-sheet button.lumo-danger {
+  color: var(--lumo-danger);
+  border-color: color-mix(in srgb, var(--lumo-danger) 36%, transparent);
+  background: color-mix(in srgb, var(--lumo-danger) 7%, transparent);
+}
+.lumo-sheet-actions button.lumo-button[aria-busy=true] { position: relative; color: transparent; }
+.lumo-sheet-actions button[aria-busy=true] .lumo-spinner { position: absolute; color: var(--lumo-ink); }
+.lumo-sheet .lumo-fact-grid { grid-template-columns: repeat(6,minmax(0,1fr)); }
+.lumo-sheet .lumo-cluster-panel .lumo-fact-grid { grid-template-columns: repeat(3,minmax(0,1fr)); }
+.lumo-sheet .lumo-fact-grid > div { min-width: 0; overflow-wrap: anywhere; }
+.lumo-sheet > header { align-items: center; flex-wrap: wrap; }
+.lumo-sheet > header > div { min-width: 0; overflow-wrap: anywhere; }
+.lumo-sheet > header h3 { font-size: 18px; line-height: 1.35; letter-spacing: 0; }
+.lumo-sheet .lumo-section-title :is(h3,h4) { font-size: 15px; line-height: 1.4; letter-spacing: 0; margin: 0; }
+.lumo-sheet .lumo-cluster-panel .lumo-cluster-form {
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,192px),1fr));
+  padding: 0; background: none; border: 0; gap: 14px 12px; align-items: end;
+}
+.lumo-sheet .lumo-cluster-form > :is(.lumo-form-actions,.lumo-cluster-checkbox,.wide) { grid-column: 1 / -1; }
+.lumo-sheet .lumo-cluster-form > :is(.lumo-form-actions,.lumo-user-form-actions) { justify-content: flex-end; }
+.lumo-sheet .lumo-cluster-form > label:only-of-type { grid-column: 1 / -1; }
+.lumo-sheet .lumo-cluster-list > div { flex-wrap: wrap; column-gap: 12px; row-gap: 8px; }
+.lumo-sheet .lumo-cluster-list > div > span:first-child { flex: 1 1 165px; }
+.lumo-sheet .lumo-cluster-list > div > select { flex: 1 1 132px; }
+.lumo-sheet { container: project-sheet / inline-size; }
+.lumo-sheet .lumo-cluster-form.lumo-budget-form { grid-template-columns: repeat(4,minmax(0,1fr)); }
+@container project-sheet (max-width: 760px) {
+  .lumo-sheet .lumo-fact-grid { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .lumo-sheet .lumo-cluster-form.lumo-budget-form { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .lumo-sheet .lumo-cluster-list > div > .lumo-form-actions { flex-basis: 100%; }
+}
+@container project-sheet (max-width: 420px) {
+  .lumo-sheet .lumo-fact-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .lumo-sheet .lumo-cluster-form.lumo-budget-form { grid-template-columns: minmax(0,1fr); }
+  .lumo-sheet .lumo-section.lumo-cluster-panel { padding: 12px; }
+  .lumo-sheet :is(.lumo-form-actions,.lumo-user-form-actions) > button:not(.lumo-quiet) { flex: 1 1 auto; }
+  .lumo-sheet .lumo-sheet-actions { width: 100%; }
+  .lumo-sheet .lumo-sheet-actions > button:last-child { margin-inline-start: auto; }
+}
+.lumo-chat-main.is-settings .lumo-role-toolbar:has(> label) { align-items: end; }
+.lumo-role-create .lumo-role-fields:has(textarea) { grid-template-columns: minmax(0,1fr); }
+.lumo-remote-form { align-items: end; }
+.lumo-project-directory-filters > label { flex: 1 1 150px; }
+.lumo-role-create .lumo-role-toolbar > label { max-width: 360px; }
+.lumo-agent-project-picker, .lumo-engine-model-picker {
+  grid-template-columns: minmax(0,1fr); min-width: 0; max-width: 100%; overflow-wrap: anywhere;
+}
+.lumo-engine-model-picker > p.lumo-muted { margin: 0; font-size: 12px; line-height: 1.55; }
+.lumo-role-create .lumo-role-cards > fieldset {
+  display: flex; flex-direction: column; border-radius: var(--lumo-control-radius);
+  & > .lumo-native-button:last-child { margin-block-start: auto; width: 100%; }
+}
+.lumo-role-create .lumo-role-cards .lumo-model-actions > button { flex: 1 1 130px; }
+.lumo-role-create .lumo-role-cards .lumo-role-responsibilities { grid-template-columns: minmax(0,1fr); }
+.lumo-role-create .lumo-role-cards .lumo-role-skills { grid-template-columns: minmax(0,1fr); }
+.lumo-agent-project-picker > div, .lumo-capability-add { align-items: end; gap: var(--lumo-control-gap); }
+.lumo-agent-project-picker > div > :is(select,input) { flex: 1 1 0; width: 0; }
+.lumo-agent-project-picker input:not(:focus) { text-overflow: ellipsis; }
+.lumo-agent-model:not(.lumo-agent-model-compact) > :is(select,.lumo-model-load) {
+  display: block; width: 100%; text-align: start; white-space: nowrap; overflow: hidden;
+}
+.lumo-connected-panel .lumo-connected-pagination button,
+.lumo-connected-panel > header button[aria-label], .lumo-chat-remote-toolbar > button[aria-label] {
+  width: var(--lumo-control-size); padding-inline: 0;
+}
+:is(.lumo-role-create, .lumo-chat-dock-panel) .lumo-room-appearance-editor .lumo-room-appearance {
+  display: grid; grid-template-columns: var(--lumo-control-size) minmax(0,1fr) max-content;
+  align-items: end; gap: var(--lumo-control-gap);
+  & > .lumo-room-logo, & input[type=color] {
+    box-sizing: border-box; width: var(--lumo-control-size); height: var(--lumo-control-size);
+    border-radius: var(--lumo-control-radius); justify-self: center;
+  }
+}
+.lumo-room-appearance-editor .lumo-room-colors { flex-wrap: wrap; gap: 12px; }
+.lumo-room-appearance-editor .lumo-room-colors button { width: 26px; height: 26px; }
+.lumo-room-insights .lumo-trace-controls > select { max-width: 36%; width: auto; }
+.lumo-room-insights .lumo-trace-controls > input { flex: 1 1 0; width: 0; }
+.lumo-workbench .lumo-inline-form > label { flex: 1 1 170px; min-width: 0; }
+@media (max-width: 740px) {
+  .lumo-workbench .lumo-inline-form { flex-direction: row; align-items: end; }
+  .lumo-workbench .lumo-inline-form > .lumo-button { align-self: end; }
+}
+@container agent-page (max-width: 560px) {
+  .lumo-chat-main.is-settings .lumo-directory > .lumo-role-toolbar {
+    display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); align-items: stretch;
+    & > input { grid-column: 1 / -1; }
+    & > button { width: 100%; padding-inline: 6px; }
+  }
+}
+@container lumo-room-thread (max-width: 480px) {
+  .lumo-trace-controls > button.lumo-native-button { width: var(--lumo-control-size); padding-inline: 0; }
+}
+.lumo-role-conversation .lumo-room-composer-controls select { height: 32px; padding-block: 0; border-radius: 8px; }
+.lumo-workforce-progress { container: workforce / inline-size; }
+@container workforce (max-width: 820px) {
+  .lumo-workforce-progress .lumo-workforce-toolbar { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+  .lumo-workforce-progress .lumo-workforce-metrics { grid-template-columns: repeat(4,minmax(0,1fr)); }
+}
+@container workforce (max-width: 465px) {
+  .lumo-workforce-progress .lumo-workforce-toolbar, .lumo-workforce-progress .lumo-progress-form { grid-template-columns: minmax(0,1fr); }
+  .lumo-workforce-progress .lumo-workforce-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .lumo-workforce-progress .lumo-workforce-toolbar > button { justify-self: stretch; }
+}

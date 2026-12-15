@@ -88,10 +88,32 @@ type TaskProgressHealth struct {
 }
 
 type WorkforceProgressItem struct {
-	Task     DelegatedTask      `json:"task"`
-	Run      *TaskRun           `json:"run,omitempty"`
-	Progress *TaskProgress      `json:"progress,omitempty"`
-	Health   TaskProgressHealth `json:"health"`
+	Commitment    string             `json:"commitment,omitempty"`
+	Reviewer      string             `json:"-"`
+	ReminderHours int                `json:"-"`
+	Task          DelegatedTask      `json:"task"`
+	Run           *TaskRun           `json:"run,omitempty"`
+	Progress      *TaskProgress      `json:"progress,omitempty"`
+	Health        TaskProgressHealth `json:"health"`
+}
+
+// A commitment is a plan fact, not a checkpoint. It survives an attempt
+// change without carrying over prior percentages, notes or blockers.
+func (item *WorkforceProgressItem) ApplyPlanHealth(now time.Time) {
+	if item.Task.BusinessState == BusinessDone || item.Task.BusinessState == BusinessArchived || item.ReminderHours <= 0 {
+		return
+	}
+	if item.Commitment != "" && item.Commitment < now.UTC().Format(time.DateOnly) {
+		item.Health.Overdue = true
+	}
+	updated := item.Task.UpdatedAt
+	if item.Run != nil && item.Run.CreatedAt.After(updated) {
+		updated = item.Run.CreatedAt
+	}
+	if item.Progress != nil && item.Run != nil && item.Progress.RunID == item.Run.ID && item.Progress.UpdatedAt.After(updated) {
+		updated = item.Progress.UpdatedAt
+	}
+	item.Health.Stale = !updated.IsZero() && now.Sub(updated) >= time.Duration(item.ReminderHours)*time.Hour
 }
 
 type WorkforceProgressSummary struct {
@@ -213,29 +235,34 @@ func ProgressHealth(task DelegatedTask, run *TaskRun, progress *TaskProgress, no
 }
 
 func SummarizeWorkforce(items []WorkforceProgressItem) WorkforceProgressSummary {
-	out := WorkforceProgressSummary{Total: len(items)}
-	for _, item := range items {
-		if DelegationStateActive(item.Task.State) {
-			out.Active++
-		}
-		if item.Health.Blocked {
-			out.Blocked++
-		}
-		if item.Health.Overdue {
-			out.Overdue++
-		}
-		if item.Health.Stale {
-			out.Stale++
-		}
-		if item.Health.AwaitingReview {
-			out.AwaitingReview++
-		}
-		if item.Task.BusinessState == BusinessDone {
-			out.Accepted++
-		}
-		if item.Task.BusinessState != BusinessDone && item.Task.BusinessState != BusinessArchived && item.Progress != nil && item.Progress.Status == "at_risk" {
-			out.AtRisk++
-		}
+	var out WorkforceProgressSummary
+	for i := range items {
+		out.Add(&items[i])
 	}
 	return out
+}
+
+func (out *WorkforceProgressSummary) Add(item *WorkforceProgressItem) {
+	out.Total++
+	if DelegationStateActive(item.Task.State) {
+		out.Active++
+	}
+	if item.Health.Blocked {
+		out.Blocked++
+	}
+	if item.Health.Overdue {
+		out.Overdue++
+	}
+	if item.Health.Stale {
+		out.Stale++
+	}
+	if item.Health.AwaitingReview {
+		out.AwaitingReview++
+	}
+	if item.Task.BusinessState == BusinessDone {
+		out.Accepted++
+	}
+	if item.Task.BusinessState != BusinessDone && item.Task.BusinessState != BusinessArchived && item.Progress != nil && item.Progress.Status == "at_risk" {
+		out.AtRisk++
+	}
 }

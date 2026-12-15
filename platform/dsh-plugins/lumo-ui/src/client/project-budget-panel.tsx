@@ -77,7 +77,7 @@ function ProjectBudgetEditor({ request, projectID, editable }: Props) {
     {notice ? <p role="status" className="lumo-cluster-feedback">{notice}</p> : null}
     {busy && !budget ? <p className="lumo-section-note" role="status">正在读取预算…</p> : null}
     {budget ? <div className="lumo-fact-grid"><div><small>本期总额</small><b>{budget.total?.toLocaleString() ?? '未配置'}</b></div><div><small>当前剩余</small><b>{budget.remaining?.toLocaleString() ?? '未配置'}</b></div><div><small>额度状态</small><b>{({ within: '预算内', soft: '软限额', overdraft: '透支中', hard: '已达硬上限', unconfigured: '尚未配置总额' } as Record<string,string>)[budget.state] ?? budget.state}</b></div></div> : null}
-    {editable && budget ? <form className="lumo-governance-form lumo-cluster-form" aria-label="预算配置" onSubmit={submit}>
+    {editable && budget ? <form className="lumo-governance-form lumo-cluster-form lumo-budget-form" aria-label="预算配置" onSubmit={submit}>
       <label>预算操作<select aria-label="预算操作" value={mode} disabled={busy || conflict} onChange={event => { setMode(event.target.value as 'adjust' | 'reset'); setConfirm(false) }}><option value="adjust" disabled={budget.total === null}>期中调整</option><option value="reset">重置本期预算</option></select></label>
       <label>总额（tokens）<input aria-label="预算总额" type="number" min="0" step="1" value={total} required disabled={busy || conflict} onChange={event => setTotal(event.target.value)} /></label>
       <label>软限额（tokens）<input aria-label="预算软限额" type="number" min="0" step="1" value={soft} required disabled={busy || conflict} onChange={event => setSoft(event.target.value)} /></label>

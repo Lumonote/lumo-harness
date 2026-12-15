@@ -3,7 +3,13 @@ export interface SessionCommand { name: string; description: string; input?: { h
 export interface SessionModes { currentModeId: string; availableModes: Array<{ id: string; name: string; description?: string }> }
 export interface ToolDetail { input?: string; output?: string; locations?: Array<{ path: string; line?: number }>; diffs?: Array<{ path: string; oldText?: string; newText: string }>; exitCode?: number }
 export interface PlanEntry { content: string; status: string; priority?: string }
+export interface ContextUsage { used: number; size: number }
 const record = (value: unknown): Record<string, unknown> | undefined => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+export function contextUsage(value: unknown): ContextUsage | undefined {
+  const { used, size } = record(value) ?? {}
+  if (typeof used !== 'number' || !Number.isSafeInteger(used) || used < 0 || typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0) return undefined
+  return { used, size }
+}
 const string = (value: unknown, max = 200_000): string | undefined => typeof value === 'string' ? value.slice(0, max) : undefined
 function printable(value: unknown): string | undefined {
   if (value === undefined || value === null) return undefined

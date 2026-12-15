@@ -1,9 +1,15 @@
 import { defaultExclude, defineConfig } from 'vitest/config'
 import { fileURLToPath } from 'node:url'
+import { existsSync } from 'node:fs'
+
+// Newer upstream builds expose the browser entry through the shell's module
+// loader. Vitest runs without that loader, so use the public source entry.
+const primitiveClient = new URL('../deepseek-harness/packages/client/ui-primitives/src/client/index.ts', import.meta.url)
 
 export default defineConfig({
   resolve: {
     alias: {
+      ...(existsSync(primitiveClient) ? { '@deepseek-ai/dsh-client-ui-primitives': fileURLToPath(primitiveClient) } : {}),
       // 这两个公开 viewer 由隔离 DSH 覆盖层导出；平台 UI 单测只验证调用边界，
       // 不依赖源树里不存在的覆盖层 client bundle 或浏览器 PDF/Excel 引擎。
       '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/client': fileURLToPath(new URL('./dsh-plugins/lumo-ui/__tests__/fixtures/document-preview.ts', import.meta.url)),

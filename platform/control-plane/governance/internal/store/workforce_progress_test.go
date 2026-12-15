@@ -3,11 +3,36 @@ package store
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/lumo-harness/platform/governance/internal/domain"
 )
+
+// Measure only the in-process aggregation of already authorized items. This is
+// independent of PostgreSQL, OPA and network latency.
+func BenchmarkWorkforcePage10k(b *testing.B) {
+	items := make([]domain.WorkforceProgressItem, 10000)
+	for i := range items {
+		items[i].Task = domain.DelegatedTask{ID: strconv.Itoa(i), State: domain.DelegationRunning, AssigneeWorkerID: "user:a"}
+		if i%2 == 0 {
+			items[i].Task.AssigneeWorkerID = "agent:b"
+		}
+		items[i].Health.Blocked = i%3 == 0
+	}
+	filter := domain.WorkforceProgressFilter{WorkerKind: "all", Risk: "all"}
+	after := func(t domain.DelegatedTask) bool { return len(t.ID) == 4 }
+	encode := func(t domain.DelegatedTask) string { return t.ID }
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		page := BuildWorkforceProgressPage(items, filter, 50, after, encode)
+		if page.Summary.Total != len(items) || page.ByWorkerKind["agent"].Total != 5000 || page.NextCursor != "1049" {
+			b.Fatal("incorrect count or continuation")
+		}
+	}
+}
 
 func TestWorkforceFullSummaryFiltersAndCursor(t *testing.T) {
 	now := time.Now().UTC()

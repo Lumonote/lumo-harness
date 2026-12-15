@@ -68,7 +68,7 @@
 .lumo-chat-mentions .lumo-engine-logo { width: 22px; height: 22px; padding: 3px; border-radius: 6px; }
 .lumo-chat-compose-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .lumo-chat-compose-actions select { width: auto; max-width: 200px; background: transparent; border: 0; padding: 5px 2px; font-size: 11px; }
-.lumo-chat-compose-actions .lumo-chat-send { margin-left: auto; background: var(--dsw-alias-label-primary,var(--lumo-ink)); color: var(--dsw-alias-bg-base,var(--lumo-bg)); font-size: 12px; border: 0; border-radius: 10px; }
+.lumo-chat-compose-actions .lumo-chat-send { flex: none; margin-left: auto; background: var(--dsw-alias-label-primary,var(--lumo-ink)); color: var(--dsw-alias-bg-base,var(--lumo-bg)); font-size: 12px; border: 0; border-radius: 10px; }
 .lumo-chat-compose-actions .lumo-chat-send:hover:not(:disabled) { opacity: .85; background: var(--dsw-alias-label-primary,var(--lumo-ink)); }
 .lumo-chat-input-hint { color: var(--lumo-muted); display: block; font-size: 10px; text-align: center; margin-top: 10px; }
 .lumo-room-appearance { display: flex; align-items: center; gap: 10px; margin: 16px 0; }

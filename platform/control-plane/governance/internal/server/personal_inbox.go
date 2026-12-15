@@ -66,7 +66,12 @@ func (s *Server) personalInbox(w http.ResponseWriter, r *http.Request) {
 			visible = append(visible, item)
 		}
 	}
-	entries := store.InboxEntries(visible, c.userID)
+	alerts, err := s.store.ManagerEscalations(r.Context(), c.realm, c.userID, visible)
+	if err != nil {
+		s.respondStoreError(w, err)
+		return
+	}
+	entries := store.InboxWithEscalations(visible, c.userID, alerts)
 	if r.Method == http.MethodPut {
 		var body struct {
 			Revision string `json:"revision"`

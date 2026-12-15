@@ -447,7 +447,6 @@ func (s *Server) permissionDecision(ctx context.Context, c caller, action delega
 	if err != nil {
 		return domain.PermissionDecision{}, err
 	}
-	roleAction := roles.Actions[action]
 	var projectAllowed, spaceAllowed *bool
 	if resource.SpaceID != "" {
 		projectID, found, err := s.store.SpaceProject(ctx, c.realm, resource.SpaceID)
@@ -472,6 +471,11 @@ func (s *Server) permissionDecision(ctx context.Context, c caller, action delega
 		}
 		projectAllowed = &allowed
 	}
+	return s.permissionWithFacts(ctx, c, action, resource, roles, projectAllowed, spaceAllowed)
+}
+
+func (s *Server) permissionWithFacts(ctx context.Context, c caller, action delegationAction, resource domain.PermissionResource, roles domain.RoleResolution, projectAllowed, spaceAllowed *bool) (domain.PermissionDecision, error) {
+	roleAction := roles.Actions[action]
 	request := domain.PermissionRequest{
 		Actor:    domain.PermissionActor{UserID: c.userID, Realm: c.realm, Roles: c.roleNames()},
 		Resource: resource, Action: action,
@@ -670,16 +674,20 @@ type delegationPreview struct {
 }
 
 func (s *Server) matchDelegation(ctx context.Context, realm string, req domain.DelegationSpec) (delegationPreview, error) {
+	profiles, err := s.store.ListWorkerProfiles(ctx, realm, req.ProjectID, "")
+	if err != nil {
+		return delegationPreview{}, err
+	}
+	return rankDelegation(req, profiles)
+}
+
+func rankDelegation(req domain.DelegationSpec, profiles []domain.UserProfile) (delegationPreview, error) {
 	contract, err := domain.NormalizeIntent(req.Intent, req.IntentContract)
 	if err != nil {
 		return delegationPreview{}, fmt.Errorf("%w: %v", store.ErrBadRequest, err)
 	}
 	if req.IntentContract != nil {
 		contract = *req.IntentContract
-	}
-	profiles, err := s.store.ListWorkerProfiles(ctx, realm, req.ProjectID, "")
-	if err != nil {
-		return delegationPreview{}, err
 	}
 	matching := req
 	matching.Intent = contract.Objective
@@ -1033,13 +1041,26 @@ func (s *Server) createDelegation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "no_eligible_delegatee", "没有同时满足意图、标签和技能要求的 active 用户")
 		return
 	}
+	task, run, err := s.delegationRecords(c, req, preview, chosen)
+	if err != nil {
+		s.respondStoreError(w, err)
+		return
+	}
+	createdTask, createdRun, err := s.store.CreateDelegatedTaskWithRun(r.Context(), task, run, receipts...)
+	if err != nil {
+		s.respondStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"task": createdTask, "run": createdRun})
+}
+
+func (s *Server) delegationRecords(c caller, req delegationRequest, preview delegationPreview, chosen *domain.DelegationCandidate) (domain.DelegatedTask, domain.TaskRun, error) {
 	scheduleSnapshot := json.RawMessage(`{}`)
 	if req.Schedule != nil {
 		var marshalErr error
 		scheduleSnapshot, marshalErr = json.Marshal(req.Schedule)
 		if marshalErr != nil {
-			writeError(w, http.StatusBadRequest, "bad_request", "调度约束无法序列化")
-			return
+			return domain.DelegatedTask{}, domain.TaskRun{}, fmt.Errorf("%w: 调度约束无法序列化", store.ErrBadRequest)
 		}
 	}
 	task := domain.DelegatedTask{
@@ -1056,12 +1077,7 @@ func (s *Server) createDelegation(w http.ResponseWriter, r *http.Request) {
 		run.State, run.SchedulerTaskID = domain.DelegationQueued, run.ID
 		task.State, task.SchedulerTaskID = domain.DelegationQueued, run.ID
 	}
-	createdTask, createdRun, err := s.store.CreateDelegatedTaskWithRun(r.Context(), task, run, receipts...)
-	if err != nil {
-		s.respondStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{"task": createdTask, "run": createdRun})
+	return task, run, nil
 }
 
 func (s *Server) listDelegations(w http.ResponseWriter, r *http.Request) {
@@ -1835,7 +1851,7 @@ func (s *Server) reassignDelegation(w http.ResponseWriter, r *http.Request) {
 		spec.Residency = schedule.Residency
 		spec.RequiredTrustLevel = schedule.TrustLevel
 	}
-	preview, err := s.matchDelegation(r.Context(), c.realm, spec)
+	candidates, err := s.reassignmentCandidates(r.Context(), task, spec)
 	if err != nil {
 		s.respondStoreError(w, err)
 		return
@@ -1846,7 +1862,7 @@ func (s *Server) reassignDelegation(w http.ResponseWriter, r *http.Request) {
 	}
 	requestedUser := strings.TrimSpace(req.AssigneeUserID)
 	requestedWorker := strings.TrimSpace(req.AssigneeWorkerID)
-	chosen := selectReassignmentCandidate(preview.Candidates, previousWorker, requestedUser, requestedWorker)
+	chosen := selectReassignmentCandidate(candidates, previousWorker, requestedUser, requestedWorker)
 	if chosen == nil {
 		if requestedUser != "" || requestedWorker != "" {
 			writeError(w, http.StatusUnprocessableEntity, "delegatee_not_eligible", "指定的改派对象不满足约束，或仍是原执行者")

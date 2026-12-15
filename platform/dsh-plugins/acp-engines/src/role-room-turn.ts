@@ -3,6 +3,7 @@ import type { ContentBlock } from './acp-protocol.ts'
 import type { ChatAttachment } from './chat-attachments.ts'
 import type { EngineHost } from './engine-host.ts'
 import type { SessionScope } from './session-scope.ts'
+import type { ContextUsage } from './session-protocol.ts'
 import { ROOM_LIMITS } from './role-room-model.ts'
 import { roomToolFrom, type RoomToolPatch } from './room-tools.ts'
 
@@ -12,7 +13,7 @@ export type RoomEngine = Pick<EngineHost, 'get' | 'list' | 'probeStatic' | 'crea
 /** Subscribe before dispatch, ignore replay, and stop the sequence on every non-success outcome. */
 export const runRoleTurn = (host: RoomEngine, id: string, scope: SessionScope, prompt: string | ContentBlock[], signal: AbortSignal,
   progress: (text: string, truncated: boolean) => void, timeoutMs = 30 * 60_000, display?: { text: string; attachments: ChatAttachment[] } & PromptContext, workspaceOwner?: string,
-  onTool?: (patch: RoomToolPatch) => void): Promise<void> => new Promise((resolve, reject) => {
+  onTool?: (patch: RoomToolPatch) => void, onUsage?: (usage: ContextUsage) => void): Promise<void> => new Promise((resolve, reject) => {
   if (signal.aborted) { reject(new Error('协作已停止')); return }
   if (host.get(id, scope)?.state !== 'idle') { reject(new Error('角色会话未就绪，请恢复会话或等待当前执行结束')); return }
   let armed = false, done = false, text = '', truncated = false
@@ -35,6 +36,7 @@ export const runRoleTurn = (host: RoomEngine, id: string, scope: SessionScope, p
     } else if (event.type === 'turn.ended') {
       finish(event.stopReason === 'end_turn' ? undefined : new Error(event.error ?? `引擎回合结束：${event.stopReason}`))
     } else if (event.type === 'session.closed') finish(new Error('角色引擎会话已关闭'))
+    else if (event.type === 'session.usage') onUsage?.(event.usage)
     else if (event.type === 'tool.call' || event.type === 'tool.update') {
       const patch = roomToolFrom(event)
       if (patch) onTool?.(patch)

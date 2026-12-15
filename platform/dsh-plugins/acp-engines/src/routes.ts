@@ -177,7 +177,8 @@ export async function handleAcpRoute(req: IncomingMessage, res: ServerResponse, 
       const session = await whileConnected(res, signal => host.createSession({ ...identity, engineId, cwd, title: '读取模型目录' }, signal))
       try { host.delete(session.id, identity) }
       catch (error) { throw new Error(`模型已读取，但临时会话未能关闭。请在独立会话中结束「读取模型目录」后重试：${error instanceof Error ? error.message : String(error)}`) }
-      json(res, 200, { models: session.models ?? null, identity, ...(toolConfigModel(engineId) ? { configModel: toolConfigModel(engineId) } : {}) })
+      const configModel = toolConfigModel(engineId)
+      json(res, 200, { models: session.models ?? null, identity, ...(configModel ? { configModel } : {}) })
     } catch (error) { json(res, 422, { error: error instanceof Error ? error.message : String(error) }) }
     return true
   }

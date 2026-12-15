@@ -13,12 +13,12 @@ import { AcpSessionPanel } from './acp-session-panel.tsx'
 import { EngineLogo } from './engine-logo.tsx'
 import { AgentMarkdown, UserChatMessage, useChatScroll } from './agent-chat-message.tsx'
 import { RoomLogo, RoomAppearanceFields, DEFAULT_APPEARANCE } from './room-appearance.tsx'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { RoomAppearance, RoomMode, RoomView, TurnInput } from '../../../acp-engines/src/role-room-model.ts'
 import { AgentChatDock, type ChatPanel } from './agent-chat-dock.tsx'
 import { AgentChatActivity } from './agent-chat-activity.tsx'
 import type { AskView } from './acp-session-state.ts'
-import { ProjectWorkflowPanel, projectWorkflowStateLabels, type WorkflowAction } from './project-workflow-panel.tsx'
+import { ProjectWorkflowPanel, WorkflowChecks, projectWorkflowStateLabels, type WorkflowAction } from './project-workflow-panel.tsx'
 import { capabilityLabel } from '../../../acp-engines/src/role-capabilities.ts'
 import { resolveToolModelId, toolDefaultModelId, toolModelDrifted, toolModelSource } from '../../../acp-engines/src/tool-model-view.ts'
 import { RoomRoleEditor } from './room-role-editor.tsx'
@@ -31,6 +31,7 @@ import { clockTime, formatDuration, roomStateLabel } from './room-labels.ts'
 import { scopeKey } from './acp-session-state.ts'
 import { roomBriefPrompt } from '../../../acp-engines/src/room-scenarios.ts'
 import type { EngineProbeView } from './acp-session-panel.tsx'
+import { RoomContext, RoomTrajectory, turnLabel } from './room-insights.tsx'
 import { RoomExecutionOverview } from './room-execution-overview.tsx'
 import { roomActivityId } from './tool-status.ts'
 import { summarizeToolTitle } from './tool-title.ts'
@@ -70,16 +71,21 @@ export const RoleRoomConversation = ({ room, asks, busy, send, action, answer, c
   const request = useRef<{ signature: string; id: string } | null>(readDraft(draftKey, 'request', null)), sending = useRef(false), input = useRef<HTMLTextAreaElement>(null)
   const scroll = useChatScroll(room.revision ?? room.turns, draftKey), permissions = useRef<HTMLElement>(null)
   useEffect(() => { setInspecting(''); setProject(room.cwd); changeAppearance(room.appearance ?? DEFAULT_APPEARANCE); markAppearanceSaved(false); setDeleting(false) }, [room.id])
-  const locate = (id: string) => {
-    setPanel(null)
+  const [view, setView] = useState<'chat' | 'trajectory' | 'context'>('chat')
+  const [jump, setJump] = useState('')
+  const locate = (id: string) => { setView('chat'); setPanel(null); setJump(id) }
+  useLayoutEffect(() => {
+    if (!jump) return
+    const id = jump
+    setJump('')
     const element = [...(scroll.ref.current?.querySelectorAll<HTMLElement>('[data-activity-id]') ?? [])].find(el => el.dataset.activityId === id)
     for (let parent = element?.parentElement; parent && parent !== scroll.ref.current; parent = parent.parentElement) if (parent instanceof HTMLDetailsElement) parent.open = true
     element?.scrollIntoView?.({ block: 'start' }); element?.focus({ preventScroll: true })
-  }
+  }, [jump])
   const showPermissions = () => { setPanel(null); permissions.current?.focus(); permissions.current?.scrollIntoView?.({ block: 'nearest' }) }
   const submit = async () => {
     if ((!text.trim() && !attachments.files.length && !context.has) || busy || room.busy || sending.current) return
-    sending.current = true
+    setView('chat'); sending.current = true
     const draft = text, signature = JSON.stringify([draftKey, text, mode, target, attachments.files.map(f => f.key), context.value])
     request.current = readDraft(draftKey, 'request', request.current)
     if (request.current?.signature !== signature) request.current = { signature, id: crypto.randomUUID() }
@@ -101,7 +107,7 @@ export const RoleRoomConversation = ({ room, asks, busy, send, action, answer, c
     const next = [...order]; [next[index], next[target]] = [next[target]!, next[index]!]
     void reorder?.({ order: next, coordinatorId: room.coordinatorId })
   }
-  const mention = (id: string) => { setMode('direct'); setTarget(id); input.current?.focus() }
+  const mention = (id: string) => { setView('chat'); setMode('direct'); setTarget(id); input.current?.focus() }
   const openWorkflow = (id = '') => { setWorkflowTarget(previous => ({ id, request: previous.request + 1 })); setPanel('workflow') }
   const permissionMember = (sessionId?: string) => {
     if (!sessionId) return undefined
@@ -120,22 +126,28 @@ export const RoleRoomConversation = ({ room, asks, busy, send, action, answer, c
     const role = room.roles.find(r => value.startsWith(`@${r.name} `) || value.startsWith(`@${r.name}\n`))
     if (role) { mention(role.id); setText(value.slice(role.name.length + 2)) } else setText(value)
   }
-  const timeline = [...room.turns.map(turn => ({ kind: 'turn' as const, createdAt: turn.createdAt, turn })), ...(room.workflows ?? []).map(run => ({ kind: 'workflow' as const, createdAt: run.createdAt, run }))]
+  const timeline = [...room.turns.map((turn, index) => ({ index, kind: 'turn' as const, createdAt: turn.createdAt, turn })), ...(room.workflows ?? []).map(run => ({ kind: 'workflow' as const, createdAt: run.createdAt, run }))]
     .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
   return <section className="lumo-role-conversation" aria-label="角色协同对话">
-    <header className="lumo-chat-header"><RoomLogo appearance={room.appearance} engines={room.roles.map(r => r.engineId)} /><div><h2>{room.name}</h2><small>{room.roles.length} 位成员 · {new Set(room.roles.map(r => r.engineId)).size} 个工具{room.busy ? ' · 正在回复' : ''}</small></div></header>
-    <RoomExecutionOverview room={room} asks={asks} toolConfig={toolConfig} locate={locate} permissions={showPermissions} />
+    <header className="lumo-chat-header"><RoomLogo appearance={room.appearance} engines={room.roles.map(r => r.engineId)} /><div><h2>{room.name}</h2><small>{room.roles.length} 位成员 · {new Set(room.roles.map(r => r.engineId)).size} 个工具{room.busy ? ' · 正在回复' : ''}</small></div>
+      <nav className="lumo-room-views" aria-label="群组视图">{([['chat', '对话'], ['trajectory', '轨迹'], ['context', '上下文']] as const).map(([id, label]) =>
+        <ChatButton type="button" key={id} variant="ghost" aria-pressed={view === id} onClick={() => { setPanel(null); setView(id) }}>{label}</ChatButton>)}</nav>
+    </header>
+    {view === 'chat' ? <RoomExecutionOverview room={room} asks={asks} toolConfig={toolConfig} locate={locate} permissions={showPermissions} /> : null}
     {draftError || context.error ? <p role="alert">{draftError || context.error}</p> : null}
     {reviewing && reviewRequest ? <div className="lumo-room-review"><ChatButton type="button" onClick={() => setReviewing('')}>关闭代码审阅</ChatButton><DiffReviewPanel key={reviewing} request={reviewRequest} initialSession={reviewing} /><WorktreeReviewPanel request={reviewRequest} session={reviewing} /></div> : null}
     {room.turns.length >= 20 && continueTopic ? <div className="lumo-conversation-handoff" role="status">此话题已有 {room.turns.length} / 24 轮，整理摘要后可继续新话题。<button type="button" disabled={busy || room.busy} onClick={() => { setContinuing(true); setPanel('settings') }}>继续新话题</button></div> : null}
     {room.error ? <p role="alert">{room.error}</p> : null}
     <div className="lumo-chat-body">
     <div className="lumo-chat-thread">
-    <div className="lumo-role-log" role="log" aria-label="协作消息" aria-live="polite" {...scroll}>
+    {view === 'trajectory' ? <RoomTrajectory room={room} locate={locate} /> : view === 'context' ? <RoomContext room={room} text={text} context={context.value} attachments={attachments.files.map(item => item.file.name)} toolConfig={toolConfig} /> : null}
+    <div hidden={view !== 'chat'} className="lumo-role-log" role="log" aria-label="协作消息" aria-live="polite" {...scroll}>
       {room.brief ? <details className="lumo-conversation-handoff" open={!room.turns.length}><summary>协作目标与交付要求</summary><AgentMarkdown text={roomBriefPrompt(room.brief)} /></details> : null}
       {room.handoff ? <details className="lumo-conversation-handoff" open><summary>承接的话题摘要</summary><AgentMarkdown text={room.handoff.summary} /></details> : null}
       {!room.turns.length && !room.workflows?.length ? <div className="lumo-chat-empty"><RoomLogo appearance={room.appearance} engines={room.roles.map(r => r.engineId)} /><h3>和你的团队开始对话</h3><p>直接发送给协调助理，或 @ 一位成员接着聊。</p><p>选择讨论或接力，可以让不同工具的角色共同完成任务。</p></div> : null}
-      {timeline.map(entry => { if (entry.kind === 'turn') { const turn = entry.turn; return <section key={`turn:${turn.id}`} className="lumo-role-round"><UserChatMessage text={turn.text} attachments={turn.attachments} skills={turn.skills} files={turn.files} /><small className="lumo-chat-turn-meta">{turn.mode === 'direct' ? `发送给 ${room.roles.find(r => r.id === turn.targetRoleId)?.name ?? '成员'}` : turn.mode === 'relay' ? '角色接力' : '团队讨论'}{turn.state !== 'completed' ? ` · ${roomStateLabel(turn.state)}` : ''}</small>
+      {timeline.map(entry => { if (entry.kind === 'turn') { const turn = entry.turn; return <section key={`turn:${turn.id}`} data-activity-id={`turn:${turn.id}`} tabIndex={-1} className="lumo-role-round">
+        <div className="lumo-round-divider"><span>第 {entry.index + 1} 轮</span><time dateTime={turn.createdAt}>{clockTime(turn.createdAt)}</time></div>
+        <UserChatMessage text={turn.text} attachments={turn.attachments} skills={turn.skills} files={turn.files} /><small className="lumo-chat-turn-meta">{turnLabel(room, turn)}{turn.state !== 'completed' ? ` · ${roomStateLabel(turn.state)}` : ''}</small>
         <RoomDelegation room={room} turn={turn} inspect={inspect} toolConfig={toolConfig} />
         {turn.steps.map(step => { const role = room.roles.find(r => r.id === step.roleId)!; const modelId = room.sessionModels?.[step.roleId]?.currentModelId ?? role.modelId, model = resolveToolModelId(toolConfig(role.engineId), modelId) ?? toolDefaultModelId(toolConfig(role.engineId))
           const started = clockTime(step.startedAt ?? turn.createdAt), duration = formatDuration(step.startedAt, step.endedAt), ended = clockTime(step.endedAt)
@@ -146,11 +158,14 @@ export const RoleRoomConversation = ({ room, asks, busy, send, action, answer, c
         {turn.notices?.map((notice, index) => <p key={`notice:${index}`} role="status" className="lumo-muted">{notice}</p>)}
         {turn.error ? <p role="status">{turn.error}</p> : null}
       </section> }
-      const run = entry.run; return <section key={`workflow:${run.id}`} className="lumo-role-round" aria-label={`项目流程：${run.goal}`}>
+      const run = entry.run; return <section key={`workflow:${run.id}`} data-activity-id={`workflow:${run.id}`} tabIndex={-1} className="lumo-role-round" aria-label={`项目流程：${run.goal}`}>
         <UserChatMessage text={run.goal} skills={run.skills} files={run.files} />
-        <ChatButton type="button" variant="ghost" onClick={() => openWorkflow(run.id)}>项目流程 · {projectWorkflowStateLabels[run.state]} · {run.tasks.filter(task => task.state === 'completed').length}/{run.tasks.length}</ChatButton>
-        {run.tasks.filter(task => task.state !== 'pending').map(task => { const role = room.roles.find(role => role.id === task.roleId); return <article key={task.id} className="lumo-role-reply"><header><strong className="lumo-engine-heading"><EngineLogo engineId={role?.engineId ?? ''} small /><span>{role?.name ?? task.roleId} · {task.title}</span></strong><small>{projectWorkflowStateLabels[task.state]}</small></header>{task.reply ? <AgentMarkdown text={task.reply} streaming={task.state === 'running'} /> : <p className="lumo-muted">{projectWorkflowStateLabels[task.state]}</p>}{task.error ? <p role="status">{task.error}</p> : null}{task.sessionId && reviewRequest ? <ChatButton type="button" onClick={() => { setPanel(null); setReviewing(task.sessionId!) }}>审阅任务代码</ChatButton> : null}</article> })}
-        {run.review ? <article className="lumo-role-reply"><header><strong>{room.roles.find(role => role.id === run.reviewerId)?.name ?? '独立评审'}</strong><small>{run.review.verdict === 'approved' ? '评审通过' : '需要修改'}</small></header><AgentMarkdown text={run.review.summary} /></article> : null}
+        <ChatButton type="button" variant="ghost" data-activity-id={run.handoff ? `workflow:${run.id}:handoff` : undefined} onClick={() => openWorkflow(run.id)}>项目流程 · {projectWorkflowStateLabels[run.state]} · {run.handoff ? run.handoff.plan ? '查看项目进度' : '等待移交回执' : `${run.tasks.filter(task => task.state === 'completed').length}/${run.tasks.length}`}</ChatButton>
+        {!run.handoff ? <>
+        {run.tasks.map(task => { const role = room.roles.find(role => role.id === task.roleId); return <article key={task.id} data-activity-id={`workflow:${run.id}:${task.id}`} tabIndex={-1} className="lumo-role-reply"><header><strong className="lumo-engine-heading"><EngineLogo engineId={role?.engineId ?? ''} small /><span>{role?.name ?? task.roleId} · {task.title}</span></strong><small>{projectWorkflowStateLabels[task.state]}</small></header>{task.reply ? <AgentMarkdown text={task.reply} streaming={task.state === 'running'} /> : <p className="lumo-muted">{projectWorkflowStateLabels[task.state]}</p>}{task.error ? <p role="status">{task.error}</p> : null}{task.sessionId && reviewRequest ? <ChatButton type="button" onClick={() => { setPanel(null); setReviewing(task.sessionId!) }}>审阅任务代码</ChatButton> : null}</article> })}
+        <WorkflowChecks run={run} />
+        </> : null}
+        {run.review ? <article data-activity-id={`workflow:${run.id}:review:${run.review.roleId}`} tabIndex={-1} className="lumo-role-reply"><header><strong>{room.roles.find(role => role.id === run.reviewerId)?.name ?? '独立评审'}</strong><small>{run.review.verdict === 'approved' ? '评审通过' : '需要修改'}</small></header><AgentMarkdown text={run.review.summary} /></article> : null}
         {run.error ? <p role="status">{run.error}</p> : null}
       </section> })}
     </div>

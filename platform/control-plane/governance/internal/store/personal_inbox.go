@@ -27,19 +27,26 @@ DO $$ BEGIN
 END $$;`
 
 type InboxEntry struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	ProjectID string    `json:"projectId,omitempty"`
-	Category  string    `json:"category"`
-	Revision  string    `json:"revision"`
-	Urgent    bool      `json:"urgent"`
-	Read      bool      `json:"read"`
-	CreatedAt time.Time `json:"-"`
+	Escalated  bool      `json:"escalated,omitempty"`
+	Commitment string    `json:"commitment,omitempty"`
+	Business   string    `json:"business,omitempty"`
+	ID         string    `json:"id"`
+	Title      string    `json:"title"`
+	ProjectID  string    `json:"projectId,omitempty"`
+	Category   string    `json:"category"`
+	Revision   string    `json:"revision"`
+	Urgent     bool      `json:"urgent"`
+	Read       bool      `json:"read"`
+	CreatedAt  time.Time `json:"-"`
 }
 
 // InboxEntries projects current authorized task state. Read markers grant no
 // task access and never decide completion, review or assignment.
 func InboxEntries(items []domain.WorkforceProgressItem, userID string) []InboxEntry {
+	return InboxWithEscalations(items, userID, nil)
+}
+
+func InboxWithEscalations(items []domain.WorkforceProgressItem, userID string, alerts map[string]time.Time) []InboxEntry {
 	out := []InboxEntry{}
 	seen := map[string]bool{}
 	for _, item := range items {
@@ -48,12 +55,13 @@ func InboxEntries(items []domain.WorkforceProgressItem, userID string) []InboxEn
 			continue
 		}
 		category := ""
+		since, escalated := alerts[task.ID]
 		switch {
-		case item.Health.AwaitingReview && task.RequesterUserID == userID && task.AssigneeUserID != userID:
+		case item.Health.AwaitingReview && (task.RequesterUserID == userID || item.Reviewer == userID) && task.AssigneeUserID != userID:
 			category = "review"
 		case task.AssigneeUserID == userID:
 			category = "assigned"
-		case item.Health.Blocked:
+		case escalated || item.Health.Blocked || item.ReminderHours > 0 && task.RequesterUserID == userID && (item.Health.Stale || item.Health.Overdue || task.State == domain.DelegationFailed):
 			category = "help"
 		}
 		if category == "" {
@@ -68,9 +76,16 @@ func InboxEntries(items []domain.WorkforceProgressItem, userID string) []InboxEn
 		if item.Run != nil {
 			runID = item.Run.ID
 		}
-		raw, _ := json.Marshal([]any{"lumo.inbox/v1", task.ID, task.UpdatedAt, task.Title, task.ProjectID, task.State, task.BusinessState, task.AssigneeUserID, task.RequesterUserID, category, revision, runID, item.Health})
+		facts := []any{"lumo.inbox/v1", task.ID, task.UpdatedAt, task.Title, task.ProjectID, task.State, task.BusinessState, task.AssigneeUserID, task.RequesterUserID, category, revision, runID, item.Health}
+		if item.Commitment != "" {
+			facts = append(facts, item.Commitment)
+		}
+		if escalated {
+			facts = append(facts, "escalated", since.UTC())
+		}
+		raw, _ := json.Marshal(facts)
 		digest := sha256.Sum256(raw)
-		out = append(out, InboxEntry{ID: task.ID, Title: task.Title, ProjectID: task.ProjectID, Category: category, Revision: hex.EncodeToString(digest[:]), Urgent: item.Health.Overdue || item.Health.Blocked || item.Health.Stale, CreatedAt: task.CreatedAt})
+		out = append(out, InboxEntry{ID: task.ID, Title: task.Title, ProjectID: task.ProjectID, Commitment: item.Commitment, Business: task.BusinessState, Category: category, Revision: hex.EncodeToString(digest[:]), Escalated: escalated, Urgent: escalated || item.Health.Overdue || item.Health.Blocked || item.Health.Stale, CreatedAt: task.CreatedAt})
 	}
 	return out
 }

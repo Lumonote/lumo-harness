@@ -50,6 +50,6 @@ describe('governed remote task client contract', () => {
     snapshot.run!.state = 'RUNNING'
     expect(executionState(snapshot)).toBe('已暂停')
     snapshot.run!.state = 'COMPLETED'
-    expect(executionState(snapshot)).toBe('已完成')
+    expect(executionState(snapshot)).toBe('执行结束')
   })
 })

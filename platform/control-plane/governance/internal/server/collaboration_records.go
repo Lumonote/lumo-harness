@@ -12,6 +12,8 @@ import (
 )
 
 func (s *Server) registerCollaborationRecords(mux *http.ServeMux) {
+	mux.HandleFunc("GET /v1/projects/{projectID}/plans", s.projectPlans)
+	mux.HandleFunc("POST /v1/projects/{projectID}/plans", s.projectPlans)
 	mux.HandleFunc("GET /v1/collaboration/links", s.collaborationLinks)
 	mux.HandleFunc("POST /v1/collaboration/links", s.collaborationLinks)
 	mux.HandleFunc("GET /v1/projects/{projectID}/memories", s.projectMemories)

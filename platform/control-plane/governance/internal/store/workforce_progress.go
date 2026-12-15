@@ -24,7 +24,7 @@ type WorkforceProgressPage struct {
 // All rows and their latest run/checkpoint are read from one repeatable-read
 // snapshot. Supervisory scope never replaces task ACLs. The server's normal
 // project/OPA decision may further narrow this set, before summary or pagination.
-func (s *Store) WorkforceProgressSnapshot(ctx context.Context, realm, userID string, all, department, admin bool) ([]domain.WorkforceProgressItem, error) {
+func (s *Store) WorkforceProgressSnapshot(ctx context.Context, realm, userID string, all, department, admin bool, project ...string) ([]domain.WorkforceProgressItem, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
@@ -40,6 +40,10 @@ func (s *Store) WorkforceProgressSnapshot(ctx context.Context, realm, userID str
 		all = false
 	}
 	query, args := delegationVisibilityQuery(realm, userID, all, department)
+	if len(project) > 0 && project[0] != "" {
+		args = append(args, project[0])
+		query += fmt.Sprintf(" AND t.project_id=$%d", len(args))
+	}
 	rows, err := tx.Query(ctx, query+` ORDER BY t.created_at DESC,t.id DESC`, args...)
 	if err != nil {
 		return nil, err
@@ -98,29 +102,28 @@ func WorkforceProgressCursor(realm, userID, scope string, filter domain.Workforc
 // complete-scope counts and groups precede the cursor/limit, including on the
 // last or empty continuation page. No percentage implies task completion.
 func BuildWorkforceProgressPage(items []domain.WorkforceProgressItem, filter domain.WorkforceProgressFilter, limit int, after func(domain.DelegatedTask) bool, encode func(domain.DelegatedTask) string) WorkforceProgressPage {
-	filtered := make([]domain.WorkforceProgressItem, 0, len(items))
-	groups := map[string][]domain.WorkforceProgressItem{"employee": {}, "agent": {}, "unassigned": {}}
-	for _, item := range items {
-		if !filter.Matches(item) {
+	page := WorkforceProgressPage{Items: make([]domain.WorkforceProgressItem, 0, min(len(items), limit)), SummaryScope: "filtered_scope",
+		ByWorkerKind: map[string]domain.WorkforceProgressSummary{"employee": {}, "agent": {}, "unassigned": {}}}
+	for i := range items {
+		item := &items[i]
+		if !filter.Matches(*item) {
 			continue
 		}
-		filtered = append(filtered, item)
+		page.Summary.Add(item)
 		kind := domain.WorkforceWorkerKind(item.Task)
-		groups[kind] = append(groups[kind], item)
-	}
-	page := WorkforceProgressPage{Items: []domain.WorkforceProgressItem{}, Summary: domain.SummarizeWorkforce(filtered), SummaryScope: "filtered_scope", ByWorkerKind: map[string]domain.WorkforceProgressSummary{}}
-	for kind, rows := range groups {
-		page.ByWorkerKind[kind] = domain.SummarizeWorkforce(rows)
-	}
-	for _, item := range filtered {
-		if !after(item.Task) {
+		group := page.ByWorkerKind[kind]
+		group.Add(item)
+		page.ByWorkerKind[kind] = group
+		// Count the remaining authorized rows after the page fills, without
+		// retaining copies of the entire snapshot for each worker group.
+		if page.NextCursor != "" || !after(item.Task) {
 			continue
 		}
 		if len(page.Items) == limit {
 			page.NextCursor = encode(page.Items[len(page.Items)-1].Task)
-			break
+			continue
 		}
-		page.Items = append(page.Items, item)
+		page.Items = append(page.Items, *item)
 	}
 	return page
 }

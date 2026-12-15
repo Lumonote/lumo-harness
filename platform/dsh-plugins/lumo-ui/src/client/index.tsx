@@ -14,7 +14,7 @@ import { localizedSkillName, localizedProvider, localizedSource, localizedSkillK
 import type { Surface, ServiceState, NodeState, DeploymentState, Row, Overview, AuthAccount } from './surface-types.ts'
 import { ApiError, api, optionalApi, type OptionalApiResult } from './api.ts'
 import { surfaceMeta, availableSurfaces, navigationSurfaces, OPEN_EVENT, CLOSE_EVENT, querySurface, setQuerySurface, openSurface, allowWorkbenchNavigation } from './surface-navigation.ts'
-import { Glyph, WorkbenchRail, MagneticButton, BusyButton, ConfirmButton, SpotlightCard, ClickSpark, Section, Empty, Notice, formatSync, WorkspaceHero, Metric } from './surface-shell.tsx'
+import { Glyph, WorkbenchRail, BusyButton, ConfirmButton, SpotlightCard, ClickSpark, Section, Empty, Notice, formatSync, WorkspaceHero, Metric } from './surface-shell.tsx'
 import { useFocusTrap } from './focus-trap.ts'
 import { AsksPanel } from './asks-panel.tsx'
 import { SkillHubLifecyclePanel } from './skillhub-lifecycle-panel.tsx'
@@ -58,7 +58,7 @@ import { employeeFlowEdges, layoutCollaboration, NODE_LIFT_Y, type AgentInput, t
 import { layoutTaskBoard, type BoardTaskInput, type BoardTaskState, type TeamProgressInput } from './collaboration-board.ts'
 // 侧边栏登录态的映射规则（纯函数，见该文件头）：三条分支的区别就是它的全部内容。
 import { resolveSidebarIdentity, type SidebarIdentity } from './sidebar-identity.ts'
-import { ClusterNodesPanel, SchedulerClustersPanel, SkillAccessPanel, ProjectMembersPanel, ConnectorManifestPanel, ConnectorAccountPanel, AgentPresetEditor, FlowManagementPanel, TaskIntentContractPanel, TaskCollaboratorsPanel, TaskCollaborationPanel, TaskEvidencePanel, SessionControlPanel, ThreadBoardPanel, type AgentPreset, type ProjectMember, type TaskIntentFacts, type TaskIntentContract, type TaskScoreBreakdown, type TaskResultFacts, type TaskCollaborationFacts } from './cluster-panels.tsx'
+import { ClusterNodesPanel, SchedulerClustersPanel, SkillAccessPanel, ConnectorManifestPanel, ConnectorAccountPanel, AgentPresetEditor, FlowManagementPanel, TaskIntentContractPanel, TaskCollaboratorsPanel, TaskCollaborationPanel, TaskEvidencePanel, SessionControlPanel, ThreadBoardPanel, type AgentPreset, type TaskIntentFacts, type TaskIntentContract, type TaskScoreBreakdown, type TaskResultFacts, type TaskCollaborationFacts } from './cluster-panels.tsx'
 import { downloadFile } from './download-file.ts'
 import { AgentOutputProfileField, TEXT_OUTPUT_PROFILE, agentOutputProfileError, agentOutputProfileLabel, useClusterCapabilities } from './cluster-panels.tsx'
 import { ModelOperationsPanel } from './model-operations-panel.tsx'
@@ -66,14 +66,14 @@ import { TeamQualityPanel } from './team-quality-panel.tsx'
 import { ConnectorRecoveryPanel } from './connector-recovery-panel.tsx'
 import { TokenUsagePanel } from './token-usage-panel.tsx'
 import { ProjectDirectoryPanel } from './project-directory-panel.tsx'
+import { ProjectPortfolio } from './project-portfolio.tsx'
+import { DashboardSheet, type Dashboard } from './project-dashboard.tsx'
+export { DashboardSheet }
 import { WorkforceProgressPanel, TaskProgressPanel } from './workforce-progress-panel.tsx'
 import { AutomationManagementPanel } from './automation-management-panel.tsx'
 import { PersonalInboxPanel } from './personal-inbox-panel.tsx'
 import { UserSecurityPanel } from './user-security-panel.tsx'
 import { IdentityProviderPanel } from './identity-provider-panel.tsx'
-import { ProjectSettingsPanel } from './project-settings-panel.tsx'
-import { ProjectBudgetPanel } from './project-budget-panel.tsx'
-import { ProjectSpacesPanel, ProjectAutomationsPanel, ProjectArtifactsPanel, type ProjectResourceSpace, type ProjectResourceArtifact } from './project-resources-panel.tsx'
 import { TeamLauncher, type TeamCapabilities } from './team-launcher.tsx'
 import { OPERATIONS_TARGET_EVENT, PROJECTS_CHANGED_EVENT, openOperationsTarget, takeOperationsTarget, type OperationsArea } from './operations-navigation.ts'
 import { RunReviewPanel, type ReviewActor } from './run-review-panel.tsx'
@@ -111,7 +111,6 @@ interface ConversationInputActions {
 type OverlayProps = PropsRuntime<'shell.overlay'>
 type ComposerDockProps = PropsRuntime<'conversation.input.dock'>
 
-interface Automation { automationId: string; projectId: string; triggerKind: string; triggerSpec: string; flowRef: string; enabled: boolean; revision: number }
 interface FlowVersionSnapshot { flow_id: string; version: number; reviewer: string; definition: FlowDefinition }
 interface FlowVersionDiff { flow: Row; previous: FlowVersionSnapshot; current: FlowVersionSnapshot }
 interface Placement { task_id?: string; realm?: string; node_id?: string; attempt?: number; state?: string; fencing_token?: number; preemption_requested_task_id?: string }
@@ -141,7 +140,6 @@ interface ConnectorApproval {
 }
 interface ConnectorApprovals { approvals: ConnectorApproval[] }
 
-interface Dashboard { project?: Row; yourRole?: string; members?: unknown[]; artifacts?: unknown[]; spaces?: unknown[]; automations?: Automation[]; usage?: unknown[]; budget?: { amount?: number; remaining?: number } }
 interface ProbeResult { status?: number; url?: string; durationMs?: number; redacted?: boolean; contentType?: string; body?: unknown; headers?: Record<string, string>; encoding?: string; execution?: { id: string; state: string } }
 
 /** 单机版 vault 知识源运行态（/lumo/api/knowledge/vault/status；未装配=集群版） */
@@ -188,7 +186,7 @@ function localizedServiceHealth(service: ServiceState): string {
 function localizedTaskState(state: string): string {
   return ({
     DRAFT: '草稿', ROUTING: '路由中', ASSIGNED: '已分派', EXECUTING: '执行中',
-    VERIFYING: '核验中', IN_REVIEW: '待审核', DONE: '已完成', REJECTED: '已驳回', ARCHIVED: '已归档',
+    VERIFYING: '待核验', IN_REVIEW: '待评审', DONE: '已验收', REJECTED: '已驳回', ARCHIVED: '已归档',
     QUEUED: '排队中', RUNNING: '运行中', CANCELLING: '取消中', COMPLETED: '运行完成', FAILED: '运行失败',
     CANCELLED: '已取消', BLOCKED: '已阻塞',
   } as Record<string, string>)[state] ?? state
@@ -1850,6 +1848,7 @@ function CollaborationSurface({ onClose }: { onClose: () => void }) {
 }
 
 function OperationsSurface({ area, setArea }: { area: OperationsArea; setArea: (area: OperationsArea) => void }) {
+  const bridge = useNativeConversationBridge()
   const [data, setData] = useState<Overview>(emptyOverview)
   const [organizationAllowed, setOrganizationAllowed] = useState(false)
   const [platformAdmin, setPlatformAdmin] = useState(false)
@@ -1894,6 +1893,7 @@ function OperationsSurface({ area, setArea }: { area: OperationsArea; setArea: (
   const [loading, setLoading] = useState(true)
   const [notice, setNotice] = useState('')
   const [dashboard, setDashboard] = useState<Dashboard | null>(null)
+  const [dashboardTarget, setDashboardTarget] = useState<{ plan: string; node: string }>()
   const projectDetailEpoch = useRef(0)
   const dashboardReadEpoch = useRef(0)
   const dashboardProjectID = useRef('')
@@ -1992,7 +1992,7 @@ function OperationsSurface({ area, setArea }: { area: OperationsArea; setArea: (
   const run = async <T,>(key: string, success: string, operation: () => Promise<T>): Promise<T | undefined> => { if (operationsPending.current) return undefined; operationsPending.current = true; setBusy(key); try { const result = await operation(); setNotice(success); await load(); return result } catch (reason) { setNotice(reason instanceof Error ? reason.message : String(reason)); return undefined } finally { operationsPending.current = false; setBusy(current => current === key ? '' : current) } }
   const createProject = async (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); const form = event.currentTarget; const name = String(new FormData(form).get('name') ?? '').trim(); if (!name) return; const created = await run('project', `项目「${name}」已创建。`, () => api('/lumo/api/projects', { method: 'POST', body: JSON.stringify({ name }) })); if (created !== undefined) { form.reset(); window.dispatchEvent(new Event(PROJECTS_CHANGED_EVENT)) } }
   const createFlow = async (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); const form = event.currentTarget; const fields = new FormData(form); const project = String(fields.get('project') ?? ''); const name = String(fields.get('name') ?? '').trim(); if (!project || !name) return; const created = await run('flow', `流程「${name}」已创建为草稿。`, () => api(`/lumo/api/projects/${encodeURIComponent(project)}/flows`, { method: 'POST', body: JSON.stringify({ name, definition: { nodes: [{ id: 'start', operator: 'identity' }], edges: [] } }) })); if (created !== undefined) form.reset() }
-  const openProject = async (project: Row) => {
+  const openProject = async (project: Row, plan?: string, node?: string) => {
     if (!project.id) return
     const id = project.id
     const generation = ++projectDetailEpoch.current
@@ -2003,6 +2003,7 @@ function OperationsSurface({ area, setArea }: { area: OperationsArea; setArea: (
       const next = await api<Dashboard>(`/lumo/api/projects/${encodeURIComponent(id)}/dashboard`)
       if (generation !== projectDetailEpoch.current) return
       if (next?.project?.id !== id) throw new Error('项目详情与所选项目不一致，请重新读取。')
+      setDashboardTarget(plan && node ? { plan, node } : undefined)
       setDashboard(next)
       selectCurrentProject(id)
     } catch (reason) { if (generation === projectDetailEpoch.current) setNotice(reason instanceof Error ? reason.message : String(reason)) }
@@ -2223,6 +2224,7 @@ function OperationsSurface({ area, setArea }: { area: OperationsArea; setArea: (
     <Section title="提交调度任务" meta="调度放置 · 支持能力、驻留和队列约束"><form className="lumo-placement-form" onSubmit={scheduleTask}><label><span>任务 ID</span><input name="task_id" required placeholder="例如 report-2026-001" /></label><label><span>集群 ID</span><input name="cluster_id" placeholder="cluster-a" /></label><label><span>队列</span><input name="queue" defaultValue="default" /></label><label><span>优先级</span><input name="priority" type="number" defaultValue="0" /></label><label><span>截止时间戳</span><input name="deadline_ms" type="number" placeholder="可选，Unix ms" /></label><label><span>权重</span><input name="weight" type="number" min="1" defaultValue="1" /></label><label className="wide"><span>能力要求</span><input name="requires" placeholder="gpu=1, region=cn-east" /></label><label><span>数据驻留</span><input name="residency" placeholder="cn-east" /></label><label><span>避让节点</span><input name="avoid_nodes" placeholder="node-b, node-c" /></label><BusyButton type="submit" busy={busy === 'placement'} className="lumo-primary">提交调度</BusyButton></form>{placement ? <div className="lumo-placement-result"><div><b>{placement.state ?? '等待中'}</b><span>{placement.task_id} · {placement.node_id ?? '等待节点'} · 尝试 {placement.attempt ?? 0}{placement.preemption_requested_task_id ? ` · 已向 ${placement.preemption_requested_task_id} 请求抢占，等待其终态释放名额` : ''}</span></div><small>隔离令牌 {placement.fencing_token ?? '未分配'}</small><BusyButton className="lumo-secondary lumo-small" busy={busy === 'placement-refresh'} onClick={() => void refreshPlacement()}>刷新任务状态</BusyButton></div> : null}</Section>
     </div>
     </> : null}
+    {area === 'projects' && data.deployment.clusterReady && reviewActor ? <ProjectPortfolio actor={reviewActor} request={api} open={(id, plan, node) => void openProject({id}, plan, node)}/> : null}
     {area === 'projects' ? <Section title="项目边界" meta={`${data.projects.length} 个`}><form className="lumo-inline-form" onSubmit={createProject}><label><span>新项目</span><input name="name" placeholder="项目名称" /></label><BusyButton type="submit" busy={busy === 'project'} className="lumo-primary">创建</BusyButton></form><ProjectDirectoryPanel request={api} actor={reviewActor} onOpen={id => void openProject({ id })} openingId={busy} refreshKey={data.generatedAt} /></Section> : null}
     {area === 'flows' ? <>
     <Section title="流程管理" meta={`${data.flows.length} 条`}><form className="lumo-flow-form" onSubmit={createFlow}><label><span>归属项目</span><select name="project" defaultValue="" aria-label="归属项目"><option value="" disabled>选择项目</option>{data.projects.map(project => <option key={project.id} value={project.id}>{project.name ?? project.id}</option>)}</select></label><label><span>流程名称</span><input name="name" placeholder="流程名称" /></label><BusyButton type="submit" busy={busy === 'flow'} disabled={data.projects.length === 0} className="lumo-primary">新建</BusyButton></form><div className="lumo-compact-list">{data.flows.length ? data.flows.map(flow => <div key={flow.id}><span><b>{flow.name ?? flow.id}</b><small>{flow.status === 'unknown' || !flow.status ? '未声明状态' : flow.status} · v{flow.version ?? 1}</small></span>{flow.status === 'draft' ? <BusyButton busy={busy === flow.id} className="lumo-small" onClick={() => void triggerFlow(flow, 'submit')}>提交审核</BusyButton> : flow.status === 'submitted' ? <BusyButton busy={busy === flow.id} className="lumo-small" onClick={() => void triggerFlow(flow, 'review')}>审核通过</BusyButton> : ['published', 'targeted'].includes(flow.status ?? '') ? <span className="lumo-flow-actions"><BusyButton busy={busy === flow.id} className="lumo-small" onClick={() => void triggerFlow(flow, 'run')}>试运行</BusyButton><BusyButton busy={busy === `flow-diff-${flow.id}`} disabled={(flow.version ?? 0) < 2} className="lumo-small lumo-secondary" onClick={() => void compareFlowVersions(flow)}>版本差异</BusyButton><BusyButton busy={busy === flow.id} className="lumo-small lumo-danger" onClick={() => void triggerFlow(flow, 'deprecate')}>停用</BusyButton></span> : flow.status === 'deprecated' ? <em>已停用</em> : <em>治理中</em>}</div>) : <Empty>还没有流程。流程从草稿开始，提交后进入治理审核。</Empty>}</div>{flowVersionDiff ? <div className="lumo-flow-version-diff"><header><span><b>流程版本对比</b><small>{flowVersionDiff.flow.name ?? flowVersionDiff.flow.id} · v{flowVersionDiff.previous.version} → v{flowVersionDiff.current.version} · 审核人 {flowVersionDiff.previous.reviewer || '未记录'} / {flowVersionDiff.current.reviewer || '未记录'}</small></span><button type="button" className="lumo-quiet" onClick={() => setFlowVersionDiff(null)} aria-label="关闭版本对比">×</button></header><ul>{flowVersionChanges(flowVersionDiff.previous.definition, flowVersionDiff.current.definition).map(change => <li key={change}>{change}</li>)}</ul><p>对比的是已发布不可变快照；草稿编辑不会改变此结果。</p></div> : null}</Section>
@@ -2256,40 +2258,11 @@ function OperationsSurface({ area, setArea }: { area: OperationsArea; setArea: (
     </Section> : null}
     </> : null}
     {['users', 'departments', 'roles'].includes(area) && organizationAllowed && data.deployment.clusterReady ? <OrganizationManagement view={area as 'users' | 'departments' | 'roles'} /> : null}
-    {dashboard ? <DashboardSheet key={dashboard.project?.id} data={dashboard} clusterReady={data.deployment.clusterReady || data.deployment.mode === 'standalone'} close={closeDashboard} refresh={refreshDashboard} lifecycle={projectLifecycle} /> : null}
+    {dashboard ? <div hidden={area==='delivery'}><DashboardSheet key={JSON.stringify([dashboard.project?.id,reviewActor?.realm,reviewActor?.userId])} data={dashboard} clusterReady={data.deployment.clusterReady || data.deployment.mode === 'standalone'} close={closeDashboard} refresh={refreshDashboard} lifecycle={projectLifecycle}
+      target={dashboardTarget} workActor={data.deployment.clusterReady ? reviewActor : null} onOpenTask={id=>{setArea('delivery');void openTaskByID(id)}}
+      analyze={bridge ? prompt=>{if(bridge!==nativeConversationBridge)return;bridge.setDraft([bridge.getDraft(),prompt].filter(Boolean).join('\n\n'));window.dispatchEvent(new CustomEvent(CLOSE_EVENT))} : undefined}/></div> : null}
+    {dashboard && area==='delivery' ? <button type="button" className="lumo-button lumo-secondary" onClick={()=>{closeTaskRuns();setArea('projects')}}>返回项目 · {dashboard.project?.name}</button> : null}
   </div>
-}
-
-export function DashboardSheet({ data, clusterReady, close, refresh, lifecycle, request = api }: { data: Dashboard; clusterReady: boolean; close: () => void; refresh: () => Promise<void>; lifecycle: (action: 'archive' | 'unarchive') => Promise<void>; request?: typeof api }) {
-  const project = data.project ?? {}
-  const projectID = project.id ?? ''
-  const owner = data.yourRole === 'owner'
-  const canEdit = clusterReady && project.status === 'active' && (owner || data.yourRole === 'editor')
-  const [busy, setBusy] = useState('')
-  const [error, setError] = useState('')
-  const pending = useRef(false)
-  const facts = [['成员', data.members?.length ?? 0], ['知识空间', data.spaces?.length ?? 0], ['制品', data.artifacts?.length ?? 0], ['自动化', data.automations?.length ?? 0], ['计量事件', data.usage?.length ?? 0], ['预算', data.budget?.remaining ?? data.budget?.amount ?? '未设置']]
-  const [budgetOpen, setBudgetOpen] = useState(false)
-  const perform = async (key: string, operation: () => Promise<unknown>) => {
-    if (pending.current) return
-    pending.current = true; setBusy(key); setError('')
-    try { await operation() } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)) }
-    finally { pending.current = false; setBusy('') }
-  }
-  return <aside className="lumo-sheet" aria-label="项目详情">
-    <header><div><span className="lumo-eyebrow">项目详情卡</span><h3>{project.name ?? project.id}</h3><p>{data.yourRole ?? '成员'} · {project.realm ?? '未设置'} · {project.status === 'active' ? '启用中' : project.status ?? '未声明状态'}</p></div><div className="lumo-sheet-actions"><BusyButton busy={busy === 'refresh'} disabled={busy !== ''} className="lumo-secondary lumo-small" onClick={() => void perform('refresh', refresh)}>刷新</BusyButton>{owner && clusterReady ? <BusyButton busy={busy === 'lifecycle'} disabled={busy !== ''} className="lumo-danger lumo-small" onClick={() => void perform('lifecycle', () => lifecycle(project.status === 'archived' ? 'unarchive' : 'archive'))}>{project.status === 'archived' ? '恢复项目' : '归档项目'}</BusyButton> : null}<MagneticButton aria-label="关闭项目详情" className="lumo-quiet" onClick={close}>×</MagneticButton></div></header>
-    <div className="lumo-fact-grid">{facts.map(([label, value]) => <div key={String(label)}><small>{label}</small><b>{String(value)}</b></div>)}</div>
-    {error ? <div className="lumo-cluster-feedback error" role="alert">{error}</div> : null}
-    {clusterReady && projectID ? <ProjectSettingsPanel key={projectID} request={request} project={{ id: projectID, name: project.name ?? '', status: project.status ?? '' }} role={data.yourRole ?? ''} refresh={refresh} /> : null}
-    {clusterReady && projectID ? <details className="lumo-budget-details" onToggle={event => setBudgetOpen(event.currentTarget.open)}>
-      <summary>项目预算<span>查看额度与管理本期预算</span></summary>
-      {budgetOpen ? <ProjectBudgetPanel key={projectID} request={request} projectID={projectID} editable={owner && project.status === 'active'} /> : null}
-    </details> : null}
-    {clusterReady ? <ProjectMembersPanel request={request} projectID={projectID} members={(data.members ?? []) as ProjectMember[]} editable={owner} refresh={refresh} /> : null}
-    <ProjectSpacesPanel key={`spaces:${projectID}`} request={request} projectID={projectID} spaces={(data.spaces ?? []) as ProjectResourceSpace[]} editable={canEdit} refresh={refresh} canManageGrants={owner && clusterReady} members={(data.members ?? []) as ProjectMember[]} />
-    <ProjectAutomationsPanel key={`automations:${projectID}`} request={request} projectID={projectID} automations={data.automations ?? []} editable={canEdit} refresh={refresh} />
-    <ProjectArtifactsPanel key={`artifacts:${projectID}`} request={request} projectID={projectID} artifacts={(data.artifacts ?? []) as ProjectResourceArtifact[]} editable={canEdit} refresh={refresh} />
-  </aside>
 }
 
 export function OrganizationManagement({ view }: { view: 'users' | 'departments' | 'roles' }) {

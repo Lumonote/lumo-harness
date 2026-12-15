@@ -16,7 +16,9 @@ const sessionModels = Object.fromEntries(roles.map(role => [role.id, { source: '
 const tool = (id, status, kind, title, extra = {}) => ({ id, title, kind, status, startedAt: createdAt, ...(status === 'completed' || status === 'failed' ? { endedAt: '2026-12-08T01:00:02.000Z' } : {}), ...extra })
 const completed = {
   id: 'completed-round', text: '请检查订单导出与群组布局，展示每位成员的真实结论和工具调用。', mode: 'relay', state: 'completed', createdAt,
-  steps: roles.map((role, index) => ({ roleId: role.id, purpose: index === 0 ? 'summary' : 'reply', state: 'completed', startedAt: createdAt, endedAt: '2026-12-08T01:00:32.000Z', text: `已完成第 ${index + 1} 项检查。\n\n- 窄窗口中的内容应自然换行。\n- 工具名称、长路径与模型信息保持可读。\n\n\`src/features/order-export/responsive-layout-regression.tsx\``, tools: [
+  steps: roles.map((role, index) => ({ roleId: role.id, purpose: index === 0 ? 'summary' : 'reply', state: 'completed', startedAt: createdAt, endedAt: '2026-12-08T01:00:32.000Z',
+    ...(index < 2 ? { contextUsage: { used: (index + 1) * 8192, size: 32768 } } : {}),
+    text: `已完成第 ${index + 1} 项检查。\n\n- 窄窗口中的内容应自然换行。\n- 工具名称、长路径与模型信息保持可读。\n\n\`src/features/order-export/responsive-layout-regression.tsx\``, tools: [
     tool(`${role.id}-read`, 'completed', 'read', '读取 src/features/order-export/responsive-layout-regression.tsx', { path: `${cwd}/src/features/order-export/responsive-layout-regression.tsx`, result: '读取 248 行' }),
     tool(`${role.id}-edit`, 'completed', 'edit', '编辑群组布局与输入区域', { path: `${cwd}/src/features/order-export/group-conversation-responsive-layout.tsx`, added: 128, removed: 42 }),
     tool(`${role.id}-test`, 'completed', 'execute', '运行 pnpm test --filter group-conversation-layout', { result: '48 passed · 0 failed' }),

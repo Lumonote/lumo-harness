@@ -10,6 +10,7 @@ import {
   type ExecutionCandidate, type ExecutionProject, type ExecutionSnapshot, type PendingRemoteSubmission, type RemoteChatScope, type RemoteRequest, type RemoteTaskLink,
 } from './chat-remote-api.ts'
 import { ProjectMemoryPanel } from './project-memory-panel.tsx'
+import { deliveryLabel } from './project-plan.ts'
 import { ConnectedExecutionPanel } from './connected-execution-panel.tsx'
 import './chat-remote-execution.css'
 import { connectedApiPath, connectedRequest, useConnectedContext } from './connected-context.ts'
@@ -202,8 +203,8 @@ function RemoteExecutionForm({ scope, initialTask = '', disabled = false, reques
     {snapshotError ? <p role="alert">状态读取失败：{snapshotError}</p> : null}
     {selectedTask && !snapshot && !snapshotError ? <p role="status">正在读取任务状态…</p> : null}
     {snapshot ? <section aria-label="远程任务状态" className="lumo-chat-remote-status">
-      <header><StateDot state={actualRunning ? 'ongoing' : status === '已完成' ? 'done' : ['失败', '受阻'].includes(status) ? 'error' : 'idle'} size={8} /><b>{status}</b>{snapshotError ? <small>上次读取</small> : null}</header>
-      {snapshot.task.business_state ? <small>交付状态：{snapshot.task.business_state === 'DONE' ? '已验收' : snapshot.task.business_state === 'AWAITING_REVIEW' ? '待审核' : snapshot.task.business_state}</small> : null}
+      <header><StateDot state={actualRunning ? 'ongoing' : snapshot.task.business_state === 'DONE' && snapshot.task.state === 'COMPLETED' && snapshot.run?.id === snapshot.runs[0]?.id ? 'done' : ['失败', '受阻'].includes(status) ? 'error' : 'idle'} size={8} /><b>{status}</b>{snapshotError ? <small>上次读取</small> : null}</header>
+      {snapshot.task.business_state ? <small>交付状态：{deliveryLabel(snapshot.task.business_state)}</small> : null}
       <dl><dt>任务</dt><dd>{snapshot.task.id}</dd><dt>节点</dt><dd>{snapshot.run?.assigned_node_id || snapshot.task.assigned_node_id || '尚未分配'}</dd><dt>执行者</dt><dd>{snapshot.run?.worker_id || snapshot.task.assignee_worker_id || '尚未分配'}</dd></dl>
       {connectionId && snapshot.run && snapshot.task.project_id && (snapshot.run.worker_id ?? snapshot.task.assignee_worker_id) === `user:${scope.userId}` ? <ConnectedExecutionPanel connectionId={connectionId} taskId={snapshot.task.id} runId={snapshot.run.id} attempt={snapshot.run.attempt} projectId={snapshot.task.project_id} /> : null}
       {snapshot.runs.length ? <label>运行<select aria-label="选择远程运行" value={snapshot.run?.id ?? ''} onChange={e => setSelectedRun(e.target.value)}>{snapshot.runs.map(run => <option key={run.id} value={run.id}>尝试 {run.attempt} · {run.id}</option>)}</select></label> : <p>尚未创建运行记录。</p>}

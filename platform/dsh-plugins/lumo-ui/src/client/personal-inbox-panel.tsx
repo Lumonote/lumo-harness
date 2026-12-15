@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { FlowInboxPanel } from './flow-inbox-panel.tsx'
 import { AutomationInboxPanel } from './automation-inbox-panel.tsx'
+import { deliveryLabel } from './project-plan.ts'
 import { isInboxPage, type InboxEntry, type InboxPage } from './personal-inbox.ts'
 import { watchAskUpdates, type AskConnectionState } from './ask-refresh.ts'
 
@@ -73,8 +74,10 @@ export function PersonalInboxPanel({ request, actor, onOpen }: { request: Reques
     {error ? <p role="alert">{error}</p> : null}
     {connection === 'paused' ? <p role="status">网络离线或页面暂停，恢复后自动补齐待办。</p> : null}
     <div className="lumo-market-note-grid">{page.items.map(item => <article key={item.id}>
-      <span>{labels[item.category]}{item.urgent ? ' · 优先关注' : ''}{!item.read ? ' · 未读' : ''}</span><b>{item.title}</b>
+      <span>{labels[item.category]}{item.escalated ? ' · 项目风险升级' : item.urgent ? ' · 优先关注' : ''}{!item.read ? ' · 未读' : ''}</span><b>{item.title}</b>
       {item.projectId ? <small>项目 {item.projectId}</small> : null}
+      {item.business ? <small>{deliveryLabel(item.business)}</small> : null}
+      {item.commitment ? <small>承诺日期 {item.commitment}</small> : null}
       <div className="lumo-surface-actions"><button type="button" className="lumo-button lumo-secondary" onClick={() => { void markRead(item); onOpen(item.id) }}>打开任务</button><button type="button" className="lumo-button lumo-secondary" disabled={item.read || reading.includes(item.id)} onClick={() => void markRead(item)}>标为已读</button></div>
     </article>)}</div>
     {!loading && !error && !page.items.length ? <p>当前没有此类待办。</p> : null}

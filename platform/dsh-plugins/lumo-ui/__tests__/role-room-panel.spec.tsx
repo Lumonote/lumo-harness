@@ -25,6 +25,126 @@ beforeEach(() => { localStorage.clear(); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); history.replaceState({}, '', '/') })
 
 describe('role creation and multi-engine conversation', () => {
+  it('keeps round boundaries when filtering repeated calls and locates the right collapsed tool group', async () => {
+    const turns = ['一', '二'].map((label, index) => ({ id: `t${index}`, text: `任务${label}`, mode: 'relay' as const, state: 'completed' as const, createdAt: room.createdAt,
+      steps: room.roles.map(role => ({ roleId: role.id, purpose: 'reply' as const, state: 'completed' as const, text: `回复${label}`,
+        tools: Array.from({ length: 4 }, (_, i) => ({ id: `tool${i}`, title: `编辑文件${i}`, status: 'completed', startedAt: room.createdAt, added: 12, removed: 3 })),
+      })) }))
+    await act(async () => root.render(<RoleRoomConversation room={{ ...room, turns }} asks={[]} busy={false} send={vi.fn()} action={vi.fn()} answer={vi.fn()} />))
+    await act(async () => button('轨迹').click())
+    await act(async () => button('收起所有轮次').click())
+    expect(field('轨迹时间线').querySelectorAll(':scope > details[open]')).toHaveLength(0)
+    await act(async () => button('展开所有轮次').click())
+    expect(field('轨迹时间线').querySelectorAll(':scope > details[open]')).toHaveLength(2)
+    await change('筛选轨迹成员', 'engineer')
+    await change('搜索轨迹', '编辑文件2')
+    const results = field('轨迹时间线')
+    expect(results.textContent).toContain('第 2 轮')
+    expect(results.textContent).toContain('第 1 轮')
+    expect(results.textContent).toContain('+12')
+    expect(results.textContent).not.toContain('助理')
+    expect(results.querySelectorAll('button')).toHaveLength(2)
+    expect(results.querySelector('button')!.title).toContain('工程师 · 编辑文件2')
+    const info = results.querySelector<HTMLDetailsElement>('.lumo-trace-more')!
+    await act(async () => info.querySelector('summary')!.click())
+    expect(info.open).toBe(true); expect(info.textContent).toContain('+12 · −3')
+    await act(async () => results.querySelector('button')!.click())
+    expect(document.activeElement?.getAttribute('data-activity-id')).toBe(JSON.stringify(['t1', 'engineer', 'tool2']))
+    expect(document.activeElement?.closest('details')?.open).toBe(true)
+  })
+
+  it('shows per-member context readings including zero without inventing a room-wide token limit', async () => {
+    const first = { id: 'first', mode: 'relay' as const, createdAt: room.createdAt, text: '开始', state: 'completed' as const,
+      steps: room.roles.map(role => ({ roleId: role.id, purpose: 'reply' as const, state: 'completed' as const, text: '完成', ...(role.id === 'engineer' ? { contextUsage: { used: 2048, size: 8192 } } : {}) })) }
+    const view = (current: RoomView) => <RoleRoomConversation room={current} asks={[]} busy={false} send={vi.fn()} action={vi.fn()} answer={vi.fn()} />
+    await act(async () => root.render(view({ ...room, turns: [first] })))
+    await act(async () => button('上下文').click())
+    const usage = field('成员上下文用量')
+    expect(usage.textContent).toContain('未上报')
+    expect(usage.textContent).toContain('2,048 / 8,192')
+    expect(usage.querySelectorAll('meter')).toHaveLength(1)
+    expect(usage.querySelector('meter')!.getAttribute('aria-label')).toBe('工程师上下文已用 25%')
+    await act(async () => root.render(view({ ...room, turns: [first, { ...first, id: 'second', steps: [{ ...first.steps[0]!, contextUsage: { used: 0, size: 32000 } }] }] })))
+    expect(usage.querySelectorAll('meter')).toHaveLength(2)
+    expect(usage.textContent).toContain('第 1 轮'); expect(usage.textContent).toContain('第 2 轮')
+    expect(usage.textContent).toContain('0 / 32,000')
+    await act(async () => button('轨迹').click())
+    expect(field('轨迹时间线').textContent).toContain('2,048 / 8,192')
+  })
+  it('separates a live relay from the previous three rounds and only shares completed public replies', async () => {
+    const history = Array.from({ length: 4 }, (_, index) => ({ id: `t${index}`, text: `历史问题${index}`, mode: 'relay' as const, createdAt: room.createdAt,
+      state: 'completed' as const, steps: [{ roleId: 'assistant', purpose: 'reply' as const, state: 'completed' as const, text: '答'.repeat(2000) + '超长部分' }] }))
+    const current: RoomView = { ...room, busy: true, turns: [...history, { id: 'live', text: '本轮工作', mode: 'relay', state: 'running', createdAt: room.createdAt, files: ['plan.md'], steps: [
+      { roleId: 'assistant', purpose: 'reply', state: 'completed', text: '已'.repeat(2000) + '本轮结论' },
+      { roleId: 'engineer', purpose: 'reply', state: 'running', text: '仍在生成' },
+    ] }] }
+    await act(async () => root.render(<RoleRoomConversation room={current} asks={[]} busy={false} send={vi.fn()} action={vi.fn()} answer={vi.fn()} />))
+    await act(async () => button('上下文').click())
+    const context = field('群组上下文')
+    expect(context.textContent).toContain('历史问题1')
+    expect(context.textContent).not.toContain('历史问题0')
+    expect(context.textContent).not.toContain('超长部分')
+    expect(context.textContent).not.toContain('仍在生成')
+    const live = field('本轮共享内容')
+    expect(live.textContent).toContain('本轮工作')
+    expect(live.textContent).toContain('本轮结论')
+    expect(live.textContent).toContain('plan.md')
+    expect(field('停止协作')).toBeTruthy()
+  })
+
+  it('explains a shared question without completed answers instead of expanding an empty round', async () => {
+    const current: RoomView = { ...room, turns: [{ id: 'failed', text: '检查导出', mode: 'relay', state: 'failed', createdAt: room.createdAt,
+      steps: [{ roleId: 'engineer', purpose: 'reply', state: 'failed', text: '不完整的检查结果' }] }] }
+    await act(async () => root.render(<RoleRoomConversation room={current} asks={[]} busy={false} send={vi.fn()} action={vi.fn()} answer={vi.fn()} />))
+    await act(async () => button('上下文').click())
+    const history = field('群组上下文').querySelector('details[open]')!
+    expect(history.textContent).toContain('检查导出')
+    expect(history.textContent).toContain('本轮没有已完成的公开答复。')
+    expect(history.textContent).not.toContain('不完整的检查结果')
+  })
+
+  it('shows a searchable trajectory, links to the step and separates shared context from incomplete output', async () => {
+    const error = '执行失败'
+    const current: RoomView = { ...room, turns: [{ id: 'turn1', text: '核对任务', mode: 'relay', state: 'failed', createdAt: room.createdAt, error,
+      skills: ['testing'], files: ['src/index.ts'], steps: [
+        { roleId: 'assistant', purpose: 'reply', state: 'completed', text: '核对完毕' },
+        { roleId: 'engineer', purpose: 'reply', state: 'failed', text: '未完成的答复', error,
+          tools: [{ id: 'tool1', title: '编译项目', status: 'completed', startedAt: room.createdAt, result: '3 passed' }] },
+      ] }] }
+    await act(async () => root.render(<RoleRoomConversation room={current} asks={[]} busy={false} send={vi.fn()} action={vi.fn()} answer={vi.fn()} />))
+    await change('协作消息输入', '继续检查')
+    await act(async () => button('轨迹').click())
+    await change('搜索轨迹', '3 passed')
+    const timeline = field('轨迹时间线')
+    expect(timeline.textContent).toContain('编译项目')
+    expect(timeline.textContent).not.toContain('核对完毕')
+    await act(async () => timeline.querySelector('button')!.click())
+    expect(document.activeElement?.classList.contains('lumo-room-tool')).toBe(true)
+    await act(async () => button('上下文').click())
+    const context = field('群组上下文')
+    for (const part of ['核对完毕', 'src/index.ts', 'testing', '继续检查', '/workspace', '工程师']) expect(context.textContent).toContain(part)
+    expect(context.textContent).not.toContain('未完成的答复')
+    await act(async () => button('对话').click())
+    expect(field('协作消息输入').value).toBe('继续检查')
+  })
+  it('keeps the create button and visible guidance in sync even with advanced settings collapsed', async () => {
+    const create = vi.fn(async () => true)
+    await act(async () => root.render(<RoleRoomCreate engines={engines} busy={false} create={create} />))
+    const status = () => container.querySelector('footer [role="status"]')!.textContent
+    const submit = button('创建协作房间')
+    await change('协作工作区目录', '/workspace'); await change('协作目标', '完成功能')
+    expect(submit.disabled).toBe(false)
+    await change('团队名称', '   ')
+    expect(status()).toContain('团队名称'); expect(submit.disabled).toBe(true)
+    await act(async () => submit.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
+    expect(create).not.toHaveBeenCalled()
+    await change('团队名称', '开发团队'); await change('角色 1 名称', '重复'); await change('角色 2 名称', ' 重复 ')
+    expect(status()).toContain('不同的名称'); expect(submit.disabled).toBe(true)
+    await change('角色 2 名称', '开发'); await change('角色 1 职责', '  ')
+    expect(status()).toContain('角色 1'); expect(status()).toContain('职责'); expect(submit.disabled).toBe(true)
+    await change('角色 1 职责', '汇总')
+    expect(status()).toContain('已选 3 位成员'); expect(submit.disabled).toBe(false)
+  })
   it('creates configurable roles with independent engine choices and a chosen coordinator', async () => {
     const create = vi.fn(async () => true)
     await act(async () => root.render(<RoleRoomCreate engines={engines} busy={false} create={create} />))

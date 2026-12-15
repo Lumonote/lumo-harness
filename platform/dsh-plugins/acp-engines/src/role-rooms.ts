@@ -13,7 +13,7 @@ import { RoleRoomStore } from './role-room-store.ts'
 import { runRoleTurn, type RoomEngine } from './role-room-turn.ts'
 import { mergeRoomTool } from './room-tools.ts'
 import { ProjectWorkflowRunner } from './project-workflow-runner.ts'
-import { capabilityList, workflowSessions } from './project-workflow-model.ts'
+import { capabilityList, workflowSessions, parseHandoff } from './project-workflow-model.ts'
 import { loadProjectRules, projectRulesPrompt } from './project-practice-rules.ts'
 
 interface ActiveRoom { room: RoleRoom; controller: AbortController; busy: boolean; storageError?: string; releaseWorkspace?: () => void; progressTimer?: ReturnType<typeof setTimeout> }
@@ -241,8 +241,8 @@ export class RoleRooms {
     return this.view(id, scope)
   }
   async workflow(id: string, value: unknown, scope: SessionScope): Promise<RoomView> {
-    const input = value as { action?: string; id?: string; runId?: string; roles?: unknown } | undefined
-    if (!input || !['prepare', 'update', 'suggest', 'run', 'merge', 'validate', 'reconcile', 'terminate', 'capabilities', 'roles'].includes(input.action ?? '')) throw new RoomError('项目流程操作无效', 400)
+    const input = value as { action?: string; id?: string; runId?: string; roles?: unknown; handoff?: unknown; expected?: string } | undefined
+    if (!input || !['prepare', 'update', 'suggest', 'run', 'merge', 'validate', 'reconcile', 'terminate', 'capabilities', 'roles','handoff'].includes(input.action ?? '')) throw new RoomError('项目流程操作无效', 400)
     const room = this.owned(id, scope), runner = new ProjectWorkflowRunner(this.host, undefined, this.skills)
     if (input.action === 'capabilities' || input.action === 'roles') {
       this.assertIdle(room)
@@ -266,6 +266,17 @@ export class RoleRooms {
     if (previous) { if (previous.requestDigest !== digest) throw new RoomError('流程标识已用于不同配置'); return this.view(id, scope) }
     const run = input.action !== 'prepare' ? room.workflows?.find(run => run.id === input.runId) : undefined
     if (input.action !== 'prepare' && !run) throw new RoomError('项目流程不存在', 404)
+    if (run && input.action === 'handoff') {
+      this.assertIdle(room)
+      const target = parseHandoff(input.handoff), old = run.handoff
+      if (room.archived || (run.state !== 'draft' && run.state !== 'managed')) throw new RoomError('只有未运行的草稿可以移交')
+      if (!old && (input.expected !== run.updatedAt || !target.payload)) throw new RoomError('计划已变化，请重新确认')
+      if (old && (old.project !== target.project || old.connection !== target.connection || old.realm !== target.realm || old.user !== target.user ||
+        (old.plan ? target.plan !== old.plan : !target.plan && target.payload !== old.payload))) throw new RoomError('流程已移交，不能更换计划或目标')
+      run.state = 'managed'; run.handoff = target; run.updatedAt = new Date().toISOString()
+      this.save(room,true);return this.view(id,scope)
+    }
+    if (run?.handoff) throw new RoomError('此流程已交由项目管理，请从项目工作台操作')
     if (input.action === 'terminate') {
       if (!this.host.terminate) throw new RoomError('当前引擎宿主不支持强制结束')
       this.active.get(id)?.controller.abort()
@@ -441,7 +452,8 @@ export class RoleRooms {
           touch()
         }, undefined,
           turn.attachments?.length || skillText || fileBlocks.length ? { text: turn.text, attachments: turn.attachments ?? [], ...(turn.skills ? { skills: turn.skills } : {}), ...(turn.files ? { files: turn.files } : {}) } : undefined, `room:${room.id}`,
-          patch => { step.tools = mergeRoomTool(step.tools, patch); touch() })
+          patch => { step.tools = mergeRoomTool(step.tools, patch); touch() },
+          usage => { step.contextUsage = usage; touch() })
         step.state = 'completed'; step.endedAt = new Date().toISOString(); this.save(room)
       }
       turn.state = 'completed'

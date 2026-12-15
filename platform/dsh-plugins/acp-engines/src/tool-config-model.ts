@@ -16,6 +16,7 @@
  */
 import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { workBuddyModel } from './workbuddy-model.ts'
 import { validModelId } from './session-models.ts'
 
 export interface ToolConfigModel {
@@ -121,6 +122,7 @@ const SOURCES: Readonly<Record<string, ConfigSource>> = {
 }
 
 export const toolConfigModel = (engineId: string, home: string | undefined = process.env.HOME): ToolConfigModel | undefined => {
+  if (home && engineId === 'workbuddy') return workBuddyModel(home)
   const source = SOURCES[engineId]
   if (!source || !home) return undefined
   const path = join(home, source.file), file = read(path)

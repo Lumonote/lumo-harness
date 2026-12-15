@@ -6,16 +6,24 @@ import type * as Renderer from '@deepseek-ai/dsh-client-ui-renderer/client'
 
 // The public /client entry is a browser module factory. Activate that artifact
 // just as the host module loader does, rather than importing upstream internals.
-export function nativeRenderer(): typeof Renderer {
-  const require = createRequire(import.meta.url)
-  const file = require.resolve('@deepseek-ai/dsh-client-ui-renderer/client')
-  const dependencies = createRequire(require.resolve('@deepseek-ai/dsh-client-ui-renderer/package.json'))
-  let exported: typeof Renderer | undefined
+function clientModule(file: string): unknown {
+  const dependencies = createRequire(file)
+  let exported: unknown
   runInNewContext(readFileSync(file, 'utf8'), {
-    window: { __ModuleLoader__: { load(entry: { factory(require: (id: string) => unknown): typeof Renderer }) {
-      exported = entry.factory(id => id === '@deepseek-ai/cordis' ? cordis : dependencies(id))
+    window: { __ModuleLoader__: { load(entry: { factory(require: (id: string) => unknown): unknown }) {
+      exported = entry.factory(id => {
+        if (id === '@deepseek-ai/cordis') return cordis
+        if (id === '@deepseek-ai/dsh-client-ui-slots/client') return clientModule(dependencies.resolve(id))
+        return dependencies(id)
+      })
     } } }, console, setTimeout, clearTimeout, queueMicrotask,
   }, { filename: file })
+  return exported
+}
+
+export function nativeRenderer(): typeof Renderer {
+  const file = createRequire(import.meta.url).resolve('@deepseek-ai/dsh-client-ui-renderer/client')
+  const exported = clientModule(file) as typeof Renderer | undefined
   if (!exported?.SlotRegistry) throw new Error('Native renderer public client artifact is unavailable; build upstream client bundles first')
   return exported
 }

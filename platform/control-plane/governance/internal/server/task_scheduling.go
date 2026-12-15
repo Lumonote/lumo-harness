@@ -20,6 +20,12 @@ func (s *Server) RunScheduling(ctx context.Context) {
 	}
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	planCtx, cancelPlans := context.WithCancel(ctx)
+	plansDone := make(chan struct{})
+	managerDone := make(chan struct{})
+	go func() { defer close(managerDone); s.runProjectManager(planCtx) }()
+	go func() { defer close(plansDone); s.runPlans(planCtx) }()
+	defer func() { cancelPlans(); <-plansDone; <-managerDone }()
 	for {
 		pending, err := s.store.PendingRunSchedules(ctx)
 		if err != nil && ctx.Err() == nil {
