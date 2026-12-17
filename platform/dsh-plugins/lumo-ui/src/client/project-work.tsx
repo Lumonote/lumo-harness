@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AddIcon, BackIcon, DownloadIcon, EditIcon, NextIcon, RefreshIcon } from './chat-icons.tsx'
 import { type RemoteRequest } from './chat-remote-api.ts'
 import { PlanEvidence } from './plan-evidence.tsx'
@@ -133,6 +133,16 @@ function PlanView({ plan, history, request, project, refresh, open, analyze, mem
   watch(enabled: boolean): void; activity: PlanPage['activity']; loading: boolean; older(): void }) {
   const [tab, showTab] = useState<typeof tabs[number]>(trajectory ? '轨迹' : '任务'), [filter, setFilter] = useState<typeof counts[number]>('全部'), [selected, selectNode] = useState(plan.id === initialId && initialNode && plan.bindings[initialNode]?.task ? initialNode : ''), [query, setQuery] = useState('')
   const [run, setRun] = useState(''), [eventFilter, setEventFilter] = useState('全部动态')
+  // A long evidence view and the plan list share a scroll container.
+  // Restore the navigation point only on explicit drill-down/back.
+  const navigation = useRef<HTMLButtonElement>(null)
+  const previous = useRef(selected)
+  useLayoutEffect(() => {
+    if (previous.current === selected) return
+    previous.current = selected
+    navigation.current?.focus({ preventScroll: true })
+    navigation.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [selected])
   const setSelected = (id: string, attempt = '') => { selectNode(id); setRun(attempt) }
   const setTab = (value: typeof tabs[number]) => { showTab(value); watch(value === '轨迹') }
   const [period, setPeriod] = useState<'日报' | '周报' | '交付报告'>('日报')
@@ -150,7 +160,7 @@ function PlanView({ plan, history, request, project, refresh, open, analyze, mem
     <span><b>{r.n.id} · {r.n.title}</b><small>{r.n.milestone || '未分组'} · {r.who}{r.b.node ? ` · ${r.b.node}` : ''}</small></span>
     <span><b>{r.state}</b><small>{[r.overdue ? '逾期' : r.late ? '预计延期' : '', r.stale ? '待更新' : '', r.n.due, r.action].filter(Boolean).join(' · ')}</small></span><NextIcon />
   </button>
-  if (detail) return <><div className="pm-line"><button type="button" onClick={() => setSelected('')}><BackIcon />返回{tab}</button><b>{detail.state}</b></div>
+  if (detail) return <><div className="pm-line"><button ref={navigation} type="button" onClick={() => setSelected('')}><BackIcon />返回{tab}</button><b>{detail.state}</b></div>
     <strong>{detail.n.title}</strong><p>{detail.n.instruction}</p><small>负责人：{detail.who} · 承诺 {detail.n.due || '未设置'} · {money(detail.b.cost)}</small>
     <b>验收条款</b><ol>{detail.n.criteria.map((c, i) => <li key={i}>{c}</li>)}</ol>
     {detail.n.depends.map(d => <button type="button" key={d} onClick={() => setSelected(d)}>前置 {d} · {rows.find(r => r.n.id === d)?.state}</button>)}
@@ -158,7 +168,7 @@ function PlanView({ plan, history, request, project, refresh, open, analyze, mem
     {detail.b.task && actor ? <PlanEvidence key={JSON.stringify([detail.b.task, plan.revision, editable])} request={request} actor={actor} plan={plan} row={detail} editable={editable} task={detail.b.task} initialRun={run} open={open} refresh={refresh} /> : null}</>
   return <>
     <div className="pm-kpis">{counts.map(label => <button type="button" key={label} aria-label={`${label} ${groups[label].length} 项`} aria-pressed={filter === label} onClick={() => { setFilter(label); setTab('任务'); setQuery('') }}><small>{label}</small><b>{groups[label].length}</b></button>)}</div>
-    <div className="pm-tabs">{tabs.map(name => <button type="button" key={name} aria-pressed={tab === name} onClick={() => setTab(name)}>{name}</button>)}</div>
+    <div className="pm-tabs">{tabs.map(name => <button ref={tab === name ? navigation : null} type="button" key={name} aria-pressed={tab === name} onClick={() => setTab(name)}>{name}</button>)}</div>
     {tab === '轨迹' ? <PlanTrajectory history={history} rows={rows} inspect={setSelected} versions={() => setTab('版本')} activity={activity} loading={loading} older={older} filter={eventFilter} setFilter={setEventFilter} /> : null}
     {tab === '恢复' ? <RecoveryList rows={rows} inspect={setSelected} /> : null}
     {tab === '任务' || tab === '看板' ? <><input type="search" aria-label="筛选计划任务" placeholder="搜索任务、里程碑、负责人或节点" value={query} onChange={e => setQuery(e.target.value)} />

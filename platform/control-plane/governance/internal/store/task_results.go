@@ -179,6 +179,9 @@ func recordTaskResultTx(ctx context.Context, tx pgx.Tx, realm string, result *do
 	if task.BusinessState == domain.BusinessDone || task.BusinessState == domain.BusinessRejected || task.BusinessState == domain.BusinessArchived {
 		return fmt.Errorf("%w: task is closed for execution results", ErrConflict)
 	}
+	if err := checkSchedulerResult(ctx, tx, task, run, *result); err != nil {
+		return err
+	}
 	if err := sealRunOutputTx(ctx, tx, realm, *result, len(trusted) > 0 && trusted[0]); err != nil {
 		return err
 	}
@@ -241,7 +244,7 @@ func (s *Store) RecordDeviceTaskResult(ctx context.Context, realm, nodeID, conne
 	  JOIN governance_device_connections d ON d.realm=q.realm AND d.node_id=q.node_id
 	  JOIN governance_desktop_nodes n ON n.realm=q.realm AND n.id=q.node_id
 	  JOIN governance_users u ON u.realm=n.realm AND u.id=n.owner_user_id
-	  LEFT JOIN governance_task_runs r ON r.realm=q.realm AND r.id=q.run_id
+	  LEFT JOIN governance_task_runs r ON r.realm=q.realm AND r.id=q.run_id AND to_jsonb(r.attempt)=`+commandRunAttempt+`
 	  WHERE q.realm=$1 AND q.node_id=$2 AND q.id=$4
 	    AND d.connection_id=$3 AND d.connection_expires>now() AND d.certificate_expires>now()
 	    AND d.revision=q.revision
@@ -505,7 +508,7 @@ func finishDeviceSchedulingTx(ctx context.Context, tx pgx.Tx, realm, nodeID, run
 	for _, query := range []string{
 		`UPDATE scheduler_tasks SET state=$5,updated_at=(EXTRACT(EPOCH FROM now())*1000)::bigint
          WHERE realm=$1 AND task_id=$2 AND node_id=$3 AND attempt=$4 AND state IN ('RUNNING','CANCELLING',$5)
-           AND worker_id=(SELECT worker_id FROM governance_task_runs WHERE realm=$1 AND id=$2 AND attempt=$4 AND assigned_node_id=$3)`,
+           AND worker_id=(SELECT worker_id FROM governance_task_runs WHERE realm=$1 AND id=$2 AND assigned_node_id=$3)`,
 		`UPDATE scheduler_task_attempts SET state=$5,updated_at=(EXTRACT(EPOCH FROM now())*1000)::bigint
          WHERE realm=$1 AND task_id=$2 AND node_id=$3 AND attempt=$4 AND state IN ('RUNNING','CANCELLING',$5)`,
 	} {

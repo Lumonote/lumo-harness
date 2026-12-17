@@ -273,8 +273,8 @@ func TestDeviceAcceptanceThenResultReleasesCapacity(t *testing.T) {
 			seedResultTask(t, s, "task", "")
 			cmd := seedDeviceCommand(t, s, "task", "task-run-1", "device-a", "conn-a", "delivered")
 			for _, query := range []string{
-				`UPDATE governance_task_runs SET state='ASSIGNED',session_ref='task-session' WHERE id='task-run-1'`,
-				`UPDATE governance_delegation_tasks SET state='ASSIGNED',business_state='ASSIGNED' WHERE id='task'`,
+				`UPDATE governance_task_runs SET state='ASSIGNED',session_ref='task-session',scheduler_task_id=id WHERE id='task-run-1'`,
+				`UPDATE governance_delegation_tasks SET state='ASSIGNED',business_state='ASSIGNED',scheduler_task_id='task-run-1',assigned_node_id='device-a' WHERE id='task'`,
 				`UPDATE scheduler_tasks SET state='PLACED'`, `UPDATE scheduler_task_attempts SET state='PLACED'`,
 			} {
 				if _, err := s.pool.Exec(ctx, query); err != nil {

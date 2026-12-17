@@ -56,7 +56,7 @@ func (s *Store) RecordRunPlacement(ctx context.Context, realm, runID, state, nod
 	var taskID, currentState string
 	err = tx.QueryRow(ctx, `SELECT t.id,t.state FROM governance_delegation_tasks t
 	  JOIN governance_task_runs r ON r.task_id=t.id AND r.realm=t.realm
-	  WHERE t.realm=$1 AND r.id=$2 AND r.scheduler_task_id=r.id
+	  WHERE t.realm=$1 AND r.id=$2 AND r.scheduler_task_id=r.id AND t.scheduler_task_id=r.id
 	    AND r.attempt=(SELECT max(attempt) FROM governance_task_runs WHERE realm=$1 AND task_id=t.id)
 	  FOR UPDATE OF t`, realm, runID).Scan(&taskID, &currentState)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {

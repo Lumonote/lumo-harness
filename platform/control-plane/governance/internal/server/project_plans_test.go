@@ -159,7 +159,7 @@ func TestProjectPlanAtomicDispatchAndRecovery(t *testing.T) {
 	if w := collaborationRequest(h, "GET", path+"?defaults=1", "u2", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"reminder_hours":12`) {
 		t.Fatal(w.Code, w.Body)
 	}
-	body := `{"action":"create","room":"room","source":"run","spec":{"title":"Release","parallel":2,"reminder_hours":12,"nodes":[{"id":"A","title":"Report","instruction":"report","worker":"user:worker","criteria":["OK"],"policy":"accepted"},{"id":"B","title":"Review","instruction":"review","criteria":["OK"],"depends":["A"],"policy":"accepted"}]}}`
+	body := `{"action":"create","room":"room","source":"run","spec":{"title":"Release","parallel":2,"reminder_hours":12,"nodes":[{"id":"A","title":"Report","instruction":"report","worker":"user:worker","due":"2026-12-24","criteria":["OK"],"policy":"accepted"},{"id":"B","title":"Review","instruction":"review","criteria":["OK"],"depends":["A"],"policy":"accepted"}]}}`
 	body = strings.Replace(body, `"action"`, `"expected_realm":"r1","expected_user":"u1","action"`, 1)
 	if w := collaborationRequest(h, "POST", path, "u2", body); w.Code != 409 {
 		t.Fatalf("account changed: %d", w.Code)
@@ -249,5 +249,6 @@ func TestProjectPlanAtomicDispatchAndRecovery(t *testing.T) {
 	if w = collaborationRequest(h, "GET", path, "u2", ""); w.Code != 403 {
 		t.Fatal(w.Code, w.Body)
 	}
-	verifyRecoveryRace(t, st, h, id)
+	verifyRecoveryRace(t, st, h, pool, id)
+	verifyPlanReassignment(t, s, h, pool, id)
 }

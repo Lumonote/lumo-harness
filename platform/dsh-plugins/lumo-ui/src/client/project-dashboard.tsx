@@ -39,7 +39,9 @@ export function DashboardSheet({ data, clusterReady, close, refresh, lifecycle, 
     try { await operation() } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)) }
     finally { pending.current = false; setBusy('') }
   }
-  return <aside className="lumo-sheet" aria-label="项目详情">
+  return <>
+  <div className="pm-sheet-backdrop" aria-hidden="true" />
+  <aside className="lumo-sheet" aria-label="项目详情">
     <header><div><span className="lumo-eyebrow">项目详情卡</span><h3>{project.name ?? project.id}</h3><p>{data.yourRole ?? '成员'} · {project.realm ?? '未设置'} · {project.status === 'active' ? '启用中' : project.status ?? '未声明状态'}</p></div><div className="lumo-sheet-actions"><BusyButton busy={busy === 'refresh'} disabled={busy !== ''} className="lumo-secondary lumo-small" onClick={() => void perform('refresh', refresh)}>刷新</BusyButton>{owner && clusterReady ? <BusyButton busy={busy === 'lifecycle'} disabled={busy !== ''} className="lumo-danger lumo-small" onClick={() => void perform('lifecycle', () => lifecycle(project.status === 'archived' ? 'unarchive' : 'archive'))}>{project.status === 'archived' ? '恢复项目' : '归档项目'}</BusyButton> : null}<MagneticButton aria-label="关闭项目详情" className="lumo-quiet" onClick={close}>×</MagneticButton></div></header>
     <div className="lumo-fact-grid">{facts.map(([label, value]) => <div key={String(label)}><small>{label}</small><b>{String(value)}</b></div>)}</div>
     {warning ? <div role="status" className="lumo-cluster-feedback">{warning} · {project.name ?? project.id}</div> : null}
@@ -59,4 +61,5 @@ export function DashboardSheet({ data, clusterReady, close, refresh, lifecycle, 
     <ProjectArtifactsPanel key={`artifacts:${projectID}`} request={request} projectID={projectID} artifacts={(data.artifacts ?? []) as ProjectResourceArtifact[]} editable={canEdit} refresh={refresh} />
     </>}
   </aside>
+  </>
 }

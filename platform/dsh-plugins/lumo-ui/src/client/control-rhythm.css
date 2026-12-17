@@ -22,7 +22,7 @@
     height: var(--lumo-control-size);
     min-height: var(--lumo-control-size);
     padding: 0 11px;
-    border: 1px solid color-mix(in srgb, var(--lumo-ink) 17%, transparent);
+    border: 1px solid var(--lumo-field-border);
     border-radius: var(--lumo-control-radius);
     background-color: color-mix(in srgb, var(--lumo-panel) 70%, var(--lumo-bg));
     color: var(--lumo-ink);
@@ -153,8 +153,10 @@
   .lumo-sheet .lumo-cluster-form.lumo-budget-form { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .lumo-sheet .lumo-cluster-list > div > .lumo-form-actions { flex-basis: 100%; }
 }
-@container project-sheet (max-width: 420px) {
+@container project-sheet (max-width: 310px) {
   .lumo-sheet .lumo-fact-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@container project-sheet (max-width: 420px) {
   .lumo-sheet .lumo-cluster-form.lumo-budget-form { grid-template-columns: minmax(0,1fr); }
   .lumo-sheet .lumo-section.lumo-cluster-panel { padding: 12px; }
   .lumo-sheet :is(.lumo-form-actions,.lumo-user-form-actions) > button:not(.lumo-quiet) { flex: 1 1 auto; }

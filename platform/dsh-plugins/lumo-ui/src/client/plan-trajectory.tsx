@@ -10,6 +10,7 @@ interface Props {
 
 const labels: Record<string, string> = {
   run_created: '创建运行', retry_requested: '重新派单', reassigned: '改派执行者', execution_result: '执行回执',
+  scheduler_failed: '调度器已回收任务',
   device_execution_dispatched: '已下发节点', device_execution_accepted: '节点已接单', device_execution_rejected: '节点拒绝',
   device_execution_cancel_requested: '请求停止', delivery_prepared: '准备交付', delivery_submitted: '已提交交付',
   delivery_reviewed: '独立审核记录', delivery_interrupted: '交付中断', artifact_withdrawn: '撤回产物',
@@ -22,7 +23,7 @@ function eventLabel(e: PlanEvent) {
     const status = e.state === 'blocked' ? '进度阻塞' : e.state === 'at_risk' ? '进度有风险' : '进度更新'
     return e.percent === undefined ? status : `${status} · ${e.percent}%`
   }
-  const state = e.state && (e.kind === 'execution_result' ? runLabel(e.state) : deliveryLabel(e.state))
+  const state = e.state && (['execution_result', 'scheduler_failed'].includes(e.kind) ? runLabel(e.state) : deliveryLabel(e.state))
   return [labels[e.kind] ?? '任务动态', state].filter(Boolean).join(' · ')
 }
 

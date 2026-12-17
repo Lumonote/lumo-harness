@@ -318,7 +318,12 @@ func (s *Store) PrepareTrustedDelivery(ctx context.Context, realm, taskID, runID
 			}
 		}
 		var node string
-		err = tx.QueryRow(ctx, `SELECT q.node_id FROM governance_device_commands q JOIN governance_device_connections d ON d.realm=q.realm AND d.node_id=q.node_id AND d.revision=q.revision WHERE q.realm=$1 AND q.id=$2 AND q.run_id=$3 AND q.attempt=$4 AND q.session_ref=$5 AND q.action='execute_task' AND q.state='completed' AND d.connection_expires>now() AND d.certificate_expires>now()`, realm, req.CommandID, runID, run.Attempt, req.SessionRef).Scan(&node)
+		err = tx.QueryRow(ctx, `SELECT q.node_id FROM governance_device_commands q
+		  JOIN governance_device_connections d ON d.realm=q.realm AND d.node_id=q.node_id AND d.revision=q.revision
+		  JOIN scheduler_tasks s ON s.realm=q.realm AND s.task_id=q.run_id AND s.attempt=q.attempt AND s.node_id=q.node_id
+		  WHERE q.realm=$1 AND q.id=$2 AND q.run_id=$3 AND `+commandRunAttempt+`=to_jsonb($4::int)
+		    AND q.session_ref=$5 AND q.action='execute_task' AND q.state='completed' AND s.worker_id=$6
+		    AND d.connection_expires>now() AND d.certificate_expires>now()`, realm, req.CommandID, runID, run.Attempt, req.SessionRef, run.WorkerID).Scan(&node)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return out, ErrForbidden
 		}

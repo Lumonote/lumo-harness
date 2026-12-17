@@ -125,7 +125,7 @@ const activityStream = `WITH activity AS NOT MATERIALIZED (
  UNION ALL
  SELECT a.created_at,'a:'||md5(a.id),a.event,a.actor,a.task_id,coalesce(a.detail->>'run_id',''),
         CASE WHEN a.event='progress_updated' THEN coalesce(a.detail->>'status','')
-             WHEN a.event='execution_result' THEN coalesce(a.detail->>'state','')
+             WHEN a.event IN ('execution_result','scheduler_failed') THEN coalesce(a.detail->>'state','')
              WHEN a.event IN ('route','assign','start','verify','submit_review','complete','reject','archive','reroute')
              THEN coalesce(a.detail->>'to','') ELSE '' END,0,'',
         CASE WHEN a.event='progress_updated' AND (a.detail->>'percent') ~ '^([0-9]{1,2}|100)$'
@@ -134,7 +134,7 @@ const activityStream = `WITH activity AS NOT MATERIALIZED (
  AND a.event IN ('route','assign','start','verify','submit_review','complete','reject','archive','reroute',
  'device_execution_dispatched','device_execution_accepted','device_execution_rejected','device_execution_cancel_requested',
  'delivery_prepared','delivery_submitted','delivery_reviewed','delivery_interrupted','artifact_withdrawn',
- 'execution_result','retry_requested','reassigned','progress_updated')
+ 'execution_result','scheduler_failed','retry_requested','reassigned','progress_updated')
 ) `
 
 // p has already passed planRole, task visibility and per-task policy checks.

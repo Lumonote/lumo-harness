@@ -248,11 +248,17 @@ func planBindings(ctx context.Context, tx pgx.Tx, plans []*domain.ProjectPlan, c
 		}
 	}
 	rows, err := tx.Query(ctx, `SELECT b.plan_id,b.node_id,t.id,t.state,coalesce(t.business_state,''),coalesce(t.assignee_worker_id,''),coalesce(t.assigned_node_id,''),
- greatest(t.updated_at,r.created_at,u.created_at),coalesce(r.id,''),coalesce(r.attempt,0),b.inputs,`+amount+`
+ greatest(t.updated_at,r.created_at,u.created_at),coalesce(r.id,''),coalesce(r.attempt,0),b.inputs,`+amount+`,
+ CASE WHEN t.state='QUEUED' AND r.state='QUEUED' AND coalesce(t.assigned_node_id,'')='' AND q.run_id IS NOT NULL
+   THEN CASE WHEN q.delivered_at IS NOT NULL THEN 'queued' WHEN q.last_error<>'' THEN 'deferred' ELSE 'pending' END
+   ELSE '' END,coalesce(q.avoid_node_id,''),
+ CASE WHEN t.state='FAILED' AND r.state='FAILED' AND r.failure_kind IN ('node_lost','orphaned','scheduler_failed')
+   THEN r.failure_kind ELSE '' END
  FROM governance_plan_bindings b JOIN governance_project_plans p ON p.id=b.plan_id
  JOIN governance_delegation_tasks t ON t.id=b.task_id AND t.realm=p.realm AND t.project_id=p.project_id
  LEFT JOIN governance_progress_heads h ON h.realm=t.realm AND h.task_id=t.id
  LEFT JOIN governance_task_runs r ON r.id=h.run_id AND r.realm=t.realm AND r.task_id=t.id
+ LEFT JOIN governance_task_scheduling q ON q.realm=r.realm AND q.run_id=r.id AND t.scheduler_task_id=r.id AND r.scheduler_task_id=r.id
  LEFT JOIN governance_task_progress u ON u.realm=h.realm AND u.task_id=h.task_id AND u.revision=h.revision AND u.run_id=h.run_id
  WHERE b.plan_id=ANY($1)`, ids)
 	if err != nil {
@@ -262,7 +268,8 @@ func planBindings(ctx context.Context, tx pgx.Tx, plans []*domain.ProjectPlan, c
 	for rows.Next() {
 		var id, key string
 		var b domain.PlanBinding
-		if err = rows.Scan(&id, &key, &b.Task, &b.State, &b.Business, &b.Worker, &b.Node, &b.Updated, &b.Run, &b.Attempt, &b.Inputs, &b.Cost); err != nil {
+		if err = rows.Scan(&id, &key, &b.Task, &b.State, &b.Business, &b.Worker, &b.Node, &b.Updated, &b.Run, &b.Attempt, &b.Inputs, &b.Cost,
+			&b.Scheduling, &b.AvoidNode, &b.FailureKind); err != nil {
 			return err
 		}
 		byID[id].Bindings[key] = b

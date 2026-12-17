@@ -170,7 +170,7 @@ func requireSafeDeliveryRestartTx(ctx context.Context, tx pgx.Tx, task domain.De
 			return err
 		}
 		if err = requireNoEffectRestartTx(ctx, tx, task, d); err != nil {
-			return fmt.Errorf("%w: unresolved external effects prohibit a new execution attempt: %v", ErrConflict, err)
+			return fmt.Errorf("%w: %v", ErrRecoveryEffects, err)
 		}
 	}
 	return nil

@@ -1862,13 +1862,26 @@ func (s *Server) reassignDelegation(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) recoverDelegation(w http.ResponseWriter, r *http.Request, c caller, task domain.DelegatedTask, req retryDelegationRequest, worker string, assignment *store.TaskRunAssignment) {
-	if req.Expected != nil && !s.requirePermission(r.Context(), w, c, actionDelegate, domain.PermissionResource{Kind: "delegation", ProjectID: task.ProjectID}) {
+	if task.ProjectID != "" && !s.requirePermission(r.Context(), w, c, actionDelegate, domain.PermissionResource{Kind: "delegation", ProjectID: task.ProjectID}) {
 		return
 	}
 	decision := store.RecoveryDecision{Actor: c.userID, Admin: isRealmAdmin(c), Observed: task, Reason: req.Reason, Expected: req.Expected, SchedulerID: req.SchedulerID}
 	run, err := s.store.RecoverTaskRun(r.Context(), decision, newID("run"), worker, assignment)
-	if errors.Is(err, store.ErrConflict) {
-		writeError(w, http.StatusConflict, "recovery_conflict", "运行、计划或派单条件已变化，请刷新核对")
+	switch {
+	case errors.Is(err, store.ErrRecoveryEffects):
+		writeError(w, 409, "recovery_effects_unresolved", "请先核对执行停止凭证及外部影响，暂不可重新执行")
+		return
+	case errors.Is(err, store.ErrPlanCapacity), errors.Is(err, store.ErrPlanParallel):
+		writeError(w, 409, "recovery_capacity", "计划或执行者并发已满，请等待其他任务结束")
+		return
+	case errors.Is(err, store.ErrPlanMember):
+		writeError(w, 409, "recovery_member", "执行者已不可用，请重新选择接手人")
+		return
+	case errors.Is(err, store.ErrPlanBudget):
+		writeError(w, 409, "recovery_budget", "项目已达到预算硬上限，请核对预算")
+		return
+	case errors.Is(err, store.ErrConflict):
+		writeError(w, 409, "recovery_conflict", "运行、计划或派单条件已变化，请刷新核对")
 		return
 	}
 	if err != nil {

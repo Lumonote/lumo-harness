@@ -9,6 +9,7 @@ export interface PlanNode {
 export interface PlanSpec { title: string; cluster: string; reviewer: string; parallel: number; person_limit?: number; reminder_hours: number; nodes: PlanNode[] }
 export interface Binding {
   attempt?: number; run?: string
+  scheduling?: 'pending' | 'deferred' | 'queued'; avoid_node?: string; failure_kind?: string
   task?: string; state?: string; business?: string; node?: string; worker?: string; cost?: number; updated?: string; restricted?: boolean; issue?: string
   inputs?: Array<{ node: string; run: string; digest: string }>
 }
@@ -68,6 +69,9 @@ function validateBindings(p: Plan) {
     if (!ids.has(id) || !b || typeof b !== 'object' || (b.task !== undefined && !key(b.task))
       || (b.attempt !== undefined && !positiveInt(b.attempt, Number.MAX_SAFE_INTEGER))
       || (b.run !== undefined && (!key(b.run) || !b.task || !b.attempt))
+      || (b.scheduling !== undefined && (!['pending','deferred','queued'].includes(b.scheduling) || !b.run || b.state !== 'QUEUED' || !!b.node))
+      || (b.avoid_node !== undefined && (!b.run || !executionID(b.avoid_node)))
+      || (b.failure_kind !== undefined && typeof b.failure_kind !== 'string')
       || (b.cost !== undefined && !Number.isFinite(b.cost)) || (b.updated !== undefined && !Number.isFinite(Date.parse(b.updated)))
       || [b.node,b.worker,b.issue,b.business,b.state].some(v => v !== undefined && typeof v !== 'string')
       || (b.inputs && (!Array.isArray(b.inputs) || !b.inputs.every(v => ids.has(v.node) && key(v.run) && /^[a-f0-9]{64}$/u.test(v.digest))))) throw new Error('计划执行记录无效')
@@ -140,6 +144,40 @@ const business: Record<string, string> = { DRAFT: '草稿', ROUTING: '待分派'
 const execution: Record<string, string> = { ASSIGNED: '已分派', QUEUED: '排队中', RUNNING: '执行中', CANCELLING: '等待停止确认', BLOCKED: '已阻塞', COMPLETED: '执行结束', FAILED: '执行失败', CANCELLED: '已取消' }
 export const deliveryLabel = (state: string) => business[state] ?? state
 export const runLabel = (state: string) => execution[state] ?? state
+
+export function failureLabel(kind?: string) {
+  switch (kind) {
+    case 'node_lost': return '节点失联'
+    case 'orphaned': return '执行停滞，调度器已回收'
+    case 'scheduler_failed': return '调度失败'
+    default: return ''
+  }
+}
+
+export function schedulingLabel(b: Binding) {
+  if (b.state !== 'QUEUED' || b.node) return ''
+  switch (b.scheduling) {
+    case 'pending': return '等待提交调度'
+    case 'deferred': return '调度请求发送失败，将自动重试'
+    case 'queued': return '调度器已接收，等待可用节点'
+    default: return '等待节点调度'
+  }
+}
+
+// The business workflow can remain EXECUTING after the current run has failed.
+// Keep review/acceptance outcomes, but avoid reporting a stopped run as active.
+export function deliveryOutcome(state?: string, runState?: string) {
+  if (!state || ['ASSIGNED','EXECUTING'].includes(state)) return ''
+  if (state === 'DONE' && runState !== 'COMPLETED') return '验收状态待核对'
+  return deliveryLabel(state)
+}
+
+function executionLabel(b: Binding) {
+  if (!b.state) return b.issue || ''
+  const status = schedulingLabel(b) || runLabel(b.state)
+  return [status, b.state === 'FAILED' && failureLabel(b.failure_kind), deliveryOutcome(b.business, b.state)].filter(Boolean).join(' · ')
+}
+
 export const accepted = (b?: Binding) => b?.state === 'COMPLETED' && b.business === 'DONE'
 export const money = (value?: number) => value === undefined ? '暂无计量' : `$${value.toFixed(4)}`
 export const day = (when: Date) => when.toISOString().slice(0, 10)
@@ -191,8 +229,7 @@ export function analyzePlan(p: Plan, now = new Date()) {
     const forecast = !done && schedule.known ? addDays(now, timing.end - 1) : ''
     const late = !!(n.due && forecast && forecast > n.due)
     const who = review ? p.spec.reviewer || '待指定评审人' : b.worker || n.worker || p.owner
-    const state = restricted ? '无执行详情权限' : b.state ? [b.state === 'QUEUED' && !b.node ? '等待节点调度' : runLabel(b.state), b.business && deliveryLabel(b.business)].filter((v,i,a) => v && a.indexOf(v) === i).join(' · ')
-      : b.issue || (waiting.length ? `等待 ${waiting.join('、')}` : p.active ? '等待派单' : '未派单')
+    const state = restricted ? '无执行详情权限' : executionLabel(b) || (waiting.length ? `等待 ${waiting.join('、')}` : p.active ? '等待派单' : '未派单')
     const action = restricted ? '' : done ? '查看交付' : review ? '核对证据并评审' : waiting.length ? '处理前置任务' : b.issue ? '核对派单条件' : blocked ? '核查失败或改派' : stale ? '催办进度' : overdue || late ? '评估改期' : ''
     return { n, b, done, restricted, review, blocked, waiting, stale, overdue, late, forecast, timing, who, state, action }
   })

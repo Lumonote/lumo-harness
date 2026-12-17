@@ -568,6 +568,11 @@ func (s *Store) DispatchDeviceTasks(ctx context.Context, limit int) (int, error)
 	return dispatched, nil
 }
 
+// The command column fences the Scheduler placement. Its envelope carries
+// the business attempt verified by the desktop and trusted delivery. Legacy
+// commands without that field were only issued when both attempts matched.
+const commandRunAttempt = `coalesce(q.body->'attempt',to_jsonb(q.attempt))`
+
 func (s *Store) dispatchDeviceTask(ctx context.Context) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -593,24 +598,24 @@ func (s *Store) dispatchDeviceTask(ctx context.Context) (bool, error) {
 	}
 
 	var realm, runID, taskID, nodeID, owner string
-	var attempt int
+	var attempt, runAttempt int
 	var revision, deadlineMS int64
 	var connectionID string
 	var body json.RawMessage
-	err = tx.QueryRow(ctx, `SELECT r.realm,r.id,r.task_id,s.attempt,s.deadline_ms,n.id,n.owner_user_id,d.revision,d.connection_id,
+	err = tx.QueryRow(ctx, `SELECT r.realm,r.id,r.task_id,s.attempt,r.attempt,s.deadline_ms,n.id,n.owner_user_id,d.revision,d.connection_id,
 	  jsonb_build_object(
-	    'task_id',t.id,'run_id',r.id,'attempt',s.attempt,'worker_id',s.worker_id,
+	    'task_id',t.id,'run_id',r.id,'attempt',r.attempt,'worker_id',s.worker_id,
 	    'project_id',t.project_id,'title',t.title,'intent',t.intent,
 	    'intent_contract',t.intent_contract,'deadline_ms',s.deadline_ms)
 	  FROM scheduler_dispatch_outbox o
 	  JOIN scheduler_tasks s ON s.task_id=o.task_id AND s.attempt=o.attempt AND s.node_id=o.node_id
-	  JOIN governance_task_runs r ON r.realm=s.realm AND r.id=s.task_id AND r.attempt=s.attempt
+	  JOIN governance_task_runs r ON r.realm=s.realm AND r.id=s.task_id AND r.worker_id=s.worker_id
 	  JOIN governance_delegation_tasks t ON t.realm=r.realm AND t.id=r.task_id AND t.scheduler_task_id=r.id
 	  JOIN governance_desktop_nodes n ON n.realm=s.realm AND n.id=s.node_id AND s.worker_id='user:'||n.owner_user_id
 	  JOIN governance_users u ON u.realm=n.realm AND u.id=n.owner_user_id
 	  JOIN governance_device_connections d ON d.realm=n.realm AND d.node_id=n.id
 	  WHERE o.delivered_at IS NULL AND o.claimed_by IS NULL AND s.state='PLACED'
-	    AND t.state IN ('QUEUED','ASSIGNED') AND t.business_state='ASSIGNED'
+	    AND t.state IN ('QUEUED','ASSIGNED') AND t.business_state='ASSIGNED' AND t.assignee_worker_id=r.worker_id
 	    AND r.state IN ('QUEUED','ASSIGNED') AND r.scheduler_task_id=r.id
 	    AND r.attempt=(SELECT max(latest.attempt) FROM governance_task_runs latest WHERE latest.realm=r.realm AND latest.task_id=r.task_id)
 	    AND (r.assigned_node_id='' OR r.assigned_node_id=n.id) AND r.session_ref=''
@@ -625,7 +630,7 @@ func (s *Store) dispatchDeviceTask(ctx context.Context) (bool, error) {
 	    AND (SELECT count(*) FROM governance_device_commands active
 	      WHERE active.realm=r.realm AND active.node_id=n.id AND active.state IN ('queued','delivered') AND active.expires_at>now())<16
 	  ORDER BY o.id LIMIT 1 FOR UPDATE OF o,s,r,t,n,d SKIP LOCKED FOR SHARE OF u`).
-		Scan(&realm, &runID, &taskID, &attempt, &deadlineMS, &nodeID, &owner, &revision, &connectionID, &body)
+		Scan(&realm, &runID, &taskID, &attempt, &runAttempt, &deadlineMS, &nodeID, &owner, &revision, &connectionID, &body)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, tx.Commit(ctx)
 	}
@@ -673,7 +678,7 @@ func (s *Store) dispatchDeviceTask(ctx context.Context) (bool, error) {
 	  WHERE realm=$1 AND id=$2`, realm, taskID, nodeID); err != nil {
 		return false, err
 	}
-	detail, _ := json.Marshal(map[string]any{"run_id": runID, "attempt": attempt, "node_id": nodeID, "command_id": commandID, "owner_user_id": owner})
+	detail, _ := json.Marshal(map[string]any{"run_id": runID, "attempt": runAttempt, "scheduler_attempt": attempt, "node_id": nodeID, "command_id": commandID, "owner_user_id": owner})
 	if err = insertTaskAudit(ctx, tx, taskID, "device_execution_dispatched", "device-gateway", detail); err != nil {
 		return false, err
 	}
@@ -726,25 +731,26 @@ func (s *Store) dispatchDeviceCancellation(ctx context.Context) (bool, error) {
 	// still run for minutes. Command expiry bounds delivery, not execution; the
 	// exact current Scheduler attempt and authenticated connection fence a stop.
 	var realm, runID, nodeID, taskID, sessionRef, connectionID string
-	var attempt int
+	var attempt, runAttempt int
 	var revision int64
 	var body json.RawMessage
-	err = tx.QueryRow(ctx, `SELECT c.realm,c.run_id,c.node_id,c.attempt,c.session_ref,d.revision,d.connection_id,c.body,r.task_id
-	  FROM governance_device_commands c
-	  JOIN scheduler_tasks s ON s.task_id=c.run_id AND s.realm=c.realm AND s.attempt=c.attempt AND s.node_id=c.node_id
-	  JOIN governance_task_runs r ON r.realm=c.realm AND r.id=c.run_id AND r.attempt=c.attempt AND r.worker_id=s.worker_id AND r.assigned_node_id=c.node_id
-	  JOIN governance_desktop_nodes n ON n.realm=c.realm AND n.id=c.node_id AND s.worker_id='user:'||n.owner_user_id
+	err = tx.QueryRow(ctx, `SELECT q.realm,q.run_id,q.node_id,q.attempt,r.attempt,q.session_ref,d.revision,d.connection_id,q.body,r.task_id
+	  FROM governance_device_commands q
+	  JOIN scheduler_tasks s ON s.task_id=q.run_id AND s.realm=q.realm AND s.attempt=q.attempt AND s.node_id=q.node_id
+	  JOIN governance_task_runs r ON r.realm=q.realm AND r.id=q.run_id AND to_jsonb(r.attempt)=`+commandRunAttempt+` AND r.worker_id=s.worker_id AND r.assigned_node_id=q.node_id
+	  JOIN governance_desktop_nodes n ON n.realm=q.realm AND n.id=q.node_id AND s.worker_id='user:'||n.owner_user_id
 	  JOIN governance_users u ON u.realm=n.realm AND u.id=n.owner_user_id AND u.status='active'
-	  JOIN governance_device_connections d ON d.realm=c.realm AND d.node_id=c.node_id AND d.connection_id=c.connection_id
-	  WHERE c.action='execute_task' AND c.state IN ('queued','delivered','completed')
+	  JOIN governance_device_connections d ON d.realm=q.realm AND d.node_id=q.node_id AND d.connection_id=q.connection_id
+	  WHERE q.action='execute_task' AND q.state IN ('queued','delivered','completed')
 	    AND n.status<>'REVOKED'
 	    AND d.connection_id<>'' AND d.connection_expires>now() AND d.certificate_expires>now()
 	    AND s.state='CANCELLING'
+	    AND r.attempt=(SELECT max(attempt) FROM governance_task_runs WHERE realm=r.realm AND task_id=r.task_id)
 	    AND NOT EXISTS (SELECT 1 FROM governance_device_commands cancel
-	      WHERE cancel.realm=c.realm AND cancel.run_id=c.run_id AND cancel.action='cancel_task'
+	      WHERE cancel.realm=q.realm AND cancel.run_id=q.run_id AND cancel.action='cancel_task'
 	        AND cancel.state IN ('queued','delivered') AND cancel.expires_at>now())
-	  ORDER BY c.created_at LIMIT 1 FOR UPDATE OF c SKIP LOCKED`).
-		Scan(&realm, &runID, &nodeID, &attempt, &sessionRef, &revision, &connectionID, &body, &taskID)
+	  ORDER BY q.created_at LIMIT 1 FOR UPDATE OF q SKIP LOCKED`).
+		Scan(&realm, &runID, &nodeID, &attempt, &runAttempt, &sessionRef, &revision, &connectionID, &body, &taskID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, tx.Commit(ctx)
 	}
@@ -786,7 +792,7 @@ func (s *Store) dispatchDeviceCancellation(ctx context.Context) (bool, error) {
 		// returning true would spin the caller's loop on the same row.
 		return false, tx.Commit(ctx)
 	}
-	detail, _ := json.Marshal(map[string]any{"run_id": runID, "attempt": attempt, "node_id": nodeID, "command_id": commandID, "reason": "scheduler task cancelled"})
+	detail, _ := json.Marshal(map[string]any{"run_id": runID, "attempt": runAttempt, "scheduler_attempt": attempt, "node_id": nodeID, "command_id": commandID, "reason": "scheduler task cancelled"})
 	if err = insertTaskAudit(ctx, tx, taskID, "device_execution_cancel_requested", "device-gateway", detail); err != nil {
 		return false, err
 	}
@@ -893,12 +899,30 @@ func (s *Store) CompleteDeviceCommand(ctx context.Context, realm, id, connection
 	if runID == "" || attempt < 1 || sessionRef == "" || revision < 1 {
 		return fmt.Errorf("%w: invalid task command identity", ErrConflict)
 	}
+	// A rejection is just as consequential as an acceptance. Lock and check
+	// both identities before either path can write a terminal receipt.
 	var taskID string
+	var runAttempt int
+	err = tx.QueryRow(ctx, `SELECT t.id,r.attempt FROM governance_device_commands q
+	  JOIN governance_task_runs r ON r.realm=q.realm AND r.id=q.run_id AND to_jsonb(r.attempt)=`+commandRunAttempt+`
+	  JOIN governance_delegation_tasks t ON t.realm=r.realm AND t.id=r.task_id AND t.scheduler_task_id=r.id
+	  JOIN scheduler_tasks s ON s.realm=q.realm AND s.task_id=q.run_id AND s.attempt=q.attempt AND s.node_id=q.node_id
+	  WHERE q.realm=$1 AND q.id=$2 AND r.scheduler_task_id=r.id AND r.assigned_node_id=q.node_id AND r.session_ref=q.session_ref
+	    AND t.assignee_worker_id=$3 AND r.worker_id=$3 AND s.worker_id=$3 AND s.state='PLACED'
+	    AND r.state IN ('QUEUED','ASSIGNED') AND t.state IN ('QUEUED','ASSIGNED') AND t.business_state='ASSIGNED'
+	    AND r.attempt=(SELECT max(attempt) FROM governance_task_runs WHERE realm=r.realm AND task_id=r.task_id)
+	  FOR UPDATE OF t,r,s`, realm, commandID, "user:"+owner).Scan(&taskID, &runAttempt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: device assignment changed", ErrConflict)
+	}
+	if err != nil {
+		return err
+	}
 	if state == "completed" {
 		tag, updateErr := tx.Exec(ctx, `UPDATE governance_task_runs SET state='RUNNING',assigned_node_id=$3,session_ref=$4,
 		  started_at=COALESCE(started_at,now()) WHERE realm=$1 AND id=$2 AND attempt=$5 AND worker_id=$6
 		  AND state IN ('QUEUED','ASSIGNED') AND assigned_node_id=$3 AND session_ref=$4`,
-			realm, runID, id, sessionRef, attempt, "user:"+owner)
+			realm, runID, id, sessionRef, runAttempt, "user:"+owner)
 		if updateErr != nil {
 			return updateErr
 		}
@@ -924,7 +948,7 @@ func (s *Store) CompleteDeviceCommand(ctx context.Context, realm, id, connection
 		} else if tag.RowsAffected() != 1 {
 			return fmt.Errorf("%w: scheduler attempt changed before device acceptance", ErrConflict)
 		}
-		detail, _ := json.Marshal(map[string]any{"run_id": runID, "attempt": attempt, "node_id": id, "command_id": commandID, "session_ref": sessionRef})
+		detail, _ := json.Marshal(map[string]any{"run_id": runID, "attempt": runAttempt, "scheduler_attempt": attempt, "node_id": id, "command_id": commandID, "session_ref": sessionRef})
 		if err = insertTaskAudit(ctx, tx, taskID, "device_execution_accepted", owner, detail); err != nil {
 			return err
 		}
@@ -935,15 +959,7 @@ func (s *Store) CompleteDeviceCommand(ctx context.Context, realm, id, connection
 	// remains visible to the requester and can be retried through the ordinary
 	// Task retry path without pretending that execution ever started.
 	summary := "Device did not accept the task assignment"
-	payload, _ := json.Marshal(map[string]any{"task_id": "", "run_id": runID, "state": "FAILED", "session_ref": sessionRef, "node_id": id, "summary": summary})
-	if err = tx.QueryRow(ctx, `SELECT task_id FROM governance_task_runs WHERE realm=$1 AND id=$2 AND attempt=$3
-	  AND worker_id=$4 AND state IN ('QUEUED','ASSIGNED') FOR UPDATE`, realm, runID, attempt, "user:"+owner).Scan(&taskID); err != nil {
-		return fmt.Errorf("%w: task run changed before device rejection", ErrConflict)
-	}
-	var receipt map[string]any
-	_ = json.Unmarshal(payload, &receipt)
-	receipt["task_id"] = taskID
-	payload, _ = json.Marshal(receipt)
+	payload, _ := json.Marshal(map[string]any{"task_id": taskID, "run_id": runID, "state": "FAILED", "session_ref": sessionRef, "node_id": id, "summary": summary})
 	if _, err = tx.Exec(ctx, `INSERT INTO governance_task_results(run_id,realm,task_id,payload) VALUES($1,$2,$3,$4)`, runID, realm, taskID, payload); err != nil {
 		return err
 	}
@@ -955,15 +971,21 @@ func (s *Store) CompleteDeviceCommand(ctx context.Context, realm, id, connection
 	  WHERE realm=$1 AND id=$2`, realm, taskID, summary); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, `UPDATE scheduler_tasks SET state='FAILED',updated_at=(EXTRACT(EPOCH FROM now())*1000)::bigint
-	  WHERE task_id=$1 AND realm=$2 AND node_id=$3 AND attempt=$4 AND state='PLACED'`, runID, realm, id, attempt); err != nil {
-		return err
+	for _, query := range []string{
+		`UPDATE scheduler_tasks SET state='FAILED',updated_at=(EXTRACT(EPOCH FROM now())*1000)::bigint
+		  WHERE task_id=$1 AND realm=$2 AND node_id=$3 AND attempt=$4 AND state='PLACED'`,
+		`UPDATE scheduler_task_attempts SET state='FAILED',updated_at=(EXTRACT(EPOCH FROM now())*1000)::bigint
+		  WHERE task_id=$1 AND realm=$2 AND node_id=$3 AND attempt=$4 AND state='PLACED'`,
+	} {
+		tag, err := tx.Exec(ctx, query, runID, realm, id, attempt)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("%w: scheduler placement changed before device rejection", ErrConflict)
+		}
 	}
-	if _, err = tx.Exec(ctx, `UPDATE scheduler_task_attempts SET state='FAILED',updated_at=(EXTRACT(EPOCH FROM now())*1000)::bigint
-	  WHERE task_id=$1 AND attempt=$2 AND node_id=$3 AND state='PLACED'`, runID, attempt, id); err != nil {
-		return err
-	}
-	detail, _ := json.Marshal(map[string]any{"run_id": runID, "attempt": attempt, "node_id": id, "command_id": commandID, "session_ref": sessionRef, "state": "FAILED"})
+	detail, _ := json.Marshal(map[string]any{"run_id": runID, "attempt": runAttempt, "scheduler_attempt": attempt, "node_id": id, "command_id": commandID, "session_ref": sessionRef, "state": "FAILED"})
 	if err = insertTaskAudit(ctx, tx, taskID, "device_execution_rejected", owner, detail); err != nil {
 		return err
 	}

@@ -32,6 +32,7 @@
   --lumo-line: var(--dsw-alias-border-l1, rgba(170, 190, 204, .16));
   --lumo-line-strong: var(--dsw-alias-border-l2, rgba(170, 190, 204, .28));
   --lumo-ink: var(--dsw-alias-label-primary, #eef3f6);
+  --lumo-field-border: color-mix(in srgb, var(--lumo-ink) 17%, transparent);
   --lumo-muted: var(--dsw-alias-label-secondary, #a4b1bb);
   --lumo-faint: var(--dsw-alias-label-tertiary, #74818b);
   --lumo-mint: var(--dsw-alias-brand-primary, #ff914d);
