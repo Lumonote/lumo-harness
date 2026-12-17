@@ -13,6 +13,7 @@ import (
 
 var ErrPlanBudget = errors.New("项目已达到预算硬上限")
 var ErrPlanCapacity = errors.New("执行者在办任务已达上限")
+var ErrPlanParallel = errors.New("超过计划并发上限")
 var ErrPlanMember = errors.New("执行者不在当前可用项目成员中")
 
 // Select active members before building profiles. ListUsers is a directory
@@ -131,7 +132,7 @@ func checkPlanRecovery(ctx context.Context, tx pgx.Tx, task domain.DelegatedTask
 	}
 	if err = checkPlanResource(ctx, tx, p, task); err != nil {
 		if errors.Is(err, ErrPlanCapacity) || errors.Is(err, ErrPlanMember) || errors.Is(err, ErrPlanBudget) {
-			return fmt.Errorf("%w: %v", ErrConflict, err)
+			return fmt.Errorf("%w: %w", ErrConflict, err)
 		}
 		return err
 	}
@@ -141,7 +142,7 @@ func checkPlanRecovery(ctx context.Context, tx pgx.Tx, task domain.DelegatedTask
 		return err
 	}
 	if active > p.Spec.Parallel {
-		return fmt.Errorf("%w: 超过计划并发上限", ErrConflict)
+		return fmt.Errorf("%w: %w", ErrConflict, ErrPlanParallel)
 	}
 	return nil
 }

@@ -33,10 +33,11 @@ export function recoveryQueue(rows: PlanRow[]) {
     for (const key of seen) for (const child of dependents.get(key) ?? []) seen.add(child)
     return seen.size - 1
   }
-  const groups = ['待恢复', '待评审', '派单受阻', '等待前置'] as const
+  const groups = ['待恢复', '待评审', '派单受阻', '等待调度', '等待前置'] as const
   return groups.map(group => ({ group, items: visible.filter(r => {
     if (failedBranch(r)) return group === '待恢复'
     if (r.review) return group === '待评审'
+    if (r.b.task && r.b.state === 'QUEUED' && !r.b.node) return group === '等待调度'
     if (r.waiting.length) return group === '等待前置'
     return group === '派单受阻' && !!r.b.issue
   }).map(row => ({ row, downstream: count(row.n.id) }))
@@ -50,18 +51,19 @@ export function RecoveryList({ rows, inspect }: { rows: PlanRow[]; inspect(id: s
     {!groups.some(g => g.items.length) ? <small role="status">当前没有可见的恢复或等待项</small> : null}
     {groups.map(({ group, items }) => items.length ? <section key={group}>
       <strong>{group} · {items.length}</strong>
-      {items.map(({ row: r, downstream }) => <button className="pm-entry" key={r.n.id} type="button" data-tone={failedBranch(r) ? 'risk' : ''} onClick={() => inspect(r.n.id)}>
-        <span><b>{r.n.id} · {r.n.title}</b><small>{[r.who, r.b.node, r.b.attempt && `第 ${r.b.attempt} 次运行`].filter(Boolean).join(' · ')}</small></span>
+      {items.map(({ row: r, downstream }) => <button className="pm-entry" key={r.n.id} type="button" data-tone={failedBranch(r) || r.b.scheduling === 'deferred' ? 'risk' : ''} onClick={() => inspect(r.n.id)}>
+        <span><b>{r.n.id} · {r.n.title}</b><small>{[r.who, r.b.node, r.b.attempt && `第 ${r.b.attempt} 次运行`, r.b.avoid_node && `本次避开节点 ${r.b.avoid_node}`].filter(Boolean).join(' · ')}</small></span>
         <span><b>{r.state}</b><small>{[downstream ? `${downstream} 项下游等待` : '', r.n.due && `承诺 ${r.n.due}`].filter(Boolean).join(' · ')}</small></span><NextIcon />
       </button>)}
     </section> : null)}
   </section>
 }
 
-function matchingRun({ row: { b }, snapshot: { run, runs, task }, actor, plan }: Props) {
+export function matchingRun({ row: { b }, snapshot: { run, runs, task }, actor, plan }: Pick<Props, 'row' | 'snapshot' | 'actor' | 'plan'>) {
   return run && run.id === runs[0]?.id && run.id === b.run && run.attempt === b.attempt && run.realm === actor.realm && task.realm === actor.realm
     && task.id === b.task && run.task_id === task.id && task.project_id === plan.project && task.scheduler_task_id === run.id && run.scheduler_task_id === run.id
     && task.state === b.state && run.state === b.state && (task.business_state ?? '') === (b.business ?? '')
+    && (!b.failure_kind || !run.failure_kind || run.failure_kind === b.failure_kind)
     && executionID(b.worker) && task.assignee_worker_id === b.worker && run.worker_id === b.worker
     && (task.assigned_node_id ?? '') === (b.node ?? '') && (run.assigned_node_id ?? '') === (b.node ?? '')
 }
@@ -94,7 +96,15 @@ async function recover({ request, actor, plan, row: { b } }: Props, action: Acti
 function recoveryError(error: unknown) {
   if (error instanceof ApiError) {
     if ([401,403,404].includes(error.status)) return '账号或任务权限已变化，请重新打开项目。'
-    if (error.status === 409) return '运行、计划或派单条件已变化，请核对最新证据。'
+    if (error.status === 409) {
+      switch ((error.body as { error?: unknown } | null)?.error) {
+        case 'recovery_effects_unresolved': return '请先在可信交付记录中确认旧任务已停止，并核对外部操作的影响。确认前无法重试或改派。'
+        case 'recovery_capacity': return '计划或执行者已达并发上限，待有空余名额后再恢复。'
+        case 'recovery_budget': return '项目已达预算上限，请联系项目负责人核对预算。'
+        case 'recovery_member': return '执行者已不可用，请核对项目成员或重新匹配接手人。'
+        default: return '运行、计划或派单条件已变化，请核对最新证据。'
+      }
+    }
     if (error.status === 422) return '接手人已不符合任务要求，请重新匹配。'
     if (error.status === 400) return '恢复请求未通过校验，请核对原因和运行记录。'
   }
@@ -144,8 +154,9 @@ export function PlanRecovery(props: Props) {
     {action === 'reassign' ? <>
       <div className="pm-actions"><label>接手人<select aria-label="接手人" value={target} disabled={!choices?.length} onChange={e => setTarget(e.target.value)}>
         <option value="">{error ? '匹配失败' : !choices ? '正在匹配…' : choices.length ? '选择接手人' : '暂无符合条件的接手人'}</option>
-        {choices?.map(c => <option key={c.worker_id} value={c.worker_id}>{c.display_name} · {c.worker_id} · 在办 {c.active_tasks}</option>)}
+        {choices?.map(c => <option key={c.worker_id} value={c.worker_id}>{c.display_name} · 在办 {c.active_tasks}{target !== c.worker_id ? ` · ${c.worker_id}` : ''}</option>)}
       </select></label><button type="button" className="pm-icon" title="重新匹配" aria-label="重新匹配" disabled={!choices && !error} onClick={() => void load()}><RefreshIcon /></button></div>
+      {target ? <small role="status">执行者将从 {run.worker_id} 改为 {target}</small> : null}
       {error ? <small role="alert">{error}</small> : null}
     </> : null}
     <label>恢复原因<textarea rows={2} maxLength={500} value={reason} placeholder="例如：原节点离线，已确认上次执行停止" onChange={e => setReason(e.target.value)} /></label>

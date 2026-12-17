@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
@@ -7,15 +8,18 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { checkControlRows } from './control-geometry.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const require = createRequire(import.meta.url)
 
-// A read-only component fixture. No HTTP server, host shell, account, or network
-// is required. It deliberately does not substitute for the full host gate.
+// Recovery changes only in-memory fixture data. No HTTP server, account or network.
 export async function buildProjectPreview(output) {
   await mkdir(output, { recursive: false })
-  execFileSync(join(root, 'node_modules/.bin/esbuild'), [
+  const esbuild = join(root, 'node_modules/.bin/esbuild')
+  const primitives = resolve(root, '../deepseek-harness/packages/client/ui-primitives/src')
+  const entry = existsSync(join(primitives, 'client/index.ts')) ? 'client/index.ts' : 'index.ts'
+  execFileSync(existsSync(esbuild) ? esbuild : require.resolve('esbuild/bin/esbuild'), [
     'dsh-plugins/lumo-ui/__tests__/fixtures/project-ui-entry.tsx', '--bundle', '--jsx=automatic', '--minify',
     '--external:/branding/*', '--loader:.woff=empty', '--loader:.woff2=empty', '--loader:.ttf=empty',
-    '--define:process.env.NODE_ENV="production"', '--alias:@deepseek-ai/dsh-client-ui-primitives=../deepseek-harness/packages/client/ui-primitives/src/client/index.ts',
+    '--define:process.env.NODE_ENV="production"', `--alias:@deepseek-ai/dsh-client-ui-primitives=${join(primitives, entry)}`,
     `--outfile=${join(output, 'project.js')}`,
   ], { cwd: root, stdio: 'inherit' })
   const css = await readFile(join(output, 'project.css'), 'utf8')
@@ -32,32 +36,91 @@ body[data-ds-dark-theme]{color-scheme:dark}#root{position:relative;height:100%;m
 #preview a{color:inherit;text-decoration:none}#preview a[aria-current]{font-weight:600;text-decoration:underline;text-underline-offset:5px}#preview small{margin-left:auto;color:var(--lumo-muted)}#preview button{min-height:var(--lumo-control-size);border-radius:var(--lumo-control-radius)}#preview button[aria-pressed=true]{background:var(--lumo-panel-raised)}
 @media(max-width:400px){#preview{gap:10px;padding:6px 10px}#preview button{padding-inline:10px}}
 </style><body class="lumo-native-agent-panel" data-preview="${page}"><nav id="preview" aria-label="离线预览">
-<a href="project.html"${page==='project'?' aria-current="page"':''}>项目工作台</a><a href="group.html"${page==='group'?' aria-current="page"':''}>新建群组</a><small>只读样例</small><button class="lumo-button" id="theme" aria-pressed="false">深色</button>
+<a href="project.html"${page==='project'?' aria-current="page"':''}>项目工作台</a><a href="group.html"${page==='group'?' aria-current="page"':''}>新建群组</a><small>离线演练</small><button class="lumo-button" id="theme" aria-pressed="false">深色</button>
 </nav><div id="root"></div><script>${js.replaceAll('</script', '<\\/script')}</script></body></html>`)
   }
   return join(output,'project.html')
 }
 
+// A computed border color may be translucent over a gradient. Sample the
+// composited edge and adjacent fill from the same CSS-pixel screenshot.
+async function workbenchEdges(page, png, checks) {
+  return page.evaluate(async ({ image, checks }) => {
+    const img = new Image()
+    img.src = image
+    await img.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = img.width
+    canvas.height = img.height
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })
+    ctx.drawImage(img, 0, 0)
+    const luminance = (x, y) => {
+      const [r, g, b] = Array.from(ctx.getImageData(x, y, 1, 1).data, byte => {
+        const v = byte / 255
+        return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4
+      })
+      return .2126 * r + .7152 * g + .0722 * b
+    }
+    const faults = [], fills = []
+    for (const [selector, minimum] of checks) {
+      const elements = document.querySelectorAll(selector)
+      if (!elements.length) faults.push(`missing ${selector}`)
+      elements.forEach((element, i) => {
+        const name = `${selector}[${i}]`, css = getComputedStyle(element)
+        const border = parseFloat(css.borderBottomWidth)
+        if (!border || ['none', 'hidden'].includes(css.borderBottomStyle)) return faults.push(`${name} has no border`)
+        const bounds = element.getBoundingClientRect(), y = Math.round(bounds.bottom) - 1
+        if (!element.contains(document.elementFromPoint(bounds.left + bounds.width / 2, y - 2))) return faults.push(`${name} edge not visible`)
+        // The median ignores a stray icon, resize grip or antialiased glyph.
+        const ratios = [.3, .5, .7].map(fraction => {
+          const x = Math.round(bounds.left + bounds.width * fraction)
+          const line = luminance(x, y), fill = luminance(x, y - Math.ceil(border) - 2)
+          fills.push(fill)
+          return (Math.max(line, fill) + .05) / (Math.min(line, fill) + .05)
+        }).sort((a, b) => a - b)
+        if (ratios[1] < minimum) faults.push(`${name} contrast ${ratios[1].toFixed(2)} < ${minimum}`)
+      })
+    }
+    return { faults, fill: fills.reduce((a, b) => a + b, 0) / fills.length }
+  }, { image: `data:image/png;base64,${png.toString('base64')}`, checks })
+}
+
 export async function runProjectUI(path) {
-  const require = createRequire(import.meta.url)
   const { chromium } = require(process.env.LUMO_PLAYWRIGHT_MODULE || 'playwright')
-  const browser = await chromium.launch({ headless: true })
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.LUMO_CHROMIUM_EXECUTABLE })
   const errors = [], results = []
   try {
     for (const width of [1440, 900, 600, 390]) {
-      const page = await browser.newPage({ viewport: { width, height: 920 }, offline: true, reducedMotion: 'reduce' })
-      page.setDefaultTimeout(5000)
+      // The manager checks navigator.onLine before reading even local fixture
+      // responses. Block network traffic without simulating a lost connection.
+      const page = await browser.newPage({ viewport: { width, height: 920 }, reducedMotion: 'reduce' })
+      await page.route(/^https?:/u, route => route.abort())
+      page.setDefaultTimeout(10000)
       page.on('pageerror', e => errors.push(String(e)))
       const button = name => page.getByRole('button', { name, exact: typeof name === 'string' })
       const shot = async name => {
         await page.locator('.lumo-sheet').evaluateAll(els => els.forEach(el => el.getAnimations().forEach(a => a.finish())))
-        const overflow = await page.locator('.lumo-sheet,.pm-work,.pm-board,.pm-kpis,.pm-actions,.pm-entry,.pm-gantt,.pm-tabs,.pm-editor,.pm-trajectory,.pm-portfolio,.pm-fields,.lumo-cluster-form,.lumo-form-actions,.pm-report-stat').evaluateAll(elements =>
+        const overflow = await page.locator('.lumo-sheet,.pm-work,.pm-board,.pm-kpis,.pm-actions,.pm-entry,.pm-gantt,.pm-tabs,.pm-editor,.pm-trajectory,.pm-portfolio,.pm-fields,.lumo-cluster-form,.lumo-form-actions,.pm-report-stat,.pm-recovery-list,.pm-evidence').evaluateAll(elements =>
           elements.filter(el => el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 2).map(el => [el.className, el.clientWidth, el.scrollWidth]))
-        await page.screenshot({ path: join(dirname(path), `${width}-${name}.png`) })
+        const png = await page.screenshot({ path: join(dirname(path), `${width}-${name}.png`), scale: 'css', animations: 'disabled' })
         const count = await checkControlRows(page.locator('body'), `${width}-${name}`)
         if (['revision','settings','manager-settings','budget'].includes(name)) assert(count >= 4, `missing controls: ${name}`)
         assert.deepEqual(overflow, [], `${width} ${name}: ${JSON.stringify(overflow)}`)
         results.push(`${width}-${name}`)
+        return png
+      }
+      const edgeFaults = []
+      const themedShot = async (name, focus, checks) => {
+        const fills = []
+        for (const variant of [name, `${name}-dark`]) {
+          await page.mouse.move(2, 2)
+          await page.locator(focus).evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }))
+          const { faults, fill } = await workbenchEdges(page, await shot(variant), checks)
+          edgeFaults.push(...faults.map(message => `${variant}: ${message}`))
+          fills.push(fill)
+          await button('深色').click()
+        }
+        if (fills[1] >= fills[0]) edgeFaults.push(`${name} background did not darken`)
       }
       await page.goto(pathToFileURL(path).href)
       await button('巡检与报告').click()
@@ -69,6 +132,48 @@ export async function runProjectUI(path) {
       await page.getByText('推进受阻', { exact: true }).waitFor()
       await shot('weekly')
       await button('巡检与报告').click()
+      await button(/预发布检查/u).click()
+      await button('恢复').click()
+      await button(/A · 冒烟测试.*节点失联.*1 项下游等待/u).click()
+      await page.getByText(/旧节点可能仍在执行/u).waitFor()
+      await button('改派其他执行者').click()
+      await page.getByLabel('接手人', { exact: true }).selectOption('user:engineer')
+      assert(await button('确认改派').isDisabled())
+      await page.getByLabel('恢复原因').fill('已确认旧任务停止，交接测试')
+      await page.getByLabel('本次避开节点 node-03').check()
+      await themedShot('reassign', '.pm-recovery', [
+        ['.pm-recovery', 1.35],
+        ['.pm-recovery select', 1.35], ['.pm-recovery textarea', 1.35],
+        ['.pm-recovery-actions button:not(.pm-primary)', 1.35],
+      ])
+      await button('确认改派').click()
+      await page.getByText('已创建第 2 次运行 · user:engineer · smoke-2').waitFor()
+      const queue = page.getByText('调度器已接收，等待可用节点 · 本次避开节点 node-03', { exact: true })
+      await queue.waitFor()
+      await page.getByText('任务审计 · 2').click()
+      await page.getByText(/agent:qa → user:engineer · 避开 node-03 · 已确认旧任务停止，交接测试/u).waitFor()
+      await shot('requeued')
+      await button(/第 1 次 · node-03/u).click()
+      await page.getByText('历史运行 · 不作为当前验收依据').waitFor()
+      await page.getByText('smoke-1 · agent:qa · 节点失联', { exact: true }).waitFor()
+      assert.equal(await queue.count(), 0)
+      assert.equal(await button('改派其他执行者').count(), 0)
+      await button('返回恢复').click()
+      await page.getByText('等待调度 · 1').waitFor()
+      await button(/A · 冒烟测试.*user:engineer.*本次避开节点 node-03.*1 项下游等待/u).waitFor()
+      await button(/B · 发布报告.*等待 A/u).waitFor()
+      await themedShot('recovery', '.pm-work .pm-tabs', [
+        ['.pm-work > .pm-line:first-child .pm-actions > button:first-child', 1.35],
+        ['.pm-kpis button[aria-pressed=false]', 1.35],
+        ['.pm-recovery-list section', 1.15], ['.pm-recovery-list section > strong, .pm-recovery-list .pm-entry:not(:last-child)', 1.15],
+      ])
+      assert.deepEqual(edgeFaults, [], `${width} workbench edges: ${edgeFaults.join(', ')}`)
+      await button('轨迹').click()
+      await button(/改派执行者/u).waitFor()
+      await button(/调度器已回收任务 · 执行失败/u).click()
+      await page.getByText('历史运行 · 不作为当前验收依据').waitFor()
+      assert.equal(await button('重试当前任务').count(), 0)
+      await button('全部计划').click()
       await button(/搜索功能发布/u).click()
       await button('待我处理 2 项').click()
       await button(/A · 搜索接口/u).waitFor({ state: 'detached' })

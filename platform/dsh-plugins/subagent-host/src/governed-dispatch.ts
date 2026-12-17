@@ -14,6 +14,8 @@ export interface GovernedTask {
 }
 export interface GovernedExecution {
   runId: string
+  /** Business attempt bound into the delivery contract. The scheduler starts
+   * its own attempt sequence for each runId, stored on the execution row. */
   attempt: number
   sessionRef: string
   deadlineMS: number
@@ -76,8 +78,8 @@ export class PgGovernedDispatch {
         WHERE realm=$1 AND worker_id=$2 AND node_id=$3 FOR UPDATE`,
       [realm, `agent:${binding.agentId}`, nodeId])
       const selected = await client.query<{
-        run_id: string; attempt: number; deadline_ms: string; cancelled: boolean; task: GovernedTask; preset: ExecutionPreset
-      }>(`SELECT r.id AS run_id,s.attempt,s.deadline_ms,row_to_json(t) AS task,row_to_json(p) AS preset,
+        run_id: string; run_attempt: number; attempt: number; deadline_ms: string; cancelled: boolean; task: GovernedTask; preset: ExecutionPreset
+      }>(`SELECT r.id AS run_id,r.attempt AS run_attempt,s.attempt,s.deadline_ms,row_to_json(t) AS task,row_to_json(p) AS preset,
         (s.state='CANCELLING' OR r.state='CANCELLING' OR t.state='CANCELLING' OR EXISTS (
           SELECT 1 FROM scheduler_control_commands c WHERE c.task_id=s.task_id AND c.attempt=s.attempt
             AND c.node_id=s.node_id AND c.command IN ('CANCEL','PREEMPT'))) AS cancelled
@@ -109,7 +111,7 @@ export class PgGovernedDispatch {
       assertExecutionPreset(binding, realm, row.preset)
       // Task-level validation happens after durable admission, before Agent
       // creation. A bad task gets a failure receipt instead of blocking FIFO.
-      const execution: GovernedExecution = { runId: row.run_id, attempt: row.attempt,
+      const execution: GovernedExecution = { runId: row.run_id, attempt: row.run_attempt,
         deadlineMS: Number(row.deadline_ms), cancelled: row.cancelled, task: row.task, preset: row.preset,
         sessionRef: `gov-${createHash('sha256').update(JSON.stringify([realm, row.run_id])).digest('hex')}` }
       const inserted = await client.query(`INSERT INTO lumo_governed_executions
@@ -143,7 +145,7 @@ export class PgGovernedDispatch {
       JOIN governance_users u ON u.realm=p.realm AND u.id=p.owner_user_id
       JOIN governance_task_runs r ON r.realm=e.realm AND r.id=e.run_id
       JOIN governance_delegation_tasks t ON t.realm=r.realm AND t.id=r.task_id
-      WHERE s.task_id=$1 AND s.realm=$2 AND s.node_id=$3 AND s.attempt=$4 AND s.state='RUNNING'
+      WHERE s.task_id=$1 AND s.realm=$2 AND s.node_id=$3 AND r.attempt=$4 AND s.state='RUNNING'
         AND r.state='RUNNING' AND t.state='RUNNING' AND t.scheduler_task_id=r.id
         AND e.instance_id=$5 AND e.result IS NULL AND h.instance_id=e.instance_id
         AND h.status IN ('active','draining') AND h.updated_at>=now()-interval '30 seconds'

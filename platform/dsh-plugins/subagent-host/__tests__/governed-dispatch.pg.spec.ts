@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import pg from 'pg'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ExecutionConflictError, PgGovernedDispatch } from '../src/governed-dispatch.ts'
+import { validateAgentDelivery } from '../src/trusted-delivery.ts'
 import { GovernedCleanupError, startGovernedDispatch } from '../src/governed-run.ts'
 import { config, execution, resultFor, trustedPreparation } from './governed-fixtures.ts'
 import { Context } from '@deepseek-ai/cordis'
@@ -79,6 +80,20 @@ describe.skipIf(!dsn)('governed dispatch PostgreSQL transactions', () => {
       JOIN scheduler_dispatch_outbox o ON o.task_id=s.task_id AND o.attempt=s.attempt
       LEFT JOIN lumo_governed_executions e ON e.run_id=s.task_id WHERE s.task_id=$1`, [id])).rows[0]
   }
+
+  it('uses the business attempt for delivery and the current scheduler attempt for fencing a retry', async () => {
+    const item = await seed('retry')
+    await pool.query("UPDATE governance_task_runs SET attempt=2 WHERE id='retry'")
+    await pool.query(`INSERT INTO governance_task_runs(id,realm,task_id,attempt,worker_id,scheduler_task_id,state)
+      VALUES('original','realm',$1,1,'agent:writer','original','FAILED')`, [item.task.id])
+    const retry = (await store.take())!
+    expect(retry.attempt).toBe(2)
+    validateAgentDelivery(trustedPreparation(retry), config, retry)
+    expect(await store.shouldStop(retry)).toBe(false)
+    expect((await pool.query("SELECT attempt FROM lumo_governed_executions WHERE run_id='retry'")).rows[0]?.attempt).toBe(1)
+    await pool.query("UPDATE scheduler_tasks SET attempt=2 WHERE task_id='retry'")
+    expect(await store.shouldStop(retry)).toBe(true)
+  })
 
   it('admits once under concurrent consumption and commits both projections with a stable session', async () => {
     await seed()

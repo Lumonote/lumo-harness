@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lumo-harness/platform/governance/internal/domain"
 )
+
+var ErrRecoveryEffects = fmt.Errorf("%w: unresolved external effects prohibit a new execution attempt", ErrConflict)
 
 // PlanRecovery is the version the operator actually inspected, never a grant.
 type PlanRecovery struct {

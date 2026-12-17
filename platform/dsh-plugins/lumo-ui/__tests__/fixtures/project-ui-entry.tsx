@@ -4,6 +4,7 @@ import { ICON_SYMBOLS } from '@deepseek-ai/dsh-client-ui-primitives'
 import { DashboardSheet } from '../../src/client/project-dashboard.tsx'
 import { ProjectPortfolio } from '../../src/client/project-portfolio.tsx'
 import { ApiError } from '../../src/client/api.ts'
+import type { ExecutionRun } from '../../src/client/chat-remote-api.ts'
 import { blankNode, newPlan, type Plan } from '../../src/client/project-plan.ts'
 import { RoleRoomCreate } from '../../src/client/role-room-create.tsx'
 import { scopeKey } from '../../src/client/acp-session-state.ts'
@@ -21,6 +22,10 @@ for (const [id, markup] of Object.entries(ICON_SYMBOLS)) {
   const symbol = document.createElementNS(ns, 'symbol')
   symbol.id = id
   symbol.setAttribute('viewBox', artwork.getAttribute('viewBox') ?? '0 0 16 16')
+  for (const name of ['fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin']) {
+    const value = artwork.getAttribute(name)
+    if (value !== null) symbol.setAttribute(name, value)
+  }
   symbol.append(...Array.from(artwork.childNodes, child => document.importNode(child, true)))
   sprite.append(symbol)
 }
@@ -51,6 +56,50 @@ const plan: Plan = {
     B: { task: 'ui', attempt: 2, state: 'COMPLETED', business: 'IN_REVIEW', worker: 'agent:design', node: 'node-02', updated: '2026-12-15T11:00:00Z' },
   },
 }
+// One page-local exercise. Refreshing the preview restores the lost run.
+const lost = { realm: actor.realm, task_id: 'smoke', id: 'smoke-1', scheduler_task_id: 'smoke-1', attempt: 1,
+  worker_id: 'agent:qa', assigned_node_id: 'node-03', state: 'FAILED', failure_kind: 'node_lost' }
+const recovery: Plan = {
+  ...plan, id: 'recovery', source: 'drill', active: true,
+  spec: { ...newPlan(), title: '预发布检查', nodes: [
+    { ...blankNode('A'), title: '冒烟测试', instruction: '检查预发布环境并记录测试结果', criteria: ['核心路径通过'], due: '2026-12-20' },
+    { ...blankNode('B'), title: '发布报告', instruction: '汇总本次测试结果', criteria: ['报告已复核'], depends: ['A'] },
+  ] },
+  bindings: { A: { task: lost.task_id, run: lost.id, worker: lost.worker_id, attempt: lost.attempt, state: lost.state,
+    node: lost.assigned_node_id, failure_kind: lost.failure_kind, business: 'EXECUTING', updated } },
+}
+const replacement = { worker_id: 'user:engineer', display_name: '测试工程师', active_tasks: 1 }
+const recoveryTask = () => {
+  const b = recovery.bindings.A!
+  return { id: b.task, title: '预发布冒烟测试', realm: actor.realm, project_id: project.id, access: 'contributor',
+    state: b.state, business_state: b.business, assignee_worker_id: b.worker, scheduler_task_id: b.run, assigned_node_id: b.node }
+}
+const recoveryEvents = [{ key: 'a:lost', task: lost.task_id, kind: 'scheduler_failed', state: lost.state,
+  run: lost.id, attempt: lost.attempt, node: lost.assigned_node_id, actor: 'scheduler', at: updated }]
+const recoveryAudit: { event: string; actor: string; created_at: string; detail: Record<string, unknown> }[] = [
+  { event: 'scheduler_failed', actor: 'scheduler', created_at: updated, detail: { run_id: lost.id, attempt: 1, scheduler_attempt: 1, node_id: lost.assigned_node_id, failure_kind: lost.failure_kind } },
+]
+const recoveryRuns: ExecutionRun[] = [lost]
+function simulateRecovery(body: Record<string, unknown>, reassign: boolean) {
+  const expected = body.expected as Record<string, unknown> | undefined
+  if (recoveryRuns.length !== 1 || expected?.plan !== recovery.id || expected.revision !== recovery.revision ||
+    expected.realm !== actor.realm || expected.user !== actor.userId || expected.project !== project.id ||
+    expected.run !== lost.id || expected.attempt !== lost.attempt || expected.worker !== lost.worker_id ||
+    expected.node !== lost.assigned_node_id || expected.state !== lost.state || typeof expected.avoid_node !== 'boolean' ||
+    typeof body.reason !== 'string' || !body.reason.trim() || (reassign && body.assignee_worker_id !== replacement.worker_id))
+    throw new ApiError(409, {}, '请核对当前运行')
+  const run = { id: 'smoke-2', scheduler_task_id: 'smoke-2', task_id: lost.task_id, realm: actor.realm, attempt: 2,
+    state: 'QUEUED', worker_id: reassign ? replacement.worker_id : lost.worker_id }
+  const avoid = expected.avoid_node ? lost.assigned_node_id : ''
+  const at = '2026-12-15T10:20:00Z', event = reassign ? 'reassigned' : 'retry_requested'
+  recoveryRuns.unshift(run)
+  recovery.bindings.A = { task: lost.task_id, run: run.id, attempt: run.attempt, worker: run.worker_id, state: run.state,
+    scheduling: 'queued', business: 'ASSIGNED', updated: at, ...(avoid ? { avoid_node: avoid } : {}) }
+  recoveryAudit.push({ event, actor: actor.userId, created_at: at, detail: { from_worker_id: lost.worker_id, to_worker_id: run.worker_id,
+    reason: body.reason, attempt: run.attempt, run_id: run.id, avoid_node_id: avoid } })
+  recoveryEvents.unshift({ key: 'a:recovery', task: lost.task_id, kind: event, state: '', run: run.id, attempt: run.attempt, node: '', actor: actor.userId, at })
+  return { task: recoveryTask(), run }
+}
 const projects = [project, { ...project, id: 'mobile', name: '移动端改版' }, { ...project, id: 'payments', name: '支付接入' }]
 const plans: Plan[] = [plan, ...projects.slice(1).map((p, i) => ({
   ...plan, id: `plan-${p.id}`, project: p.id, active: true,
@@ -78,7 +127,23 @@ async function fixture<T>(path: string, init?: RequestInit): Promise<T> {
       { worker_id: 'agent:design', display_name: '页面开发', active_tasks: 2, eligible: false, reason: '等待容量释放' },
     ] } as T
   }
+  if (init?.method === 'POST' && path === '/lumo/api/projects/release/plans') {
+    const body = JSON.parse(String(init.body))
+    if (body.action === 'recovery_preview' && body.expected_realm === actor.realm && body.expected_user === actor.userId &&
+      body.id === recovery.id && body.expected === recovery.revision && body.task_id === lost.task_id && body.run_id === lost.id && recoveryRuns.length === 1)
+      return { realm: actor.realm, user: actor.userId, project: project.id, id: recovery.id, revision: recovery.revision,
+        task_id: lost.task_id, run_id: lost.id, candidates: [replacement] } as T
+  }
+  if (init?.method === 'POST' && /^\/lumo\/api\/delegations\/smoke\/(retry|reassign)$/u.test(path))
+    return simulateRecovery(JSON.parse(String(init.body)), path.endsWith('/reassign')) as T
   if (init?.method && init.method !== 'GET') throw Error('离线预览只读')
+  if (url.pathname === '/lumo/api/delegations/smoke') return recoveryTask() as T
+  if (url.pathname === '/lumo/api/tasks/smoke/runs') return { runs: [...recoveryRuns] } as T
+  if (url.pathname === '/lumo/api/tasks/smoke/audit') return { events: [...recoveryAudit] } as T
+  if (url.pathname.startsWith('/lumo/api/tasks/smoke/runs/')) {
+    if (url.pathname.endsWith('/artifacts')) return { artifacts: [] } as T
+    throw new ApiError(404, {}, '尚无交付记录')
+  }
   if (url.pathname.endsWith('/plans') && params.has('manager')) {
     const selected = params.get('manager'), history = selected?.startsWith('weekly:')
     return { realm:actor.realm, user:actor.userId, project:current.id, role:'owner', selected,
@@ -89,13 +154,14 @@ async function fixture<T>(path: string, init?: RequestInit): Promise<T> {
     } as T
   }
   if (url.pathname.endsWith('/plans')) {
-    const p = plans.find(item => item.project === current.id)!
-    const recent = p === plan ? events : [{ key: 'r:1', task: p.project, run: `run-${p.project}`, attempt: 1, kind: 'run_created', at: updated, actor: 'agent:design' }]
+    const p = current === project && params.get('id') === recovery.id ? recovery : plans.find(item => item.project === current.id)!
+    const recent = p === recovery ? recoveryEvents : p === plan ? events : [{ key: 'r:1', task: p.project, run: `run-${p.project}`, attempt: 1, kind: 'run_created', at: updated, actor: 'agent:design' }]
     const older = params.has('before'), unchanged = params.has('known') && params.has('after')
     const activity = older ? { mode: 'older', events: recent.slice(5), added: 0 }
       : unchanged ? { mode: 'delta', head: 'sample', events: [], added: 0 }
         : { mode: 'latest', head: 'sample', events: recent.slice(0, 5), added: 0, ...(recent.length > 5 ? { older: 'earlier' } : {}) }
-    return { ...actor, user: actor.userId, role: 'owner', project: current.id, more: false, plans: [p], snapshot: 'f'.repeat(64),
+    const visible = current === project && !params.has('id') ? [plan, recovery] : [p]
+    return { ...actor, user: actor.userId, role: 'owner', project: current.id, more: false, plans: structuredClone(visible), snapshot: 'f'.repeat(64),
       history: [{ revision: 1, reason: '创建计划', author: actor.userId, at: updated, spec: p.spec }], ...(params.has('events') ? { activity } : {}) } as T
   }
   for (const p of plans.slice(1)) {
@@ -138,7 +204,7 @@ function Preview() {
   const [id, setID] = useState(project.id), [target, setTarget] = useState<{ plan: string; node: string }>()
   const selected = projects.find(item => item.id === id)
   return <>
-    <main className="lumo-surface"><div className="pm-line"><strong>项目管理</strong><small>离线样例 · 只读</small></div>
+    <main className="lumo-surface"><div className="pm-line"><strong>项目管理</strong><small>离线演练 · 刷新重置</small></div>
       <ProjectPortfolio actor={actor} request={fixture} open={(value, plan, node) => { setTarget(plan && node ? { plan, node } : undefined); setID(value) }} />
     </main>
     {selected ? <DashboardSheet key={id} data={{ project: selected, yourRole: 'owner', members, usage: [{ costUsd: 2 }], budget }}
