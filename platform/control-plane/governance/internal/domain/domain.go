@@ -817,6 +817,15 @@ func ValidDelegationState(value string) bool {
 	}
 }
 
+// Recoverable excludes work already handed off for review or closed.
+func (t DelegatedTask) Recoverable() bool {
+	switch t.BusinessState {
+	case BusinessDone, BusinessRejected, BusinessArchived, BusinessVerifying, BusinessInReview:
+		return false
+	}
+	return t.State == DelegationFailed || t.State == DelegationCancelled || t.State == DelegationBlocked
+}
+
 // DelegationStateActive means the current Run still owns execution capacity.
 // A retry or reassignment must create a new attempt only after this becomes
 // false, otherwise two workers could execute the same business task.

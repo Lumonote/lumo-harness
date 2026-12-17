@@ -1267,7 +1267,7 @@ function OrchestrationTopology({ tasks, busy, cancel, retry, reassign, showRuns 
     <header><div><span className="lumo-inspector-label">任务执行投影 · Archify 导出</span><b>Task → 当前 Run 视图</b><small>展示任务、当前执行者和节点；尚未接入真实子 Agent 运行树。</small></div><button type="button" className="lumo-button lumo-secondary lumo-small" disabled={!visible.length} onClick={() => downloadArchifyTopology(visible)}>导出任务视图 JSON</button></header>
     <div className="lumo-orchestration-lanes"><span>控制面</span><span>业务任务</span><span>智能体 / 执行者</span><span>运行节点</span><span>控制</span></div>
     {visible.length ? <div className="lumo-orchestration-rows">{visible.map(task => {
-      const terminal = ['FAILED', 'CANCELLED', 'BLOCKED'].includes(task.state)
+      const terminal = ['FAILED', 'CANCELLED', 'BLOCKED'].includes(task.state) && !['DONE', 'ARCHIVED', 'REJECTED', 'VERIFYING', 'IN_REVIEW', 'AWAITING_REVIEW'].includes(task.business_state ?? '')
       return <div className="lumo-orchestration-row" key={task.id}>
         <span className="control"><b>Lumo</b><small>授权 · 调度</small></span><i>→</i>
         <span><b>{task.title}</b><small>{task.id} · {localizedTaskDisplayState(task)}</small></span><i>→</i>
@@ -2082,16 +2082,23 @@ function OperationsSurface({ area, setArea }: { area: OperationsArea; setArea: (
       api(`/lumo/api/delegations/${encodeURIComponent(task.id)}/cancel`, { method: 'POST' }),
     )
   }
-	const retryTask = async (task: DelegatedTask) => {
-		await run(`retry-${task.id}`, `任务「${task.title}」已创建新的执行尝试；历史 Run 已保留。`, () =>
-			api(`/lumo/api/delegations/${encodeURIComponent(task.id)}/retry`, { method: 'POST', body: JSON.stringify({ reason: '从运营台重试' }) }),
-		)
-	}
-	const reassignTask = async (task: DelegatedTask) => {
-		await run(`reassign-${task.id}`, `任务「${task.title}」已改派给下一位合格执行者；原 Run 已保留。`, () =>
-			api(`/lumo/api/delegations/${encodeURIComponent(task.id)}/reassign`, { method: 'POST', body: JSON.stringify({ reason: '从运营台改派' }) }),
-		)
-	}
+  const recoverTask = (action: 'retry' | 'reassign') => async (task: DelegatedTask) => {
+    const label = action === 'retry' ? '重试' : '改派'
+    await run(`${action}-${task.id}`, `任务「${task.title}」已${label}，原运行已保留。`, async () => {
+      try {
+        return await api(`/lumo/api/delegations/${encodeURIComponent(task.id)}/${action}`, {
+          method: 'POST', body: JSON.stringify({ reason: `从运营台${label}`, expected_scheduler_task_id: task.scheduler_task_id ?? '' }),
+        })
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 409) {
+          await load()
+          throw Error('运行或派单条件已变化，请核对当前任务。')
+        }
+        throw error
+      }
+    })
+  }
+  const retryTask = recoverTask('retry'), reassignTask = recoverTask('reassign')
 	const showTaskRuns = async (task: DelegatedTask, generation = ++taskDetailEpoch.current) => {
     ++evidenceEpoch.current; setControlSession('')
 		setBusy(`runs-${task.id}`)

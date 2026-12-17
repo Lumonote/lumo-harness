@@ -62,6 +62,10 @@ func (s *Server) projectPlans(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 409, "account_changed", "账号已变化，请重新打开项目")
 			return
 		}
+		if change.Action == "recovery_preview" {
+			s.previewReassignment(w, r, c, project, change)
+			return
+		}
 		if change.Action == "manager" || change.Action == "inspect" {
 			s.projectManager(w, r, c, project, "", &change)
 			return
@@ -232,8 +236,54 @@ func (s *Server) previewPlan(w http.ResponseWriter, r *http.Request, c caller, p
 	writeJSON(w, 200, result)
 }
 
-func (s *Server) reassignmentCandidates(ctx context.Context, task domain.DelegatedTask, spec domain.DelegationSpec) ([]domain.DelegationCandidate, error) {
-	limit, managed, err := s.store.PlanReassignmentLimit(ctx, task)
+func (s *Server) previewReassignment(w http.ResponseWriter, r *http.Request, c caller, project string, change domain.PlanChange) {
+	if change.ID == "" || change.Expected < 1 || change.TaskID == "" || change.RunID == "" {
+		writeError(w, 400, "invalid_preview", "缺少计划版本或运行标识")
+		return
+	}
+	if err := s.store.CheckPlanEditor(r.Context(), c.realm, project, c.userID, nil); err != nil {
+		s.respondStoreError(w, err)
+		return
+	}
+	if !s.requirePermission(r.Context(), w, c, actionDelegate, domain.PermissionResource{Kind: "delegation-preview", ProjectID: project}) {
+		return
+	}
+	r.SetPathValue("taskID", change.TaskID)
+	task, ok := s.taskParticipant(w, r, c)
+	if !ok {
+		return
+	}
+	if task.ProjectID != project || task.SchedulerTaskID != change.RunID || !task.Recoverable() {
+		writeError(w, 409, "recovery_conflict", "执行状态已变化，请重新核对")
+		return
+	}
+	schedule, err := scheduleFromTask(task)
+	if err != nil {
+		writeError(w, 409, "invalid_schedule_snapshot", "调度约束无效")
+		return
+	}
+	workers, err := s.reassignmentCandidates(r.Context(), task, schedule, &change)
+	if err != nil {
+		s.respondStoreError(w, err)
+		return
+	}
+	candidates := make([]map[string]any, 0, len(workers))
+	for _, worker := range workers {
+		if worker.Eligible && worker.WorkerID != task.AssigneeWorkerID {
+			candidates = append(candidates, map[string]any{"worker_id": worker.WorkerID, "display_name": worker.DisplayName, "active_tasks": worker.ActiveTasks})
+		}
+	}
+	writeJSON(w, 200, map[string]any{"realm": c.realm, "user": c.userID, "project": project, "id": change.ID, "revision": change.Expected,
+		"task_id": task.ID, "run_id": change.RunID, "candidates": candidates})
+}
+
+func (s *Server) reassignmentCandidates(ctx context.Context, task domain.DelegatedTask, schedule *delegationSchedule, previewOf *domain.PlanChange) ([]domain.DelegationCandidate, error) {
+	spec := domain.DelegationSpec{IntentContract: task.IntentContract, Title: task.Title, Intent: task.Intent, ProjectID: task.ProjectID,
+		RequiredTags: task.RequiredTags, RequiredSkills: task.RequiredSkills}
+	if schedule != nil {
+		spec.Residency, spec.RequiredTrustLevel = schedule.Residency, schedule.TrustLevel
+	}
+	limit, managed, err := s.store.PlanReassignmentLimit(ctx, task, previewOf)
 	if err != nil {
 		return nil, err
 	}

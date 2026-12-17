@@ -17,19 +17,21 @@ const taskSchedulingDDL = `CREATE TABLE IF NOT EXISTS governance_task_scheduling
   last_error TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS governance_task_scheduling_pending_idx
-  ON governance_task_scheduling(next_attempt_at) WHERE delivered_at IS NULL;`
+  ON governance_task_scheduling(next_attempt_at) WHERE delivered_at IS NULL;
+ALTER TABLE governance_task_scheduling ADD COLUMN IF NOT EXISTS avoid_node_id TEXT NOT NULL DEFAULT '';
+`
 
-type PendingRun struct{ Realm, RunID string }
+type PendingRun struct{ Realm, RunID, AvoidNodeID string }
 
 func (s *Store) PendingRunSchedules(ctx context.Context) ([]PendingRun, error) {
-	rows, err := s.pool.Query(ctx, `SELECT realm,run_id FROM governance_task_scheduling
+	rows, err := s.pool.Query(ctx, `SELECT realm,run_id,avoid_node_id FROM governance_task_scheduling
 	  WHERE delivered_at IS NULL AND next_attempt_at<=now() ORDER BY next_attempt_at,run_id LIMIT 32`)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (PendingRun, error) {
 		var item PendingRun
-		err := row.Scan(&item.Realm, &item.RunID)
+		err := row.Scan(&item.Realm, &item.RunID, &item.AvoidNodeID)
 		return item, err
 	})
 }

@@ -6,8 +6,8 @@ export interface RemoteChatScope { kind: 'session' | 'room'; id: string; realm: 
 export interface ExecutionProject { id: string; name: string; status: string; yourRole: string }
 export interface ExecutionCluster { cluster_id: string; realm: string; state: string }
 export interface ExecutionCandidate { worker_id: string; user_id?: string; worker_kind?: string; display_name: string; eligible: boolean; rationale: string[]; active_tasks?: number }
-export interface ExecutionTask { id: string; title: string; intent: string; project_id?: string; state: string; business_state?: string; assigned_node_id?: string; assignee_worker_id?: string; last_error?: string }
-export interface ExecutionRun { id: string; task_id?: string; attempt: number; state: string; worker_id?: string; assigned_node_id?: string; session_ref?: string; last_error?: string }
+export interface ExecutionTask { id: string; title: string; intent: string; project_id?: string; state: string; business_state?: string; assigned_node_id?: string; assignee_worker_id?: string; last_error?: string; realm?: string; scheduler_task_id?: string; access?: 'viewer' | 'contributor' }
+export interface ExecutionRun { id: string; task_id?: string; attempt: number; state: string; worker_id?: string; assigned_node_id?: string; session_ref?: string; last_error?: string; failure_kind?: string; realm?: string; scheduler_task_id?: string }
 export interface ExecutionArtifact { id: string; name: string; content_type?: string; size_bytes?: number; sha256?: string }
 export interface ExecutionSnapshot {
   task: ExecutionTask; runs: ExecutionRun[]; run?: ExecutionRun; result?: TaskResultFacts; artifacts: ExecutionArtifact[]
@@ -92,9 +92,11 @@ export async function submitExecution(request: RemoteRequest, pending: PendingRe
 
 export async function readExecution(request: RemoteRequest, taskId: string, selectedRunId: string, signal: AbortSignal): Promise<ExecutionSnapshot> {
   const [task, history] = await Promise.all([
-    request<ExecutionTask>(taskPath(taskId), { signal }), request<{ runs: ExecutionRun[] }>(`/lumo/api/tasks/${pathID(taskId)}/runs`, { signal }),
+    request<ExecutionTask>(taskPath(taskId), { signal, cache: 'no-store' }), request<{ runs: ExecutionRun[] }>(`/lumo/api/tasks/${pathID(taskId)}/runs`, { signal, cache: 'no-store' }),
   ])
-  if (!validTask(task) || task.id !== taskId || !Array.isArray(history.runs) || !history.runs.every(r => r && executionID(r.id) && typeof r.state === 'string' && Number.isInteger(r.attempt) && (!r.task_id || r.task_id === taskId))) throw new Error('远程任务或运行记录响应无效')
+  if (!validTask(task) || task.id !== taskId || !Array.isArray(history.runs) || !history.runs.every(r => r && executionID(r.id) && typeof r.state === 'string' && Number.isSafeInteger(r.attempt) && r.attempt > 0 && (!r.task_id || r.task_id === taskId)
+    && [r.worker_id, r.assigned_node_id, r.last_error, r.failure_kind].every(v => v === undefined || typeof v === 'string'))
+    || new Set(history.runs.map(r => r.id)).size !== history.runs.length || new Set(history.runs.map(r => r.attempt)).size !== history.runs.length) throw new Error('远程任务或运行记录响应无效')
   const runs = [...history.runs].sort((a, b) => b.attempt - a.attempt)
   const run = runs.find(r => r.id === selectedRunId) ?? runs[0]
   const snapshot: ExecutionSnapshot = { task, runs, artifacts: [], resultError: '', artifactError: '', controlError: '', ...(run ? { run } : {}) }

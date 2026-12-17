@@ -8,7 +8,7 @@ export interface PlanNode {
 }
 export interface PlanSpec { title: string; cluster: string; reviewer: string; parallel: number; person_limit?: number; reminder_hours: number; nodes: PlanNode[] }
 export interface Binding {
-  attempt?: number
+  attempt?: number; run?: string
   task?: string; state?: string; business?: string; node?: string; worker?: string; cost?: number; updated?: string; restricted?: boolean; issue?: string
   inputs?: Array<{ node: string; run: string; digest: string }>
 }
@@ -67,6 +67,7 @@ function validateBindings(p: Plan) {
   for (const [id, b] of Object.entries(p.bindings)) {
     if (!ids.has(id) || !b || typeof b !== 'object' || (b.task !== undefined && !key(b.task))
       || (b.attempt !== undefined && !positiveInt(b.attempt, Number.MAX_SAFE_INTEGER))
+      || (b.run !== undefined && (!key(b.run) || !b.task || !b.attempt))
       || (b.cost !== undefined && !Number.isFinite(b.cost)) || (b.updated !== undefined && !Number.isFinite(Date.parse(b.updated)))
       || [b.node,b.worker,b.issue,b.business,b.state].some(v => v !== undefined && typeof v !== 'string')
       || (b.inputs && (!Array.isArray(b.inputs) || !b.inputs.every(v => ids.has(v.node) && key(v.run) && /^[a-f0-9]{64}$/u.test(v.digest))))) throw new Error('计划执行记录无效')
