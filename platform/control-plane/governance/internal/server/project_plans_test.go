@@ -24,7 +24,7 @@ func TestProjectPlanSnapshotReauthorizesUnchangedVersion(t *testing.T) {
 			t.Fatal("identity scope", v)
 		}
 	}
-	for _, b := range []domain.PlanBinding{{Restricted: true}, {Task: "ta", Attempt: 2}, {Task: "ta", Business: "DONE"}} {
+	for _, b := range []domain.PlanBinding{{Restricted: true}, {Task: "ta", Run: "new"}, {Task: "ta", Attempt: 2}, {Task: "ta", Business: "DONE"}} {
 		p.Bindings["a"] = b
 		if s, _ := planSnapshot(p, "u", "editor", ""); s == stamp {
 			t.Fatal("stale snapshot", b)
@@ -249,4 +249,5 @@ func TestProjectPlanAtomicDispatchAndRecovery(t *testing.T) {
 	if w = collaborationRequest(h, "GET", path, "u2", ""); w.Code != 403 {
 		t.Fatal(w.Code, w.Body)
 	}
+	verifyRecoveryRace(t, st, h, id)
 }

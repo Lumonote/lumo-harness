@@ -1,10 +1,19 @@
 import { useEffect, useState } from 'react'
-import { readExecution, runPath, taskPath, type ExecutionSnapshot, type RemoteRequest } from './chat-remote-api.ts'
+import { readExecution, runPath, type ExecutionSnapshot, type RemoteRequest } from './chat-remote-api.ts'
 import { ApiError } from './api.ts'
-import { deliveryLabel, runLabel } from './project-plan.ts'
+import { deliveryLabel, runLabel, type Actor, type Plan, type PlanRow } from './project-plan.ts'
+import { PlanRecovery } from './plan-recovery.tsx'
 
-interface Audit { event: string; actor: string; created_at: string }
-interface Props { request: RemoteRequest; project: string; task: string; realm: string; initialRun?: string; open?: ((id: string) => void) | undefined; refresh?: (() => void) | undefined }
+interface Audit { event: string; actor: string; created_at: string; detail?: Record<string, unknown> }
+interface Props { request: RemoteRequest; plan: Plan; row: PlanRow; actor: Actor; editable: boolean; task: string; initialRun?: string; open?: ((id: string) => void) | undefined; refresh(): void }
+
+function auditLabel({ event, detail }: Audit) {
+  if (!['retry_requested','reassigned'].includes(event)) return event
+  const field = (name: string) => typeof detail?.[name] === 'string' ? detail[name] : ''
+  const from = field('from_worker_id'), to = field('to_worker_id'), avoid = field('avoid_node_id')
+  return [event === 'reassigned' ? '改派' : '重试', Number.isSafeInteger(detail?.attempt) && `第 ${detail?.attempt} 次`,
+    from && to && from !== to ? `${from} → ${to}` : to, avoid && `避开 ${avoid}`, field('reason')].filter(Boolean).join(' · ')
+}
 
 interface Receipt {
   contract: { realm: string; task_id: string; run_id: string; reviewer_user_id: string; responsible_user_id: string }
@@ -26,7 +35,7 @@ export function receiptSummary(value: Receipt, realm: string, task: string, run:
   return `${review.verdict === 'approve' ? '独立审核通过' : '独立审核驳回'} · ${review.reviewer_user_id} · 清单 ${value.manifest_digest}`
 }
 
-function DeliveryReceipt({ request, realm, task, run }: Pick<Props, 'request' | 'realm' | 'task'> & { run: string }) {
+function DeliveryReceipt({ request, realm, task, run }: Pick<Props, 'request' | 'task'> & { run: string; realm: string }) {
   const [message, setMessage] = useState('正在核对交付版本…')
   useEffect(() => {
     const controller = new AbortController()
@@ -41,44 +50,51 @@ function DeliveryReceipt({ request, realm, task, run }: Pick<Props, 'request' | 
   return <small>{message}</small>
 }
 
-export function PlanEvidence({ request, project, task, realm, initialRun = '', open, refresh }: Props) {
-  const [attempt, setAttempt] = useState(initialRun), [epoch, setEpoch] = useState(0), [error, setError] = useState('')
-  const [result, setResult] = useState<{ snapshot: ExecutionSnapshot; events: Audit[] | null }>(), [confirm, setConfirm] = useState(''), [busy, setBusy] = useState(false)
+export function PlanEvidence(props: Props) {
+  const [attempt, setAttempt] = useState(props.initialRun ?? ''), [epoch, setEpoch] = useState(0)
+  const [notice, setNotice] = useState<{ message: string; failed: boolean }>()
+  const { b } = props.row
+  const reload = () => { setEpoch(x => x + 1); props.refresh() }
+  return <div className="pm-evidence" aria-label="执行轨迹与证据">
+    {notice ? <p role={notice.failed ? 'alert' : 'status'}>{notice.message}</p> : null}
+    <EvidenceRead key={JSON.stringify([attempt, epoch, b.run, b.attempt, b.worker, b.node, b.state, b.business, b.updated])} {...props}
+      attempt={attempt} select={value => { setAttempt(value); setNotice(undefined) }} reload={() => { setNotice(undefined); reload() }}
+      finish={(message, failed) => { setAttempt(''); setNotice({ message, failed }); reload() }} />
+  </div>
+}
+
+function EvidenceRead(props: Props & { attempt: string; select(id: string): void; reload(): void; finish(message: string, failed: boolean): void }) {
+  const { request, plan: { project }, actor: { realm }, task, open, attempt, select } = props
+  const [error, setError] = useState(''), [busy, setBusy] = useState(false)
+  const [result, setResult] = useState<{ snapshot: ExecutionSnapshot; events: Audit[] | null }>()
   useEffect(() => {
     const controller = new AbortController(), { signal } = controller
-    setResult(undefined); setError(''); setConfirm('')
-    void Promise.all([readExecution(request, task, attempt, signal), request<{ events: Audit[] }>(`/lumo/api/tasks/${encodeURIComponent(task)}/audit`, { signal }).catch(() => null)]).then(([snapshot, audit]) => {
+    setResult(undefined); setError('')
+    void Promise.all([readExecution(request, task, attempt, signal), request<{ events: Audit[] }>(`/lumo/api/tasks/${encodeURIComponent(task)}/audit`, { signal, cache: 'no-store' }).catch(() => null)]).then(([snapshot, audit]) => {
       if (signal.aborted) return
-      if (snapshot.task.project_id !== project || (attempt && snapshot.run?.id !== attempt)) throw new Error('运行记录与当前项目或版本不符')
+      if (snapshot.task.project_id !== project || (snapshot.task.realm !== undefined && snapshot.task.realm !== realm)
+        || snapshot.runs.some(r => r.realm !== undefined && r.realm !== realm) || (attempt && snapshot.run?.id !== attempt)) throw new Error('运行记录与当前项目或版本不符')
       const events = Array.isArray(audit?.events) && audit.events.every(e => typeof e.event === 'string' && typeof e.actor === 'string' && typeof e.created_at === 'string') ? audit.events : null
       setResult({ snapshot, events })
     }).catch(reason => { if (!signal.aborted) setError(String(reason)) })
     return () => controller.abort()
-  }, [task, request, project, attempt, epoch])
-  const recover = async (action: string) => {
-    if (confirm !== action) { setConfirm(action); return }
-    setBusy(true); setError('')
-    try {
-      await request(`${taskPath(task)}/${action}`, { method: 'POST', body: JSON.stringify({ reason: '项目工作台恢复失败支路' }) })
-      setAttempt(''); setEpoch(x => x + 1); refresh?.()
-    } catch (reason) { setError(String(reason)) } finally { setBusy(false); setConfirm('') }
-  }
+  }, [task, request, project, realm, attempt])
   const snapshot = result?.snapshot, run = snapshot?.run
-  return <div className="pm-evidence" aria-label="执行轨迹与证据">
+  return <>
     {error ? <p role="alert">{error}</p> : null}
     {!snapshot && !error ? <small>正在核对交付证据…</small> : null}
     {snapshot ? <>
       <div className="pm-actions"><b>{snapshot.task.title}</b><small>{run && run.id !== snapshot.runs[0]?.id ? '历史运行 · 不作为当前验收依据' : snapshot.task.business_state ? deliveryLabel(snapshot.task.business_state) : '尚无验收记录'}</small>
         {open ? <button type="button" onClick={() => open(task)}>协作与评审</button> : null}</div>
-      {snapshot.runs.map((r, index) => <button type="button" key={r.id} aria-pressed={r.id === run?.id} onClick={() => setAttempt(index ? r.id : '')}>第 {r.attempt} 次 · {r.assigned_node_id || '待分配节点'} · {runLabel(r.state)}{index ? '' : ' · 当前'}</button>)}
-      {run ? <small>{run.id} · {run.worker_id} {run.last_error}</small> : null}
+      {snapshot.runs.map((r, index) => <button type="button" key={r.id} disabled={busy} aria-pressed={r.id === run?.id} onClick={() => select(index ? r.id : '')}>第 {r.attempt} 次 · {r.assigned_node_id || '待分配节点'} · {runLabel(r.state)}{index ? '' : ' · 当前'}</button>)}
+      {run ? <small>{[run.id, run.worker_id, run.failure_kind === 'node_lost' ? '节点失联' : run.failure_kind, run.last_error].filter(Boolean).join(' · ')}</small> : null}
       {run ? <DeliveryReceipt key={run.id} request={request} realm={realm} task={task} run={run.id} /> : null}
       {snapshot.resultError || snapshot.artifactError ? <p role="alert">{[snapshot.resultError, snapshot.artifactError].filter(Boolean).join(' · ')}</p> : null}
       <p>{snapshot.result?.summary || '尚无执行回执'}</p>
       {snapshot.artifacts.map(a => <small key={a.id}>{a.name} · {a.sha256 || a.id}</small>)}
-      {result?.events ? <details><summary>任务审计 · {result.events.length}</summary>{result.events.map((event, i) => <small key={i}>{new Date(event.created_at).toLocaleString()} · {event.actor} · {event.event}</small>)}</details> : <small>审计记录不可用</small>}
-      {run && run.id === snapshot.runs[0]?.id && ['FAILED', 'CANCELLED', 'BLOCKED'].includes(snapshot.task.state) && !['DONE', 'ARCHIVED', 'REJECTED'].includes(snapshot.task.business_state ?? '') ? <div className="pm-actions">{['retry', 'reassign'].map(action => <button type="button" key={action} disabled={busy} onClick={() => void recover(action)}>{confirm === action ? '确认' : ''}{action === 'retry' ? '重试当前任务' : '改派其他执行者'}</button>)}</div> : null}
+      {result?.events ? <details><summary>任务审计 · {result.events.length}</summary>{result.events.map((event, i) => <small key={i}>{new Date(event.created_at).toLocaleString()} · {event.actor} · {auditLabel(event)}</small>)}</details> : <small>审计记录不可用</small>}
+      <PlanRecovery {...props} snapshot={snapshot} busy={busy} setBusy={setBusy} />
     </> : null}
-    <button type="button" disabled={busy} onClick={() => setEpoch(v => v + 1)}>刷新证据</button>
-  </div>
+    <button type="button" disabled={busy} onClick={props.reload}>刷新证据</button>
+  </>
 }

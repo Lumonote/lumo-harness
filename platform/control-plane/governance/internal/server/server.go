@@ -1152,8 +1152,9 @@ func (s *Server) getDelegation(w http.ResponseWriter, r *http.Request) {
 		s.respondStoreError(w, err)
 		return
 	}
+	access := "contributor"
 	if !isRealmAdmin(c) {
-		access, err := s.store.TaskAccess(r.Context(), c.realm, task.ID, c.userID)
+		access, err = s.store.TaskAccess(r.Context(), c.realm, task.ID, c.userID)
 		if err != nil {
 			s.respondStoreError(w, err)
 			return
@@ -1169,7 +1170,11 @@ func (s *Server) getDelegation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	task = s.reconcileCancelling(r.Context(), c.realm, task)
-	writeJSON(w, http.StatusOK, task)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, struct {
+		domain.DelegatedTask
+		Access string `json:"access"`
+	}{task, access})
 }
 
 func workerView(profile domain.UserProfile) domain.WorkerProfile {
@@ -1723,7 +1728,9 @@ func (s *Server) cancelDelegation(w http.ResponseWriter, r *http.Request) {
 }
 
 type retryDelegationRequest struct {
-	Reason string `json:"reason"`
+	Reason      string              `json:"reason"`
+	Expected    *store.PlanRecovery `json:"expected"`
+	SchedulerID *string             `json:"expected_scheduler_task_id"`
 }
 
 // retryDelegation persists a new Run and its scheduling request together.
@@ -1740,7 +1747,7 @@ func (s *Server) retryDelegation(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if task.State != domain.DelegationFailed && task.State != domain.DelegationCancelled && task.State != domain.DelegationBlocked {
+	if !task.Recoverable() {
 		writeError(w, http.StatusConflict, "run_active", "只有失败、已取消或阻塞的任务可以重试")
 		return
 	}
@@ -1764,32 +1771,13 @@ func (s *Server) retryDelegation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "missing_assignee", "任务缺少可重试的执行者")
 		return
 	}
-	runID := newID("run")
-	run, err := s.store.CreateNextTaskRun(r.Context(), c.realm, task.ID, domain.TaskRun{
-		ID: runID, WorkerID: workerID, SchedulerTaskID: runID, State: domain.DelegationQueued,
-	})
-	if err != nil {
-		s.respondStoreError(w, err)
-		return
-	}
-	updated, err := s.store.GetDelegationTask(r.Context(), c.realm, task.ID)
-	if err != nil {
-		s.respondStoreError(w, err)
-		return
-	}
-	if err := s.store.RecordTaskAudit(r.Context(), c.realm, task.ID, "retry_requested", c.userID, map[string]any{
-		"from_state": task.State, "run_id": run.ID, "attempt": run.Attempt, "reason": strings.TrimSpace(req.Reason),
-		"scheduler_task_id": runID,
-	}); err != nil {
-		s.log.Warn("写入重试审计失败", "task_id", task.ID, "err", err)
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{"task": updated, "run": run})
+	s.recoverDelegation(w, r, c, task, req, workerID, nil)
 }
 
 type reassignDelegationRequest struct {
+	retryDelegationRequest
 	AssigneeUserID   string `json:"assignee_user_id"`
 	AssigneeWorkerID string `json:"assignee_worker_id"`
-	Reason           string `json:"reason"`
 }
 
 func selectReassignmentCandidate(candidates []domain.DelegationCandidate, previousWorker, requestedUser, requestedWorker string) *domain.DelegationCandidate {
@@ -1799,7 +1787,7 @@ func selectReassignmentCandidate(candidates []domain.DelegationCandidate, previo
 			continue
 		}
 		if requestedUser != "" || requestedWorker != "" {
-			if (requestedUser != "" && candidate.UserID == requestedUser) || (requestedWorker != "" && candidate.WorkerID == requestedWorker) {
+			if (requestedUser == "" || candidate.UserID == requestedUser) && (requestedWorker == "" || candidate.WorkerID == requestedWorker) {
 				return candidate
 			}
 			continue
@@ -1824,7 +1812,7 @@ func (s *Server) reassignDelegation(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if task.State != domain.DelegationFailed && task.State != domain.DelegationCancelled && task.State != domain.DelegationBlocked {
+	if !task.Recoverable() {
 		writeError(w, http.StatusConflict, "run_active", "只有失败、已取消或阻塞的任务可以改派")
 		return
 	}
@@ -1842,16 +1830,7 @@ func (s *Server) reassignDelegation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "invalid_schedule_snapshot", "任务的调度约束快照无效，拒绝弱化后改派")
 		return
 	}
-	spec := domain.DelegationSpec{
-		IntentContract: task.IntentContract,
-		Title:          task.Title, Intent: task.Intent, ProjectID: task.ProjectID,
-		RequiredTags: task.RequiredTags, RequiredSkills: task.RequiredSkills,
-	}
-	if schedule != nil {
-		spec.Residency = schedule.Residency
-		spec.RequiredTrustLevel = schedule.TrustLevel
-	}
-	candidates, err := s.reassignmentCandidates(r.Context(), task, spec)
+	candidates, err := s.reassignmentCandidates(r.Context(), task, schedule, nil)
 	if err != nil {
 		s.respondStoreError(w, err)
 		return
@@ -1875,14 +1854,23 @@ func (s *Server) reassignDelegation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "scheduler_unavailable", "调度器未配置，无法创建新的执行尝试")
 		return
 	}
-	runID := newID("run")
-	run, err := s.store.CreateNextAssignedTaskRun(r.Context(), c.realm, task.ID, domain.TaskRun{
-		ID: runID, WorkerID: chosen.WorkerID, SchedulerTaskID: runID, State: domain.DelegationQueued,
-	}, store.TaskRunAssignment{
+	s.recoverDelegation(w, r, c, task, req.retryDelegationRequest, chosen.WorkerID, &store.TaskRunAssignment{
 		UserID: chosen.UserID, WorkerID: chosen.WorkerID, SelectedSkills: chosen.MatchedSkills,
 		MatchScore: chosen.Score, Rationale: chosen.Rationale, ConfidenceBand: chosen.ConfidenceBand,
 		ScoreBreakdown: chosen.ScoreBreakdown, ScoreWeights: chosen.ScoreWeights,
 	})
+}
+
+func (s *Server) recoverDelegation(w http.ResponseWriter, r *http.Request, c caller, task domain.DelegatedTask, req retryDelegationRequest, worker string, assignment *store.TaskRunAssignment) {
+	if req.Expected != nil && !s.requirePermission(r.Context(), w, c, actionDelegate, domain.PermissionResource{Kind: "delegation", ProjectID: task.ProjectID}) {
+		return
+	}
+	decision := store.RecoveryDecision{Actor: c.userID, Admin: isRealmAdmin(c), Observed: task, Reason: req.Reason, Expected: req.Expected, SchedulerID: req.SchedulerID}
+	run, err := s.store.RecoverTaskRun(r.Context(), decision, newID("run"), worker, assignment)
+	if errors.Is(err, store.ErrConflict) {
+		writeError(w, http.StatusConflict, "recovery_conflict", "运行、计划或派单条件已变化，请刷新核对")
+		return
+	}
 	if err != nil {
 		s.respondStoreError(w, err)
 		return
@@ -1891,13 +1879,6 @@ func (s *Server) reassignDelegation(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.respondStoreError(w, err)
 		return
-	}
-	if err := s.store.RecordTaskAudit(r.Context(), c.realm, task.ID, "reassigned", c.userID, map[string]any{
-		"from_worker_id": previousWorker, "to_worker_id": chosen.WorkerID,
-		"run_id": run.ID, "attempt": run.Attempt, "reason": reason,
-		"scheduler_task_id": runID,
-	}); err != nil {
-		s.log.Warn("写入改派审计失败", "task_id", task.ID, "err", err)
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"task": updated, "run": run})
 }

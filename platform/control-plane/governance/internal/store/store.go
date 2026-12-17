@@ -2223,7 +2223,7 @@ type TaskRunAssignment struct {
 // next attempt. This preserves the old node/error under attempt=1 and records
 // why the migration happened instead of silently overwriting it.
 func (s *Store) CreateNextTaskRun(ctx context.Context, realm, taskID string, run domain.TaskRun) (domain.TaskRun, error) {
-	return s.createNextTaskRun(ctx, realm, taskID, run, nil)
+	return s.createNextTaskRun(ctx, realm, taskID, run, nil, nil)
 }
 
 // CreateNextAssignedTaskRun advances an immutable Run and its current task
@@ -2233,10 +2233,10 @@ func (s *Store) CreateNextAssignedTaskRun(ctx context.Context, realm, taskID str
 	if assignment.WorkerID == "" || assignment.WorkerID != run.WorkerID {
 		return domain.TaskRun{}, fmt.Errorf("%w: assignee worker must match run worker", ErrBadRequest)
 	}
-	return s.createNextTaskRun(ctx, realm, taskID, run, &assignment)
+	return s.createNextTaskRun(ctx, realm, taskID, run, &assignment, nil)
 }
 
-func (s *Store) createNextTaskRun(ctx context.Context, realm, taskID string, run domain.TaskRun, assignment *TaskRunAssignment) (domain.TaskRun, error) {
+func (s *Store) createNextTaskRun(ctx context.Context, realm, taskID string, run domain.TaskRun, assignment *TaskRunAssignment, recovery *RecoveryDecision) (domain.TaskRun, error) {
 	if run.ID == "" || run.WorkerID == "" {
 		return domain.TaskRun{}, fmt.Errorf("%w: run id and worker id are required", ErrBadRequest)
 	}
@@ -2263,10 +2263,16 @@ func (s *Store) createNextTaskRun(ctx context.Context, realm, taskID string, run
 	if err := parentAcceptsWork(ctx, tx, task); err != nil {
 		return domain.TaskRun{}, err
 	}
-	var attempt int
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(attempt),0) FROM governance_task_runs WHERE realm=$1 AND task_id=$2`, realm, taskID).Scan(&attempt); err != nil {
+	current, err := latestRunForUpdate(ctx, tx, realm, taskID)
+	if err != nil {
 		return domain.TaskRun{}, err
 	}
+	if recovery != nil {
+		if err := recovery.check(ctx, tx, task, current, run, assignment); err != nil {
+			return domain.TaskRun{}, err
+		}
+	}
+	attempt := current.Attempt
 	if attempt == 0 && task.SchedulerTaskID != "" {
 		legacyWorker := "user:" + task.AssigneeUserID
 		legacyID := taskID + ":attempt:1"
@@ -2278,7 +2284,7 @@ func (s *Store) createNextTaskRun(ctx context.Context, realm, taskID string, run
 		if err := insertTaskAudit(ctx, tx, taskID, "legacy_run_materialized", "system", detail); err != nil {
 			return domain.TaskRun{}, err
 		}
-		attempt = 1
+		current, attempt = legacy, 1
 	}
 	if run.Realm == "" {
 		run.Realm = realm
@@ -2346,8 +2352,13 @@ func (s *Store) createNextTaskRun(ctx context.Context, realm, taskID string, run
 			return domain.TaskRun{}, err
 		}
 	}
-	if err := checkPlanRecovery(ctx, tx, task, run, assignment); err != nil {
+	if err := checkPlanRecovery(ctx, tx, task, run, assignment, recovery); err != nil {
 		return domain.TaskRun{}, err
+	}
+	if recovery != nil {
+		if err := recovery.record(ctx, tx, current, run, assignment != nil); err != nil {
+			return domain.TaskRun{}, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return domain.TaskRun{}, err

@@ -90,13 +90,16 @@ func checkPlanResource(ctx context.Context, tx pgx.Tx, p domain.ProjectPlan, t d
 
 // Recovery creates a new attempt, never a new plan binding. Check the updated
 // worker and the plan-wide limit before committing the new scheduling record.
-func checkPlanRecovery(ctx context.Context, tx pgx.Tx, task domain.DelegatedTask, run domain.TaskRun, assignment *TaskRunAssignment) error {
+func checkPlanRecovery(ctx context.Context, tx pgx.Tx, task domain.DelegatedTask, run domain.TaskRun, assignment *TaskRunAssignment, recovery *RecoveryDecision) error {
 	if task.ProjectID == "" {
 		return nil
 	}
 	p, err := readPlan(tx.QueryRow(ctx, `SELECT `+planColumns+` FROM governance_plan_bindings b
  JOIN governance_project_plans p ON p.id=b.plan_id WHERE b.task_id=$1 AND p.project_id=$2 AND p.realm=$3 FOR UPDATE OF p`, task.ID, task.ProjectID, task.Realm))
 	if errors.Is(err, ErrNotFound) {
+		if recovery != nil && recovery.Expected != nil {
+			return ErrConflict
+		}
 		return nil
 	}
 	if err != nil {
@@ -104,6 +107,21 @@ func checkPlanRecovery(ctx context.Context, tx pgx.Tx, task domain.DelegatedTask
 	}
 	if _, err = planRole(ctx, tx, p.Realm, p.Project, p.Owner, true); err != nil {
 		return err
+	}
+	if recovery != nil {
+		if expected := recovery.Expected; expected != nil {
+			if p.ID != expected.Plan || p.Revision != expected.Revision {
+				return ErrConflict
+			}
+		} else if recovery.SchedulerID == nil || *recovery.SchedulerID == "" {
+			// The operations console has a scheduler projection but no plan snapshot.
+			return ErrConflict
+		}
+		if recovery.Actor != p.Owner {
+			if _, err = planRole(ctx, tx, p.Realm, p.Project, recovery.Actor, true); err != nil {
+				return err
+			}
+		}
 	}
 	if assignment != nil {
 		task.AssigneeUserID, task.AssigneeWorkerID = assignment.UserID, assignment.WorkerID
@@ -128,12 +146,20 @@ func checkPlanRecovery(ctx context.Context, tx pgx.Tx, task domain.DelegatedTask
 	return nil
 }
 
-func (s *Store) PlanReassignmentLimit(ctx context.Context, task domain.DelegatedTask) (int, bool, error) {
+func (s *Store) PlanReassignmentLimit(ctx context.Context, task domain.DelegatedTask, preview *domain.PlanChange) (int, bool, error) {
 	if task.ProjectID == "" {
 		return 0, false, nil
 	}
 	var limit int
-	err := s.pool.QueryRow(ctx, `SELECT coalesce((p.spec->>'person_limit')::int,0) FROM governance_plan_bindings b JOIN governance_project_plans p ON p.id=b.plan_id WHERE b.task_id=$1 AND p.project_id=$2 AND p.realm=$3`, task.ID, task.ProjectID, task.Realm).Scan(&limit)
+	var plan, run string
+	var revision int
+	err := s.pool.QueryRow(ctx, `SELECT coalesce((p.spec->>'person_limit')::int,0),p.id,p.rev,coalesce(h.run_id,'')
+ FROM governance_plan_bindings b JOIN governance_project_plans p ON p.id=b.plan_id
+ LEFT JOIN governance_progress_heads h ON h.task_id=b.task_id AND h.realm=p.realm
+ WHERE b.task_id=$1 AND p.project_id=$2 AND p.realm=$3`, task.ID, task.ProjectID, task.Realm).Scan(&limit, &plan, &revision, &run)
+	if preview != nil && (errors.Is(err, pgx.ErrNoRows) || err == nil && (plan != preview.ID || revision != preview.Expected || run != preview.RunID)) {
+		return 0, false, ErrConflict
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}

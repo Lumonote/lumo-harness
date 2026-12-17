@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { AddIcon, BackIcon, DownloadIcon, EditIcon, NextIcon, RefreshIcon } from './chat-icons.tsx'
 import { type RemoteRequest } from './chat-remote-api.ts'
 import { PlanEvidence } from './plan-evidence.tsx'
+import { RecoveryList } from './plan-recovery.tsx'
 import { PlanEditor } from './plan-editor.tsx'
 import { PlanReview, SourceRoom } from './plan-review.tsx'
 import { PlanTrajectory } from './plan-trajectory.tsx'
@@ -118,7 +119,7 @@ function ScopedProjectWork(props: Props) {
         </div>
       </div>
       <PlanReview key={current.revision} plan={current} page={page} busy={saving} decide={(action, reason) => void change(current, action, reason)} />
-      <PlanView key={current.id} {...props} actor={{ realm: page.realm, userId: page.user }} plan={current} history={page.history} refresh={refresh}
+      <PlanView key={JSON.stringify([page.realm, page.user, current.id])} {...props} actor={{ realm: page.realm, userId: page.user }} editable={canEdit} plan={current} history={page.history} refresh={refresh}
         trajectory={trajectory} watch={setTrajectory} activity={page.activity} loading={loading} older={() => { before.current = page.activity?.older ?? ''; refresh() }}
         revise={canEdit && !current.active && !current.pending && page.user === current.owner
           ? spec => setEditor({ plan: current, spec, source: current.source }) : undefined} />
@@ -126,9 +127,9 @@ function ScopedProjectWork(props: Props) {
   </section>
 }
 
-const tabs = ['任务', '看板', '轨迹', '排期', '版本', '报告'] as const
+const tabs = ['任务', '看板', '轨迹', '恢复', '排期', '版本', '报告'] as const
 const counts = ['全部', '待我处理', '需处理', '阻塞', '待评审', '已验收'] as const
-function PlanView({ plan, history, request, project, refresh, open, analyze, memory, actor, revise, trajectory, watch, activity, loading, older, initialId, initialNode }: Props & { plan: Plan; history: PlanPage['history']; refresh(): void; revise: ((spec: PlanSpec) => void) | undefined
+function PlanView({ plan, history, request, project, refresh, open, analyze, memory, actor, editable, revise, trajectory, watch, activity, loading, older, initialId, initialNode }: Props & { plan: Plan; editable: boolean; history: PlanPage['history']; refresh(): void; revise: ((spec: PlanSpec) => void) | undefined
   watch(enabled: boolean): void; activity: PlanPage['activity']; loading: boolean; older(): void }) {
   const [tab, showTab] = useState<typeof tabs[number]>(trajectory ? '轨迹' : '任务'), [filter, setFilter] = useState<typeof counts[number]>('全部'), [selected, selectNode] = useState(plan.id === initialId && initialNode && plan.bindings[initialNode]?.task ? initialNode : ''), [query, setQuery] = useState('')
   const [run, setRun] = useState(''), [eventFilter, setEventFilter] = useState('全部动态')
@@ -154,11 +155,12 @@ function PlanView({ plan, history, request, project, refresh, open, analyze, mem
     <b>验收条款</b><ol>{detail.n.criteria.map((c, i) => <li key={i}>{c}</li>)}</ol>
     {detail.n.depends.map(d => <button type="button" key={d} onClick={() => setSelected(d)}>前置 {d} · {rows.find(r => r.n.id === d)?.state}</button>)}
     {detail.b.inputs?.map(input => <small key={input.node}>放行时的前置 {input.node} · 运行 {input.run} · 回执 SHA-256 {input.digest}</small>)}
-    {detail.b.task && actor ? <PlanEvidence key={`${detail.b.task}:${detail.b.updated}`} request={request} project={project} realm={actor.realm} task={detail.b.task} initialRun={run} open={open} refresh={refresh} /> : null}</>
+    {detail.b.task && actor ? <PlanEvidence key={JSON.stringify([detail.b.task, plan.revision, editable])} request={request} actor={actor} plan={plan} row={detail} editable={editable} task={detail.b.task} initialRun={run} open={open} refresh={refresh} /> : null}</>
   return <>
     <div className="pm-kpis">{counts.map(label => <button type="button" key={label} aria-label={`${label} ${groups[label].length} 项`} aria-pressed={filter === label} onClick={() => { setFilter(label); setTab('任务'); setQuery('') }}><small>{label}</small><b>{groups[label].length}</b></button>)}</div>
     <div className="pm-tabs">{tabs.map(name => <button type="button" key={name} aria-pressed={tab === name} onClick={() => setTab(name)}>{name}</button>)}</div>
     {tab === '轨迹' ? <PlanTrajectory history={history} rows={rows} inspect={setSelected} versions={() => setTab('版本')} activity={activity} loading={loading} older={older} filter={eventFilter} setFilter={setEventFilter} /> : null}
+    {tab === '恢复' ? <RecoveryList rows={rows} inspect={setSelected} /> : null}
     {tab === '任务' || tab === '看板' ? <><input type="search" aria-label="筛选计划任务" placeholder="搜索任务、里程碑、负责人或节点" value={query} onChange={e => setQuery(e.target.value)} />
       {!visible.length ? <small>没有匹配项</small> : tab === '任务' ? visible.map(draw) : <div className="pm-board">{['待派单', '执行中', '阻塞', '评审', '已验收', '受限'].map(column => {
         const items = visible.filter(r => (r.restricted ? '受限' : r.done ? '已验收' : r.blocked ? '阻塞' : r.review ? '评审' : r.b.task ? '执行中' : '待派单') === column)

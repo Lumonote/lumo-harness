@@ -36,6 +36,8 @@ type PlanNode struct {
 }
 
 type PlanChange struct {
+	TaskID        string           `json:"task_id,omitempty"`
+	RunID         string           `json:"run_id,omitempty"`
 	Manager       *ManagerSettings `json:"manager,omitempty"`
 	Defaults      *PlanDefaults    `json:"defaults,omitempty"`
 	ExpectedRealm string           `json:"expected_realm"`
@@ -84,6 +86,7 @@ type PlanInput struct {
 }
 
 type PlanBinding struct {
+	Run        string      `json:"run,omitempty"`
 	Attempt    int         `json:"attempt,omitempty"`
 	Inputs     []PlanInput `json:"inputs,omitempty"`
 	Task       string      `json:"task,omitempty"`
