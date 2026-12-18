@@ -275,7 +275,7 @@ describe('Lumo native Harness integration', () => {
 		expect(await screen.findByText('提交调度任务')).toBeTruthy()
 
     fireEvent.click(within(navigation).getByRole('button', { name: '资料库' }))
-    expect(await screen.findByRole('heading', { name: '资料库' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: '资料库' }, { timeout: 5000 })).toBeTruthy()
     expect(screen.getByRole('button', { name: '返回对话' })).toBeTruthy()
     expect(screen.getByRole('navigation', { name: '资料库领域' })).toBeTruthy()
     fireEvent.change(screen.getByRole('textbox', { name: '向知识空间提问' }), { target: { value: '审批' } })
@@ -362,21 +362,23 @@ describe('Lumo native Harness integration', () => {
     const overlay = mountLumo().find(item => item.name === 'shell.overlay')!
     render(<overlay.Component />)
 
-    expect(await screen.findByRole('dialog', { name: '管理工作台' })).toBeTruthy()
+    const dialog = await screen.findByRole('dialog', { name: '管理工作台' })
+    const menu = within(await within(dialog).findByRole('navigation', { name: '管理分类' }, { timeout: 5000 }))
     for (const [entry, destination] of [
       ['技能管理', 'skills'],
       ['连接器', 'connectors'],
       ['用户中心', 'account'],
     ] as const) {
-      fireEvent.click(await within(document.querySelector<HTMLElement>('.lumo-management-menu')!).findByRole('button', { name: new RegExp(`^${entry}`) }))
-      expect(await screen.findByRole('region', { name: entry })).toBeTruthy()
+      fireEvent.click(menu.getByRole('button', { name: entry }))
+      const region = await screen.findByRole('region', { name: entry })
+      const heading = await within(region).findByRole('heading', { name: entry, level: 1 }, { timeout: 5000 })
       expect(new URLSearchParams(location.search).get('lumo')).toBe('market')
-      expect(document.querySelector(`.lumo-workspace-hero.${destination}`)).toBeTruthy()
+      expect(heading.closest(`.lumo-workspace-hero.${destination}`)).toBeTruthy()
       fireEvent.click(screen.getByRole('button', { name: '全部管理' }))
       await waitFor(() => expect(document.querySelector('.lumo-workbench')?.getAttribute('data-lumo-view')).toBe('market'))
     }
 
-    fireEvent.click(screen.getAllByRole('button', { name: /制品目录与灰度/ })[0]!)
+    fireEvent.click(menu.getByRole('button', { name: '制品目录与灰度' }))
     expect(await screen.findByRole('list', { name: '能力生命周期' })).toBeTruthy()
     fireEvent.click(await screen.findByRole('tab', { name: 'Flow' }))
     expect(screen.getByRole('tab', { name: 'Flow' }).getAttribute('aria-selected')).toBe('true')

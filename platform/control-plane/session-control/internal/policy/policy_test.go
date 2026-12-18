@@ -138,10 +138,18 @@ func TestDenialIsNotUnavailable(t *testing.T) {
 func TestExplicitSessionOwnerIsRequired(t *testing.T) {
 	for _, owners := range [][]string{nil, {"u-9"}, {"u-7"}} {
 		client := localPolicyClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var envelope struct { Input map[string]any `json:"input"` }
+			var envelope struct {
+				Input map[string]any `json:"input"`
+			}
 			_ = json.NewDecoder(r.Body).Decode(&envelope)
-			allowed:=false
-			if owners,ok:=envelope.Input["sessionOwners"].([]any);ok { for _,owner:=range owners { if owner==envelope.Input["actor"] { allowed=true } } }
+			allowed := false
+			if owners, ok := envelope.Input["sessionOwners"].([]any); ok {
+				for _, owner := range owners {
+					if owner == envelope.Input["actor"] {
+						allowed = true
+					}
+				}
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"allow": allowed}})
 		}))
 		request := req()
@@ -150,8 +158,10 @@ func TestExplicitSessionOwnerIsRequired(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := len(owners)==1 && owners[0]=="u-7"
-		if decision.Allowed != want { t.Fatalf("actor u-7 owners=%v allowed=%v want=%v",owners,decision.Allowed,want) }
+		want := len(owners) == 1 && owners[0] == "u-7"
+		if decision.Allowed != want {
+			t.Fatalf("actor u-7 owners=%v allowed=%v want=%v", owners, decision.Allowed, want)
+		}
 	}
 }
 

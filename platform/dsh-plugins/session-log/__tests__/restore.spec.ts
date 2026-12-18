@@ -1,9 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, onTestFinished } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
-import { SessionId } from '@deepseek-ai/dsh-session'
-import SessionStore from '@deepseek-ai/dsh-session'
-import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
-import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import SessionStore, { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 
 import { PgSessionLog } from '../src/pg-log.ts'
 import { apply } from '../src/index.ts'
@@ -48,17 +48,6 @@ async function waitReady(probe: () => Promise<unknown>, desc: string): Promise<v
   throw new Error(`就绪超时：${desc}`)
 }
 
-/** 有界轮询：复制是队列异步落库，时刻只能探测不能等句柄。 */
-async function poll<T>(probe: () => Promise<T>, done: (value: T) => boolean, desc: string): Promise<T> {
-  let last: T | undefined
-  for (let i = 0; i < 200; i++) {
-    last = await probe()
-    if (done(last)) return last
-    await sleep(50)
-  }
-  throw new Error(`轮询超时：${desc}（最后结果 ${JSON.stringify(last)}）`)
-}
-
 function eventOf(seq: number, type: 'turn/start' | 'step/start' = 'turn/start'): SessionEvent {
   return type === 'turn/start'
     ? { type, seq, time: BASE_TIME + seq, data: { turn: seq + 1 } }
@@ -86,14 +75,15 @@ async function bootNode(schema: string, holder: string) {
   await pg.init()
   const ctx = new Context()
   ctx.provide('tools', new ToolsStub(ctx))
-  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionStore)
-  await apply(ctx, { connectionString: dsn, holder, leaseTtlMs: 30_000 })
+  const spoolDirectory = await mkdtemp(join(tmpdir(), 'lumo-restore-'))
+  onTestFinished(() => rm(spoolDirectory, { recursive: true, force: true }))
+  await apply(ctx, { connectionString: dsn, holder, leaseTtlMs: 30_000, spoolDirectory })
   await waitReady(() => ctx.sessionLog.lease('restore-probe'), 'session_log 表')
   return {
     ctx,
     pg,
-    /** 模拟节点死掉：把 ctx 拆干净（连接、租约、内存里的会话一并消失）。 */
+    /** 模拟进程退出。数据库中已签发的写租约仍然有效，直到到期。 */
     kill: async () => { await ctx.fiber.dispose(); await pg.close() },
   }
 }
@@ -108,11 +98,12 @@ describe(`从复制日志重建 —— 对真 PG（需 SESSION_LOG_TEST_DSN，�
     let expected: readonly SessionEvent[]
     try {
       await resetSchema(a.pg)
-      const session = await createLiveSession(a.ctx, { id: SessionId(ref), seed: [eventOf(0), eventOf(1, 'step/start')] })
+      const session = a.ctx.sessions.create(SessionId(ref), { seed: [eventOf(0), eventOf(1, 'step/start')] })
       session.append('turn/start', { turn: 3 } as never)
       expected = session.snapshotEvents()
       // 复制是队列异步的：等它真的落库再「杀」这个节点，否则验的不是重建而是竞态。
-      await poll(() => a.pg.read(ref), rows => rows.length === expected.length, '日志落库')
+      await a.ctx.sessions.flush(session)
+      expect(await a.pg.read(ref)).toHaveLength(expected.length)
     } finally {
       await a.kill()
     }
@@ -122,8 +113,13 @@ describe(`从复制日志重建 —— 对真 PG（需 SESSION_LOG_TEST_DSN，�
     try {
       expect(b.ctx.sessions.get(SessionId(ref))).toBeUndefined()
 
+      // 模拟 A 的租约到期，保留原有令牌，验证 B 接管后获得下一代令牌。
+      const previous = await b.pg.lease(ref)
+      expect(previous?.holder).toBe('node-a')
+      await b.pg.release(ref, 'node-a')
       const restored = await restoreSession(b.ctx, b.pg, ref)
       expect(restored).toBeDefined()
+      expect(await b.pg.lease(ref)).toMatchObject({ holder: 'node-b', fencingToken: previous!.fencingToken + 1 })
       // 收养计数**不含** dsh 在末尾补的那条标记。
       expect(restored!.restored).toBe(expected.length)
 
@@ -137,6 +133,8 @@ describe(`从复制日志重建 —— 对真 PG（需 SESSION_LOG_TEST_DSN，�
       const appended = restored!.session.append('turn/start', { turn: 9 } as never)
       expect(appended.seq).toBe(before)
       expect(restored!.session.snapshotEvents().length).toBe(before + 1)
+      await b.ctx.sessions.flush(restored!.session)
+      expect((await b.pg.read(ref)).at(-1)?.payload).toEqual(appended)
 
       restored!.detach()
     } finally { await b.kill() }
