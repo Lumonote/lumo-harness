@@ -1,6 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AddIcon, BackIcon, DownloadIcon, EditIcon, NextIcon, RefreshIcon } from './chat-icons.tsx'
 import { type RemoteRequest } from './chat-remote-api.ts'
+import { Expandable, PlanCalendar } from './plan-calendar.tsx'
+import { reusableSpec } from './plan-advice.ts'
+import { PlanDelivery } from './plan-delivery.tsx'
 import { PlanEvidence } from './plan-evidence.tsx'
 import { RecoveryList } from './plan-recovery.tsx'
 import { PlanEditor } from './plan-editor.tsx'
@@ -95,7 +98,7 @@ function ScopedProjectWork(props: Props) {
       {!room && !id && !editor ? <><button type="button" aria-pressed={progress} onClick={() => { setManager(false); setProgress(!progress) }}>任务进度</button>
         <button type="button" aria-pressed={manager} onClick={() => { setProgress(false); setManager(!manager) }}>巡检与报告</button></> : null}
       {!room && canEdit && !editor && !id ? <button type="button" className="pm-primary" onClick={() => { setProgress(false); setManager(false); setEditor({ source: crypto.randomUUID(), spec: newPlan() }) }}><AddIcon />新建计划</button> : null}
-    </div><button type="button" className="pm-icon" aria-label="刷新计划" title="刷新计划" disabled={loading || saving} onClick={() => { offline.current = false; refresh() }}><RefreshIcon /></button></div>
+    </div><button type="button" className="pm-icon" aria-label="刷新计划" title="刷新计划" disabled={loading && !page || saving} onClick={() => { offline.current = false; refresh() }}><RefreshIcon /></button></div>
     {error ? <p role="alert">{error}</p> : null}
     {loading && !page ? <small role="status">正在读取项目计划…</small> : null}
     {progress && page ? <WorkforceProgressPanel key={project} project={project} request={request} {...(open ? { onOpen: open } : {})} /> : null}
@@ -110,12 +113,12 @@ function ScopedProjectWork(props: Props) {
       {offset > 0 || page.more ? <div className="pm-actions"><button type="button" disabled={!offset} onClick={() => setOffset(offset - 20)}>上一页</button><button type="button" disabled={!page.more} onClick={() => setOffset(offset + 20)}>下一页</button></div> : null}
     </> : null}
     {page && current && !editor ? <>
-      <div className="pm-line"><div><strong>{current.spec.title}</strong><small>v{current.revision} · {current.owner} · {current.active ? '派单中' : '未启动或已暂停'} · 并发 {current.spec.parallel}</small></div>
+      <div className="pm-line pm-plan-heading"><div><strong>{current.spec.title}</strong><small>v{current.revision} · {current.owner} · {current.active ? '派单中' : '未启动或已暂停'} · 并发 {current.spec.parallel}</small></div>
         <div className="pm-actions">
           {!room && actor && current.room && current.owner === actor.userId ? <SourceRoom plan={current} actor={actor} /> : null}
           {canEdit && !current.pending && (page.user === current.owner || current.active && page.role === 'owner') ? <button type="button" disabled={saving} className="pm-primary" onClick={() => void change(current, current.active ? 'pause' : 'start')}>{current.active ? '暂停新派单' : '启动派单'}</button> : null}
           {canEdit && !current.pending && !current.active && page.user === current.owner ? <button type="button" disabled={saving} onClick={() => setEditor({ plan: current, spec: current.spec, source: current.source })}><EditIcon />修订</button> : null}
-          {canEdit && !room ? <button type="button" onClick={() => setEditor({ spec: current.spec, source: crypto.randomUUID() })}>用作模板</button> : null}
+          {canEdit && !room && !Object.values(current.bindings).some(b => b.restricted) ? <button type="button" title="复用任务、工期和依赖，清除人员、集群和日期" onClick={() => setEditor({ spec: reusableSpec(current), source: crypto.randomUUID() })}>用作模板</button> : null}
         </div>
       </div>
       <PlanReview key={current.revision} plan={current} page={page} busy={saving} decide={(action, reason) => void change(current, action, reason)} />
@@ -127,7 +130,7 @@ function ScopedProjectWork(props: Props) {
   </section>
 }
 
-const tabs = ['任务', '看板', '轨迹', '恢复', '排期', '版本', '报告'] as const
+const tabs = ['任务', '看板', '轨迹', '恢复', '排期', '版本', '交付', '报告'] as const
 const counts = ['全部', '待我处理', '需处理', '阻塞', '待评审', '已验收'] as const
 function PlanView({ plan, history, request, project, refresh, open, analyze, memory, actor, editable, revise, trajectory, watch, activity, loading, older, initialId, initialNode }: Props & { plan: Plan; editable: boolean; history: PlanPage['history']; refresh(): void; revise: ((spec: PlanSpec) => void) | undefined
   watch(enabled: boolean): void; activity: PlanPage['activity']; loading: boolean; older(): void }) {
@@ -144,59 +147,45 @@ function PlanView({ plan, history, request, project, refresh, open, analyze, mem
     navigation.current?.scrollIntoView?.({ block: 'nearest' })
   }, [selected])
   const setSelected = (id: string, attempt = '') => { selectNode(id); setRun(attempt) }
-  const setTab = (value: typeof tabs[number]) => { showTab(value); watch(value === '轨迹') }
+  const setTab = (value: typeof tabs[number]) => {
+    showTab(value)
+    // Pull extra events only when a missing estimate can use matching history.
+    watch(value === '轨迹' || value === '排期' && rows.some(r => !r.done && !r.restricted && !r.n.days && r.n.skills.length))
+  }
   const [period, setPeriod] = useState<'日报' | '周报' | '交付报告'>('日报')
-  const { rows, reminders, completed, spent, measured, forecastCost, schedule } = analyzePlan(plan)
+  const { rows, reminders, completed, spent, measured, forecastCost } = analyzePlan(plan)
   const mine = rows.filter(r => !r.restricted && !r.done && actor && (r.who === actor.userId || r.who === `user:${actor.userId}` ||
     (plan.owner === actor.userId && (r.blocked || r.review || r.stale || r.overdue))))
   const groups = { '全部': rows, '待我处理': mine, '需处理': reminders, '阻塞': rows.filter(r => r.blocked), '待评审': rows.filter(r => r.review), '已验收': completed }
   const visible = groups[filter].filter(r => [r.n.title, r.n.milestone, r.who, r.b.node].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
-  const report = projectReport(plan, period)
+  const report = tab === '报告' ? projectReport(plan, period) : ''
   const detail = rows.find(r => r.n.id === selected)
-  const milestones = [...new Set(rows.map(r => r.n.milestone || '未分组'))]
   const baseline = history?.find(h => h.revision === 1)?.spec
-  const late = rows.filter(r => r.late)
   const draw = (r: PlanRow) => <button type="button" className="pm-entry" key={r.n.id} data-tone={r.done ? 'done' : r.blocked || r.overdue ? 'risk' : ''} onClick={() => setSelected(r.n.id)}>
     <span><b>{r.n.id} · {r.n.title}</b><small>{r.n.milestone || '未分组'} · {r.who}{r.b.node ? ` · ${r.b.node}` : ''}</small></span>
     <span><b>{r.state}</b><small>{[r.overdue ? '逾期' : r.late ? '预计延期' : '', r.stale ? '待更新' : '', r.n.due, r.action].filter(Boolean).join(' · ')}</small></span><NextIcon />
   </button>
   if (detail) return <><div className="pm-line"><button ref={navigation} type="button" onClick={() => setSelected('')}><BackIcon />返回{tab}</button><b>{detail.state}</b></div>
+    {detail.restricted ? <small role="status">无执行详情权限</small> : <>
     <strong>{detail.n.title}</strong><p>{detail.n.instruction}</p><small>负责人：{detail.who} · 承诺 {detail.n.due || '未设置'} · {money(detail.b.cost)}</small>
     <b>验收条款</b><ol>{detail.n.criteria.map((c, i) => <li key={i}>{c}</li>)}</ol>
     {detail.n.depends.map(d => <button type="button" key={d} onClick={() => setSelected(d)}>前置 {d} · {rows.find(r => r.n.id === d)?.state}</button>)}
     {detail.b.inputs?.map(input => <small key={input.node}>放行时的前置 {input.node} · 运行 {input.run} · 回执 SHA-256 {input.digest}</small>)}
-    {detail.b.task && actor ? <PlanEvidence key={JSON.stringify([detail.b.task, plan.revision, editable])} request={request} actor={actor} plan={plan} row={detail} editable={editable} task={detail.b.task} initialRun={run} open={open} refresh={refresh} /> : null}</>
+    {!detail.restricted && detail.b.task && actor ? <PlanEvidence key={JSON.stringify([detail.b.task, plan.revision, editable])} request={request} actor={actor} plan={plan} row={detail} editable={editable} task={detail.b.task} initialRun={run} open={open} refresh={refresh} /> : null}</>}</>
   return <>
     <div className="pm-kpis">{counts.map(label => <button type="button" key={label} aria-label={`${label} ${groups[label].length} 项`} aria-pressed={filter === label} onClick={() => { setFilter(label); setTab('任务'); setQuery('') }}><small>{label}</small><b>{groups[label].length}</b></button>)}</div>
     <div className="pm-tabs">{tabs.map(name => <button ref={tab === name ? navigation : null} type="button" key={name} aria-pressed={tab === name} onClick={() => setTab(name)}>{name}</button>)}</div>
     {tab === '轨迹' ? <PlanTrajectory history={history} rows={rows} inspect={setSelected} versions={() => setTab('版本')} activity={activity} loading={loading} older={older} filter={eventFilter} setFilter={setEventFilter} /> : null}
     {tab === '恢复' ? <RecoveryList rows={rows} inspect={setSelected} /> : null}
     {tab === '任务' || tab === '看板' ? <><input type="search" aria-label="筛选计划任务" placeholder="搜索任务、里程碑、负责人或节点" value={query} onChange={e => setQuery(e.target.value)} />
-      {!visible.length ? <small>没有匹配项</small> : tab === '任务' ? visible.map(draw) : <div className="pm-board">{['待派单', '执行中', '阻塞', '评审', '已验收', '受限'].map(column => {
+      {!visible.length ? <small>没有匹配项</small> : tab === '任务' ? visible.map(draw) : <Expandable title="任务看板"><div className="pm-board">{['待派单', '执行中', '阻塞', '评审', '已验收', '受限'].map(column => {
         const items = visible.filter(r => (r.restricted ? '受限' : r.done ? '已验收' : r.blocked ? '阻塞' : r.review ? '评审' : r.b.task ? '执行中' : '待派单') === column)
-        return items.length ? <section key={column}><strong>{column} · {items.length}</strong>{items.map(draw)}</section> : null
-      })}</div>}
+        return items.length ? <section key={column} data-state={column}><strong>{column} · {items.length}</strong>{items.map(draw)}</section> : null
+      })}</div></Expandable>}
     </> : null}
-    {tab === '排期' ? <><div className="pm-line"><strong>剩余关键路径</strong><span>{schedule.known ? `${schedule.path.join(' → ') || '已验收'} · ${schedule.days} 天` : '缺少工期或权限'}</span></div>
-      <small>UTC 自然日 · 未验收项按完整估算工期计算，未计排队和额外评审耗时。</small>
-      {late.length ? <details>
-        <summary>改期建议 · {late.length} 项</summary>
-        {late.map(r => <p key={r.n.id}>{r.n.title} · {r.who} · {r.n.due} → {r.forecast} · {r.waiting.length ? `等待 ${r.waiting.join('、')}` : r.state}</p>)}
-        {revise ? <button type="button" onClick={() => revise({ ...plan.spec, nodes: rows.map(r => r.late ? { ...r.n, due: r.forecast } : r.n) })}>预填改期申请</button> : null}
-      </details> : null}
-      {milestones.map(name => {
-        const items = rows.filter(r => (r.n.milestone || '未分组') === name), costs = items.flatMap(r => r.b.cost === undefined ? [] : [r.b.cost])
-        return <section key={name}><div className="pm-line"><b>{name}</b><small>{items.filter(r => r.done).length}/{items.length} 已验收 · {money(costs.length ? costs.reduce((sum, c) => sum + c, 0) : undefined)}</small></div>
-          {items.map(r => {
-            const original = baseline?.nodes.find(n => n.id === r.n.id)?.due
-            return <button className="pm-gantt" type="button" key={r.n.id} onClick={() => setSelected(r.n.id)}>
-              <span>{r.n.id} · {r.n.title}<small>承诺 {r.n.due || '未设置'}{original && original !== r.n.due ? ` · 基线 ${original}` : ''}</small></span>
-              <span>{schedule.days && !r.done ? <i data-critical={schedule.path.includes(r.n.id)} style={{ marginLeft: `${100 * r.timing.start / schedule.days}%`, width: `${100 * r.n.days / schedule.days}%` }} /> : null}</span>
-              <small>{r.done ? '已验收' : r.forecast || '待估算'}{r.late ? ' · 预计延期' : ''}</small>
-            </button>
-          })}
-        </section>
-      })}</> : null}
+    {tab === '排期' ? <PlanCalendar key={plan.revision} rows={rows} inspect={setSelected} plan={plan} activity={activity}
+      baseline={baseline} revise={revise} actor={actor} request={request} /> : null}
+    {tab === '交付' && actor ? <PlanDelivery request={request} actor={actor} plan={plan} rows={rows} inspect={setSelected} analyze={analyze} /> : null}
     {tab === '版本' ? history?.map((h, i) => {
       const before = history[i + 1]?.spec, impact = before ? changedNodes(before, h.spec) : null
       return <details key={h.revision}><summary>v{h.revision} · {h.reason} · {h.author}</summary><small>{new Date(h.at).toLocaleString()} · {h.spec.title}</small>

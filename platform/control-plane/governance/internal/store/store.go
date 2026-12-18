@@ -732,11 +732,11 @@ func (s *Store) ListUserProfiles(ctx context.Context, realm, projectID, query st
 
 func (s *Store) userProfiles(ctx context.Context, realm, projectID string, users []domain.User) ([]domain.UserProfile, error) {
 	profiles := make([]domain.UserProfile, 0, len(users))
+	workloads, err := s.humanWorkloads(ctx, realm, users)
+	if err != nil {
+		return nil, err
+	}
 	for _, user := range users {
-		tags, err := s.ListUserTags(ctx, realm, user.ID)
-		if err != nil {
-			return nil, err
-		}
 		skills, err := s.EffectiveSkills(ctx, realm, user.ID, projectID)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
@@ -744,17 +744,10 @@ func (s *Store) userProfiles(ctx context.Context, realm, projectID string, users
 			}
 			return nil, err
 		}
-		var active int
-		if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM governance_delegation_tasks WHERE realm=$1 AND assignee_user_id=$2 AND state IN ('ASSIGNED','QUEUED','RUNNING','CANCELLING')`, realm, user.ID).Scan(&active); err != nil {
-			return nil, err
-		}
-		confidence, quality, err := s.workerStats(ctx, realm, "user:"+user.ID)
-		if err != nil {
-			return nil, err
-		}
+		facts := workloads["user:"+user.ID]
 		profiles = append(profiles, domain.UserProfile{
 			User: user, WorkerID: "user:" + user.ID, WorkerKind: domain.WorkerHuman,
-			Tags: tags, Skills: skills, ActiveTasks: active, Confidence: confidence, Quality: quality,
+			Tags: facts.tags, Skills: skills, ActiveTasks: facts.active, Confidence: facts.confidence, Quality: facts.quality,
 		})
 	}
 	return profiles, nil
@@ -1067,14 +1060,8 @@ func (s *Store) workerStats(ctx context.Context, realm, workerID string) (float6
 	if err != nil {
 		return 0, 0, err
 	}
-	if quality == nil {
-		return 0, 0.5, nil
-	}
-	confidence := float64(count) / 5
-	if confidence > 1 {
-		confidence = 1
-	}
-	return confidence, *quality, nil
+	confidence, score := outcomeScores(count, quality)
+	return confidence, score, nil
 }
 
 func (s *Store) CreateDepartment(ctx context.Context, department domain.Department, actor string) (domain.Department, error) {
@@ -2271,6 +2258,9 @@ func (s *Store) createNextTaskRun(ctx context.Context, realm, taskID string, run
 		if err := recovery.check(ctx, tx, task, current, run, assignment); err != nil {
 			return domain.TaskRun{}, err
 		}
+	}
+	if err := requireOwnerReview(ctx, tx, task, current); err != nil {
+		return domain.TaskRun{}, err
 	}
 	attempt := current.Attempt
 	if attempt == 0 && task.SchedulerTaskID != "" {

@@ -253,7 +253,11 @@ func planBindings(ctx context.Context, tx pgx.Tx, plans []*domain.ProjectPlan, c
    THEN CASE WHEN q.delivered_at IS NOT NULL THEN 'queued' WHEN q.last_error<>'' THEN 'deferred' ELSE 'pending' END
    ELSE '' END,coalesce(q.avoid_node_id,''),
  CASE WHEN t.state='FAILED' AND r.state='FAILED' AND r.failure_kind IN ('node_lost','orphaned','scheduler_failed')
-   THEN r.failure_kind ELSE '' END
+   THEN r.failure_kind ELSE '' END,
+ coalesce(q.delivery_attempts,0), r.created_at,
+ CASE WHEN q.delivered_at IS NULL AND q.last_error<>'' AND coalesce(q.lease_until<=statement_timestamp(),true)
+   THEN q.next_attempt_at END,
+ q.delivered_at IS NULL AND coalesce(q.lease_until>statement_timestamp(),false)
  FROM governance_plan_bindings b JOIN governance_project_plans p ON p.id=b.plan_id
  JOIN governance_delegation_tasks t ON t.id=b.task_id AND t.realm=p.realm AND t.project_id=p.project_id
  LEFT JOIN governance_progress_heads h ON h.realm=t.realm AND h.task_id=t.id
@@ -269,8 +273,12 @@ func planBindings(ctx context.Context, tx pgx.Tx, plans []*domain.ProjectPlan, c
 		var id, key string
 		var b domain.PlanBinding
 		if err = rows.Scan(&id, &key, &b.Task, &b.State, &b.Business, &b.Worker, &b.Node, &b.Updated, &b.Run, &b.Attempt, &b.Inputs, &b.Cost,
-			&b.Scheduling, &b.AvoidNode, &b.FailureKind); err != nil {
+			&b.Scheduling, &b.AvoidNode, &b.FailureKind,
+			&b.DeliveryAttempts, &b.QueuedSince, &b.RetryAt, &b.Delivering); err != nil {
 			return err
+		}
+		if b.Scheduling == "" {
+			b.QueuedSince, b.RetryAt, b.Delivering = nil, nil, false
 		}
 		byID[id].Bindings[key] = b
 	}
@@ -319,6 +327,18 @@ func restrictPlanBindings(ctx context.Context, tx pgx.Tx, realm, user string, pl
 }
 
 func (s *Store) ProjectPlans(ctx context.Context, realm, project, user, id, room string, offset int, admin bool) ([]*domain.ProjectPlan, []domain.PlanRevision, string, error) {
+	return s.projectPlanPage(ctx, realm, project, user, id, room, offset, admin, 20, true)
+}
+
+// A delivery page has up to 64 current runs and 32 attachments per run per
+// plan. Do not materialize unrelated plans, prior specifications or metering.
+const DeliveryPageSize = 4
+
+func (s *Store) ProjectDeliveryPlans(ctx context.Context, realm, project, user, id, room string, offset int, admin bool) ([]*domain.ProjectPlan, []domain.PlanRevision, string, error) {
+	return s.projectPlanPage(ctx, realm, project, user, id, room, offset, admin, DeliveryPageSize, false)
+}
+
+func (s *Store) projectPlanPage(ctx context.Context, realm, project, user, id, room string, offset int, admin bool, limit int, details bool) ([]*domain.ProjectPlan, []domain.PlanRevision, string, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return nil, nil, "", err
@@ -328,7 +348,7 @@ func (s *Store) ProjectPlans(ctx context.Context, realm, project, user, id, room
 	if err != nil {
 		return nil, nil, "", err
 	}
-	rows, err := tx.Query(ctx, `SELECT `+planColumns+` FROM governance_project_plans p WHERE realm=$1 AND project_id=$2 AND ($3='' OR id=$3) AND ($4='' OR (room_id=$4 AND owner_id=$5)) ORDER BY id LIMIT 21 OFFSET $6`, realm, project, id, room, user, offset)
+	rows, err := tx.Query(ctx, `SELECT `+planColumns+` FROM governance_project_plans p WHERE realm=$1 AND project_id=$2 AND ($3='' OR id=$3) AND ($4='' OR (room_id=$4 AND owner_id=$5)) ORDER BY id LIMIT $7 OFFSET $6`, realm, project, id, room, user, offset, limit+1)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -336,7 +356,7 @@ func (s *Store) ProjectPlans(ctx context.Context, realm, project, user, id, room
 	if err != nil {
 		return nil, nil, "", err
 	}
-	if err = planBindings(ctx, tx, plans, true); err != nil {
+	if err = planBindings(ctx, tx, plans, details); err != nil {
 		return nil, nil, "", err
 	}
 	if !admin {
@@ -345,7 +365,7 @@ func (s *Store) ProjectPlans(ctx context.Context, realm, project, user, id, room
 		}
 	}
 	var history []domain.PlanRevision
-	if id != "" && len(plans) > 0 {
+	if details && id != "" && len(plans) > 0 {
 		rows, err = tx.Query(ctx, `SELECT rev,spec,author,reason,at FROM governance_plan_history WHERE plan_id=$1 AND (rev=1 OR rev>$2::bigint-50) ORDER BY rev DESC`, id, plans[0].Revision)
 		if err != nil {
 			return nil, nil, "", err

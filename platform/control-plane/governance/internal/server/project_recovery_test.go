@@ -33,7 +33,11 @@ func verifyRecoveryRace(t *testing.T, st *store.Store, h http.Handler, pool *pgx
 		t.Fatal(first)
 	}
 	fail := func(run, node string) {
-		if err := st.RecordRunPlacement(ctx, "r1", run, "ASSIGNED", node); err != nil {
+		items, err := st.ClaimRunSchedules(ctx, 1)
+		if err != nil || len(items) != 1 || items[0].RunID != run {
+			t.Fatal("initial run not claimable", err)
+		}
+		if err := st.RecordRunPlacement(ctx, items[0], "ASSIGNED", node); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := st.RecordTaskResult(ctx, "r1", domain.TaskResult{TaskID: first.Task, RunID: run, State: "FAILED", NodeID: node, Summary: "interrupted", SessionRef: "s-" + run}, "runtime"); err != nil {
@@ -110,14 +114,14 @@ func verifyRecoveryRace(t *testing.T, st *store.Store, h http.Handler, pool *pgx
 	if second.Attempt != 2 || second.Run == first.Run || second.Task != first.Task || second.State != "QUEUED" {
 		t.Fatal(second)
 	}
-	pending, err := st.PendingRunSchedules(ctx)
+	pending, err := st.ClaimRunSchedules(ctx, 4)
 	if err != nil || len(pending) != 1 || pending[0].RunID != second.Run || pending[0].AvoidNodeID != "west" {
 		t.Fatal(pending, err)
 	}
 	if _, err := st.RecordTaskResult(ctx, "r1", domain.TaskResult{TaskID: first.Task, RunID: first.Run, State: "COMPLETED", NodeID: "west", SessionRef: "s-" + first.Run, Summary: "late"}, "runtime"); !errors.Is(err, store.ErrConflict) {
 		t.Fatal("old receipt changed current run", err)
 	}
-	verifyLostPlanRun(t, st, pool, second)
+	verifyLostPlanRun(t, st, pool, second, pending[0])
 	_, lost := read()
 	if lost.Run != second.Run || lost.Node != "east" || lost.State != "FAILED" || lost.FailureKind != "node_lost" || lost.Scheduling != "" {
 		t.Fatal("lost placement not reflected in plan", lost)
@@ -138,7 +142,7 @@ func verifyRecoveryRace(t *testing.T, st *store.Store, h http.Handler, pool *pgx
 	if runs, err := st.ListTaskRuns(ctx, "r1", first.Task); err != nil || len(runs) != 2 {
 		t.Fatal(runs, err)
 	}
-	if items, err := st.PendingRunSchedules(ctx); err != nil || len(items) != 0 {
+	if items, err := st.ClaimRunSchedules(ctx, 4); err != nil || len(items) != 0 {
 		t.Fatal(items, err)
 	}
 	audit := collaborationRequest(h, "GET", "/v1/tasks/"+first.Task+"/audit", "u1", "")
@@ -217,25 +221,32 @@ func verifyPlanReassignment(t *testing.T, s *Server, h http.Handler, pool *pgxpo
 		runs[0].WorkerID != from.Worker || runs[1].WorkerID != from.Worker || runs[1].ID != from.Run || runs[2].ID != next.ID {
 		t.Fatal("attempt history", runs, err)
 	}
-	if pending, err := s.store.PendingRunSchedules(ctx); err != nil || len(pending) != 1 || pending[0].RunID != next.ID || pending[0].AvoidNodeID != "east" {
+	pending, err := s.store.ClaimRunSchedules(ctx, 4)
+	if err != nil || len(pending) != 1 || pending[0].RunID != next.ID || pending[0].AvoidNodeID != "east" {
 		t.Fatal("replacement scheduling", pending, err)
 	}
-	checkScheduling := func(want string) {
+	checkScheduling := func(want string, attempts int, delivering, retrying bool) {
 		t.Helper()
 		b := read().Bindings["A"]
-		if b.Run != next.ID || b.State != "QUEUED" || b.Scheduling != want || b.AvoidNode != "east" || b.Node != "" {
+		if b.Run != next.ID || b.State != "QUEUED" || b.Scheduling != want || b.DeliveryAttempts != attempts || b.QueuedSince == nil || b.Delivering != delivering || (b.RetryAt != nil) != retrying || b.AvoidNode != "east" || b.Node != "" {
 			t.Fatalf("expected %s for the replacement run, got %+v", want, b)
 		}
 	}
-	checkScheduling("pending")
-	if err := s.store.DeferRunSchedule(ctx, "r1", next.ID, "private-scheduler-error"); err != nil {
+	checkScheduling("pending", 1, true, false)
+	if err := s.store.DeferRunSchedule(ctx, pending[0], "private-scheduler-error"); err != nil {
 		t.Fatal(err)
 	}
-	checkScheduling("deferred")
-	if err := s.store.RecordRunPlacement(ctx, "r1", next.ID, "QUEUED", ""); err != nil {
+	checkScheduling("deferred", 1, false, true)
+	exec(`UPDATE governance_task_scheduling SET next_attempt_at=now() WHERE delivered_at IS NULL`)
+	retry, err := s.store.ClaimRunSchedules(ctx, 4)
+	if err != nil || len(retry) != 1 || retry[0].RunID != next.ID {
+		t.Fatal("retry not claimable", err)
+	}
+	checkScheduling("deferred", 2, true, false)
+	if err := s.store.RecordRunPlacement(ctx, retry[0], "QUEUED", ""); err != nil {
 		t.Fatal(err)
 	}
-	checkScheduling("queued")
+	checkScheduling("queued", 2, false, false)
 	var count int
 	var correct bool
 	err = pool.QueryRow(ctx, `SELECT count(*),bool_and(actor='u1' AND detail->>'from_run_id'=$2 AND detail->>'run_id'=$3
@@ -245,8 +256,11 @@ func verifyPlanReassignment(t *testing.T, s *Server, h http.Handler, pool *pgxpo
 	if err != nil || count != 1 || !correct {
 		t.Fatal("reassignment audit", count, correct, err)
 	}
-	if err := s.store.RecordRunPlacement(ctx, "r1", next.ID, "ASSIGNED", "north"); err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO scheduler_tasks VALUES($1,'r1','p1',$2,1,'north','PLACED')`, next.ID, next.WorkerID); err != nil {
 		t.Fatal(err)
+	}
+	if n, err := s.store.ReconcilePlanRuns(ctx); err != nil || n != 1 {
+		t.Fatal("late scheduler assignment", n, err)
 	}
 	if b := read().Bindings["A"]; b.Scheduling != "" || b.State != "ASSIGNED" || b.Node != "north" {
 		t.Fatal("still waiting after placement", b)
@@ -270,7 +284,7 @@ func verifyPlanReassignment(t *testing.T, s *Server, h http.Handler, pool *pgxpo
 
 // Scheduler attempt one of business attempt two. Simulate the two committed
 // Scheduler decisions independently of the Governance background loop.
-func verifyLostPlanRun(t *testing.T, st *store.Store, pool *pgxpool.Pool, b domain.PlanBinding) {
+func verifyLostPlanRun(t *testing.T, st *store.Store, pool *pgxpool.Pool, b domain.PlanBinding, claim store.PendingRun) {
 	t.Helper()
 	ctx := context.Background()
 	exec := func(sql string, args ...any) {
@@ -288,7 +302,7 @@ func verifyLostPlanRun(t *testing.T, st *store.Store, pool *pgxpool.Pool, b doma
 	check(0) // scheduler not initialized
 	exec(`CREATE TABLE scheduler_tasks(task_id TEXT PRIMARY KEY,realm TEXT,project_id TEXT,worker_id TEXT,attempt INT,node_id TEXT,state TEXT);
 	 CREATE TABLE scheduler_dead_letters(task_id TEXT,realm TEXT,attempt INT,node_id TEXT,reason TEXT,PRIMARY KEY(task_id,attempt))`)
-	if err := st.RecordRunPlacement(ctx, "r1", b.Run, "QUEUED", ""); err != nil {
+	if err := st.RecordRunPlacement(ctx, claim, "QUEUED", ""); err != nil {
 		t.Fatal(err)
 	}
 	exec(`INSERT INTO scheduler_tasks VALUES($1,'r1','p1',$2,1,'east','PLACED')`, b.Run, b.Worker)

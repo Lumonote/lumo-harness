@@ -211,11 +211,16 @@ func inspectProject(ctx context.Context, tx pgx.Tx, realm, project string, expec
 		}
 	}
 	for _, slot := range slots {
-		_, err = tx.Exec(ctx, `INSERT INTO governance_project_reports(realm,project_id,kind,period,generated_at,facts)
+		tag, err := tx.Exec(ctx, `INSERT INTO governance_project_reports(realm,project_id,kind,period,generated_at,facts)
    SELECT $1,$2,$3,$4::date,$5,coalesce(jsonb_agg(fact),'[]'::jsonb) FROM governance_project_inspections
    WHERE realm=$1 AND project_id=$2 ON CONFLICT DO NOTHING`, realm, project, slot.Kind, slot.At, now)
 		if err != nil {
 			return err
+		}
+		if tag.RowsAffected() == 1 {
+			if err = notifyReport(ctx, tx, realm, project, slot, w.Settings.Notify); err != nil {
+				return err
+			}
 		}
 		_, err = tx.Exec(ctx, `DELETE FROM governance_project_reports WHERE realm=$1 AND project_id=$2 AND kind=$3 AND period IN
    (SELECT period FROM governance_project_reports WHERE realm=$1 AND project_id=$2 AND kind=$3 ORDER BY period DESC OFFSET 8)`, realm, project, slot.Kind)

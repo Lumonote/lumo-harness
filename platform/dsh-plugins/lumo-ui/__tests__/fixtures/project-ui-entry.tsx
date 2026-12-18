@@ -52,8 +52,8 @@ const plan: Plan = {
     days: i + 1, milestone: '版本发布', depends: i === 2 ? ['A','B'] : [], due: '2026-12-20',
   })) },
   bindings: {
-    A: { task: 'api', attempt: 1, state: 'COMPLETED', business: 'DONE', worker: 'engineer', node: 'node-01', cost: 2, updated },
-    B: { task: 'ui', attempt: 2, state: 'COMPLETED', business: 'IN_REVIEW', worker: 'agent:design', node: 'node-02', updated: '2026-12-15T11:00:00Z' },
+    A: { task: 'api', run: 'r3', attempt: 1, state: 'COMPLETED', business: 'DONE', worker: 'engineer', node: 'node-01', cost: 2, updated },
+    B: { task: 'ui', run: 'r2', attempt: 2, state: 'COMPLETED', business: 'IN_REVIEW', worker: 'agent:design', node: 'node-02', updated: '2026-12-15T11:00:00Z' },
   },
 }
 // One page-local exercise. Refreshing the preview restores the lost run.
@@ -155,6 +155,15 @@ async function fixture<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (url.pathname.endsWith('/plans')) {
     const p = current === project && params.get('id') === recovery.id ? recovery : plans.find(item => item.project === current.id)!
+    if (params.get('delivery') === '1') {
+      const items = Object.entries(p.bindings).filter(([, b]) => b.task && b.run && !b.restricted).map(([node, b]) => ({
+        node, task:b.task, run:b.run, state:b.state, business:b.business ?? '', attempt:b.attempt, worker:b.worker, entries:0,
+        ...(p === plan ? { receipt:'COMPLETED', manifest:'c'.repeat(64) } : {}),
+        ...(p === plan && node === 'A' ? { gate:'pass', reviewer:'reviewer', actor:actor.userId, gate_at:updated } : {}),
+        files:p === plan ? [{ source:'artifact',name:'测试结果',sha256:'a'.repeat(64) }] : [],
+      }))
+      return {realm:actor.realm,user:actor.userId,project:current.id,id:p.id,revision:p.revision,items} as T
+    }
     const recent = p === recovery ? recoveryEvents : p === plan ? events : [{ key: 'r:1', task: p.project, run: `run-${p.project}`, attempt: 1, kind: 'run_created', at: updated, actor: 'agent:design' }]
     const older = params.has('before'), unchanged = params.has('known') && params.has('after')
     const activity = older ? { mode: 'older', events: recent.slice(5), added: 0 }

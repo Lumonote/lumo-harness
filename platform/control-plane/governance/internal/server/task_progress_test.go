@@ -43,6 +43,16 @@ func TestTaskProgressHTTPPermissionsAndScope(t *testing.T) {
 		handler.ServeHTTP(w, r)
 		return w
 	}
+	// A task collaborator still needs a live membership in its owning project.
+	if got := request(http.MethodGet, "/v1/tasks/shared/progress", "u2", "r1", "manager", ""); got.Code != http.StatusForbidden {
+		t.Fatalf("missing project membership: %d", got.Code)
+	}
+	if _, err := pool.Exec(ctx, `CREATE TABLE projects(id text PRIMARY KEY,realm text,status text);
+ CREATE TABLE project_members(project_id text,user_id text,role text,PRIMARY KEY(project_id,user_id));
+ INSERT INTO projects VALUES ('project-a','r1','active'),('project-b','r1','active');
+ INSERT INTO project_members VALUES('project-a','u2','viewer'),('project-a','u1','owner'),('project-b','u1','owner')`); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		method, path, user, realm, role string
 		want                            int

@@ -11,13 +11,14 @@ import (
 )
 
 type ManagerReport struct {
-	Watch     ProjectWatch            `json:"watch"`
-	Role      string                  `json:"role"`
-	Reports   []string                `json:"reports"`
-	Selected  string                  `json:"selected"`
-	Generated *time.Time              `json:"generated,omitempty"`
-	Facts     []domain.InspectionFact `json:"-"`
-	Titles    map[string]string       `json:"-"`
+	Reviews   map[string]RecoveryReview `json:"-"`
+	Watch     ProjectWatch              `json:"watch"`
+	Role      string                    `json:"role"`
+	Reports   []string                  `json:"reports"`
+	Selected  string                    `json:"selected"`
+	Generated *time.Time                `json:"generated,omitempty"`
+	Facts     []domain.InspectionFact   `json:"-"`
+	Titles    map[string]string         `json:"-"`
 }
 
 // Calendars have no task counts. Even immutable period facts must pass
@@ -52,6 +53,12 @@ func (s *Store) ManagerReport(ctx context.Context, realm, project, user, selecte
 		return out, err
 	}
 	if selected == "latest" {
+		if out.Role == "owner" && out.Watch.Settings.Enabled && out.Watch.Settings.ReviewRepeat {
+			out.Reviews, err = recoveryReviews(ctx, tx, realm, project, out.Watch.Settings.Revision)
+			if err != nil {
+				return out, err
+			}
+		}
 		out.Generated = out.Watch.Checked
 		if out.Generated == nil {
 			return out, tx.Commit(ctx)

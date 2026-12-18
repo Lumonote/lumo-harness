@@ -68,7 +68,7 @@ export function RegistryPanel() {
     return matchesKind && searchable.includes(query.trim().toLowerCase())
   })
   const selected = filtered.find(item => item.name === selectedName) ?? filtered[0]
-  const accentFor = (value: RegistryArtifact['kind']) => ({ Component: '#7da9ed', Skill: '#63c9b9', Agent: '#b796e8', Connector: '#e4c66f', Flow: '#f29a62' }[value])
+  const accentFor = (value: RegistryArtifact['kind']) => ({ Component: 'var(--lumo-cyan)', Skill: 'var(--lumo-mint)', Agent: 'color-mix(in srgb, var(--lumo-cyan) 50%, var(--lumo-danger))', Connector: 'var(--lumo-warn)', Flow: 'var(--lumo-danger)' }[value])
   const requirementLabels = (item: RegistryArtifact) => Object.entries(item.requires ?? {}).filter(([, enabled]) => enabled).map(([name]) => name.toUpperCase())
   const runtimePlugins = runtime?.plugins ?? []
   const installationReports = installations?.items ?? []

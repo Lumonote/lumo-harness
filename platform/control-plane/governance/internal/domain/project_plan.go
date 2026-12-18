@@ -86,21 +86,25 @@ type PlanInput struct {
 }
 
 type PlanBinding struct {
-	Scheduling  string      `json:"scheduling,omitempty"`
-	AvoidNode   string      `json:"avoid_node,omitempty"`
-	FailureKind string      `json:"failure_kind,omitempty"`
-	Run         string      `json:"run,omitempty"`
-	Attempt     int         `json:"attempt,omitempty"`
-	Inputs      []PlanInput `json:"inputs,omitempty"`
-	Task        string      `json:"task,omitempty"`
-	State       string      `json:"state,omitempty"`
-	Business    string      `json:"business,omitempty"`
-	Worker      string      `json:"worker,omitempty"`
-	Node        string      `json:"node,omitempty"`
-	Updated     *time.Time  `json:"updated,omitempty"`
-	Cost        *float64    `json:"cost,omitempty"`
-	Restricted  bool        `json:"restricted,omitempty"`
-	Issue       string      `json:"issue,omitempty"`
+	DeliveryAttempts int         `json:"delivery_attempts,omitempty"`
+	QueuedSince      *time.Time  `json:"queued_since,omitempty"`
+	RetryAt          *time.Time  `json:"retry_at,omitempty"`
+	Delivering       bool        `json:"delivering,omitempty"`
+	Scheduling       string      `json:"scheduling,omitempty"`
+	AvoidNode        string      `json:"avoid_node,omitempty"`
+	FailureKind      string      `json:"failure_kind,omitempty"`
+	Run              string      `json:"run,omitempty"`
+	Attempt          int         `json:"attempt,omitempty"`
+	Inputs           []PlanInput `json:"inputs,omitempty"`
+	Task             string      `json:"task,omitempty"`
+	State            string      `json:"state,omitempty"`
+	Business         string      `json:"business,omitempty"`
+	Worker           string      `json:"worker,omitempty"`
+	Node             string      `json:"node,omitempty"`
+	Updated          *time.Time  `json:"updated,omitempty"`
+	Cost             *float64    `json:"cost,omitempty"`
+	Restricted       bool        `json:"restricted,omitempty"`
+	Issue            string      `json:"issue,omitempty"`
 }
 
 type ProjectPlan struct {

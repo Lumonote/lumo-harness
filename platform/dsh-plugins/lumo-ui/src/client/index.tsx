@@ -71,6 +71,7 @@ import { DashboardSheet, type Dashboard } from './project-dashboard.tsx'
 export { DashboardSheet }
 import { WorkforceProgressPanel, TaskProgressPanel } from './workforce-progress-panel.tsx'
 import { AutomationManagementPanel } from './automation-management-panel.tsx'
+import { DailyBrief } from './daily-brief.tsx'
 import { PersonalInboxPanel } from './personal-inbox-panel.tsx'
 import { UserSecurityPanel } from './user-security-panel.tsx'
 import { IdentityProviderPanel } from './identity-provider-panel.tsx'
@@ -2216,9 +2217,10 @@ function OperationsSurface({ area, setArea }: { area: OperationsArea; setArea: (
     {area === 'team-quality' && reviewActor ? <TeamQualityPanel request={api} actor={reviewActor} admin={organizationAllowed} /> : null}
     <div className="lumo-surface-actions"><BusyButton className="lumo-secondary" busy={loading} onClick={() => void load()}>重新读取</BusyButton></div>
     {notice ? <Notice error={notice.includes('失败') || notice.includes('unavailable')} close={() => setNotice('')}>{notice}</Notice> : null}
+    {area === 'projects' && data.deployment.clusterReady && reviewActor ? <DailyBrief key={JSON.stringify([reviewActor.realm,reviewActor.userId])} request={api} actor={reviewActor} open={()=>setArea('progress')}/> : null}
     {area === 'progress' && data.deployment.clusterReady ? <>
-      {reviewActor ? <AutomationManagementPanel key={`automation:${reviewActor.realm}:${reviewActor.userId}`} request={api} /> : null}
       {reviewActor ? <PersonalInboxPanel key={`${reviewActor.realm}:${reviewActor.userId}`} request={api} actor={reviewActor} onOpen={id => { setArea('delivery'); void openTaskByID(id) }} /> : null}
+      {reviewActor ? <AutomationManagementPanel key={`automation:${reviewActor.realm}:${reviewActor.userId}`} request={api} /> : null}
       <WorkforceProgressPanel request={api} onOpen={id => { setArea('delivery'); void openTaskByID(id) }} />
     </> : null}
     {area === 'operations' ? <>

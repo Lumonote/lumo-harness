@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/lumo-harness/platform/governance/internal/domain"
 )
@@ -21,7 +22,9 @@ type DeliveryEvidencePage struct {
 
 func (s *Store) DeliveryEvidenceChoices(ctx context.Context, realm, taskID, runID, actor, cursor string) (DeliveryEvidencePage, error) {
 	out := DeliveryEvidencePage{Items: []DeliveryEvidenceChoice{}}
-	if cursor != "" && !validCollaborationID(cursor, false) {
+	// This cursor is one artifact ID. Other collaboration references may
+	// contain path separators, but an artifact page never emits a path.
+	if !validCollaborationID(cursor, true) || strings.ContainsAny(cursor, `/\`) {
 		return out, ErrBadRequest
 	}
 	tx, err := s.beginOrganizationChange(ctx, realm)

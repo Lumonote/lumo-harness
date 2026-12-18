@@ -62,7 +62,7 @@ func (s *Store) ReconcilePlanRuns(ctx context.Context) (int64, error) {
 	  UPDATE governance_delegation_tasks t SET state=p.state,assigned_node_id=p.node_id,updated_at=now()
 	  FROM picked p WHERE t.id=p.task_id
 	), ack AS (
-	  UPDATE governance_task_scheduling q SET delivered_at=now(),last_error=''
+	  UPDATE governance_task_scheduling q SET delivered_at=now(),last_error='',delivery_token=NULL,lease_until=NULL
 	  FROM picked p WHERE q.realm=p.realm AND q.run_id=p.run_id AND q.delivered_at IS NULL
 	), audit AS (
 	  INSERT INTO governance_task_audit(id,realm,task_id,event,actor,detail)

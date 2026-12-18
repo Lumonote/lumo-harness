@@ -4,6 +4,7 @@ import { MagneticButton, BusyButton } from './surface-shell.tsx'
 import type { Row } from './surface-types.ts'
 import { ProjectMembersPanel, type ProjectMember } from './cluster-panels.tsx'
 import { ProjectWork } from './project-work.tsx'
+import { ProjectDeliveries } from './project-deliveries.tsx'
 import { PlanDefaultsPanel } from './plan-defaults.tsx'
 import { ManagerSettingsPanel } from './project-manager.tsx'
 import { money, type Actor as ProjectActor } from './project-plan.ts'
@@ -19,7 +20,9 @@ export interface Dashboard {
 
 export function DashboardSheet({ data, clusterReady, close, refresh, lifecycle, request = api, workActor, onOpenTask, analyze, target }: { data: Dashboard; clusterReady: boolean; close: () => void; refresh: () => Promise<void>; lifecycle: (action: 'archive' | 'unarchive') => Promise<void>; request?: typeof api; workActor?: ProjectActor | null; onOpenTask?: (id:string)=>void; analyze?: ((prompt:string)=>void) | undefined; target?: { plan: string; node: string } | undefined }) {
   const project = data.project ?? {}
-  const [work,setWork]=useState(true)
+  const [view, setView] = useState<'work' | 'deliveries' | 'settings'>('work')
+  const [delivery, setDelivery] = useState<{ plan: string; node: string }>()
+  const selection = delivery ?? target
   const showWork=!!workActor && clusterReady && project.status==='active' && !!project.id && workActor.realm===project.realm
   const projectID = project.id ?? ''
   const owner = data.yourRole === 'owner'
@@ -46,8 +49,14 @@ export function DashboardSheet({ data, clusterReady, close, refresh, lifecycle, 
     <div className="lumo-fact-grid">{facts.map(([label, value]) => <div key={String(label)}><small>{label}</small><b>{String(value)}</b></div>)}</div>
     {warning ? <div role="status" className="lumo-cluster-feedback">{warning} · {project.name ?? project.id}</div> : null}
     {error ? <div className="lumo-cluster-feedback error" role="alert">{error}</div> : null}
-    {showWork?<div className="pm-tabs"><button type="button" aria-pressed={work} onClick={()=>setWork(true)}>项目工作</button><button type="button" aria-pressed={!work} onClick={()=>setWork(false)}>项目配置</button></div>:null}
-    {showWork && work ? <ProjectWork request={request} project={projectID} actor={workActor} open={onOpenTask} analyze={analyze} {...(target ? { initialId: target.plan, initialNode: target.node } : {})} memory/> : <>
+    {showWork ? <div className="pm-tabs">
+      <button type="button" aria-pressed={view === 'work'} onClick={() => { setView('work'); setDelivery(undefined) }}>项目工作</button>
+      <button type="button" aria-pressed={view === 'deliveries'} onClick={() => setView('deliveries')}>项目成果</button>
+      <button type="button" aria-pressed={view === 'settings'} onClick={() => setView('settings')}>项目配置</button>
+    </div> : null}
+    {showWork && view === 'deliveries' ? <ProjectDeliveries key={JSON.stringify([workActor.realm, workActor.userId, projectID])} request={request} project={projectID} actor={workActor}
+      open={(plan, node) => { setDelivery({ plan, node }); setView('work') }} />
+    : showWork && view === 'work' ? <ProjectWork request={request} project={projectID} actor={workActor} open={onOpenTask} analyze={analyze} {...(selection ? { initialId: selection.plan, initialNode: selection.node } : {})} memory/> : <>
     {clusterReady && projectID ? <ProjectSettingsPanel key={projectID} request={request} project={{ id: projectID, name: project.name ?? '', status: project.status ?? '' }} role={data.yourRole ?? ''} refresh={refresh} /> : null}
     {showWork ? <PlanDefaultsPanel actor={workActor} project={projectID} request={request} members={(data.members ?? []) as ProjectMember[]} editable={owner}/> : null}
     {showWork ? <ManagerSettingsPanel key={JSON.stringify([workActor.realm, workActor.userId, projectID, owner])} actor={workActor} project={projectID} request={request} editable={owner}/> : null}

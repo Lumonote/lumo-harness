@@ -21,7 +21,7 @@ interface MemoryPage {
 }
 interface Space { spaceId: string; name: string }
 interface CandidateReceipt { request_key: string; task_id: string; run_id: string; artifact_id?: string; space_id: string; title: string; text: string }
-interface Props { request: RemoteRequest; scope: RemoteChatScope; projectId: string; snapshot: ExecutionSnapshot; onOpenTask: (task: ExecutionTask) => void }
+interface Props { request: RemoteRequest; scope: RemoteChatScope | Pick<RemoteChatScope, 'realm' | 'userId' | 'connectionId'>; projectId: string; snapshot: ExecutionSnapshot; onOpenTask: (task: ExecutionTask) => void }
 const stateLabels = { published: '已发布', candidate: '候选', withdrawn: '已撤回', superseded: '已替代' }
 const matchLabels = { keyword: '关键词', semantic: '语义', task: '当前任务' }
 const message = (reason: unknown) => reason instanceof Error ? reason.message : String(reason)

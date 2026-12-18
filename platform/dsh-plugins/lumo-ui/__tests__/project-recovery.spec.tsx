@@ -170,6 +170,7 @@ describe('project branch recovery', () => {
   it.each([
     ['recovery_effects_unresolved', /可信交付记录.*旧任务已停止.*外部操作/],
     ['recovery_capacity', /并发上限/],
+    ['recovery_owner_review', /项目负责人.*巡检与报告.*批准本次恢复/],
     ['recovery_budget', /预算上限/],
     ['recovery_member', /执行者已不可用/],
   ] as const)('explains %s and refreshes the evidence without replaying', async (code, message) => {

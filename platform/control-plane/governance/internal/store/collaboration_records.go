@@ -54,9 +54,11 @@ func initTaskCollaborationSchema(ctx context.Context, tx pgx.Tx) error {
 		{"collaboration records", collaborationRecordsDDL},
 		{"task progress", taskProgressDDL},
 		{"task scheduling", taskSchedulingDDL},
+		{"run delivery leases", runDeliveryDDL},
 		{"delegation receipts", delegationReceiptsDDL},
 		{"project plans", projectPlanDDL},
 		{"project operations", projectOperationsDDL},
+		{"manager notifications", managerNoticesDDL},
 	} {
 		if _, err := tx.Exec(ctx, schema.ddl); err != nil {
 			return fmt.Errorf("initialize %s: %w", schema.name, err)

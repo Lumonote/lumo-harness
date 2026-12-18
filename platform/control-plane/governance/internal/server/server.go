@@ -1868,6 +1868,9 @@ func (s *Server) recoverDelegation(w http.ResponseWriter, r *http.Request, c cal
 	decision := store.RecoveryDecision{Actor: c.userID, Admin: isRealmAdmin(c), Observed: task, Reason: req.Reason, Expected: req.Expected, SchedulerID: req.SchedulerID}
 	run, err := s.store.RecoverTaskRun(r.Context(), decision, newID("run"), worker, assignment)
 	switch {
+	case errors.Is(err, store.ErrOwnerReview):
+		writeError(w, 409, "recovery_owner_review", "本次运行失败后，请先由项目负责人在最近巡检中批准恢复")
+		return
 	case errors.Is(err, store.ErrRecoveryEffects):
 		writeError(w, 409, "recovery_effects_unresolved", "请先核对执行停止凭证及外部影响，暂不可重新执行")
 		return
