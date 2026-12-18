@@ -56,6 +56,9 @@ async function mount(status = 'active', options: {
     throw new Error(`Unexpected request ${method} ${path}`)
   }))
   const view = render(<LumoOverlay {...{} as never} />)
+  // The first test deliberately holds the response while checking the
+  // loading state. Start the UI readiness timeout only after it releases it.
+  if (options.overviewReady) await options.overviewReady
   // waitFor's async wrapper drains pending updates before resolving. The
   // directory can disappear during that gap, so check and click in one callback.
   // Mark the action first: observer callbacks must never replay the click.

@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { ApiError } from './api.ts'
 import { CheckIcon, MembersIcon, NextIcon, RefreshIcon } from './chat-icons.tsx'
 import { executionID, taskPath, type ExecutionRun, type ExecutionSnapshot, type ExecutionTask, type RemoteRequest } from './chat-remote-api.ts'
-import { planURL, runLabel, type Actor, type Plan, type PlanRow } from './project-plan.ts'
+import { recommendWorkers, waitingCounts } from './plan-advice.ts'
+import { money, planURL, runLabel, type Actor, type Plan, type PlanRow } from './project-plan.ts'
 
 type Action = 'retry' | 'reassign'
 interface Candidate { worker_id: string; display_name: string; active_tasks: number }
@@ -23,16 +24,7 @@ function failedBranch(row: PlanRow) {
 // cannot be counted as waiting on an operator's recovery decision.
 export function recoveryQueue(rows: PlanRow[]) {
   const visible = rows.filter(r => !r.restricted && !r.done)
-  const dependents = new Map<string, string[]>()
-  for (const r of visible) for (const key of r.waiting) {
-    const next = dependents.get(key) ?? []
-    next.push(r.n.id); dependents.set(key, next)
-  }
-  const count = (id: string) => {
-    const seen = new Set<string>([id])
-    for (const key of seen) for (const child of dependents.get(key) ?? []) seen.add(child)
-    return seen.size - 1
-  }
+  const count = waitingCounts(visible)
   const groups = ['待恢复', '待评审', '派单受阻', '等待调度', '等待前置'] as const
   return groups.map(group => ({ group, items: visible.filter(r => {
     if (failedBranch(r)) return group === '待恢复'
@@ -98,6 +90,7 @@ function recoveryError(error: unknown) {
     if ([401,403,404].includes(error.status)) return '账号或任务权限已变化，请重新打开项目。'
     if (error.status === 409) {
       switch ((error.body as { error?: unknown } | null)?.error) {
+        case 'recovery_owner_review': return '本次运行失败后需要恢复审批，请项目负责人在「巡检与报告」中立即巡检，核对并批准本次恢复。'
         case 'recovery_effects_unresolved': return '请先在可信交付记录中确认旧任务已停止，并核对外部操作的影响。确认前无法重试或改派。'
         case 'recovery_capacity': return '计划或执行者已达并发上限，待有空余名额后再恢复。'
         case 'recovery_budget': return '项目已达预算上限，请联系项目负责人核对预算。'
@@ -133,6 +126,8 @@ export function PlanRecovery(props: Props) {
       else setError('无法核对接手人，请重新匹配。')
     } finally { if (pending.current === controller) pending.current = undefined }
   }
+  const ranked = choices && recommendWorkers(props.plan, row.n, choices)
+  const advisor = target ? ranked?.find(c => c.worker_id === target) : ranked?.[0]
   const valid = reason.trim() !== '' && reason.length <= 500 && (action === 'retry' || choices?.some(c => c.worker_id === target))
   const submit = async () => {
     if (!action || busy || pending.current || !valid) return
@@ -154,8 +149,11 @@ export function PlanRecovery(props: Props) {
     {action === 'reassign' ? <>
       <div className="pm-actions"><label>接手人<select aria-label="接手人" value={target} disabled={!choices?.length} onChange={e => setTarget(e.target.value)}>
         <option value="">{error ? '匹配失败' : !choices ? '正在匹配…' : choices.length ? '选择接手人' : '暂无符合条件的接手人'}</option>
-        {choices?.map(c => <option key={c.worker_id} value={c.worker_id}>{c.display_name} · 在办 {c.active_tasks}{target !== c.worker_id ? ` · ${c.worker_id}` : ''}</option>)}
+        {ranked?.map((c,i) => <option key={c.worker_id} value={c.worker_id}>{!i ? '推荐 · ' : ''}{c.display_name} · 在办 {c.active_tasks}{target !== c.worker_id ? ` · ${c.worker_id}` : ''}</option>)}
       </select></label><button type="button" className="pm-icon" title="重新匹配" aria-label="重新匹配" disabled={!choices && !error} onClick={() => void load()}><RefreshIcon /></button></div>
+      {advisor ? <small>{target ? '当前选择' : '首选'} · {advisor.worker_id} · 已通过资源匹配 · 在办 {advisor.active_tasks} 项
+        {advisor.total ? ` · 同技能已验收 ${advisor.completed}/${advisor.total}${advisor.mean !== undefined ? ' · 平均 ' + money(advisor.mean) : ''}` : ' · 暂无同技能记录'}</small> : null}
+      {ranked && ranked.length > 1 ? <small>优先考虑当前在办较少者，同等负载参考本计划同技能任务的验收率和可比成本。</small> : null}
       {target ? <small role="status">执行者将从 {run.worker_id} 改为 {target}</small> : null}
       {error ? <small role="alert">{error}</small> : null}
     </> : null}

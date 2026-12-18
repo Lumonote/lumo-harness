@@ -35,8 +35,8 @@ export const RUN_TREE_STATUS_LABEL: Record<RunTreeStatus, string> = {
 }
 /** 状态色走 CSS 变量，主题缺省时给出可读的回退色 */
 export const RUN_TREE_STATUS_COLOR: Record<RunTreeStatus, string> = {
-  pending: 'var(--lumo-muted, #8a8f98)', running: 'var(--lumo-accent, #3b82f6)', awaiting_ask: 'var(--lumo-warning, #d97706)',
-  succeeded: 'var(--lumo-success, #16a34a)', failed: 'var(--lumo-danger, #dc2626)', cancelled: 'var(--lumo-muted, #6b7280)',
+  pending: 'var(--lumo-muted)', running: 'var(--lumo-cyan)', awaiting_ask: 'var(--lumo-warn)',
+  succeeded: 'var(--lumo-mint)', failed: 'var(--lumo-danger)', cancelled: 'var(--lumo-muted)',
 }
 const KIND_LABEL: Record<RunTreeNode['kind'], string> = { task: '任务', run: '运行', subagent: '子 Agent' }
 

@@ -58,6 +58,7 @@ export const RoleRoomConversation = ({ room, asks, busy, send, action, answer, c
   const [inspecting, setInspecting] = useState(''), [panel, setPanel] = useConversationDraft<ChatPanel>(draftKey, 'panel', null)
   const [inspectingTool, setInspectingTool] = useState<string>()
   const inspect = (sessionId: string, toolId?: string) => { setInspectingTool(toolId); setInspecting(sessionId) }
+  const [resultKey, setResultKey] = useState('')
   const [reviewing, setReviewing] = useState('')
   useEffect(() => { setReviewing('') }, [draftKey])
   const [workflowTarget, setWorkflowTarget] = useState({ id: '', request: 0 })
@@ -126,6 +127,10 @@ export const RoleRoomConversation = ({ room, asks, busy, send, action, answer, c
     const role = room.roles.find(r => value.startsWith(`@${r.name} `) || value.startsWith(`@${r.name}\n`))
     if (role) { mention(role.id); setText(value.slice(role.name.length + 2)) } else setText(value)
   }
+  const results = (room.workflows ?? []).flatMap(run=>run.handoff ? [] : run.tasks.map(task=>({
+    id:`workflow:${run.id}:${task.id}`, title:task.title, session:task.sessionId, state:projectWorkflowStateLabels[task.state],
+  }))).reverse()
+  const selectedResult=results.find(item=>item.id===resultKey) ?? results[0]
   const timeline = [...room.turns.map((turn, index) => ({ index, kind: 'turn' as const, createdAt: turn.createdAt, turn })), ...(room.workflows ?? []).map(run => ({ kind: 'workflow' as const, createdAt: run.createdAt, run }))]
     .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
   return <section className="lumo-role-conversation" aria-label="角色协同对话">
@@ -133,6 +138,14 @@ export const RoleRoomConversation = ({ room, asks, busy, send, action, answer, c
       <nav className="lumo-room-views" aria-label="群组视图">{([['chat', '对话'], ['trajectory', '轨迹'], ['context', '上下文']] as const).map(([id, label]) =>
         <ChatButton type="button" key={id} variant="ghost" aria-pressed={view === id} onClick={() => { setPanel(null); setView(id) }}>{label}</ChatButton>)}</nav>
     </header>
+    {view==='chat' && selectedResult ? <div className="lumo-room-results">
+      <select value={selectedResult.id} aria-label="选择群组任务" onChange={e=>setResultKey(e.target.value)}>
+        {results.map(item=><option key={item.id} value={item.id}>{item.state} · {item.title}</option>)}
+      </select>
+      <ChatButton type="button" variant="ghost" onClick={()=>{setReviewing('');locate(selectedResult.id)}}>定位执行</ChatButton>
+      {selectedResult.session ? <ChatButton type="button" variant="ghost" onClick={()=>inspect(selectedResult.session!)}>查看会话</ChatButton> : null}
+      {selectedResult.session && reviewRequest ? <ChatButton type="button" variant="ghost" onClick={()=>{setPanel(null);setReviewing(selectedResult.session!)}}>查看成果与审阅</ChatButton> : null}
+    </div> : null}
     {view === 'chat' ? <RoomExecutionOverview room={room} asks={asks} toolConfig={toolConfig} locate={locate} permissions={showPermissions} /> : null}
     {draftError || context.error ? <p role="alert">{draftError || context.error}</p> : null}
     {reviewing && reviewRequest ? <div className="lumo-room-review"><ChatButton type="button" onClick={() => setReviewing('')}>关闭代码审阅</ChatButton><DiffReviewPanel key={reviewing} request={reviewRequest} initialSession={reviewing} /><WorktreeReviewPanel request={reviewRequest} session={reviewing} /></div> : null}

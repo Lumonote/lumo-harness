@@ -129,7 +129,7 @@ function TrendChart({
   const current = values.reduce((sum, value) => sum + value, 0)
   const labelIndices = [...new Set(days.length <= 1 ? [0] : [0, Math.floor((days.length - 1) / 2), days.length - 1])]
   const labels = labelIndices.flatMap(index => days[index] === undefined ? [] : [{ day: days[index]!, index }])
-  const color = tone === 'tokens' ? 'var(--tu-blue)' : 'var(--lumo-cyan, #16866b)'
+  const color = tone === 'tokens' ? 'var(--tu-blue)' : 'var(--lumo-cyan)'
   const areaPoints = points.length > 0 ? `24,174 ${points.join(' ')} 736,174` : ''
 
   return <article className="lumo-token-usage-chart-card">
@@ -141,7 +141,7 @@ function TrendChart({
         <polyline points={points.join(' ')} fill="none" stroke={color} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
         {days.length <= 30 ? points.map((point, index) => {
           const [cx, cy] = point.split(',')
-          return <circle key={days[index]!.day} cx={cx} cy={cy} r="3" fill={color} stroke="var(--lumo-panel, #fff)" strokeWidth="2" />
+          return <circle key={days[index]!.day} cx={cx} cy={cy} r="3" fill={color} stroke="var(--lumo-panel)" strokeWidth="2" />
         }) : null}
         {labels.map(({ day, index }) => {
           const x = days.length <= 1 ? 380 : 24 + (index / (days.length - 1)) * 712

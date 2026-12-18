@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react'
 import { readExecution, runPath, type ExecutionSnapshot, type RemoteRequest } from './chat-remote-api.ts'
-import { ApiError } from './api.ts'
+import { FileTypeIcon, RefreshIcon, ShieldIcon } from './chat-icons.tsx'
+import { api, ApiError } from './api.ts'
 import { deliveryOutcome, failureLabel, runLabel, schedulingLabel, type Actor, type Plan, type PlanRow } from './project-plan.ts'
 import { matchingRun, PlanRecovery } from './plan-recovery.tsx'
+import { DeliveryVersions } from './delivery-versions.tsx'
+import { ProjectMemoryPanel } from './project-memory-panel.tsx'
 
 interface Audit { event: string; actor: string; created_at: string; detail?: Record<string, unknown> }
 interface Props { request: RemoteRequest; plan: Plan; row: PlanRow; actor: Actor; editable: boolean; task: string; initialRun?: string; open?: ((id: string) => void) | undefined; refresh(): void }
@@ -51,7 +54,7 @@ function DeliveryReceipt({ request, realm, task, run }: Pick<Props, 'request' | 
     })
     return () => controller.abort()
   }, [request, realm, task, run])
-  return <small>{message}</small>
+  return <div className="pm-dlv-receipt"><ShieldIcon size={16}/><span>{message}</span></div>
 }
 
 export function PlanEvidence(props: Props) {
@@ -70,6 +73,7 @@ export function PlanEvidence(props: Props) {
 function EvidenceRead(props: Props & { attempt: string; select(id: string): void; reload(): void; finish(message: string, failed: boolean): void }) {
   const { request, plan: { project }, actor: { realm }, task, open, attempt, select } = props
   const [error, setError] = useState(''), [busy, setBusy] = useState(false)
+  const [memory, setMemory] = useState(false)
   const [result, setResult] = useState<{ snapshot: ExecutionSnapshot; events: Audit[] | null }>()
   useEffect(() => {
     const controller = new AbortController(), { signal } = controller
@@ -90,7 +94,7 @@ function EvidenceRead(props: Props & { attempt: string; select(id: string): void
     {error ? <p role="alert">{error}</p> : null}
     {!snapshot && !error ? <small>正在核对交付证据…</small> : null}
     {snapshot ? <>
-      <div className="pm-actions"><b>{snapshot.task.title}</b><small>{run && run.id !== snapshot.runs[0]?.id ? '历史运行 · 不作为当前验收依据'
+      <div className="pm-line pm-dlv-run-title"><b>{snapshot.task.title}</b><small>{run && run.id !== snapshot.runs[0]?.id ? '历史运行 · 不作为当前验收依据'
         : deliveryOutcome(snapshot.task.business_state, run?.state) || '尚无验收记录'}</small>
         {open ? <button type="button" onClick={() => open(task)}>协作与评审</button> : null}</div>
       {snapshot.runs.length ? <div className="pm-runs" role="group" aria-label="选择运行记录">
@@ -108,11 +112,21 @@ function EvidenceRead(props: Props & { attempt: string; select(id: string): void
       </p> : null}
       {run ? <DeliveryReceipt key={run.id} request={request} realm={realm} task={task} run={run.id} /> : null}
       {snapshot.resultError || snapshot.artifactError ? <p role="alert">{[snapshot.resultError, snapshot.artifactError].filter(Boolean).join(' · ')}</p> : null}
+      <div className="pm-dlv-result"><b>执行回执</b>
       <p>{snapshot.result?.summary || '尚无执行回执'}</p>
-      {snapshot.artifacts.map(a => <small key={a.id}>{a.name} · {a.sha256 || a.id}</small>)}
+      {snapshot.result?.manifest_digest ? <small>输出清单 SHA-256 · {snapshot.result.manifest_digest}</small> : null}
+      {snapshot.result?.files?.map((f, i) => <small className="pm-dlv-artifact" key={i}><FileTypeIcon path={f.name} size={18}/>受控文件 · {f.name}</small>)}
+      {snapshot.artifacts.map(a => <small className="pm-dlv-artifact" key={a.id}><FileTypeIcon path={a.name} size={18}/>{a.name} · {a.sha256 || a.id}</small>)}
+      </div>
+      {current ? <DeliveryVersions {...props} snapshot={snapshot} /> : null}
+      {open && request === api && current && props.row.done && snapshot.result?.state === 'COMPLETED' ? <section>
+        <button type="button" aria-expanded={memory} onClick={() => setMemory(value => !value)}>复用为项目记忆</button>
+        {memory ? <ProjectMemoryPanel request={request} scope={props.actor} projectId={project} snapshot={snapshot}
+          onOpenTask={value => open(value.id)} /> : null}
+      </section> : null}
       {result?.events ? <details><summary>任务审计 · {result.events.length}</summary>{result.events.map((event, i) => <small key={i}>{new Date(event.created_at).toLocaleString()} · {event.actor} · {auditLabel(event)}</small>)}</details> : <small>审计记录不可用</small>}
       <PlanRecovery {...props} snapshot={snapshot} busy={busy} setBusy={setBusy} />
     </> : null}
-    <button type="button" disabled={busy} onClick={props.reload}>刷新证据</button>
+    <button type="button" disabled={busy} onClick={props.reload}><RefreshIcon/>刷新证据</button>
   </>
 }

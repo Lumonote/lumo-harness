@@ -2116,7 +2116,7 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
     for (const key of ['q', 'status', 'role', 'sort', 'limit', 'offset']) for (const value of incoming.getAll(key)) params.append(key, value)
     const result = await upstream(config, identity, 'projects', `/v1/projects/directory?${params}`, req)
     writeUpstream(res, result.ok && result.data && typeof result.data === 'object'
-      ? { ...result, data: { ...result.data, viewer: { realm: identity.realm, userId: identity.userId } } }
+      ? { ...result, data: { ...result.data, portfolio_batch: true, viewer: { realm: identity.realm, userId: identity.userId } } }
       : result)
     return
   }

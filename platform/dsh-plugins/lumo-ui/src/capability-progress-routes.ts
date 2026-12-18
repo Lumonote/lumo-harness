@@ -56,12 +56,27 @@ export async function handleCapabilityProgressRoutes(req: IncomingMessage, res: 
   }
 
 
+  if (pathname === '/lumo/api/projects/portfolio/summary') {
+    if (!requireClusterReady(config, res)) return true
+    if (req.method !== 'GET') { writeJson(res, 405, { error: 'method not allowed' }); return true }
+    const params = new URL(req.url ?? '/', 'http://lumo.local').searchParams
+    if (params.size < 1 || params.size > 12 || [...params.keys()].some(key => key !== 'project')) {
+      writeJson(res, 400, { error: 'invalid portfolio batch' }); return true
+    }
+    writeUpstream(res, await upstream(config, identity, 'governance', `/v1/workforce/portfolio?${params}`, req))
+    return true
+  }
   if (pathname === '/lumo/api/workforce/inbox') {
     if (!requireClusterReady(config, res)) return true
+    if (req.method === 'PUT') {
+      try { writeUpstream(res, await upstream(config, identity, 'governance', '/v1/workforce/inbox', req, 'PUT', await readBody(req, 64 << 10))) }
+      catch (error) { writeJson(res, error instanceof RangeError ? 413 : 400, { error: 'invalid inbox update' }) }
+      return true
+    }
     if (req.method !== 'GET') { writeJson(res, 405, { error: 'method not allowed' }); return true }
     const params = new URLSearchParams()
     const incoming = new URL(req.url ?? '/', 'http://lumo.local').searchParams
-    for (const key of ['category', 'limit', 'cursor']) for (const value of incoming.getAll(key)) params.append(key, value)
+    for (const key of ['category', 'limit', 'cursor', 'summary']) for (const value of incoming.getAll(key)) params.append(key, value)
     writeUpstream(res, await upstream(config, identity, 'governance', `/v1/workforce/inbox?${params}`, req)); return true
   }
   if (pathname === '/lumo/api/workforce/flow-inbox' || pathname === '/lumo/api/workforce/automation-inbox') {

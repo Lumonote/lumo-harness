@@ -9,6 +9,7 @@ export interface PlanNode {
 export interface PlanSpec { title: string; cluster: string; reviewer: string; parallel: number; person_limit?: number; reminder_hours: number; nodes: PlanNode[] }
 export interface Binding {
   attempt?: number; run?: string
+  delivery_attempts?: number; queued_since?: string; retry_at?: string; delivering?: boolean
   scheduling?: 'pending' | 'deferred' | 'queued'; avoid_node?: string; failure_kind?: string
   task?: string; state?: string; business?: string; node?: string; worker?: string; cost?: number; updated?: string; restricted?: boolean; issue?: string
   inputs?: Array<{ node: string; run: string; digest: string }>
@@ -70,6 +71,9 @@ function validateBindings(p: Plan) {
       || (b.attempt !== undefined && !positiveInt(b.attempt, Number.MAX_SAFE_INTEGER))
       || (b.run !== undefined && (!key(b.run) || !b.task || !b.attempt))
       || (b.scheduling !== undefined && (!['pending','deferred','queued'].includes(b.scheduling) || !b.run || b.state !== 'QUEUED' || !!b.node))
+      || (b.delivery_attempts !== undefined && !positiveInt(b.delivery_attempts,Number.MAX_SAFE_INTEGER,0))
+      || [b.queued_since,b.retry_at].some(t => t !== undefined && (typeof t !== 'string' || !Number.isFinite(Date.parse(t))))
+      || (b.delivering !== undefined && typeof b.delivering !== 'boolean')
       || (b.avoid_node !== undefined && (!b.run || !executionID(b.avoid_node)))
       || (b.failure_kind !== undefined && typeof b.failure_kind !== 'string')
       || (b.cost !== undefined && !Number.isFinite(b.cost)) || (b.updated !== undefined && !Number.isFinite(Date.parse(b.updated)))
@@ -156,12 +160,12 @@ export function failureLabel(kind?: string) {
 
 export function schedulingLabel(b: Binding) {
   if (b.state !== 'QUEUED' || b.node) return ''
-  switch (b.scheduling) {
-    case 'pending': return '等待提交调度'
-    case 'deferred': return '调度请求发送失败，将自动重试'
-    case 'queued': return '调度器已接收，等待可用节点'
-    default: return '等待节点调度'
-  }
+  const status = b.delivering ? '正在提交调度' : b.scheduling === 'pending' ? '等待提交调度'
+    : b.scheduling === 'deferred' ? '调度请求发送失败，将自动重试'
+      : b.scheduling === 'queued' ? '调度器已接收，等待可用节点' : '等待节点调度'
+  const clock = (value: string) => new Date(value).toISOString().slice(5,19).replace('T',' ') + ' UTC'
+  return [status, b.delivery_attempts ? `已尝试投递 ${b.delivery_attempts} 次` : '',
+    b.queued_since ? `排队始于 ${clock(b.queued_since)}` : '', b.retry_at && !b.delivering ? `计划重试 ${clock(b.retry_at)}` : ''].filter(Boolean).join(' · ')
 }
 
 // The business workflow can remain EXECUTING after the current run has failed.

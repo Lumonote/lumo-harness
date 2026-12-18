@@ -25,7 +25,7 @@ interface Command { name: string; label: string; run(): void }
 interface ProjectFile { path: string; name: string; directory: boolean }
 interface Candidate { id: string; label: string; description: string; kind: 'command' | 'skill' | 'member' | 'file' | 'folder'; member?: Member; pick(): void }
 export function AgentComposerInput({ value, onChange, label, inputRef, maxLength, disabled, scopePath, context, setContext, members = [], mention, commands, engineCommands = [], send }: {
-  value: string; onChange(value: string): void; label: string; inputRef?: RefObject<HTMLTextAreaElement | null>; maxLength?: number; disabled: boolean
+  value: string; onChange(value: string): void; label: string; inputRef?: RefObject<HTMLTextAreaElement>; maxLength?: number; disabled: boolean
   scopePath: string; context: PromptContext; setContext(value: PromptContext): void; members?: Member[]; mention?(id: string): void; commands: Command[]; engineCommands?: Array<{ name: string; description: string; input?: { hint: string } }> | undefined; send(): void
 }) {
   const ownRef = useRef<HTMLTextAreaElement>(null), textarea = inputRef ?? ownRef, menu = useRef<HTMLDivElement>(null), id = useId()

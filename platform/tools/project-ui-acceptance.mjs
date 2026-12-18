@@ -85,7 +85,7 @@ async function workbenchEdges(page, png, checks) {
   }, { image: `data:image/png;base64,${png.toString('base64')}`, checks })
 }
 
-export async function runProjectUI(path) {
+export async function runProjectUI(path, { dependenciesOnly = false } = {}) {
   const { chromium } = require(process.env.LUMO_PLAYWRIGHT_MODULE || 'playwright')
   const browser = await chromium.launch({ headless: true, executablePath: process.env.LUMO_CHROMIUM_EXECUTABLE })
   const errors = [], results = []
@@ -100,7 +100,7 @@ export async function runProjectUI(path) {
       const button = name => page.getByRole('button', { name, exact: typeof name === 'string' })
       const shot = async name => {
         await page.locator('.lumo-sheet').evaluateAll(els => els.forEach(el => el.getAnimations().forEach(a => a.finish())))
-        const overflow = await page.locator('.lumo-sheet,.pm-work,.pm-board,.pm-kpis,.pm-actions,.pm-entry,.pm-gantt,.pm-tabs,.pm-editor,.pm-trajectory,.pm-portfolio,.pm-fields,.lumo-cluster-form,.lumo-form-actions,.pm-report-stat,.pm-recovery-list,.pm-evidence').evaluateAll(elements =>
+        const overflow = await page.locator('.lumo-sheet,.pm-work,.pm-wide,.pm-dependencies,.pm-board,.pm-kpis,.pm-actions,.pm-entry,.pm-gantt,.pm-tabs,.pm-editor,.pm-trajectory,.pm-portfolio,.pm-fields,.lumo-cluster-form,.lumo-form-actions,.pm-report-stat,.pm-recovery-list,.pm-evidence').evaluateAll(elements =>
           elements.filter(el => el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 2).map(el => [el.className, el.clientWidth, el.scrollWidth]))
         const png = await page.screenshot({ path: join(dirname(path), `${width}-${name}.png`), scale: 'css', animations: 'disabled' })
         const count = await checkControlRows(page.locator('body'), `${width}-${name}`)
@@ -122,7 +122,32 @@ export async function runProjectUI(path) {
         }
         if (fills[1] >= fills[0]) edgeFaults.push(`${name} background did not darken`)
       }
+      const verifyDependencies = async () => {
+        await button('关闭项目详情').click()
+        await page.getByText('项目组合与资源占用', { exact: true }).click()
+        await button('全部活跃项目').click()
+        await page.getByText(/高优先级任务等待中/u).waitFor()
+        const toggle = page.getByText('跨项目依赖推演', { exact:true })
+        await toggle.click()
+        const before = page.getByLabel('跨项目前置任务', { exact:true })
+        const after = page.getByLabel('跨项目下游任务', { exact:true })
+        await before.selectOption(JSON.stringify(['mobile','plan-mobile','A']))
+        await after.selectOption(JSON.stringify(['payments','plan-payments','A']))
+        await button('添加模拟依赖').click()
+        await page.getByLabel('额外延误天数').fill('2')
+        await page.getByText('预计推迟 · 2 个项目（含来源）', { exact:true }).waitFor()
+        await after.selectOption(JSON.stringify(['mobile','plan-mobile','A']))
+        await button('添加模拟依赖').click()
+        await page.getByText(/这条依赖会形成循环/u).waitFor()
+        await page.locator('.pm-whatif').scrollIntoViewIfNeeded()
+        await shot('cross-project')
+        if (dependenciesOnly) {
+          await button(/支付接入 · A · 支付结果页.*推迟 2 天/u).click()
+          await page.getByText('核对交易结果与回执状态').waitFor()
+        } else await toggle.click()
+      }
       await page.goto(pathToFileURL(path).href)
+      if (dependenciesOnly) { await verifyDependencies(); await page.close(); continue }
       await button('巡检与报告').click()
       await page.getByText('已升级 · 更新超时').waitFor()
       await page.getByLabel('只看已升级').check()
@@ -143,7 +168,7 @@ export async function runProjectUI(path) {
       await page.getByLabel('本次避开节点 node-03').check()
       await themedShot('reassign', '.pm-recovery', [
         ['.pm-recovery', 1.35],
-        ['.pm-recovery select', 1.35], ['.pm-recovery textarea', 1.35],
+        ['.pm-recovery select', 3], ['.pm-recovery textarea', 3],
         ['.pm-recovery-actions button:not(.pm-primary)', 1.35],
       ])
       await button('确认改派').click()
@@ -180,6 +205,11 @@ export async function runProjectUI(path) {
       await button('全部 3 项').click()
       await button('看板').click()
       await shot('board')
+      await button('全屏查看').click()
+      await page.getByRole('dialog', { name: '任务看板' }).waitFor()
+      await shot('full-board')
+      await page.keyboard.press('Escape')
+      await button('全屏查看').waitFor()
       await button(/B · 搜索页面/u).click()
       await page.getByText('页面测试通过').waitFor()
       await page.getByText('待独立审核 · reviewer').waitFor()
@@ -201,7 +231,30 @@ export async function runProjectUI(path) {
       await button(/验收结果 · 已验收/u).waitFor()
       await shot('review-events')
       await button('排期').click()
+      await page.locator('.pm-calendar').first().scrollIntoViewIfNeeded()
       await shot('schedule')
+      await page.getByText(/模拟排期/u).click()
+      await page.getByLabel('延期任务').selectOption('B')
+      await page.getByText(/模拟结果 · 总工期 \+1 天/u).waitFor()
+      await page.getByText(/模拟结果 · 总工期/u).scrollIntoViewIfNeeded()
+      await shot('schedule-preview')
+      await button('恢复当前方案').click()
+      await button('依赖图').click()
+      await page.getByLabel('聚焦任务').selectOption('C')
+      await page.getByText('直接前置 · 2').waitFor()
+      await shot('dependencies')
+      await button('全屏查看').click()
+      await page.getByRole('dialog', { name: '交付排期' }).waitFor()
+      await button('资源').click()
+      await button('推荐执行者').click()
+      await page.getByText(/推荐 接口开发/u).waitFor()
+      await shot('capacity')
+      await button('退出全屏').click()
+      await button('交付').click()
+      await page.getByText('交付核对', { exact:true }).waitFor()
+      await page.getByText(/里程碑费用与复盘/u).click()
+      await page.locator('.pm-delivery-review').scrollIntoViewIfNeeded()
+      await shot('delivery')
       await button('报告').click()
       await button('周报').click()
       await shot('report')
@@ -226,17 +279,24 @@ export async function runProjectUI(path) {
       assert(await button('保存巡检设置').isDisabled())
       await page.getByLabel('持续风险升级（小时）').fill('8')
       assert(await button('保存巡检设置').isEnabled())
-      await shot('manager-settings')
+      const settingsField = '.pm-manager-fields select:enabled'
+      await themedShot('manager-settings', '.pm-manager-fields', [[settingsField,3]])
+      assert.deepEqual(edgeFaults, [], `${width} settings edges: ${edgeFaults.join(', ')}`)
       await page.locator('summary').filter({ hasText: '项目预算' }).click()
       await page.getByLabel('预算操作').selectOption('reset')
       assert.equal(await button('保存预算').isDisabled(), true)
       await page.getByLabel('确认重置本期剩余额度').check()
       assert.equal(await button('保存预算').isEnabled(), true)
       await shot('budget')
-      await button('关闭项目详情').click()
-      await page.getByText('项目组合与资源占用', { exact: true }).click()
-      await button('全部活跃项目').click()
+      await verifyDependencies()
+      await button('全部执行者').click()
+      await shot('portfolio-resources')
+      await button('执行节点').click()
+      await shot('portfolio-devices')
+      await button('共用资源').click()
       await page.getByText(/高优先级任务等待中/u).click()
+      await page.getByLabel('模拟资源名额').selectOption('1')
+      await page.getByText(/试算等待 1 天/u).waitFor()
       await shot('portfolio')
       await button(/支付接入 · 支付结果页/u).click()
       await page.getByText('核对交易结果与回执状态').waitFor()
@@ -254,7 +314,9 @@ export async function runProjectUI(path) {
       const trigger = button('选择角色 1 模型')
       await trigger.scrollIntoViewIfNeeded()
       const before = await trigger.boundingBox()
-      await shot('group-roles')
+      const nameField = '.lumo-role-cards input[aria-label="角色 1 名称"]'
+      await themedShot('group-roles', nameField, [[nameField,3]])
+      assert.deepEqual(edgeFaults, [], `${width} group input edges: ${edgeFaults.join(', ')}`)
       await trigger.click()
       const model = page.getByLabel('角色 1 模型',{exact:true})
       await model.selectOption('extended-context-model-for-cross-team-projects')
@@ -270,8 +332,8 @@ export async function runProjectUI(path) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  if (!process.argv[2]) throw Error('Specify a new output directory [--build-only]')
+  if (!process.argv[2]) throw Error('Specify a new output directory [--build-only|--dependencies-only]')
   const path = await buildProjectPreview(resolve(process.argv[2]))
   console.log(path)
-  if (!process.argv.includes('--build-only')) console.log(await runProjectUI(path))
+  if (!process.argv.includes('--build-only')) console.log(await runProjectUI(path, { dependenciesOnly: process.argv.includes('--dependencies-only') }))
 }

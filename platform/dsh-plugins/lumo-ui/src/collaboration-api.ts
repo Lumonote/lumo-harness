@@ -14,7 +14,7 @@ export async function collaborationRoute(req: IncomingMessage, _res: ServerRespo
   if (!links && !memories && !plans) return false
   if (req.method !== 'GET' && req.method !== 'POST') { deps.reject(405, 'method not allowed'); return true }
   const params = new URLSearchParams()
-  for (const key of plans ? ['id', 'room', 'offset', 'defaults', 'events', 'after', 'before', 'known', 'manager'] : links ? ['conversation_kind', 'conversation_id', 'role_id', 'project_id', 'limit', 'cursor'] : ['state', 'q', 'space_id', 'limit', 'cursor']) {
+  for (const key of plans ? ['id', 'room', 'offset', 'defaults', 'events', 'after', 'before', 'known', 'manager', 'delivery'] : links ? ['conversation_kind', 'conversation_id', 'role_id', 'project_id', 'limit', 'cursor'] : ['state', 'q', 'space_id', 'limit', 'cursor']) {
     for (const value of url.searchParams.getAll(key)) params.append(key, value)
   }
   let body: Buffer | undefined

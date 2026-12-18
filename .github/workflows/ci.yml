@@ -175,6 +175,7 @@ jobs:
           # Compile CSS modules with the upstream package's own preset. A tsc
           # re-export alone points at styles absent from lib/types on clean CI.
           pnpm --dir ../deepseek-harness/packages/client/ui-primitives exec tsdown
+          pnpm --dir ../deepseek-harness/packages/client/ui-theme exec tsdown
           # The assembly regression loads the public browser module factory.
           pnpm --dir ../deepseek-harness --filter @deepseek-ai/dsh-client-ui-renderer run bundle
 
@@ -205,13 +206,21 @@ jobs:
 
       - name: Install fixed browser acceptance runtime
         run: |
-          npm install --prefix "$RUNNER_TEMP/lumo-ui-browser" --no-save --package-lock=false playwright@1.58.2
+          npm install --prefix "$RUNNER_TEMP/lumo-ui-browser" --no-save --package-lock=false playwright@1.58.2 esbuild@0.28.2
           node "$RUNNER_TEMP/lumo-ui-browser/node_modules/playwright/cli.js" install --with-deps chromium
 
       - name: Source UI browser, viewport, keyboard and error recovery acceptance
         env:
           LUMO_PLAYWRIGHT_MODULE: ${{ runner.temp }}/lumo-ui-browser/node_modules/playwright/index.mjs
         run: node tools/ui-acceptance-fixture.mjs --output "$RUNNER_TEMP/lumo-ui-acceptance" --headless
+
+      - name: Project recovery, delivery and group collaboration across viewports
+        env:
+          LUMO_PLAYWRIGHT_MODULE: ${{ runner.temp }}/lumo-ui-browser/node_modules/playwright/index.js
+          NODE_PATH: ${{ runner.temp }}/lumo-ui-browser/node_modules
+        run: |
+          node tools/project-ui-acceptance.mjs "$RUNNER_TEMP/lumo-ui-acceptance/projects"
+          LUMO_PLAYWRIGHT_MODULE="$RUNNER_TEMP/lumo-ui-browser/node_modules/playwright/index.mjs" node tools/group-ui-acceptance.mjs --output "$RUNNER_TEMP/lumo-ui-acceptance/groups"
 
       - name: Preserve browser acceptance evidence
         if: always()

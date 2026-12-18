@@ -1,0 +1,23 @@
+.lumo-inbox-focus {display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:12px 0}
+.lumo-inbox-focus button,.lumo-inbox-focus select,.lumo-inbox-bulk button {
+  border-radius:8px; border:1px solid color-mix(in srgb,currentColor 20%,transparent);
+  background:transparent; color:inherit; padding:7px 12px; font:inherit; cursor:pointer; min-height:38px;
+}
+.lumo-inbox-focus [aria-pressed=true] {color:var(--ui-focus);background:color-mix(in srgb,currentColor 9%,transparent);border-color:currentColor;font-weight:600;box-shadow:inset 0 0 0 1px currentColor}
+.lumo-inbox-focus button:disabled,.lumo-inbox-bulk button:disabled {opacity:.55;cursor:default}
+.lumo-inbox-focus button span {font-variant-numeric:tabular-nums;margin-inline-start:8px}
+.lumo-inbox-bulk {display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-block:12px}
+.lumo-inbox-bulk label,.lumo-inbox-pick {display:flex;gap:6px;align-items:center;cursor:pointer}
+.lumo-inbox-focus button:focus-visible,.lumo-inbox-bulk button:focus-visible {outline:2px solid currentColor;outline-offset:2px}
+.lumo-personal-inbox > label {display:inline-flex;align-items:center;gap:10px;margin-block:8px}
+.lumo-personal-inbox .lumo-inbox-bulk {background:var(--ui-canvas);border:1px solid var(--ui-panel-edge);padding:10px;border-radius:9px}
+.lumo-personal-inbox .lumo-market-note-grid > article {border:1px solid var(--ui-panel-edge);background:var(--ui-paper);box-shadow:var(--ui-shadow)}
+.lumo-personal-inbox .lumo-market-note-grid article[data-priority=urgent]{border-inline-start:3px solid var(--lumo-danger)}
+.lumo-inbox-brief {display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;font-variant-numeric:tabular-nums;margin-block:8px 14px;border:1px solid var(--ui-panel-edge);border-radius:11px;background:var(--ui-paper);box-shadow:var(--ui-shadow);padding:10px 14px}
+.lumo-inbox-brief button {background:var(--ui-canvas);color:var(--ui-focus);border:1px solid var(--ui-key-edge);border-radius:7px;box-shadow:var(--ui-button-shadow);padding:8px 12px;cursor:pointer;font-weight:600}
+.lumo-inbox-brief button:hover {border-color:currentColor}
+.lumo-room-results {display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-width:0;padding:6px 12px;font-size:12px}
+.lumo-room-results select{max-width:min(100%,28ch);font:inherit;color:inherit;background:transparent;border:1px solid color-mix(in srgb,currentColor 24%,transparent);border-radius:8px;padding:6px}
+@media (pointer:coarse),(max-width:600px) {
+  .lumo-inbox-focus button,.lumo-inbox-bulk button,.lumo-inbox-focus select,.lumo-room-results select {min-height:44px}
+}

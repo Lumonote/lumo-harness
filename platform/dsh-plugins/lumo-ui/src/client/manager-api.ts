@@ -3,6 +3,8 @@ import { planURL, type Actor } from './project-plan.ts'
 
 export interface ManagerScope { request: RemoteRequest; project: string; actor: Actor; editable: boolean }
 export interface Settings {
+  notify?: '' | 'owners' | 'members'
+  review_repeat?: boolean
   revision: number; enabled: boolean; minutes: number; escalate_hours: number
   daily: boolean; weekly: boolean; hour_utc: number; weekday: number
 }
@@ -14,7 +16,7 @@ export const reasons = {
   at_risk: ['进度风险', '核对负责人最近汇报和交接计划'],
   stale: ['更新超时', '联系负责人确认实际进度和下一步'],
 } as const
-export type Risk = { task: string; title: string; reason: keyof typeof reasons; since: string; escalated: boolean }
+export type Risk = { recovery?: {run:string;attempt:number;granted:boolean}; task: string; title: string; reason: keyof typeof reasons; since: string; escalated: boolean }
 export interface ManagerConfig {
   role: string; project: string; user: string; realm: string
   watch: { settings: Settings; checked?: string; failed?: string; next?: string }
@@ -23,17 +25,18 @@ export interface Report extends ManagerConfig {
   selected: string; reports: string[]; generated: string | null
   summary: { total: number; active: number; accepted: number; review: number; changed: number; escalated: number; risks: Risk[] }
 }
-export type Operation = { mode: 'config'; update?: Settings } | { mode: 'report'; selected: string; inspect?: number }
+export type Operation = { mode: 'config'; update?: Settings } | { mode: 'report'; selected: string; inspect?: number; review?: {task_id:string;run_id:string;expected:number;action:'approve_recovery'|'revoke_recovery'} }
 const count = (n: number, max = Number.MAX_SAFE_INTEGER, min = 0) => Number.isSafeInteger(n) && n >= min && n <= max
 const date = (v: unknown) => typeof v === 'string' && Number.isFinite(Date.parse(v))
 export function validSettings(m: Settings) {
-  return !!m && count(m.revision) && [m.enabled,m.daily,m.weekly].every(x => typeof x === 'boolean')
+  return !!m && (m.notify === undefined || ['','owners','members'].includes(m.notify))
+    && (m.review_repeat === undefined || typeof m.review_repeat === 'boolean') && count(m.revision) && [m.enabled,m.daily,m.weekly].every(x => typeof x === 'boolean')
     && [15,60,240].includes(m.minutes) && count(m.escalate_hours,720,1) && count(m.hour_utc,23) && count(m.weekday,7,1)
 }
 export async function managerAPI({ request, actor, project }: ManagerScope, op: Operation, signal: AbortSignal) {
   const selected = op.mode === 'config' ? 'config' : op.selected
   const write = op.mode === 'config' ? op.update && { action: 'manager', manager: op.update }
-    : op.inspect && { action: 'inspect', expected: op.inspect }
+    : op.review ?? (op.inspect && { action: 'inspect', expected: op.inspect })
   const data = await request<Report>(planURL(project) + (write ? '' : `?manager=${encodeURIComponent(selected)}`), {
     signal, cache: 'no-store', ...(write ? { method: 'POST', body: JSON.stringify({ ...write, expected_user: actor.userId, expected_realm: actor.realm }) } : {}),
   })
@@ -47,7 +50,9 @@ export async function managerAPI({ request, actor, project }: ManagerScope, op: 
     || (selected !== 'latest' && !data.reports.includes(selected)) || (data.generated !== null && !date(data.generated))
     || !s || !count(s.total) || (!data.generated && s.total > 0) || !Array.isArray(s.risks) || s.risks.length > s.total
     || ![s.active,s.accepted,s.review,s.changed,s.escalated].every(v => count(v,s.total))
-    || !s.risks.every(v => v && executionID(v.task) && typeof v.title === 'string' && Object.hasOwn(reasons,v.reason) && typeof v.escalated === 'boolean' && date(v.since))
+    || !s.risks.every(v => v && executionID(v.task) && typeof v.title === 'string' && Object.hasOwn(reasons,v.reason) && typeof v.escalated === 'boolean' && date(v.since)
+      && (v.recovery === undefined || (selected === 'latest' && data.role === 'owner' && executionID(v.recovery?.run)
+        && count(v.recovery.attempt,Number.MAX_SAFE_INTEGER,2) && typeof v.recovery.granted === 'boolean')))
     || s.escalated !== s.risks.filter(v => v.escalated).length || new Set(s.risks.map(v => v.task)).size !== s.risks.length) throw Error('巡检报告响应无效')
   return { mode: 'report' as const, data }
 }

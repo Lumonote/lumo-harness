@@ -29,6 +29,16 @@ func (s *Server) projectPlans(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	q := r.URL.Query()
+	inventory := q.Get("delivery") == "page"
+	if q.Has("delivery") {
+		single := q.Get("delivery") == "1" && len(q["id"]) == 1 && q.Get("id") != ""
+		paged := inventory && len(q["offset"]) == 1 && q.Get("offset") != ""
+		if r.Method != http.MethodGet || len(q) != 2 || len(q["delivery"]) != 1 || !(single || paged) {
+			writeError(w, http.StatusBadRequest, "invalid_delivery", "请选择单份计划或一页项目成果")
+			return
+		}
+	}
 	if r.Method == http.MethodGet && r.URL.Query().Has("manager") {
 		if len(r.URL.Query()) != 1 || len(r.URL.Query()["manager"]) != 1 {
 			writeError(w, 400, "invalid_report", "巡检与计划查询不能混用")
@@ -66,7 +76,7 @@ func (s *Server) projectPlans(w http.ResponseWriter, r *http.Request) {
 			s.previewReassignment(w, r, c, project, change)
 			return
 		}
-		if change.Action == "manager" || change.Action == "inspect" {
+		if change.Action == "manager" || change.Action == "inspect" || change.Action == "approve_recovery" || change.Action == "revoke_recovery" {
 			s.projectManager(w, r, c, project, "", &change)
 			return
 		}
@@ -103,7 +113,6 @@ func (s *Server) projectPlans(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]string{"id": id, "project": project})
 		return
 	}
-	q := r.URL.Query()
 	withEvents := q.Get("events") == "1"
 	if withEvents && (q.Get("id") == "" || q.Has("offset") || q.Has("before") && q.Has("after")) || !withEvents && (q.Has("before") || q.Has("after")) {
 		writeError(w, 400, "invalid_activity", "请选择单份计划和一个轨迹方向")
@@ -118,14 +127,18 @@ func (s *Server) projectPlans(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	plans, history, role, err := s.store.ProjectPlans(ctx, c.realm, project, c.userID, q.Get("id"), q.Get("room"), offset, isRealmAdmin(c))
+	read, limit := s.store.ProjectPlans, 20
+	if q.Has("delivery") {
+		read, limit = s.store.ProjectDeliveryPlans, store.DeliveryPageSize
+	}
+	plans, history, role, err := read(ctx, c.realm, project, c.userID, q.Get("id"), q.Get("room"), offset, isRealmAdmin(c))
 	if err != nil {
 		s.respondStoreError(w, err)
 		return
 	}
-	more := len(plans) > 20
+	more := len(plans) > limit
 	if more {
-		plans = plans[:20]
+		plans = plans[:limit]
 	}
 	allowed, err := s.taskPageAccess(ctx, c)
 	if err != nil {
@@ -149,6 +162,46 @@ func (s *Server) projectPlans(w http.ResponseWriter, r *http.Request) {
 		filterPlanInputs(p)
 	}
 	result := map[string]any{"role": role, "user": c.userID, "realm": c.realm, "project": project, "more": more}
+	if inventory {
+		groups := make([]map[string]any, 0, len(plans))
+		for _, plan := range plans {
+			items, err := s.store.ReadPlanDelivery(ctx, plan, c.userID, isRealmAdmin(c))
+			if err != nil {
+				s.respondStoreError(w, err)
+				return
+			}
+			titles := map[string]string{}
+			limited := false
+			for _, node := range plan.Spec.Nodes {
+				b := plan.Bindings[node.ID]
+				if b.Restricted {
+					limited = true
+				} else if b.Task != "" && b.Run != "" {
+					titles[node.ID] = node.Title
+				}
+			}
+			groups = append(groups, map[string]any{"id": plan.ID, "title": plan.Spec.Title, "revision": plan.Revision, "titles": titles, "limited": limited, "items": items})
+		}
+		result["plans"], result["offset"], result["limit"] = groups, offset, limit
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+	if q.Has("delivery") {
+		if len(plans) != 1 {
+			s.respondStoreError(w, store.ErrNotFound)
+			return
+		}
+		// Re-apply visibility and policy even if a caller already has a plan
+		// snapshot. A review or a withdrawal can change independently of it.
+		items, err := s.store.ReadPlanDelivery(ctx, plans[0], c.userID, isRealmAdmin(c))
+		if err != nil {
+			s.respondStoreError(w, err)
+			return
+		}
+		result["id"], result["revision"], result["items"] = plans[0].ID, plans[0].Revision, items
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
 	if q.Get("id") != "" && len(plans) == 1 {
 		// Fingerprint the authorized projection, not just its revision: a
 		// revoked grant, a new attempt or a metering change must invalidate it.

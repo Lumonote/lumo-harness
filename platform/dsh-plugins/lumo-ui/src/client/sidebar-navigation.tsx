@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { DailyBrief } from './daily-brief.tsx'
 import { api } from './api.ts'
 import { selectCurrentProject, useCurrentProjectId } from './project-selection.ts'
 import type { DeploymentState, Surface } from './surface-types.ts'
@@ -24,6 +25,7 @@ export function SidebarNavigation({ wide }: { wide: boolean }) {
   const [projects, setProjects] = useState<OverviewProject[]>([])
   const currentProjectId = useCurrentProjectId()
   // 本地桌面只展示有本地运行时能力的工作区。overview 返回前按服务端菜单渲染。
+  const [ready,setReady]=useState(false)
   const [localMode, setLocalMode] = useState(false)
 
   useEffect(() => {
@@ -35,11 +37,12 @@ export function SidebarNavigation({ wide }: { wide: boolean }) {
       .then(data => {
         if (!active || reading !== generation) return
         setProjects(data.projects)
+        setReady(data.deployment.clusterReady===true)
         setLocalMode(data.deployment.mode === 'local')
         const current = localStorage.getItem('lumo:currentProjectId') ?? ''
         selectCurrentProject(data.projects.some(project => project.id === current) ? current : data.projects.find(project => project.status !== 'archived')?.id ?? '')
       })
-      .catch(() => { if (active && reading === generation) setProjects([]) })
+      .catch(() => { if (active && reading === generation) {setProjects([]);setReady(false)} })
     }
     load()
     window.addEventListener(PROJECTS_CHANGED_EVENT, load)
@@ -154,6 +157,7 @@ export function SidebarNavigation({ wide }: { wide: boolean }) {
         ) : null}
       </div>
     ) : null}
+    {wide && ready && !localMode ? <DailyBrief request={api} open={()=>openOperationsTarget({kind:'area',area:'progress'})}/> : null}
     {visibleSurfaces.map(surface => <button type="button" key={surface} className={active === surface ? 'active' : ''} aria-current={active === surface ? 'page' : undefined} title={surfaceMeta[surface].label} aria-label={surfaceMeta[surface].label} onClick={() => openSurface(surface)}><Glyph surface={surface} />{wide ? <span>{surfaceMeta[surface].label}</span> : null}</button>)}
   </nav>
 }

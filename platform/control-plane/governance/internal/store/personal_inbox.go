@@ -27,17 +27,18 @@ DO $$ BEGIN
 END $$;`
 
 type InboxEntry struct {
-	Escalated  bool      `json:"escalated,omitempty"`
-	Commitment string    `json:"commitment,omitempty"`
-	Business   string    `json:"business,omitempty"`
-	ID         string    `json:"id"`
-	Title      string    `json:"title"`
-	ProjectID  string    `json:"projectId,omitempty"`
-	Category   string    `json:"category"`
-	Revision   string    `json:"revision"`
-	Urgent     bool      `json:"urgent"`
-	Read       bool      `json:"read"`
-	CreatedAt  time.Time `json:"-"`
+	WakeAt     *time.Time `json:"wakeAt,omitempty"`
+	Escalated  bool       `json:"escalated,omitempty"`
+	Commitment string     `json:"commitment,omitempty"`
+	Business   string     `json:"business,omitempty"`
+	ID         string     `json:"id"`
+	Title      string     `json:"title"`
+	ProjectID  string     `json:"projectId,omitempty"`
+	Category   string     `json:"category"`
+	Revision   string     `json:"revision"`
+	Urgent     bool       `json:"urgent"`
+	Read       bool       `json:"read"`
+	CreatedAt  time.Time  `json:"-"`
 }
 
 // InboxEntries projects current authorized task state. Read markers grant no

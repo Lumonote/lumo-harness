@@ -45,8 +45,10 @@ func (s *Store) ReservePlanWorker(ctx context.Context, p *domain.ProjectPlan, ke
 		return -1, err
 	}
 	defer tx.Rollback(ctx)
-	var plan string
-	err = tx.QueryRow(ctx, `SELECT id FROM governance_project_plans WHERE id=$1 AND realm=$2 AND project_id=$3 AND rev=$4 AND active AND pending IS NULL FOR UPDATE`, p.ID, p.Realm, p.Project, p.Revision).Scan(&plan)
+	var personLimit, parallel int
+	err = tx.QueryRow(ctx, `SELECT coalesce((spec->>'person_limit')::int,0),(spec->>'parallel')::int
+	  FROM governance_project_plans WHERE id=$1 AND realm=$2 AND project_id=$3 AND rev=$4 AND active AND pending IS NULL FOR UPDATE`,
+		p.ID, p.Realm, p.Project, p.Revision).Scan(&personLimit, &parallel)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return -1, ErrConflict
 	}
@@ -63,16 +65,24 @@ func (s *Store) ReservePlanWorker(ctx context.Context, p *domain.ProjectPlan, ke
 	err = tx.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM governance_plan_bindings WHERE plan_id=$1 AND node_id=$2)
  AND NOT EXISTS(SELECT FROM governance_plan_reservations WHERE plan_id=$1 AND node_id=$2)
  AND (SELECT count(*) FROM governance_plan_bindings b JOIN governance_delegation_tasks t ON t.id=b.task_id WHERE b.plan_id=$1 AND t.state IN ('ASSIGNED','QUEUED','RUNNING','CANCELLING'))
- + (SELECT count(*) FROM governance_plan_reservations WHERE plan_id=$1)<$3`, p.ID, key, p.Spec.Parallel).Scan(&free)
+ + (SELECT count(*) FROM governance_plan_reservations WHERE plan_id=$1)<$3`, p.ID, key, parallel).Scan(&free)
 	if err != nil {
 		return -1, err
 	}
 	if !free {
 		return -1, ErrConflict
 	}
+	// Never widen a persisted cap based on a stale caller snapshot. Zero
+	// continues to mean no human limit, independent of the agent policy.
+	effective := make(map[string]int, len(candidates))
 	ids := make([]string, len(candidates))
 	for i, c := range candidates {
 		ids[i] = c.WorkerID
+		limit := limits[c.WorkerID]
+		if c.WorkerKind == domain.WorkerHuman && personLimit > 0 && (limit == 0 || personLimit < limit) {
+			limit = personLimit
+		}
+		effective[c.WorkerID] = limit
 	}
 	rows, err := tx.Query(ctx, leasedWorkerLoad, p.Realm, ids)
 	if err != nil {
@@ -92,7 +102,7 @@ func (s *Store) ReservePlanWorker(ctx context.Context, p *domain.ProjectPlan, ke
 	if err = rows.Err(); err != nil {
 		return -1, err
 	}
-	best := chooseWorker(candidates, loads, limits)
+	best := chooseWorker(candidates, loads, effective)
 	if best < 0 {
 		return -1, ErrPlanCapacity
 	}
@@ -101,13 +111,13 @@ func (s *Store) ReservePlanWorker(ctx context.Context, p *domain.ProjectPlan, ke
 		return -1, err
 	}
 	// A retry may have committed while the allocator waited on the worker.
-	if limit := limits[worker]; limit > 0 {
+	if limit := effective[worker]; limit > 0 {
 		var active int
 		if err = tx.QueryRow(ctx, `SELECT coalesce(sum(l.n),0)::int FROM (`+leasedWorkerLoad+`) l(id,n)`, p.Realm, []string{worker}).Scan(&active); err != nil {
 			return -1, err
 		}
 		loads[worker] = active
-		if chooseWorker(candidates[best:best+1], loads, limits) < 0 {
+		if chooseWorker(candidates[best:best+1], loads, effective) < 0 {
 			return -1, ErrPlanCapacity
 		}
 	}

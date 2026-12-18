@@ -3,14 +3,16 @@ package domain
 import "time"
 
 type ManagerSettings struct {
-	Revision      int  `json:"revision"`
-	Enabled       bool `json:"enabled"`
-	Minutes       int  `json:"minutes"`
-	EscalateHours int  `json:"escalate_hours"`
-	Daily         bool `json:"daily"`
-	Weekly        bool `json:"weekly"`
-	HourUTC       int  `json:"hour_utc"`
-	Weekday       int  `json:"weekday"` // ISO, Monday = 1
+	Notify        string `json:"notify,omitempty"`
+	ReviewRepeat  bool   `json:"review_repeat,omitempty"`
+	Revision      int    `json:"revision"`
+	Enabled       bool   `json:"enabled"`
+	Minutes       int    `json:"minutes"`
+	EscalateHours int    `json:"escalate_hours"`
+	Daily         bool   `json:"daily"`
+	Weekly        bool   `json:"weekly"`
+	HourUTC       int    `json:"hour_utc"`
+	Weekday       int    `json:"weekday"` // ISO, Monday = 1
 }
 
 func DefaultManagerSettings() ManagerSettings {
@@ -18,7 +20,7 @@ func DefaultManagerSettings() ManagerSettings {
 }
 
 func (m ManagerSettings) Valid() bool {
-	return m.Revision >= 0 && (m.Minutes == 15 || m.Minutes == 60 || m.Minutes == 240) && m.EscalateHours >= 1 && m.EscalateHours <= 720 && m.HourUTC >= 0 && m.HourUTC < 24 && m.Weekday >= 1 && m.Weekday <= 7
+	return (m.Notify == "" || m.Notify == "owners" || m.Notify == "members") && m.Revision >= 0 && (m.Minutes == 15 || m.Minutes == 60 || m.Minutes == 240) && m.EscalateHours >= 1 && m.EscalateHours <= 720 && m.HourUTC >= 0 && m.HourUTC < 24 && m.Weekday >= 1 && m.Weekday <= 7
 }
 
 type ReportSlot struct {

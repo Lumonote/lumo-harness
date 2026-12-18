@@ -9,6 +9,14 @@ import (
 )
 
 func TestProjectPlanRecoveryMigration(t *testing.T) {
+	notices, err := os.ReadFile("../../../../deploy/migrations/067_manager_notices.sql")
+	if err != nil || string(notices) != managerNoticesDDL {
+		t.Fatal("manager notices migration differs from startup schema", err)
+	}
+	leases, err := os.ReadFile("../../../../deploy/migrations/066_run_delivery_leases.sql")
+	if err != nil || string(leases) != runDeliveryDDL {
+		t.Fatal("delivery lease migration differs from startup schema", err)
+	}
 	data, err := os.ReadFile("../../../../deploy/migrations/065_run_scheduling.sql")
 	if err != nil || string(data) != taskSchedulingDDL {
 		t.Fatal("scheduling outbox migration differs from startup schema", err)

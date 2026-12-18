@@ -39,7 +39,7 @@ func dispatchRecoveredDeviceRun(t *testing.T) (*Store, string, domain.TaskResult
 	 INSERT INTO scheduler_dispatch_outbox(task_id,attempt,node_id) VALUES('task-run-2',1,'desktop')`); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RecordRunPlacement(ctx, "realm", run.ID, "ASSIGNED", "desktop"); err != nil {
+	if err := s.RecordRunPlacement(ctx, claimScheduledRun(t, s, run.ID), "ASSIGNED", "desktop"); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := s.DispatchDeviceTasks(ctx, 2); err != nil || n != 1 {

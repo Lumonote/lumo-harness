@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/lumo-harness/platform/governance/internal/domain"
 )
@@ -25,28 +26,53 @@ func seedScheduledTask(t *testing.T, s *Store, id string) domain.TaskRun {
 	return stored
 }
 
+func claimScheduledRun(t *testing.T, s *Store, id string) PendingRun {
+	t.Helper()
+	items, err := s.ClaimRunSchedules(context.Background(), 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		if item.RunID == id {
+			return item
+		}
+	}
+	t.Fatalf("missing claim for %s", id)
+	return PendingRun{}
+}
+
 func TestSchedulingOutboxAndMonotonicPlacement(t *testing.T) {
 	s := taskTestStore(t)
 	ctx := context.Background()
 	run := seedScheduledTask(t, s, "scheduled")
-	pending, err := s.PendingRunSchedules(ctx)
+	pending, err := s.ClaimRunSchedules(ctx, 4)
 	if err != nil || len(pending) != 1 || pending[0].RunID != run.ID {
 		t.Fatalf("missing durable schedule: %#v, %v", pending, err)
 	}
-	if err := s.DeferRunSchedule(ctx, "realm", run.ID, "scheduler offline"); err != nil {
+	if err := s.DeferRunSchedule(ctx, pending[0], "scheduler offline"); err != nil {
 		t.Fatal(err)
 	}
-	if pending, err := s.PendingRunSchedules(ctx); err != nil || len(pending) != 0 {
+	if pending, err := s.ClaimRunSchedules(ctx, 4); err != nil || len(pending) != 0 {
 		t.Fatalf("delivery backoff not applied: %#v, %v", pending, err)
 	}
-	for _, state := range []string{domain.DelegationAssigned, domain.DelegationQueued} {
-		node := "device-a"
-		if state == domain.DelegationQueued {
-			node = ""
-		}
-		if err := s.RecordRunPlacement(ctx, "realm", run.ID, state, node); err != nil {
-			t.Fatal(err)
-		}
+	if stats, err := s.RunDeliveryBacklog(ctx); err != nil || stats.Deferred != 1 || stats.Pending != 1 || stats.Expired != 0 {
+		t.Fatal("deferred backlog", stats, err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE governance_task_scheduling SET next_attempt_at=now()`); err != nil {
+		t.Fatal(err)
+	}
+	retry := claimScheduledRun(t, s, run.ID)
+	if retry.Attempts != 2 || retry.token == pending[0].token {
+		t.Fatal("retry did not rotate lease")
+	}
+	if err := s.RecordRunPlacement(ctx, retry, domain.DelegationAssigned, "device-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordRunPlacement(ctx, pending[0], domain.DelegationQueued, ""); !errors.Is(err, ErrDeliveryLeaseLost) {
+		t.Fatal("late ack was not fenced", err)
+	}
+	if stats, err := s.RunDeliveryBacklog(ctx); err != nil || stats != (RunDeliveryBacklog{}) {
+		t.Fatal("backlog not cleared", stats, err)
 	}
 	task, err := s.GetDelegationTask(ctx, "realm", run.TaskID)
 	if err != nil || task.State != domain.DelegationAssigned || task.AssignedNodeID != "device-a" {
@@ -66,6 +92,7 @@ func TestConcurrentRetryHasOneDurableRunAndIgnoresOldPlacement(t *testing.T) {
 	s := taskTestStore(t)
 	ctx := context.Background()
 	first := seedScheduledTask(t, s, "scheduled")
+	claim := claimScheduledRun(t, s, first.ID)
 	if _, err := s.RecordTaskResult(ctx, "realm", domain.TaskResult{TaskID: first.TaskID, RunID: first.ID,
 		State: domain.DelegationFailed, NodeID: "device-a", SessionRef: "old-session", Summary: "failed"}, "runtime"); err != nil {
 		t.Fatal(err)
@@ -91,15 +118,112 @@ func TestConcurrentRetryHasOneDurableRunAndIgnoresOldPlacement(t *testing.T) {
 	if accepted.Load() != 1 {
 		t.Fatalf("concurrent retries allocated %d active runs", accepted.Load())
 	}
-	if err := s.RecordRunPlacement(ctx, "realm", first.ID, domain.DelegationAssigned, "old-node"); err != nil {
+	if err := s.RecordRunPlacement(ctx, claim, domain.DelegationAssigned, "old-node"); err != nil {
 		t.Fatal(err)
 	}
 	task, err := s.GetDelegationTask(ctx, "realm", first.TaskID)
 	if err != nil || task.State != domain.DelegationQueued || task.AssignedNodeID != "" || task.SchedulerTaskID == first.ID {
 		t.Fatalf("old placement changed new run: %#v, %v", task, err)
 	}
-	pending, err := s.PendingRunSchedules(ctx)
+	pending, err := s.ClaimRunSchedules(ctx, 4)
 	if err != nil || len(pending) != 1 || pending[0].RunID != task.SchedulerTaskID {
 		t.Fatalf("retry schedule lost or duplicated: %#v, %v", pending, err)
+	}
+}
+
+func TestRunSchedulingDeliveryBackoff(t *testing.T) {
+	for _, sample := range []struct {
+		attempt int
+		ceiling time.Duration
+	}{
+		{1, 5 * time.Second}, {2, 10 * time.Second}, {6, 160 * time.Second}, {7, 5 * time.Minute}, {10000, 5 * time.Minute},
+	} {
+		for range 32 {
+			d := deliveryBackoff(sample.attempt)
+			if d < sample.ceiling/2 || d >= sample.ceiling {
+				t.Fatalf("attempt %d delayed %s", sample.attempt, d)
+			}
+		}
+	}
+}
+
+func TestRunSchedulingLeaseRecoveryAcrossReplicas(t *testing.T) {
+	ctx := context.Background()
+	s := taskTestStore(t)
+	run := seedScheduledTask(t, s, "recover")
+	var group sync.WaitGroup
+	claims := make(chan PendingRun, 8)
+	for range 8 {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			items, err := s.ClaimRunSchedules(ctx, 1)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			for _, item := range items {
+				claims <- item
+			}
+		}()
+	}
+	group.Wait()
+	close(claims)
+	if len(claims) != 1 {
+		t.Fatalf("got %d concurrent owners", len(claims))
+	}
+	expired := <-claims
+	if _, err := s.pool.Exec(ctx, `UPDATE governance_task_scheduling SET lease_until=now()-interval '1 second'`); err != nil {
+		t.Fatal(err)
+	}
+	if stats, err := s.RunDeliveryBacklog(ctx); err != nil || stats.Expired != 1 || stats.Pending != 1 {
+		t.Fatal(stats, err)
+	}
+	if err := s.RecordRunPlacement(ctx, expired, domain.DelegationAssigned, "stale"); !errors.Is(err, ErrDeliveryLeaseLost) {
+		t.Fatal("expired placement", err)
+	}
+	next := claimScheduledRun(t, s, run.ID)
+	if next.token == expired.token || next.Attempts != 2 {
+		t.Fatal("lease not rotated")
+	}
+	forged := next
+	forged.Realm = "other"
+	for _, bad := range []PendingRun{expired, forged} {
+		if err := s.RecordRunPlacement(ctx, bad, domain.DelegationAssigned, "stale"); !errors.Is(err, ErrDeliveryLeaseLost) {
+			t.Fatal("stale placement", err)
+		}
+		if err := s.DeferRunSchedule(ctx, bad, "stale"); !errors.Is(err, ErrDeliveryLeaseLost) {
+			t.Fatal("stale retry", err)
+		}
+	}
+	task, err := s.GetDelegationTask(ctx, run.Realm, run.TaskID)
+	if err != nil || task.AssignedNodeID != "" || task.State != "QUEUED" {
+		t.Fatal("lost lease changed task", task, err)
+	}
+	current, err := s.GetTaskRun(ctx, run.Realm, run.ID)
+	if err != nil || current.AssignedNodeID != "" || current.State != "QUEUED" {
+		t.Fatal("lost lease changed run", current, err)
+	}
+	if err := s.RecordRunPlacement(ctx, next, domain.DelegationAssigned, "correct"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeferRunSchedule(ctx, next, "after success"); !errors.Is(err, ErrDeliveryLeaseLost) {
+		t.Fatal("late retry rewrote ack", err)
+	}
+}
+
+func TestRunSchedulingFairClaimWindow(t *testing.T) {
+	ctx := context.Background()
+	s := taskTestStore(t)
+	for _, id := range []string{"a1", "a2", "a3", "b1"} {
+		seedScheduledTask(t, s, id)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE governance_delegation_tasks SET project_id=left(id,1);
+		UPDATE governance_task_scheduling SET next_attempt_at=now()`); err != nil {
+		t.Fatal(err)
+	}
+	items, err := s.ClaimRunSchedules(ctx, 2)
+	if err != nil || len(items) != 2 || items[0].RunID[0] == items[1].RunID[0] {
+		t.Fatal("unfair batch", items, err)
 	}
 }

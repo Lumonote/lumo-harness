@@ -76,6 +76,13 @@ ALTER TABLE governance_inbox_reads ADD PRIMARY KEY(realm,user_id,task_id)`); err
 	if page.Total != 2 || page.Unread != 2 || page.NextCursor == "" {
 		t.Fatalf("reads crossed identity or missing page: %+v", page)
 	}
+	list("worker", "?summary=1")
+	if page.Total != 2 || page.Unread != 2 || len(page.Items) != 0 || page.NextCursor != "" {
+		t.Fatalf("expected totals only: %+v", page)
+	}
+	if w := call("GET", "/v1/workforce/inbox?summary=1&cursor=invalid", "worker", ""); w.Code != http.StatusBadRequest {
+		t.Fatalf("unexpected filter accepted for totals: %d", w.Code)
+	}
 	if _, err := pool.Exec(ctx, `UPDATE governance_delegation_tasks SET title='updated',updated_at=clock_timestamp() WHERE id='shared'`); err != nil {
 		t.Fatal(err)
 	}

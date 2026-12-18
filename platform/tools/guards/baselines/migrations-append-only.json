@@ -57,6 +57,15 @@
     "055_owned_connector_execution_receipts.sql": "88fea04f51b79db9e3e288b5e9e336bb0affab023446ebf2b3ca0885b614f6cb",
     "056_automation_schedule_policy.sql": "0f12a8a4c5f0b5342abc8bb4074e2215c40fc66dc8f35126c33e03f094feba52",
     "057_bot_agent_capabilities.sql": "711be0a73be639ed32902e22cad26ecff0d371f15342c44d8e6d5615989f5cee",
-    "058_diff_comment_states.sql": "0d358e0b301c93a95bbada7da7aa1c18b470952639c3fc8dc4601d93b8963e99"
+    "058_diff_comment_states.sql": "0d358e0b301c93a95bbada7da7aa1c18b470952639c3fc8dc4601d93b8963e99",
+    "059_usage_ledger_realm.sql": "24f66740234f9f9331d62d70393946eeb6d81a51ac250719a6a43c7ab9a974e3",
+    "060_terminal_presence.sql": "e1736b40b82c36329123e5ddfc3a96037cf2e2cd6dda752ae29e7e81be5b1c98",
+    "061_session_migration_rollback.sql": "879c18b970080db68a9235e885a9cc7c180a553912244e797a30edeaec39ada8",
+    "062_session_controller_acl.sql": "89cc42ed675cbfec5c2b4f9b44174788718daaa0c735c6528ed6dd7ef678b420",
+    "063_project_plans.sql": "8e367ce345914839750446653c933d2e48fa4d35396f105f46f1204b8d623932",
+    "064_project_operations.sql": "d61d93205ce5023d58ba028753f5e9f71c5a3c5e00174683dd76c1faaf44096b",
+    "065_run_scheduling.sql": "40e7232a67ded9bc2b7829c274f7fc5f3c7e40962dbd5d95561b7801e36ff211",
+    "066_run_delivery_leases.sql": "397ac73c0712ef2033233496fd4c3978769e1d49e1ae4af11a131a4d3576fa72",
+    "067_manager_notices.sql": "da46d81e98d16088d44eebb591649d06b1416859b662ebdb54f894f6f53b277d"
   }
 }

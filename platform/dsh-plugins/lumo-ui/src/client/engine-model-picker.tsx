@@ -6,11 +6,16 @@ import { acpTimedCall } from './acp-timed-request.ts'
 import { AgentModelSelect } from './agent-model-select.tsx'
 import { AgentProjectPicker } from './agent-project-picker.tsx'
 
+export function ModelCatalogNotice() {
+  return <small className="lumo-muted">读取模型时会临时连接工具，读取后关闭会话，不发送任务。首次连接可能下载适配器。实际模型权限以执行时的检查为准。</small>
+}
+
 /** Model catalogs belong to a tool, workspace and trusted identity; they are never global presets. */
-export const EngineModelPicker = ({ engineId, identity, available, cwd, setCwd, modelId, setModelId, disabled = false, hideWorkspace = false, label, autoLoad = false, configModel }: {
+export const EngineModelPicker = ({ engineId, identity, available, cwd, setCwd, modelId, setModelId, disabled = false, hideWorkspace = false, sharedNotice = false, label, autoLoad = false, configModel }: {
   engineId: string; identity: string; available: boolean; cwd: string; setCwd(value: string): void
   modelId?: string | undefined; setModelId(value: string): void; disabled?: boolean
   hideWorkspace?: boolean; label?: string | undefined; autoLoad?: boolean
+  sharedNotice?: boolean
   /** 工具自身配置里的当前模型；用于说明「不选模型时工具实际会用哪个」 */
   configModel?: ToolConfigModelLike | undefined
 }) => {
@@ -50,7 +55,7 @@ export const EngineModelPicker = ({ engineId, identity, available, cwd, setCwd, 
       {modelId ? <button type="button" disabled={disabled || busy} onClick={() => setModelId('')}>跟随工具当前模型</button> : null}
       {models !== undefined && !busy ? <button type="button" disabled={disabled || !available} onClick={() => void inspect()}>重新读取模型</button> : null}
     </div> : null}
-    <small className="lumo-muted">连接临时会话读取模型后关闭，不发送任务。按需启动的适配器首次可能下载。模型目录由工具提供，实际访问权限在执行时确认。</small>
+    {!sharedNotice ? <ModelCatalogNotice /> : null}
     {models !== undefined ? <p role="status">{models?.availableModels.length ? `连接成功 · ${models.availableModels.length} 个可选模型` : '连接成功；此工具未提供模型列表，请使用工具自身配置。'}</p> : null}
     {error ? <p role="alert">{error}</p> : null}
     {modelId && models !== undefined && !models?.availableModels.some(m => m.id === modelId) ? <p role="status">已保存的模型未出现在当前列表中，请重新选择或使用默认模型。</p> : null}

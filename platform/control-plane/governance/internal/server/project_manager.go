@@ -13,11 +13,12 @@ import (
 )
 
 type reportRisk struct {
-	Task      string    `json:"task"`
-	Title     string    `json:"title"`
-	Reason    string    `json:"reason"`
-	Since     time.Time `json:"since"`
-	Escalated bool      `json:"escalated"`
+	Recovery  *store.RecoveryReview `json:"recovery,omitempty"`
+	Task      string                `json:"task"`
+	Title     string                `json:"title"`
+	Reason    string                `json:"reason"`
+	Since     time.Time             `json:"since"`
+	Escalated bool                  `json:"escalated"`
 }
 
 type reportSummary struct {
@@ -66,7 +67,11 @@ func summarizeReport(r store.ManagerReport, allowed func(string, string) (bool, 
 			out.Changed++
 		}
 		if f.Risk != "" && f.Since != nil {
-			out.Risks = append(out.Risks, reportRisk{f.Task, title, f.Risk, *f.Since, f.Escalated})
+			risk := reportRisk{Task: f.Task, Title: title, Reason: f.Risk, Since: *f.Since, Escalated: f.Escalated}
+			if rev, ok := r.Reviews[f.Task]; ok && rev.Run == f.Run && f.Risk == "failed" {
+				risk.Recovery = &rev
+			}
+			out.Risks = append(out.Risks, risk)
 			if f.Escalated {
 				out.Escalated++
 			}
@@ -114,7 +119,15 @@ func (s *Server) projectManager(w http.ResponseWriter, r *http.Request, c caller
 			writeJSON(w, 200, result)
 			return
 		}
-		if err := s.store.InspectProject(ctx, c.realm, project, c.userID, change.Expected); err != nil {
+		if change.Action == "approve_recovery" || change.Action == "revoke_recovery" {
+			if !s.requirePermission(ctx, w, c, actionDelegate, domain.PermissionResource{Kind: "task", ID: change.TaskID, ProjectID: project}) {
+				return
+			}
+			if err := s.store.ReviewRecovery(ctx, c.realm, project, c.userID, *change, isRealmAdmin(c)); err != nil {
+				fail(err)
+				return
+			}
+		} else if err := s.store.InspectProject(ctx, c.realm, project, c.userID, change.Expected); err != nil {
 			fail(err)
 			return
 		}
