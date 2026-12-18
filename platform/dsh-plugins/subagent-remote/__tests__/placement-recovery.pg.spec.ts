@@ -88,11 +88,18 @@ describe.skipIf(!dsn)('durable placement cleanup', () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ state: 'ABORTED' }), { status: 200 }))
     vi.stubGlobal('fetch', fetch)
     await expect(first.cancel('child', { attempt: 2, nodeId: 'N1' }, ownerToken!)).rejects.toThrow('offline')
-    const restarted = new PgPlacementRecovery(pool, identity)
-    await restarted.sweep()
     expect(await count()).toBe(1)
-    await pool.query("UPDATE subagent_placement_cleanup SET next_attempt_at=now()-interval '1 second'")
-    await restarted.sweep()
+    const restarted = new PgPlacementRecovery(pool, identity)
+    // Both the outage and the 202 schedule a retry. Advance the database deadline for each.
+    const retry = async () => {
+      await pool.query("UPDATE subagent_placement_cleanup SET next_attempt_at=now()-interval '1 second'")
+      await restarted.sweep()
+    }
+    await retry()
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(await count()).toBe(1)
+    await retry()
+    expect(fetch).toHaveBeenCalledTimes(3)
     expect(await count()).toBe(0)
     for (const [, init] of fetch.mock.calls) expect(JSON.parse(String(init?.body))).toEqual({ attempt: 2, node_id: 'N1' })
   })

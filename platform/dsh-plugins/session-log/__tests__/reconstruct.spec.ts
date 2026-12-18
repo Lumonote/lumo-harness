@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { buildSessionHeader, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
-import { createUnpublishedSession, MemorySessionDataService, replaySessionFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
-import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import SessionStore, { buildSessionHeader, SessionId, SessionLogOffset, type SessionEvent } from '@deepseek-ai/dsh-session'
 
 /**
  * 跨节点会话重建：**能不能把一份复制来的日志当历史，在另一个进程里把会话立起来并继续**。
@@ -12,10 +10,8 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session'
  * `remotability.ts` 把 `ctx.sessionPersistence` 定级为 `needs-design`，判据是
  * 「跨节点问题是**复制与一致性**，不是调用转发」，归属「复制式 SessionEvent 日志」——即平台
  * **刻意不**把持久化句柄过网。于是跨节点续跑的唯一正解是从复制日志**重建**，而这条路此前
- * 没有任何人验过：`resumeSessionId` 在全平台零命中。早期测试使用的
- * `ctx.sessions.create(id, { seed })` 已从 alpha.4 移除；当前恢复通过持久化层解码后
- * 调用公开的 `Session.fromData(..., { mode: 'restore' })`，本测试用 testkit 的
- * `replaySessionFixture` 走同一条恢复路径。
+ * 没有任何人验过。本测试与 `restoreSession` 一样，通过 `SessionStore.prepare` 收养复制日志，
+ * 再用 `enter` 和 `announce` 发布可继续写入的会话。
  *
  * 本仓的教训（E7b）是：判一条跨层链路通不通，必须沿**声明 → 写入 → 持久化 → 重载**四段走完。
  * 这里补的是**第四段 —— 日志重新变成活会话**。
@@ -24,7 +20,7 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session'
  *
  * 1. **第一版断言「重建出来的日志与原来逐条相同」。** 它红了，但**不是实现错**：dsh 的
  *    `Session` 恢复构造在日志末尾不是 `end-seed` 时补一条 `session/end-seed`
- *    （`core/session-store/src/index.ts`）。而 dsh 对这条路径的说明正是
+ *    （`core/session/src/index.ts`）。而 dsh 对这条路径的说明正是
  *    「**a resumed session's constructor seed is its full stored log**」——末尾补标记是设计，
  *    不是损坏。**错的断言，不是错的实现。**
  * 2. **第一版用 `create(id, { seed })` 而不知道它与恢复的关系**，于是把「恢复」与「fork」
@@ -46,7 +42,7 @@ function eventOf(seq: number, type: 'turn/start' | 'step/start' = 'turn/start'):
 /** 起一个独立的 dsh 会话容器——两个容器之间不共享任何对象，模拟两个进程。 */
 async function boot(): Promise<{ ctx: Context; dispose: () => Promise<void> }> {
   const ctx = new Context()
-  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionStore)
   return { ctx, dispose: async () => { await ctx.fiber.dispose() } }
 }
 
@@ -54,27 +50,29 @@ async function boot(): Promise<{ ctx: Context; dispose: () => Promise<void> }> {
 async function originalLog(): Promise<{ log: readonly SessionEvent[]; createdAt: number }> {
   const { ctx, dispose } = await boot()
   try {
-    const session = await createUnpublishedSession(ctx, { id: SessionId('sess-original'), seed: [eventOf(0), eventOf(1, 'step/start')] })
+    const session = ctx.sessions.create(SessionId('sess-original'), { seed: [eventOf(0), eventOf(1, 'step/start')] })
     session.append('turn/start', { turn: 3 } as never)
     return { log: session.snapshotEvents(), createdAt: session.header.createdAt }
   } finally { await dispose() }
 }
 
 /**
- * 按复制日志重建（**收养**路径：`eventState: 'detached'` 走 `Session.fromData` 的 restore mode）。
+ * 按复制日志重建（**收养**路径：`eventState: 'detached'` 走 `Session.fromRestore`）。
  *
  * header 不是日志的一部分，必须由重建方提供。`createdAt` 取**首个事件的时间**而不是
  * `Date.now()`：后者不会报错，只会让一个三天前的会话显示成刚创建。
  */
 function restore(ctx: Context, id: string, log: readonly SessionEvent[]) {
   const sessionId = SessionId(id)
-  return replaySessionFixture(ctx, {
-    id: sessionId,
-    events: [...log],
-    header: buildSessionHeader(sessionId, { createdAt: log[0]!.time }),
+  const session = ctx.sessions.prepare(sessionId, {
+    seed: [...log],
+    meta: buildSessionHeader(sessionId, { createdAt: log[0]!.time }),
     inheritedEventCount: SessionLogOffset(0),
     eventState: 'detached',
   })
+  ctx.effect(() => ctx.sessions.enter(session))
+  ctx.sessions.announce(session)
+  return session
 }
 
 describe('跨节点会话重建', () => {
@@ -96,7 +94,7 @@ describe('跨节点会话重建', () => {
     try {
       const rebuilt = restore(ctx, 'sess-marker', log)
       const events = rebuilt.snapshotEvents()
-      // 补标记的判据（core/session-store/src/index.ts）：解码日志末尾**不是
+      // 补标记的判据（core/session/src/index.ts）：解码日志末尾**不是
       // end-seed** 时补一条。原日志末尾是后来的 turn/start，所以这里必然补。
       expect(events.length).toBe(log.length + 1)
       expect(events.at(-1)!.type).toBe('session/end-seed')
@@ -124,7 +122,7 @@ describe('跨节点会话重建', () => {
     const { ctx: source, dispose: disposeSource } = await boot()
     let log: readonly SessionEvent[]
     try {
-      const session = await createUnpublishedSession(source, { id: SessionId('sess-die'), seed: [eventOf(0)] })
+      const session = source.sessions.create(SessionId('sess-die'), { seed: [eventOf(0)] })
       session.append('turn/start', { turn: 2 } as never)
       log = session.snapshotEvents()
     } finally { await disposeSource() }

@@ -286,6 +286,18 @@ function tablesIn(ddl: string): string[] {
     .sort()
 }
 
+const governanceStore = 'control-plane/governance/internal/store'
+const governanceBase = { files: [`${governanceStore}/store.go`], constName: 'DDL' }
+const governanceProgress = { files: [`${governanceStore}/task_progress.go`], constName: 'taskProgressDDL' }
+const projectEmbeds = [
+  { go: 'project_plans.go', sql: 'project_plans.sql' },
+  { go: 'project_manager.go', sql: 'project_operations.sql' },
+  { go: 'manager_notices.go', sql: 'manager_notices.sql' },
+]
+const governanceProjects = {
+  files: projectEmbeds.map(({ sql }) => `${governanceStore}/${sql}`),
+}
+
 /**
  * 共表对：两份 DDL 各建一遍，比较**实际结构**。
  * 比较的表 = 两份 DDL 都建的表的交集（不手抄清单：手抄的那份会与 DDL 脱节）。
@@ -333,8 +345,24 @@ const SHAPE_CHECKS: Array<{ label: string; a: DdlSource; b: DdlSource; prerequis
   {
     label: '任务进度检查点（Go governance ↔ 迁移 033）',
     a: { files: [`${MIGRATION_DIR}/033_task_progress.sql`] },
-    b: { files: ['control-plane/governance/internal/store/task_progress.go'], constName: 'taskProgressDDL' },
-    prerequisites: { files: ['control-plane/governance/internal/store/store.go'], constName: 'DDL' },
+    b: governanceProgress,
+    prerequisites: governanceBase,
+  },
+  {
+    label: '项目计划、巡检与通知（Go governance ↔ 迁移 063/064/067）',
+    a: { files: [
+      `${MIGRATION_DIR}/063_project_plans.sql`,
+      `${MIGRATION_DIR}/064_project_operations.sql`,
+      `${MIGRATION_DIR}/067_manager_notices.sql`,
+    ] },
+    b: governanceProjects,
+    prerequisites: [governanceBase, governanceProgress],
+  },
+  {
+    label: '任务调度与投递租约（Go governance ↔ 迁移 065/066）',
+    a: { files: [`${MIGRATION_DIR}/065_run_scheduling.sql`, `${MIGRATION_DIR}/066_run_delivery_leases.sql`] },
+    b: { files: [`${governanceStore}/task_scheduling.go`], constName: ['taskSchedulingDDL', 'runDeliveryDDL'] },
+    prerequisites: governanceBase,
   },
   {
     label: '存储配额台账（Go ↔ 迁移 031）',
@@ -807,8 +835,8 @@ function statementsOf(sql: string): string[] {
 function targetTables(stmt: string): string[] {
   // This independent cursor sequence is created by every memory_sync_items owner.
   if (stmt === 'CREATE SEQUENCE IF NOT EXISTS memory_sync_seq') return ['memory_sync_items']
-  if (/^DO\s+\$/iu.test(stmt)) {
-    const mutations = [...stmt.matchAll(/\b(?:ALTER\s+TABLE(?:\s+IF\s+EXISTS)?|UPDATE(?!\s+(?:OF|ON)\b)|INSERT\s+INTO|DELETE\s+FROM)\s+([A-Za-z_][A-Za-z0-9_]*)/giu)].map((m) => m[1]!)
+  if (/^(?:DO\s+\$|CREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|TRIGGER)\b)/iu.test(stmt)) {
+    const mutations = [...stmt.matchAll(/\b(?:ALTER\s+TABLE(?:\s+IF\s+EXISTS)?|UPDATE(?!\s+(?:OF|ON|SET)\b)|INSERT\s+INTO|DELETE\s+FROM)\s+([A-Za-z_][A-Za-z0-9_]*)/giu)].map((m) => m[1]!)
     const triggers = [...stmt.matchAll(/\bCREATE\s+(?:OR\s+REPLACE\s+)?TRIGGER\s+\S+[\s\S]*?\bON\s+([A-Za-z_][A-Za-z0-9_]*)/giu)].map((m) => m[1]!)
     const indexes = [...stmt.matchAll(/\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?\S+\s+ON\s+([A-Za-z_][A-Za-z0-9_]*)/giu)].map((m) => m[1]!)
     return [...new Set([...mutations, ...triggers, ...indexes])]
@@ -851,16 +879,38 @@ function currentMigrationStatements(entries: Array<{ file: string; stmt: string 
 
 const flatCache = new Map<string, Promise<string>>()
 
+// initTaskCollaborationSchema 在同一事务中执行这些嵌入的 SQL。后续文件给先建的表
+// 补索引、触发器，因此检查这组建表方时也要查它们的启动 SQL，不能扫描整个包。
+const projectSchemaOwners = new Set([...governanceBase.files, ...governanceProgress.files, ...governanceProjects.files])
+
 function flattenedSource(rel: string): Promise<string> {
   let p = flatCache.get(rel)
   if (p === undefined) {
-    p = readText(rel).then((s) => s.replace(/\s+/gu, ' '))
+    const files = projectSchemaOwners.has(rel) ? new Set([rel, ...governanceProjects.files]) : [rel]
+    p = Promise.all([...files].map(readText)).then(parts => parts.join('; ').replace(/\s+/gu, ' '))
     flatCache.set(rel, p)
   }
   return p
 }
 
 describe('迁移 ↔ 服务 DDL 收敛（常跑，不依赖 DSN）', () => {
+  it('项目 SQL 必须由 governance 嵌入并按结构比对的顺序执行', async () => {
+    const store = await readText(`${governanceStore}/store.go`)
+    expect(store).toContain('initTaskCollaborationSchema(ctx, tx)')
+    const source = await readText(`${governanceStore}/collaboration_records.go`)
+    const startup = /^func initTaskCollaborationSchema\b[\s\S]*?^\}/mu.exec(source)?.[0] ?? ''
+    expect(startup).toContain('tx.Exec(ctx, schema.ddl)')
+    const steps = [...startup.matchAll(/\{\s*"[^"]+",\s*(\w+DDL)\s*\}/gu)].map(match => match[1]!)
+    const embedded = await Promise.all(projectEmbeds.map(async ({ go, sql }) => {
+      // readText 会剥掉 go:embed 指令。
+      const source = await readFile(join(platformRoot, governanceStore, go), 'utf8')
+      const declaration = /^\/\/go:embed (\S+)\s+var (\w+) string$/mu.exec(source)
+      expect(declaration?.[1], go).toBe(sql)
+      return declaration![2]!
+    }))
+    expect(steps.filter(name => embedded.includes(name))).toEqual(embedded)
+  })
+
   it('仅由同表同名的后续 DROP + ADD CHECK 替换历史约束，不改写已发布迁移', () => {
     const entry = (stmt: string) => ({ file: 'fixture.sql', stmt })
     const old = entry("ALTER TABLE audit ADD CONSTRAINT events CHECK (event IN ('old'))")
@@ -890,6 +940,8 @@ describe('迁移 ↔ 服务 DDL 收敛（常跑，不依赖 DSN）', () => {
     expect(targetTables(block)).toEqual(['state', 'audit'])
     expect(targetTables('UPDATE scheduler_tasks t SET assigned_cluster_id=n.cluster_id FROM scheduler_nodes n')).toEqual(['scheduler_tasks'])
     expect(targetTables("DO $claims$ BEGIN INSERT INTO claims VALUES(1); CREATE OR REPLACE TRIGGER remember AFTER INSERT OR UPDATE OF realm,space_id ON spaces FOR EACH ROW EXECUTE FUNCTION record_claim(); END $claims$")).toEqual(['claims', 'spaces'])
+    expect(targetTables('CREATE OR REPLACE TRIGGER remember AFTER INSERT ON runs FOR EACH ROW EXECUTE FUNCTION record_run()')).toEqual(['runs'])
+    expect(targetTables('CREATE OR REPLACE FUNCTION record_run() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO heads VALUES(1) ON CONFLICT(id) DO UPDATE SET rev=1; UPDATE audit SET rev=1; RETURN NEW; END $$')).toEqual(['heads', 'audit'])
   })
 
   /**
