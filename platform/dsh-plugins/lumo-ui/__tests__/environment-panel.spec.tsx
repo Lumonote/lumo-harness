@@ -156,3 +156,16 @@ describe('native environment controls', () => {
     expect(button('集群与服务')).toBeUndefined()
   })
 })
+
+it('marks runtime failures in the persistent entry until desktop recovery',async()=>{
+  await render(<EnvironmentEntry wide />)
+  const notify=async(status:string)=>act(async()=>{
+    window.dispatchEvent(new CustomEvent('lumo:runtime-status',{detail:{status}}))
+  })
+  await notify('offline')
+  expect(button('环境与连接 · 本机服务暂时离线')).toBeTruthy()
+  await notify('exited')
+  expect(button('环境与连接 · 运行时退出，请重启应用')).toBeTruthy()
+  await notify('ready')
+  expect(button('环境与连接')).toBeTruthy()
+})

@@ -6,6 +6,7 @@ import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import { TextDecoder, TextEncoder } from 'node:util'
 import { runInNewContext } from 'node:vm'
+import { verifyWorkbenchAssets } from './verify-workbench-assets.mjs'
 
 // Exercise the *copied* browser entry, not a TypeScript import. Only the two
 // services needed at activation time are provided. Optional features stay idle.
@@ -14,16 +15,15 @@ export function verifyWorkbenchClient(packageDir) {
   const file = require.resolve('@lumo/dsh-platform-ui/client')
   const code = readFileSync(file, 'utf8')
   assert.ok(existsSync(resolve(packageDir, 'lib/mcp-relay.mjs')), 'missing packaged MCP relay')
+  const assets = verifyWorkbenchAssets(resolve(packageDir, 'lib'), code)
   const css = [], slots = new Set(), themes = new Map(), effects = []
   let handoff
   const window = { __LUMO_DESKTOP__: true, __ModuleLoader__: { load(value) { handoff = value } } }
   const document = {
-    // ExcelJS/core-js probes a script element for legacy scheduling support.
-    createElement(tag) { assert.ok(['style', 'script'].includes(tag), `unexpected element: ${tag}`); return { dataset: {} } },
+    createElement(tag) { assert.ok(tag === 'style', `unexpected element: ${tag}`); return { dataset: {} } },
     head: { appendChild(style) { css.push(style.textContent) } },
   }
   try {
-    // Document editors initialize UTF-8/base64 codecs when their browser module loads.
     // A VM context does not inherit these standard browser globals from Node.
     runInNewContext(code, { window, document, location: { search: '' }, URLSearchParams, TextEncoder, TextDecoder, atob, btoa }, { filename: file })
     assert.equal(handoff?.id, '@lumo/dsh-platform-ui')
@@ -66,7 +66,7 @@ export function verifyWorkbenchClient(packageDir) {
     assert.ok(slots.has('shell.overlay:lumo-platform'), 'missing Lumo workbench overlay')
     assert.ok(themes.has('obsidian-signal'), 'missing Lumo theme')
     assert.ok(css.some(text => text.includes('.lumo-sidebar-entry') && text.includes('.lumo-workbench')), 'missing workbench CSS')
-    return { sha256: createHash('sha256').update(code).digest('hex'), themeCount: themes.size, slotCount: slots.size }
+    return { assets, sha256: createHash('sha256').update(code).digest('hex'), themeCount: themes.size, slotCount: slots.size }
   } catch (cause) {
     throw Error(`Lumo 工作台客户端装配失败：${file}: ${cause.message}`, { cause })
   } finally {

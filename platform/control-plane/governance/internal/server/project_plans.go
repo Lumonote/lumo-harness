@@ -400,11 +400,6 @@ func (s *Server) runPlans(ctx context.Context) {
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 	for {
-		// Project already committed decisions even while the scheduler RPC
-		// is unavailable or the delivery loop is waiting on a slow request.
-		if _, err := s.store.ReconcilePlanRuns(ctx); err != nil && ctx.Err() == nil {
-			s.log.Warn("reconcile project run placements", "err", err)
-		}
 		if s.gate().Ready {
 			plans, err := s.store.PendingPlans(ctx)
 			if err == nil {

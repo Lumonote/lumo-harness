@@ -66,6 +66,8 @@
     "064_project_operations.sql": "d61d93205ce5023d58ba028753f5e9f71c5a3c5e00174683dd76c1faaf44096b",
     "065_run_scheduling.sql": "40e7232a67ded9bc2b7829c274f7fc5f3c7e40962dbd5d95561b7801e36ff211",
     "066_run_delivery_leases.sql": "397ac73c0712ef2033233496fd4c3978769e1d49e1ae4af11a131a4d3576fa72",
-    "067_manager_notices.sql": "da46d81e98d16088d44eebb591649d06b1416859b662ebdb54f894f6f53b277d"
+    "067_manager_notices.sql": "da46d81e98d16088d44eebb591649d06b1416859b662ebdb54f894f6f53b277d",
+    "068_governance_delivery.sql": "5e9c2ec34d129c26d873ccb7519bae3e138f42e103cf670179c8125bf93d5e81",
+    "069_progress_facts.sql": "cac6f912401e234cb22da5e85e11747152b5c9df66f15c5a7bf2493e519e8c39"
   }
 }

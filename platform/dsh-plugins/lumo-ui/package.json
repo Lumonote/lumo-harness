@@ -36,6 +36,7 @@
     "fflate": "0.8.3",
     "parse5": "8.0.1",
     "saxes": "5.0.1",
+    "@deepseek-ai/dsh-session": "link:../../../deepseek-harness/packages/core/session",
     "@deepseek-ai/dsh-skill": "link:../../../deepseek-harness/packages/skill/skill",
     "@deepseek-ai/dsh-skill-filesystem": "link:../../../deepseek-harness/packages/skill/skill-filesystem",
     "@deepseek-ai/cordis": "link:../../../deepseek-harness/vendor/cordis",
@@ -61,5 +62,5 @@
     "@types/react-dom": "link:../../../deepseek-harness/node_modules/@types/react-dom",
     "@types/react": "link:../../../deepseek-harness/node_modules/@types/react"
   },
-  "files": ["lib/index.js", "lib/client.js", "lib/document-assets/*", "lib/types/**/*.d.ts", "cordis.patch.yml"]
+  "files": ["lib/index.js", "lib/client.js", "lib/document-assets/*", "lib/ui-assets/*.mjs", "lib/ui-assets/manifest.json", "lib/mcp-relay.mjs", "lib/types/**/*.d.ts", "cordis.patch.yml"]
 }

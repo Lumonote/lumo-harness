@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, statSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { WebEntryUrl } from '@deepseek-ai/dsh-host-webserver'
 
 import { registerDesktopHandoff } from '../src/desktop-handoff.ts'
@@ -45,9 +45,32 @@ const connection = {}
 const webServer = { port: 3080 }
 
 let directory: string
-afterEach(() => { if (directory) rmSync(directory, { recursive: true, force: true }) })
+afterEach(() => { vi.unstubAllEnvs(); if (directory) rmSync(directory, { recursive: true, force: true }) })
 
 describe('桌面握手文件', () => {
+  it('only reports the public launch marker on HEAD after this loader publishes its entry', async () => {
+    directory = mkdtempSync(join(tmpdir(), 'lumo-handoff-'))
+    const marker = 'abcd0123'.repeat(4)
+    vi.stubEnv('LUMO_DESKTOP_PROBE_ID', marker)
+    let ready!: () => void
+    const loader = { await: () => new Promise<void>(resolve => { ready = resolve }) }
+    let route!: { path: string; auth: string; handler: (request: unknown, response: unknown) => void }
+    const webServer = { port: 3080, register(value: typeof route) { route = value } }
+    const ctx = Object.assign(fakeContext({ webServer, loader }), { webServer, effect: (start: () => void) => start() })
+    registerDesktopHandoff(ctx as never, join(directory, 'web-url'))
+    expect(route).toMatchObject({ path: '/lumo/desktop-ready', auth: 'anonymous' })
+    const probe = (method: string) => {
+      const response = { writeHead: vi.fn(), end: vi.fn() }
+      route.handler({ method }, response)
+      expect(response.end).toHaveBeenCalledWith()
+      return response.writeHead.mock.calls[0]
+    }
+    expect(probe('HEAD')).toEqual([503, { 'cache-control': 'no-store' }])
+    ready()
+    await Promise.resolve()
+    expect(probe('POST')).toEqual([405, { allow: 'HEAD' }])
+    expect(probe('HEAD')).toEqual([204, { 'cache-control': 'no-store', 'x-lumo-runtime': marker }])
+  })
   it('从鉴权入口事件取得带 token 的回环入口,权限 0600', () => {
     directory = mkdtempSync(join(tmpdir(), 'lumo-handoff-'))
     const file = join(directory, 'nested', 'web-url')

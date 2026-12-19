@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { LumoOverlay } from '../src/client/index.tsx'
 import { fixtureResponse } from '../../../tools/fixtures/ui-acceptance-data.mjs'
@@ -16,6 +16,12 @@ beforeEach(()=>{
  }))
 })
 afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.restoreAllMocks();history.replaceState({},'','/')})
-async function open(){render(<LumoOverlay {...{} as never}/>);fireEvent.click(await screen.findByRole('button',{name:/文件资料/}));fireEvent.click(await screen.findByRole('button',{name:'编辑正文'}));fireEvent.change(await screen.findByLabelText('Markdown 正文'),{target:{value:'UNSAVED REVIEW'}})}
+async function open() {
+  render(<LumoOverlay {...{} as never} />)
+  await act(() => vi.dynamicImportSettled())
+  fireEvent.click(await screen.findByRole('button', { name: /文件资料/ }))
+  fireEvent.click(await screen.findByRole('button', { name: '编辑正文' }))
+  fireEvent.change(await screen.findByLabelText('Markdown 正文'), { target: { value: 'UNSAVED REVIEW' } })
+}
 it('Escape from dirty real nested editor should prompt and preserve on cancel',async()=>{const confirm=vi.spyOn(window,'confirm').mockReturnValue(false);await open();fireEvent.keyDown(screen.getByLabelText('Markdown 正文'),{key:'Escape'});expect(confirm).toHaveBeenCalled();expect(screen.queryByLabelText('Markdown 正文')).not.toBeNull()})
 it('host close event from dirty real nested editor should prompt and preserve on cancel',async()=>{const confirm=vi.spyOn(window,'confirm').mockReturnValue(false);await open();fireEvent(window,new Event('lumo:close-workbench'));expect(confirm).toHaveBeenCalled();expect(screen.queryByLabelText('Markdown 正文')).not.toBeNull()})

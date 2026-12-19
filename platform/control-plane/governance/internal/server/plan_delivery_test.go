@@ -63,6 +63,20 @@ func TestProjectPlanDeliveryProjection(t *testing.T) {
 	if got := read("u1"); len(got) != 1 || got[0].Run == "" || got[0].Gate != "" {
 		t.Fatal(got, collaborationRequest(h, "GET", path+"?id="+created.ID, "u1", "").Body)
 	}
+	exec(`CREATE TABLE usage_ledger(realm text, project_id text, session_ref text, cost_usd numeric);
+ UPDATE governance_task_runs SET session_ref='original';
+ INSERT INTO usage_ledger VALUES('r1','p1','original',0.3),('r1','p1','original',0.2),('r1','foreign','original',77),('r2','p1','original',90);`)
+	checkCosts := func() domain.PlanBinding {
+		t.Helper()
+		ps, _, _, err := st.ProjectPlans(ctx, "r1", "p1", "u1", created.ID, "", 0, true)
+		if err != nil || len(ps) != 1 {
+			t.Fatal(err, ps)
+		}
+		return ps[0].Bindings["A"]
+	}
+	if b := checkCosts(); b.Cost == nil || *b.Cost != 0.5 || b.RunCost == nil || *b.RunCost != 0.5 || b.RetryCost != nil || b.FailedCost != nil {
+		t.Fatalf("first run costs %+v", b)
+	}
 	exec(`UPDATE governance_delegation_tasks SET business_state='DONE',state='COMPLETED';
  UPDATE governance_task_runs SET state='COMPLETED';
  INSERT INTO governance_task_artifacts(id,realm,task_id,run_id,name,sha256,content_type,storage_key,created_by,status)
@@ -108,6 +122,16 @@ func TestProjectPlanDeliveryProjection(t *testing.T) {
  UPDATE governance_task_audit SET detail=jsonb_set(detail,'{independent_review,producer_run_id}','"other"') WHERE event='complete';`)
 	if got := read("u1"); len(got) != 1 || got[0].Gate != "" || len(got[0].Files) != 1 {
 		t.Fatal(got)
+	}
+	exec(`INSERT INTO governance_task_runs(id,realm,task_id,attempt,worker_id,state,session_ref)
+ SELECT 'failed-retry',realm,task_id,2,worker_id,'FAILED','another' FROM governance_task_runs;
+ INSERT INTO usage_ledger VALUES('r1','p1','another',0.75);`)
+	if b := checkCosts(); b.Cost == nil || *b.Cost != 1.25 || b.RetryCost == nil || *b.RetryCost != 0.75 || b.FailedCost == nil || *b.FailedCost != 0.75 {
+		t.Fatalf("retry costs %+v", b)
+	}
+	exec(`UPDATE governance_task_runs SET session_ref='original' WHERE id='failed-retry'`)
+	if b := checkCosts(); b.Cost == nil || *b.Cost != 0.5 || b.RunCost != nil || b.RetryCost != nil || b.FailedCost != nil {
+		t.Fatalf("ambiguous session %+v", b)
 	}
 	exec(`DELETE FROM project_members WHERE user_id='u1'`)
 	if w = collaborationRequest(h, "GET", url, "u1", ""); w.Code != 403 {

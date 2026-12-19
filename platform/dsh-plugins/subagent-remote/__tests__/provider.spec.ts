@@ -23,6 +23,7 @@ import { assembleRemote } from '../src/provider.ts'
 import type { RemoteSubagentProvider } from '../src/provider.ts'
 import { RemoteSubagentError } from '../src/error.ts'
 import { SessionMeterRegistry, type SessionMeterScope } from '../../../shared/seam-contracts/meter-attribution.ts'
+import { REMOTE_HANDOFF_EVENT, type HandoffNotice } from '../../../shared/seam-contracts/run-tree.ts'
 
 /**
  * 三 mock server 全真 HTTP(不 mock fetch):
@@ -60,6 +61,7 @@ interface SetupOptions {
   /** Present means dispose must use the global job-control mailbox, not HTTP stop. */
   jobControl?: JobControlSeam
   beforeStartAck?: (request: StartChildRequest) => Promise<void>
+  beforeCancelAck?: (childId: string) => Promise<number>
   adapterContinuable?: boolean
   adapterId?: string
   ownerUserId?: string
@@ -98,7 +100,8 @@ async function setup(opts: SetupOptions = {}): Promise<Harness> {
       }
       if (req.method === 'POST' && url.pathname.endsWith('/cancel')) {
         schedCalls.cancellations.push({ headers: req.headers, body: await readJson(req) })
-        json(res, 200, { state: 'ABORTED' })
+        const status = await opts.beforeCancelAck?.(decodeURIComponent(url.pathname.split('/')[3]!))
+        json(res, status ?? 200, { state: 'ABORTED' })
         return
       }
       if (req.method === 'POST' && /^\/v1\/tasks\/[^/]+\/result$/.test(url.pathname)) {
@@ -154,8 +157,8 @@ async function setup(opts: SetupOptions = {}): Promise<Harness> {
   // 引用,回填即生效(终审 M1:消除 TS2540 的 readonly 赋值)。
   const config = {
     schedulerUrl: baseOf(sched),
-    nodeUrls: { N1: baseOf(host), N2: baseOf(host) },
-    hostTokens: opts.nodeTokens ?? { N1: 't0k', N2: 't0k' },
+    nodeUrls: { N1: baseOf(host), N2: baseOf(host), N3: baseOf(host) },
+    hostTokens: opts.nodeTokens ?? { N1: 't0k', N2: 't0k', N3: 't0k' },
     hungRetryLimit: opts.hungRetryLimit,
     adapterContinuable: opts.adapterContinuable,
     adapterId: opts.adapterId,
@@ -796,7 +799,7 @@ describe('subagent-remote —— 父侧跨节点 provider', () => {
   })
 })
 
-async function recoveryFixture(limit = 1) {
+async function recoveryFixture(limit = 1, options: SetupOptions = {}) {
   const { createTeamHandoff } = await import('../../agent-teams/src/handoff.ts')
   const { createTeam, addMember, addTasks } = await import('../../agent-teams/src/model.ts')
   const team = { ...addTasks(addMember(createTeam({ id: 'team', name: 'team', topology: 'pipeline', captainSessionId: 'parent-sess', now: Date.now() }), { name: 'worker', provider: 'lumo-remote' }, Date.now()), [{ subject: 'Finish', acceptance: 'Verified output' }], Date.now()).team, realm: 'dev', ownerUserId: 'owner' }
@@ -805,12 +808,15 @@ async function recoveryFixture(limit = 1) {
   const scope = new SessionMeterRegistry({ issue: async () => ({ id: '12345678-1234-1234-1234-123456789abc' }), adopt: async () => { throw new Error('unused') }, assertActive: async () => {}, release: async () => {} })
   scope.bind('parent-sess', { context: { userId: 'owner', projectId: 'project', agentId: 'a', componentId: 'c', feature: 'f' }, traceId: 'trace' })
   let placements = 0
-  const h = await setup({ meteringScope: scope, hungRetryLimit: limit, schedule: () => ({ status: 201, body: { node_id: ++placements === 1 ? 'N1' : 'N2', attempt: 1 } }) })
+  const h = await setup({ meteringScope: scope, hungRetryLimit: limit, schedule: () => ({ status: 201, body: { node_id: ++placements === 1 ? 'N1' : 'N2', attempt: 1 } }), ...options })
   const request = { ...startRequest(), prompt: [{ type: 'text' as const, text: JSON.stringify(handoff) }] }
-  return { h, request }
+  const notices: HandoffNotice[] = []
+  const ctx = request.parent.ctx as unknown as { on(name: string, listener: (value: HandoffNotice) => void): void }
+  ctx.on(REMOTE_HANDOFF_EVENT, value => { notices.push(value) })
+  return { h, request, notices }
 }
 it('retries a stopped tool-free handoff with history and hard node anti-affinity', async () => {
-  const { h, request } = await recoveryFixture()
+  const { h, request, notices } = await recoveryFixture()
   const run = await h.provider.start(request), first = h.hostCalls.starts[0]!.body as unknown as StartChildRequest
   const seed: readonly SessionEvent[] = []
   expect(await postCallback(h, { runId: first.childId, ok: false, code: 'AGENT_HUNG', message: 'stopped', recovery: { sourceSessionId: first.childId, nodeId: 'N1', seed } })).toBe(200)
@@ -819,14 +825,143 @@ it('retries a stopped tool-free handoff with history and hard node anti-affinity
   expect(h.schedCalls.placements[1]?.body.avoid_nodes).toEqual(['N1'])
   await postCallback(h, { runId: String(successor.body.childId), ok: true, output: [{ type: 'text', text: 'recovered' }], stopReason: 'completed' }, String(successor.body.callbackUrl))
   expect(await run.result).toMatchObject({ stopReason: 'completed', output: [{ type: 'text', text: 'recovered' }] })
+  expect(notices.map(notice => notice.steps[0]?.phase)).toEqual(['placing', 'starting', 'running', 'completed'])
+  expect(notices.at(-1)).toMatchObject({ childSessionId: String(run.id), steps: [
+    { fromRun: first.childId, toRun: successor.body.childId, fromNode: 'N1', toNode: 'N2', checkpointEvents: 0, acceptedAt: expect.any(Number) },
+  ] })
+  expect(JSON.stringify(notices)).not.toMatch(/callbackUrl|ownerUserId|seed|prompt|recovered/)
 })
+it('retains each handoff and excludes every previously stopped node until the configured limit', async () => {
+  let index = 0
+  const { h, request, notices } = await recoveryFixture(2, { schedule: () => ({ status: 201, body: { node_id: `N${++index}`, attempt: 1 } }) })
+  const run = await h.provider.start(request)
+  for (let i = 0; i < 3; i++) {
+    const child = await waitFor(() => h.hostCalls.starts[i]?.body, 'recovery admission')
+    const runId = String(child.childId)
+    await postCallback(h, { runId, ok: false, code: 'AGENT_HUNG', recovery: { sourceSessionId: runId, nodeId: `N${i + 1}`, seed: [] } }, String(child.callbackUrl))
+  }
+  await expect(run.result).rejects.toMatchObject({ code: 'AGENT_HUNG' })
+  expect(h.schedCalls.placements).toHaveLength(3)
+  expect(h.schedCalls.placements[2]?.body.avoid_nodes).toEqual(['N1', 'N2'])
+  expect(notices.at(-1)).toMatchObject({ childSessionId: String(run.id), steps: [
+    { phase: 'hung', fromNode: 'N1', toNode: 'N2', toRun: h.hostCalls.starts[1]?.body.childId },
+    { phase: 'limit', fromNode: 'N2', toNode: 'N3', fromRun: h.hostCalls.starts[1]?.body.childId },
+  ] })
+  await run.dispose()
+  expect(h.hostCalls.stops).toEqual([])
+})
+
+it('cancels an assignment that violates anti-affinity before starting the successor', async () => {
+  const { h, request, notices } = await recoveryFixture(1, { schedule: () => ({ status: 201, body: { node_id: 'N1', attempt: 1 } }) })
+  const run = await h.provider.start(request)
+  const runId = String(run.id)
+  await postCallback(h, { runId, ok: false, code: 'AGENT_HUNG', recovery: { sourceSessionId: runId, nodeId: 'N1', seed: [] } })
+  await expect(run.result).rejects.toMatchObject({ code: 'REMOTE_RECOVERY_NODE_REUSED' })
+  expect(h.hostCalls.starts).toHaveLength(1)
+  expect(h.schedCalls.cancellations[0]?.body).toEqual({ attempt: 1, node_id: 'N1' })
+  expect(notices.at(-1)?.steps[0]?.phase).toBe('setup_failed')
+})
+
 it('stops the bounded recovery chain and routes dispose to the successor', async () => {
-  const { h, request } = await recoveryFixture()
+  const { h, request, notices } = await recoveryFixture()
   const run = await h.provider.start(request), first = h.hostCalls.starts[0]!.body as unknown as StartChildRequest
   await postCallback(h, { runId: first.childId, ok: false, code: 'AGENT_HUNG', recovery: { sourceSessionId: first.childId, nodeId: 'N1', seed: [] } })
   const successor = await waitFor(() => h.hostCalls.starts[1], 'seeded successor')
-  await run.dispose()
+  // Receiving the request on the test host does not mean the provider has
+  // received the acknowledgement. Only this event transfers ownership.
+  await waitFor(() => notices.find(n => n.steps[0]?.phase === 'running'), 'accepted successor')
+  await Promise.all([run.dispose(), run.dispose()])
+  expect(h.hostCalls.stops).toHaveLength(1)
   expect(h.hostCalls.stops[0]?.body.childId).toBe(successor.body.childId)
+  expect(notices.at(-1)?.steps[0]?.phase).toBe('stop_pending')
   await postCallback(h, { runId: String(successor.body.childId), ok: false, code: 'AGENT_HUNG', recovery: { sourceSessionId: String(successor.body.childId), nodeId: 'N2', seed: [] } }, String(successor.body.callbackUrl))
   await expect(run.result).rejects.toThrow(); expect(h.hostCalls.starts).toHaveLength(2)
+})
+
+function barrier() {
+  let release!: () => void
+  const wait = new Promise<void>(resolve => { release = resolve })
+  return { release, wait }
+}
+
+async function blockedTransfer(options: SetupOptions) {
+  const ack = barrier()
+  const { h, request, notices } = await recoveryFixture(2, { ...options, beforeStartAck: async child => {
+    if (child.recoverySeed) await ack.wait
+  } })
+  const run = await h.provider.start(request)
+  const first = String(run.id)
+  await postCallback(h, { runId: first, ok: false, code: 'AGENT_HUNG', recovery: { sourceSessionId: first, nodeId: 'N1', seed: [] } })
+  const next = await waitFor(() => h.hostCalls.starts[1]?.body, 'unacknowledged successor')
+  return { h, run, notices, next, ack }
+}
+
+it('joins cancellation during a stalled successor start; late acknowledgement cannot resurrect it', async () => {
+  const cancelled: string[] = []
+  const barrierAck = barrier()
+  const { h, run, notices, next, ack } = await blockedTransfer({ beforeCancelAck: async id => {
+    cancelled.push(id)
+    await barrierAck.wait
+    return 202
+  } })
+  try {
+    let stopped = false
+    const dispose = Promise.all([run.dispose(), run.dispose()]).then(() => { stopped = true })
+    await waitFor(() => cancelled[0], 'successor cancellation')
+    expect(stopped).toBe(false)
+    expect(notices.at(-1)?.steps[0]?.phase).toBe('stopping')
+    expect(cancelled).toEqual([next.childId])
+    expect(h.schedCalls.cancellations[0]?.body).toEqual({ attempt: 1, node_id: 'N2' })
+    expect(h.hostCalls.stops).toEqual([])
+    barrierAck.release()
+    await dispose
+    expect(notices.at(-1)?.steps[0]?.phase).toBe('stop_pending')
+    await expect(run.result).rejects.toBeDefined()
+    ack.release()
+    await expect(postCallback(h, { runId: String(next.childId), ok: true, stopReason: 'completed' }, String(next.callbackUrl))).resolves.toBe(404)
+    expect(h.hostCalls.starts).toHaveLength(2)
+  } finally { ack.release(); barrierAck.release() }
+})
+
+it('reports unknown cancellation and retries only the unconfirmed successor assignment', async () => {
+  const cancelled: string[] = []
+  const { h, run, notices, next, ack } = await blockedTransfer({ beforeCancelAck: async id => {
+    cancelled.push(id)
+    return cancelled.length === 1 ? 503 : 200
+  } })
+  try {
+    await expect(run.dispose()).rejects.toMatchObject({ code: 'REMOTE_CANCEL_UNKNOWN' })
+    expect(notices.at(-1)?.steps[0]?.phase).toBe('stop_unknown')
+    await run.dispose()
+    expect(cancelled).toEqual([next.childId, next.childId])
+    expect(h.schedCalls.cancellations.map(c => c.body)).toEqual(Array(2).fill({ attempt: 1, node_id: 'N2' }))
+    expect(h.hostCalls.stops).toEqual([])
+    await expect(run.result).rejects.toBeDefined()
+  } finally { ack.release() }
+})
+
+it('drains recovery admissions including the cancellation journal before shutdown returns', async () => {
+  const cancel = barrier()
+  const recovery = memoryPlacementRecovery()
+  recovery.cancel = vi.fn(async () => { await cancel.wait })
+  const { h, run, next, ack } = await blockedTransfer({ placementRecovery: recovery })
+  try {
+    let closed = false
+    const closing = h.provider.close().then(() => { closed = true })
+    await waitFor(() => vi.mocked(recovery.cancel).mock.calls[0], 'durable cancellation')
+    expect(closed).toBe(false)
+    expect(recovery.cancel).toHaveBeenCalledWith(next.childId, { attempt: 1, nodeId: 'N2' }, expect.any(String))
+    cancel.release()
+    await closing
+    await expect(run.result).rejects.toMatchObject({ code: 'REMOTE_PROVIDER_CLOSED' })
+  } finally { ack.release(); cancel.release() }
+})
+
+it('rejects a checkpoint from a node outside the confirmed assignment', async () => {
+  const { h, request } = await recoveryFixture()
+  const run = await h.provider.start(request)
+  const runId = String(run.id)
+  await postCallback(h, { runId, ok: false, code: 'AGENT_HUNG', recovery: { sourceSessionId: runId, nodeId: 'N2', seed: [] } })
+  await expect(run.result).rejects.toMatchObject({ code: 'REMOTE_CHECKPOINT_MISMATCH' })
+  expect(h.schedCalls.placements).toHaveLength(1)
 })

@@ -293,6 +293,7 @@ const projectEmbeds = [
   { go: 'project_plans.go', sql: 'project_plans.sql' },
   { go: 'project_manager.go', sql: 'project_operations.sql' },
   { go: 'manager_notices.go', sql: 'manager_notices.sql' },
+  { go: 'workforce_page.go', sql: 'progress_facts.sql' },
 ]
 const governanceProjects = {
   files: projectEmbeds.map(({ sql }) => `${governanceStore}/${sql}`),
@@ -349,19 +350,20 @@ const SHAPE_CHECKS: Array<{ label: string; a: DdlSource; b: DdlSource; prerequis
     prerequisites: governanceBase,
   },
   {
-    label: '项目计划、巡检与通知（Go governance ↔ 迁移 063/064/067）',
+    label: '项目计划、巡检与通知（Go governance ↔ 迁移 063/064/067/069）',
     a: { files: [
       `${MIGRATION_DIR}/063_project_plans.sql`,
       `${MIGRATION_DIR}/064_project_operations.sql`,
       `${MIGRATION_DIR}/067_manager_notices.sql`,
+      `${MIGRATION_DIR}/069_progress_facts.sql`,
     ] },
     b: governanceProjects,
     prerequisites: [governanceBase, governanceProgress],
   },
   {
-    label: '任务调度与投递租约（Go governance ↔ 迁移 065/066）',
-    a: { files: [`${MIGRATION_DIR}/065_run_scheduling.sql`, `${MIGRATION_DIR}/066_run_delivery_leases.sql`] },
-    b: { files: [`${governanceStore}/task_scheduling.go`], constName: ['taskSchedulingDDL', 'runDeliveryDDL'] },
+    label: '任务调度与投递租约（Go governance ↔ 迁移 065/066/068）',
+    a: { files: [`${MIGRATION_DIR}/065_run_scheduling.sql`, `${MIGRATION_DIR}/066_run_delivery_leases.sql`, `${MIGRATION_DIR}/068_governance_delivery.sql`] },
+    b: { files: [`${governanceStore}/task_scheduling.go`], constName: ['taskSchedulingDDL', 'runDeliveryDDL', 'deliveryTurnsDDL'] },
     prerequisites: governanceBase,
   },
   {
@@ -832,13 +834,22 @@ function statementsOf(sql: string): string[] {
   return statements.map((s) => s.replace(/\s+/gu, ' ').trim()).filter((s) => s !== '')
 }
 
-function targetTables(stmt: string): string[] {
+function targetTables(stmt: string, siblings: string[] = []): string[] {
   // This independent cursor sequence is created by every memory_sync_items owner.
   if (stmt === 'CREATE SEQUENCE IF NOT EXISTS memory_sync_seq') return ['memory_sync_items']
   if (/^(?:DO\s+\$|CREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|TRIGGER)\b)/iu.test(stmt)) {
     const mutations = [...stmt.matchAll(/\b(?:ALTER\s+TABLE(?:\s+IF\s+EXISTS)?|UPDATE(?!\s+(?:OF|ON|SET)\b)|INSERT\s+INTO|DELETE\s+FROM)\s+([A-Za-z_][A-Za-z0-9_]*)/giu)].map((m) => m[1]!)
     const triggers = [...stmt.matchAll(/\bCREATE\s+(?:OR\s+REPLACE\s+)?TRIGGER\s+\S+[\s\S]*?\bON\s+([A-Za-z_][A-Za-z0-9_]*)/giu)].map((m) => m[1]!)
     const indexes = [...stmt.matchAll(/\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?\S+\s+ON\s+([A-Za-z_][A-Za-z0-9_]*)/giu)].map((m) => m[1]!)
+    // A BEFORE trigger can update NEW in place without issuing a DML
+    // statement. Resolve its owning table through the trigger declaration.
+    const triggerFunction = /^CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(\w+)\s*\(\s*\)\s+RETURNS\s+trigger\b/iu.exec(stmt)?.[1]
+    if (triggerFunction) {
+      for (const sibling of siblings) {
+        const binding = /^CREATE\s+(?:OR\s+REPLACE\s+)?TRIGGER\s+\S+[\s\S]*?\bON\s+(\w+)\b[\s\S]*?\bEXECUTE\s+FUNCTION\s+(\w+)\s*\(/iu.exec(sibling)
+        if (binding && binding[2]!.toLowerCase() === triggerFunction.toLowerCase()) triggers.push(binding[1]!)
+      }
+    }
     return [...new Set([...mutations, ...triggers, ...indexes])]
   }
   const mutation = /^(?:ALTER\s+TABLE(?:\s+IF\s+EXISTS)?|UPDATE|INSERT\s+INTO|DELETE\s+FROM)\s+([A-Za-z_][A-Za-z0-9_]*)/iu.exec(stmt)
@@ -851,7 +862,7 @@ function targetTables(stmt: string): string[] {
  * Requiring a startup to reapply the old CHECK rejects rows added by the newer
  * version. Keep migration history intact and require the final replacement.
  */
-function currentMigrationStatements(entries: Array<{ file: string; stmt: string }>) {
+function currentMigrationStatements<T extends { file: string; stmt: string }>(entries: T[]) {
   const directCheckKey = (stmt: string) => /^ALTER TABLE ([A-Za-z_][A-Za-z0-9_]*) ADD CONSTRAINT ([A-Za-z_][A-Za-z0-9_]*) CHECK\s*\(/iu.exec(stmt)?.slice(1).map(s => s.toLowerCase()).join('.')
   const checkKey = (stmt: string) => {
     const direct = directCheckKey(stmt)
@@ -941,6 +952,10 @@ describe('迁移 ↔ 服务 DDL 收敛（常跑，不依赖 DSN）', () => {
     expect(targetTables('UPDATE scheduler_tasks t SET assigned_cluster_id=n.cluster_id FROM scheduler_nodes n')).toEqual(['scheduler_tasks'])
     expect(targetTables("DO $claims$ BEGIN INSERT INTO claims VALUES(1); CREATE OR REPLACE TRIGGER remember AFTER INSERT OR UPDATE OF realm,space_id ON spaces FOR EACH ROW EXECUTE FUNCTION record_claim(); END $claims$")).toEqual(['claims', 'spaces'])
     expect(targetTables('CREATE OR REPLACE TRIGGER remember AFTER INSERT ON runs FOR EACH ROW EXECUTE FUNCTION record_run()')).toEqual(['runs'])
+    expect(targetTables('CREATE FUNCTION project_head() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN SELECT now() INTO NEW.ts; RETURN NEW; END $$', [
+      'CREATE TRIGGER head_ts BEFORE INSERT OR UPDATE OF run_id ON heads FOR EACH ROW EXECUTE FUNCTION project_head()',
+      'CREATE TRIGGER unrelated BEFORE INSERT ON audit FOR EACH ROW EXECUTE FUNCTION write_audit()',
+    ])).toEqual(['heads'])
     expect(targetTables('CREATE OR REPLACE FUNCTION record_run() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO heads VALUES(1) ON CONFLICT(id) DO UPDATE SET rev=1; UPDATE audit SET rev=1; RETURN NEW; END $$')).toEqual(['heads', 'audit'])
   })
 
@@ -956,13 +971,14 @@ describe('迁移 ↔ 服务 DDL 收敛（常跑，不依赖 DSN）', () => {
     const checked: string[] = []
     const missing: string[] = []
 
-    const entries = (await Promise.all(migrationFiles().map(async file =>
-      statementsOf(await readText(file)).map(stmt => ({ file, stmt })),
-    ))).flat()
-    for (const { file, stmt } of currentMigrationStatements(entries)) {
+    const entries = (await Promise.all(migrationFiles().map(async file => {
+      const siblings = statementsOf(await readText(file))
+      return siblings.map(stmt => ({ file, stmt, siblings }))
+    }))).flat()
+    for (const { file, stmt, siblings } of currentMigrationStatements(entries)) {
       if (/^CREATE\s+TABLE/iu.test(stmt)) continue
 
-      const tables = targetTables(stmt)
+      const tables = targetTables(stmt, siblings)
       if (tables.length === 0) {
         missing.push(`${file}: 认不出目标表 → ${stmt}`)
         continue

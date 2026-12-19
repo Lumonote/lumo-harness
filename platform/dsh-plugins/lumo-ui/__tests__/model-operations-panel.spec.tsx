@@ -52,3 +52,23 @@ it('drops late private responses after the administrator identity is revoked', a
  expect(screen.queryByRole('button', { name: '编辑 primary' })).toBeNull()
  expect(request).toHaveBeenCalledTimes(2)
 })
+
+it('compares actual deployments using local rate estimates and hides private results on role change',async()=>{
+ const request = vi.fn(async (path:string)=>path.endsWith('/deployments') ? [
+   {...deployment,outcomeSuccesses:3,outcomeFailures:1,latencyMs:17},
+   {...deployment,id:'image',actualModel:'model-image',capabilities:['vision'],priceInPerMtok:2},
+ ] : [])
+ const view=render(<ModelOperationsPanel request={request} actor={actor} platformAdmin />)
+ fireEvent.click(await screen.findByText('对比模型费用、速度与成功率'))
+ const table = screen.getByRole('table')
+ expect(table.textContent).toContain('75.0%')
+ expect(table.textContent).toContain('暂无样本')
+ expect(table.textContent).toContain('$0.002000')
+ fireEvent.change(screen.getByLabelText('需要能力'),{target:{value:'vision'}})
+ fireEvent.change(screen.getByLabelText('输入 tokens'),{target:{value:'2000'}})
+ expect(table.textContent).not.toContain('model-v1')
+ expect(table.textContent).toContain('$0.005000')
+ expect(request).toHaveBeenCalledTimes(2)
+ view.rerender(<ModelOperationsPanel request={request} actor={{...actor,userId:'viewer'}} platformAdmin={false} />)
+ expect(screen.queryByText('对比模型费用、速度与成功率')).toBeNull()
+})

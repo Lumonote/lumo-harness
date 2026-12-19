@@ -473,11 +473,14 @@ node platform/desktop/build-device-agent.mjs
 
 开发输出在 `platform/.build/lumo-desktop-agent`；可用 `LUMO_GO_BINARY` 指定构建工具链绝对路径。发布打包按 `darwin-arm64`、`darwin-x64`、`win-x64` 选择目标。代码和本机故障测试不代表真实服务器已部署或批准该设备；远端验收需要实际网关证书、设备策略与一次激活码。
 
-窗口在壳启动的瞬间就会出现，先显示内置的启动页（`desktop-assets/boot.html`），
-runtime 在后台线程里拉起；本地 Web 端口一应答，窗口就切到真实工作台。启动页会实时
-显示已等待秒数和 `runtime.log` 的路径。runtime 在 120 秒内没有就绪或提前退出时，启动页
-会原地切换成失败态，把具体原因（例如 `本地 DSH runtime 提前退出：exit status: 1`）显示出来，
-不再是一个黑窗口。
+桌面壳先显示内置启动页（`desktop-assets/boot.html`），后台启动本地运行时。启动页显示已等待秒数和各阶段耗时。
+在本地进程启动后的 120 秒内，桌面壳依次等待 Web 服务、插件装配、工作台入口和本次进程的就绪响应。
+任一步骤失败都会在原页显示原因，可以打开运行时日志或点击「重试启动」。`runtime.log` 还记录工作台页面加载耗时。
+
+恢复焦点、系统唤醒和定时检查时，桌面壳仅向启动时选择的回环端口发送 `HEAD /lumo/desktop-ready`。
+本次启动的公开标识由 `LUMO_DESKTOP_PROBE_ID` 传递给插件。插件完成装配、写出工作台入口后，
+才返回 204 和匹配的 `X-Lumo-Runtime`。使用自定义 `LUMO_LOCAL_RUNTIME` 时须同步更新桌面插件。
+失联后工作台保留当前页面，恢复后才刷新只读状态。若本地进程已退出，请保存草稿并重启桌面应用。
 
 `lumo-runtime.sh` 启用了 Node 的磁盘编译缓存（`NODE_COMPILE_CACHE`，落在应用数据目录的
 `runtime/compile-cache`），第二次以后的启动直接复用字节码。

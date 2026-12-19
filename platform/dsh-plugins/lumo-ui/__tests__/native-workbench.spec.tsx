@@ -4,7 +4,7 @@ import type { ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ComponentType } from 'react'
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { nativeRenderer } from './fixtures/native-renderer.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -89,6 +89,7 @@ describe('actual Cordis and native SlotRegistry assembly', () => {
         return new Response(body, { status })
       })
       const ui = render(<Panel />)
+      await act(() => vi.dynamicImportSettled())
       await ui.findByText('交付团队')
       fireEvent.click(ui.getByText('群组'))
       fireEvent.click(ui.getByLabelText('切换到交付团队'))

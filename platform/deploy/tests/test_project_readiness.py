@@ -112,6 +112,47 @@ class ProjectReadiness(unittest.TestCase):
             code, result = self.invoke()
         self.assertEqual((code, result['status'], snap.call_count), (0, 'passed', 2))
 
+    def test_matrix_exact_visible_counts_concurrent_real_cursors_and_claim_budget(self):
+        env = {**ENV, **{f'LUMO_CHECK_PROJECT_ID_{size}': f'private-{size}' for size in check.SCALES}}
+        env.pop('LUMO_CHECK_PROJECT_ID')
+        args = ARGS + ['--matrix', '--concurrency', '3', '--delivery-max', '6', '--request-timeout', '40']
+
+        def get_page(url, query, *, timeout):
+            self.assertEqual(timeout, 40)
+            project = query['project_id']
+            pos = 0 if 'cursor' not in query else int(query['cursor'])
+            self.assertIn(pos, (0, 2))
+            return (dict(summary_scope='filtered_scope', summary=dict(total=int(project.split('-')[1])),
+                         items=[dict(task=dict(project_id=project, id=str(pos+i))) for i in (1, 2)],
+                         next_cursor=str(pos+2)), 1 if pos == 0 else 2)
+
+        with patch.object(check, 'fetch', side_effect=get_page) as fetch, patch.object(
+                check, 'snapshot', return_value=dict(QUEUE, claimed=6)) as snap:
+            code, report = self.invoke(args, env)
+            self.assertEqual((code, fetch.call_count, snap.call_count), (0, 120, 6))
+            self.assertEqual([row['expected_visible'] for row in report['scales']], list(check.SCALES))
+            for row in report['scales']:
+                self.assertEqual(row['http']['visible_min'], row['expected_visible'])
+                self.assertEqual(row['http']['first_p50_ms'], 1)
+                self.assertEqual(row['http']['next_p99_ms'], 2)
+                self.assertGreater(row['http']['requests_per_second'], 0)
+                self.assertEqual(row['queue_trend']['pending_delta'], 0)
+
+            del env['LUMO_CHECK_PROJECT_ID_1000000']
+            code, report = self.invoke(args, env)
+            self.assertEqual(code, 2)
+            self.assertEqual(report['scales'][-1]['missing'], ['LUMO_CHECK_PROJECT_ID_1000000'])
+            env['LUMO_CHECK_PROJECT_ID_10000'] = env['LUMO_CHECK_PROJECT_ID_100000']
+            code, report = self.invoke(args, env)
+            self.assertEqual((code, report['scales'][0]['error']), (1, 'visible_scale_mismatch'))
+
+    def test_invalid_bounds_never_send_load(self):
+        with patch.object(check, 'snapshot') as snap, patch.object(check, 'fetch') as fetch:
+            for flag, value in [('--delivery-max', '33'), ('--request-timeout', '121'), ('--concurrency', '17')]:
+                self.assertEqual(self.invoke(ARGS + [flag, value])[0], 1)
+            snap.assert_not_called()
+            fetch.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -23,36 +23,42 @@ func (s *Server) RunScheduling(ctx context.Context) {
 	if !domain.IntentIsCluster(s.cfg.DeploymentMode, s.cfg.ClusterStatus) || strings.TrimSpace(s.cfg.SchedulerURL) == "" {
 		return
 	}
+	wake := make(chan struct{}, 1)
 	var wg sync.WaitGroup
-	for _, run := range []func(context.Context){s.runProjectManager, s.runPlans, s.observeRunDelivery} {
+	for _, run := range []func(context.Context){s.runProjectManager, s.runPlans, s.reconcilePlanRuns, s.observeRunDelivery, func(ctx context.Context) { s.deliveryNotifications(ctx, wake) }} {
 		wg.Add(1)
 		go func() { defer wg.Done(); run(ctx) }()
 	}
 	defer wg.Wait()
 
-	const parallel = 4
+	window := newDeliveryWindow(s.cfg.DeliveryMax)
 	// Fill freed slots immediately while there is a backlog. One slow request
-	// must not hold the other three lanes or let claims expire in a local queue.
-	finished := make(chan struct{}, parallel)
+	// must not hold the other lanes or let claims expire in a local queue.
+	finished := make(chan bool, window.maximum)
 	poll := time.NewTicker(2 * time.Second)
 	defer poll.Stop()
 	active, refill := 0, true
+	defer observability.SetGauge("lumo_governance_delivery_active", 0)
 	for ctx.Err() == nil {
-		if free := parallel - active; free > 0 && refill {
+		observability.SetGauge("lumo_governance_delivery_window", float64(window.current))
+		observability.SetGauge("lumo_governance_delivery_active", float64(active))
+		if free := window.current - active; free > 0 && refill {
 			claimCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			pending, err := s.store.ClaimRunSchedules(claimCtx, free)
 			cancel()
 			if err != nil && ctx.Err() == nil {
 				s.log.Warn("claim pending run schedules", "err", err)
+				window.observe(false, false, time.Now())
+				observability.AddGaugeWithLabels("lumo_governance_delivery_claim_errors_total", 1, nil)
 			}
 			refill = err == nil && len(pending) == free
 			for _, item := range pending {
 				active++
+				observability.SetGauge("lumo_governance_delivery_active", float64(active))
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					s.deliverRun(ctx, item)
-					finished <- struct{}{}
+					finished <- s.deliverRun(ctx, item)
 				}()
 			}
 		}
@@ -61,27 +67,43 @@ func (s *Server) RunScheduling(ctx context.Context) {
 			return
 		case <-poll.C:
 			refill = true
-		case <-finished:
+		case <-wake:
+			refill = true
+			observability.AddGaugeWithLabels("lumo_governance_delivery_wakes_total", 1, nil)
+		case success := <-finished:
+			window.observe(success, refill, time.Now())
 			active--
 		}
 	}
 }
 
-func (s *Server) deliverRun(ctx context.Context, item store.PendingRun) {
+func (s *Server) deliverRun(ctx context.Context, item store.PendingRun) bool {
+	started := time.Now()
 	// The two Scheduler requests can take 30s + 10s. Leave time for the
 	// receipt or failure write before the 60s lease expires.
 	send, cancel := context.WithTimeout(ctx, 45*time.Second)
 	err := s.scheduleRun(send, item)
 	cancel()
-	if err == nil || ctx.Err() != nil || errors.Is(err, store.ErrDeliveryLeaseLost) {
-		return
+	observability.SetGauge("lumo_governance_delivery_last_seconds", time.Since(started).Seconds())
+	if err == nil {
+		observability.AddGaugeWithLabels("lumo_governance_delivery_success_total", 1, nil)
+		return true
 	}
+	if ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, store.ErrDeliveryLeaseLost) {
+		observability.AddGaugeWithLabels("lumo_governance_delivery_fenced_total", 1, nil)
+		return false
+	}
+	observability.AddGaugeWithLabels("lumo_governance_delivery_errors_total", 1, nil)
 	s.log.Warn("run scheduling deferred", "run_id", item.RunID, "delivery_attempt", item.Attempts, "err", err)
 	deferCtx, finish := context.WithTimeout(ctx, 5*time.Second)
 	defer finish()
 	if e := s.store.DeferRunSchedule(deferCtx, item, err.Error()); e != nil && ctx.Err() == nil && !errors.Is(e, store.ErrDeliveryLeaseLost) {
 		s.log.Warn("persist schedule delivery error", "run_id", item.RunID, "err", e)
 	}
+	return false
 }
 
 func (s *Server) observeRunDelivery(ctx context.Context) {

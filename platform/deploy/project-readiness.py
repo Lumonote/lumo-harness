@@ -6,6 +6,7 @@ tasks than --page-size. The default only describes the check. The measured
 request includes connection establishment and response transfer, not rendering.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import http.client
 import json
@@ -14,7 +15,7 @@ import os
 from pathlib import Path
 import subprocess
 import time
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 
 class Failure(Exception):
@@ -24,6 +25,7 @@ class Failure(Exception):
 ENV = ('LUMO_CHECK_PROGRESS_URL', 'LUMO_CHECK_REALM', 'LUMO_CHECK_PROJECT_ID',
        'LUMO_CHECK_TOKEN', 'LUMO_CHECK_PGSERVICE')
 MIGRATIONS = Path(__file__).resolve().parent / 'migrations'
+SCALES = (10_000, 100_000, 1_000_000)
 MAX_BYTES = 16 * 1024 * 1024
 # psql reads project/realm as literal values, never as identifiers or SQL.
 SQL = r"""
@@ -54,19 +56,27 @@ ROLLBACK;
 """
 
 
-def snapshot():
+def query_database(sql, project, extra=None):
     env = {k: os.environ[k] for k in ('PATH', 'HOME', 'PGSERVICEFILE', 'PGPASSFILE',
                                     'LUMO_CHECK_REALM', 'LUMO_CHECK_PROJECT_ID') if k in os.environ}
-    env.update(PGSERVICE=os.environ['LUMO_CHECK_PGSERVICE'], PGCONNECT_TIMEOUT='5',
+    env.update(extra or {})
+    env.update(LUMO_CHECK_PROJECT_ID=project, PGSERVICE=os.environ['LUMO_CHECK_PGSERVICE'], PGCONNECT_TIMEOUT='5',
                PGOPTIONS='-c default_transaction_read_only=on')
     try:
-        result = subprocess.run(['psql', '-X', '-qAtw', '-v', 'ON_ERROR_STOP=1'], input=SQL,
+        result = subprocess.run(['psql', '-X', '-qAtw', '-v', 'ON_ERROR_STOP=1'], input=sql,
                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 check=True, timeout=12, env=env)
         data = json.loads(result.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
         raise Failure('database_check_failed') from None
-    if not isinstance(data, dict) or data.get('read_only') is not True or data.get('schema') is not True:
+    if not isinstance(data, dict) or data.get('read_only') is not True:
+        raise Failure('database_schema_unverified')
+    return data
+
+
+def snapshot(project=None):
+    data = query_database(SQL, project or os.environ['LUMO_CHECK_PROJECT_ID'])
+    if data.get('schema') is not True:
         raise Failure('database_schema_unverified')
     if data.get('project') is not True:
         raise Failure('project_not_active_in_database')
@@ -80,13 +90,18 @@ def snapshot():
     return dict(migrations_checked=len(expected), **{k: data[k] for k in keys})
 
 
-def fetch(url, query):
-    conn = http.client.HTTPSConnection(url.hostname, url.port, timeout=10)
-    headers = {'Authorization': 'Bearer ' + os.environ['LUMO_CHECK_TOKEN'],
-               'X-Lumo-Realm': os.environ['LUMO_CHECK_REALM'], 'Cache-Control': 'no-cache'}
+def fetch(url, query, *, token=None, timeout=10):
+    conn = http.client.HTTPSConnection(url.hostname, url.port, timeout=timeout)
+    token = token or os.environ['LUMO_CHECK_TOKEN']
+    headers = {'Cache-Control': 'no-cache'}
+    if url.path.startswith('/v1/'):
+        headers.update({'Authorization': 'Bearer ' + token, 'X-Lumo-Realm': os.environ['LUMO_CHECK_REALM']})
+    else:
+        # The DSH account proxy authenticates the browser session cookie.
+        headers['Cookie'] = 'lumo_auth_session=' + quote(token, safe='')
     try:
         start = time.perf_counter_ns()
-        conn.request('GET', url.path + '?' + urlencode(query), headers=headers)
+        conn.request('GET', url.path + ('?' + urlencode(query) if query else ''), headers=headers)
         response = conn.getresponse()
         if response.status != 200:
             raise Failure('progress_http_error')
@@ -124,59 +139,76 @@ def validate(page, project, limit, offset):
     return total, ids, cursor
 
 
-def measure(opts, url):
-    first, following, totals = [], [], []
-    project = os.environ['LUMO_CHECK_PROJECT_ID']
+def measure(opts, url, project, expected=None):
     query = dict(scope=opts.scope, project_id=project, limit=opts.page_size)
-    for _ in range(opts.samples):
-        page, ms = fetch(url, query)
+
+    def pair(_):
+        page, first_ms = fetch(url, query, timeout=opts.request_timeout)
         total, seen, cursor = validate(page, project, opts.page_size, 0)
-        first.append(ms)
-        page, ms = fetch(url, dict(query, cursor=cursor))
+        if expected is not None and total != expected:
+            raise Failure('visible_scale_mismatch')
+        page, next_ms = fetch(url, dict(query, cursor=cursor), timeout=opts.request_timeout)
         count, ids, next_cursor = validate(page, project, opts.page_size, opts.page_size)
         if seen & ids or total != count or next_cursor == cursor:
             raise Failure('inconsistent_page_pair')
-        following.append(ms)
-        totals.append(total)
-    # Nearest-rank P95. Round upward to avoid displaying a failing budget as passing.
-    rank = math.ceil(0.95 * opts.samples) - 1
-    return dict(pairs=len(first), visible_min=min(totals), visible_max=max(totals),
-                first_p95_ms=math.ceil(sorted(first)[rank]), next_p95_ms=math.ceil(sorted(following)[rank]))
+        return first_ms, next_ms, total
+
+    started = time.perf_counter()
+    if opts.concurrency == 1:
+        results = [pair(i) for i in range(opts.samples)]
+    else:
+        with ThreadPoolExecutor(max_workers=opts.concurrency) as pool:
+            jobs = [pool.submit(pair, i) for i in range(opts.samples)]
+            try:
+                results = [job.result() for job in jobs]
+            finally:
+                for job in jobs:
+                    job.cancel()
+    elapsed = max(time.perf_counter() - started, 1e-9)
+    first, following, totals = zip(*results)
+    report = dict(pairs=len(results), visible_min=min(totals), visible_max=max(totals))
+    # Nearest rank, rounded upward. Keep the single-project v1 keys intact.
+    detailed = expected is not None or opts.concurrency > 1
+    for name, values in [('first', first), ('next', following)]:
+        ordered = sorted(values)
+        for p in ((50, 95, 99) if detailed else (95,)):
+            report[f'{name}_p{p}_ms'] = math.ceil(ordered[math.ceil(p * len(values) / 100) - 1])
+    if detailed:
+        report.update(elapsed_ms=math.ceil(elapsed * 1000), requests_per_second=round(2 * len(results) / elapsed, 2))
+    return report
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--execute', action='store_true')
-    parser.add_argument('--samples', type=int, default=20)
-    parser.add_argument('--page-size', type=int, default=50)
-    parser.add_argument('--scope', choices=['mine', 'department', 'all'], default='mine')
-    parser.add_argument('--max-p95-ms', type=int)
-    parser.add_argument('--max-pending', type=int)
-    parser.add_argument('--max-deferred', type=int, default=0)
-    parser.add_argument('--max-age-seconds', type=int, default=300)
-    parser.add_argument('--replicas', type=int, help='Number of live Governance replicas')
-    opts = parser.parse_args(argv)
-    if not opts.execute:
-        print(json.dumps(dict(status='plan_only', required_environment=ENV,
-                              required_flags=['--execute', '--max-p95-ms', '--max-pending', '--replicas'])))
-        return 0
-    report = dict(started_at=datetime.now(timezone.utc).isoformat(), settings=vars(opts), status='failed')
+def endpoint():
+    url = urlsplit(os.environ['LUMO_CHECK_PROGRESS_URL'])
+    if (url.scheme != 'https' or not url.hostname or url.username is not None or url.query or url.fragment or
+            url.path not in ('/v1/workforce/progress', '/lumo/api/workforce/progress')):
+        raise Failure('invalid_progress_endpoint')
+    return url
+
+
+def queue_limits(opts):
+    if (not 1 <= opts.delivery_max <= 32 or (opts.replicas or 0) <= 0 or opts.max_pending is None or
+            min(opts.max_pending, opts.max_deferred, opts.max_age_seconds) < 0):
+        raise Failure('invalid_queue_budgets')
+    return dict(pending=opts.max_pending, deferred=opts.max_deferred, claimed=opts.delivery_max * opts.replicas,
+                expired=0, invalid=0, oldest_seconds=opts.max_age_seconds)
+
+
+def check_scale(opts, project, expected=None):
+    report = dict(status='failed')
+    if expected is not None:
+        report['expected_visible'] = expected
     try:
-        if (not 20 <= opts.samples <= 200 or not 1 <= opts.page_size <= 200 or
-                (opts.max_p95_ms or 0) <= 0 or (opts.replicas or 0) <= 0 or opts.max_pending is None or
-                min(opts.max_pending, opts.max_deferred, opts.max_age_seconds) < 0):
-            raise Failure('invalid_budgets_or_sample_size')
-        if not all(os.environ.get(k, '').strip() for k in ENV):
-            raise Failure('missing_environment')
-        url = urlsplit(os.environ['LUMO_CHECK_PROGRESS_URL'])
-        if (url.scheme != 'https' or not url.hostname or url.username is not None or url.query or url.fragment or
-                url.path not in ('/v1/workforce/progress', '/lumo/api/workforce/progress')):
-            raise Failure('invalid_progress_endpoint')
-        report['before'] = snapshot()
-        report['http'] = measure(opts, url)
-        report['after'] = snapshot()
-        limits = dict(pending=opts.max_pending, deferred=opts.max_deferred, claimed=4 * opts.replicas,
-                      expired=0, invalid=0, oldest_seconds=opts.max_age_seconds)
+        url = endpoint()
+        report['before'] = snapshot(project)
+        started = time.monotonic()
+        try:
+            report['http'] = measure(opts, url, project, expected)
+        finally:
+            report['after'] = snapshot(project)
+            delta = report['after']['pending'] - report['before']['pending']
+            report['queue_trend'] = dict(pending_delta=delta, interval_ms=math.ceil((time.monotonic() - started) * 1000))
+        limits = queue_limits(opts)
         failures = [phase + '_' + key for phase in ('before', 'after') for key, cap in limits.items()
                     if report[phase][key] > cap]
         failures.extend(key for key in ('first_p95_ms', 'next_p95_ms') if report['http'][key] > opts.max_p95_ms)
@@ -185,8 +217,71 @@ def main(argv=None):
         report['error'] = str(err)
     except Exception:
         report['error'] = 'invalid_configuration_or_response'
+    return report
+
+
+def arguments(parser):
+    parser.add_argument('--samples', type=int, default=20)
+    parser.add_argument('--page-size', type=int, default=50)
+    parser.add_argument('--scope', choices=['mine', 'department', 'all'], default='mine')
+    parser.add_argument('--max-p95-ms', type=int)
+    parser.add_argument('--max-pending', type=int)
+    parser.add_argument('--max-deferred', type=int, default=0)
+    parser.add_argument('--max-age-seconds', type=int, default=300)
+    parser.add_argument('--replicas', type=int, help='Number of live Governance replicas')
+    parser.add_argument('--delivery-max', type=int, default=4, help='Concurrent deliveries per replica (1..32)')
+    parser.add_argument('--concurrency', type=int, default=1, help='Simultaneous cursor pairs per project (1..16)')
+    parser.add_argument('--request-timeout', type=int, default=10, help='HTTPS socket timeout in seconds (1..120)')
+
+
+def run(opts):
+    try:
+        queue_limits(opts)
+    except Failure:
+        return dict(status='failed', error='invalid_budgets_or_sample_size')
+    if (not 20 <= opts.samples <= 200 or not 1 <= opts.page_size <= 200 or
+            not 1 <= opts.concurrency <= 16 or not 1 <= opts.request_timeout <= 120 or
+            (opts.max_p95_ms or 0) <= 0):
+        return dict(status='failed', error='invalid_budgets_or_sample_size')
+    if not opts.matrix:
+        if not all(os.environ.get(k, '').strip() for k in ENV):
+            return dict(status='failed', error='missing_environment')
+        return check_scale(opts, os.environ['LUMO_CHECK_PROJECT_ID'])
+    checks = []
+    for size in SCALES:
+        keys = matrix_env(size)
+        missing = [k for k in keys if not os.environ.get(k, '').strip()]
+        if missing:
+            checks.append(dict(status='not_verified', expected_visible=size, missing=missing))
+        else:
+            checks.append(check_scale(opts, os.environ[keys[-1]], size))
+    return dict(status=combined_status(checks), scales=checks)
+
+
+def matrix_env(size):
+    return [k for k in ENV if k != 'LUMO_CHECK_PROJECT_ID'] + [f'LUMO_CHECK_PROJECT_ID_{size}']
+
+
+def combined_status(checks):
+    if any(c['status'] == 'failed' for c in checks):
+        return 'failed'
+    return 'passed' if checks and all(c['status'] == 'passed' for c in checks) else 'not_verified'
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--execute', action='store_true')
+    parser.add_argument('--matrix', action='store_true', help='Measure 10k, 100k and 1M visible task projects')
+    arguments(parser)
+    opts = parser.parse_args(argv)
+    if not opts.execute:
+        required = sorted(set(k for size in SCALES for k in matrix_env(size))) if opts.matrix else ENV
+        print(json.dumps(dict(status='plan_only', required_environment=required,
+                              required_flags=['--execute', '--max-p95-ms', '--max-pending', '--replicas'])))
+        return 0
+    report = dict(started_at=datetime.now(timezone.utc).isoformat(), settings=vars(opts), **run(opts))
     print(json.dumps(report, sort_keys=True))
-    return int(report['status'] != 'passed')
+    return {'passed': 0, 'failed': 1, 'not_verified': 2}[report['status']]
 
 
 if __name__ == '__main__':

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '../../../../deepseek-harness/node_modules/@testing-library/react/dist/index.js'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { KnowledgeSurface } from '../src/client/index.tsx'
+import { KnowledgeSurface } from '../src/client/knowledge-surface.tsx'
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 const file = {

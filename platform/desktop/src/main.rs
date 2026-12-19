@@ -38,6 +38,10 @@ mod server_workspace;
 mod server_login;
 mod pet;
 mod pet_acp;
+mod runtime_lifecycle;
+mod runtime_probe;
+
+use runtime_probe::{Check, RuntimeProbe};
 
 const MAIN_WINDOW: &str = "main";
 const TRAY_ID: &str = "lumo-tray";
@@ -211,6 +215,7 @@ fn compiled_workspace_runtime() -> Option<String> {
 fn wait_for_web_server(
     app: &AppHandle,
     port: &str,
+    deadline: Instant,
     mut on_tick: impl FnMut(u64),
 ) -> Result<(), String> {
     let port = port
@@ -218,7 +223,6 @@ fn wait_for_web_server(
         .map_err(|error| format!("本地 Web 端口无效 `{port}`：{error}"))?;
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let started = Instant::now();
-    let deadline = started + BOOT_DEADLINE;
     let mut last_tick = 0;
 
     loop {
@@ -247,13 +251,16 @@ fn wait_for_web_server(
 }
 
 fn runtime_exit_status(app: &AppHandle) -> Result<Option<std::process::ExitStatus>, String> {
+    if app.state::<RuntimeShutdown>().0.load(Ordering::SeqCst) {
+        return Err("应用正在退出".to_string());
+    }
     let runtime = app.state::<LocalRuntime>();
     let mut guard = runtime
         .0
         .lock()
         .map_err(|_| "本地 DSH runtime 状态锁已损坏".to_string())?;
     match guard.as_mut() {
-        None => Ok(None),
+        None => Err("本地运行时进程未登记".to_string()),
         Some(child) => child
             .try_wait()
             .map_err(|error| format!("无法检查本地 DSH runtime：{error}")),
@@ -282,10 +289,10 @@ fn probe_web_server(address: SocketAddr) -> Result<(), String> {
         .split_whitespace()
         .nth(1)
         .and_then(|value| value.parse::<u16>().ok());
-    if status_code.is_some_and(|code| (100..600).contains(&code)) {
+    if status_line.starts_with("HTTP/1.") && status_code.is_some_and(|code| (200..500).contains(&code)) {
         Ok(())
     } else {
-        Err(status_line.to_string())
+        Err("尚未收到可用的 Web 服务响应".to_string())
     }
 }
 
@@ -355,7 +362,7 @@ fn register_runtime(app: &AppHandle, child: Child) -> Result<(), String> {
 
 /// Spawn the bundled runtime and record the child in managed state. Returns the
 /// local Web URL to navigate to once the port answers.
-fn spawn_runtime(app: &AppHandle) -> Result<String, String> {
+fn spawn_runtime(app: &AppHandle) -> Result<(String, RuntimeProbe), String> {
     if app.state::<RuntimeShutdown>().0.load(Ordering::SeqCst) {
         return Err("应用正在退出，本地 DSH runtime 未启动".to_string());
     }
@@ -368,6 +375,7 @@ fn spawn_runtime(app: &AppHandle) -> Result<String, String> {
     let sqlite_path = data_dir.join("lumo.sqlite");
     let runtime_log_path = app.state::<RuntimeLogPath>().0.clone();
     let port = select_web_port()?;
+    let probe = RuntimeProbe { port, marker: uuid::Uuid::new_v4().simple().to_string() };
     let port_text = port.to_string();
     if port != DEFAULT_WEB_PORT {
         log_stage(app, &format!("3080 已被占用，改用本地 Web 端口 {port}"));
@@ -377,7 +385,11 @@ fn spawn_runtime(app: &AppHandle) -> Result<String, String> {
     // 由 lumo-platform-ui 插件在装配完成后把带 token 的入口写到这个文件。
     // 上一进程留下的旧 token 对新进程无效，spawn 前先清掉。
     let handoff_file = state_dir.join("web-url");
-    let _ = fs::remove_file(&handoff_file);
+    if let Err(error) = fs::remove_file(&handoff_file) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return Err(format!("无法清理上次的工作台入口：{error}"));
+        }
+    }
     // P1 设备动作：本机 127.0.0.1 + token 调用面；失败只记日志，不影响 runtime 启动。
     let device_actions_file = device_server::start(&data_dir, &state_dir, desktop_connections::agent_binary(app)).unwrap_or_else(|e| { log_stage(app, &e); PathBuf::new() });
 
@@ -414,6 +426,7 @@ fn spawn_runtime(app: &AppHandle) -> Result<String, String> {
         .env("DSH_HOME", data_dir.join("dsh"))
         .env("LUMO_RUNTIME_STATE_DIR", &state_dir)
         .env("LUMO_DESKTOP_HANDOFF_FILE", &handoff_file)
+        .env("LUMO_DESKTOP_PROBE_ID", &probe.marker)
         .env("LUMO_DEVICE_ACTIONS_FILE", &device_actions_file)
         .env_remove("LUMO_PG_DSN")
         .env_remove("LUMO_REDIS_URL")
@@ -432,33 +445,36 @@ fn spawn_runtime(app: &AppHandle) -> Result<String, String> {
         .map_err(|error| format!("无法启动本地 DSH runtime `{runtime}`：{error}"))?;
     log_stage(app, &format!("runtime 已 spawn（pid {}）", child.id()));
     register_runtime(app, child)?;
+    runtime_lifecycle::stage(app, "启动本地进程");
+    let deadline = Instant::now() + BOOT_DEADLINE;
 
     let log_display = runtime_log_path.display().to_string();
     boot_eval(
         app,
-        &format!("window.__lumoBoot.logPath({})", js_string(&log_display)),
+        &format!("window.__lumoBoot?.logPath({})", js_string(&log_display)),
     );
-    wait_for_web_server(app, &port_text, |elapsed| {
+    wait_for_web_server(app, &port_text, deadline, |elapsed| {
         boot_eval(
             app,
             &format!(
-                "window.__lumoBoot.status({})",
+                "window.__lumoBoot?.status({})",
                 js_string(&format!("等待 127.0.0.1:{port} 就绪…（已 {elapsed} 秒）"))
             ),
         );
     })?;
     log_stage(app, &format!("127.0.0.1:{port} 已就绪"));
+    runtime_lifecycle::stage(app, "等待 Web 服务");
     let base_url = format!("http://127.0.0.1:{port}");
-    boot_eval(app, "window.__lumoBoot.status(\"等待工作台入口…\")");
-    let url = wait_for_handoff(app, &handoff_file, &base_url)?;
+    boot_eval(app, "window.__lumoBoot?.status(\"等待工作台入口…\")");
+    let url = wait_for_handoff(app, &handoff_file, &base_url, &probe, deadline)?;
+    runtime_lifecycle::stage(app, "装配插件并验证入口");
     log_stage(app, "已取得带 token 的工作台入口");
-    Ok(url)
+    Ok((url, probe))
 }
 
 /// 等插件装配与故障恢复完成，取得经过鉴权的本地入口后再离开启动页。
-fn wait_for_handoff(app: &AppHandle, file: &PathBuf, base_url: &str) -> Result<String, String> {
+fn wait_for_handoff(app: &AppHandle, file: &PathBuf, base_url: &str, probe: &RuntimeProbe, deadline: Instant) -> Result<String, String> {
     let started = Instant::now();
-    let deadline = started + BOOT_DEADLINE;
     let mut last_tick = 0;
     let expected_prefix = format!("{base_url}/");
     loop {
@@ -467,10 +483,13 @@ fn wait_for_handoff(app: &AppHandle, file: &PathBuf, base_url: &str) -> Result<S
         }
         if let Ok(content) = fs::read_to_string(file) {
             let url = content.trim();
-            if url.starts_with(&expected_prefix) {
+            if url.starts_with(&expected_prefix) && probe.ready() {
+                if let Some(status) = runtime_exit_status(app)? {
+                    return Err(format!("本地 DSH runtime 提前退出：{status}"));
+                }
                 return Ok(url.to_string());
             }
-            if !url.is_empty() {
+            if !url.is_empty() && !url.starts_with(&expected_prefix) {
                 return Err(format!("握手文件 {} 指向了非本地地址", file.display()));
             }
         }
@@ -488,7 +507,7 @@ fn wait_for_handoff(app: &AppHandle, file: &PathBuf, base_url: &str) -> Result<S
             boot_eval(
                 app,
                 &format!(
-                    "window.__lumoBoot.status({})",
+                    "window.__lumoBoot?.status({})",
                     js_string(&format!("正在装配工作台并恢复插件…（已 {elapsed} 秒）"))
                 ),
             );
@@ -502,7 +521,7 @@ fn wait_for_handoff(app: &AppHandle, file: &PathBuf, base_url: &str) -> Result<S
 fn boot_runtime_in_background(app: AppHandle) {
     thread::spawn(move || {
         let result = match spawn_runtime(&app) {
-            Ok(url) => match url.parse::<tauri::Url>() {
+            Ok((url, probe)) => match url.parse::<tauri::Url>() {
                 Ok(parsed) => {
                     log_stage(&app, "切换到工作台");
                     if let Some(window) = main_window(&app) {
@@ -510,6 +529,7 @@ fn boot_runtime_in_background(app: AppHandle) {
                         if let Err(error) = window.navigate(parsed.clone()) {
                             Err(format!("无法打开本地 Web 地址：{error}"))
                         } else {
+                            runtime_lifecycle::monitor(&app, probe);
                             Ok(())
                         }
                     } else {
@@ -521,6 +541,9 @@ fn boot_runtime_in_background(app: AppHandle) {
             Err(message) => Err(message),
         };
         if let Err(message) = result {
+            if app.state::<RuntimeShutdown>().0.load(Ordering::SeqCst) {
+                return;
+            }
             report_boot_failure(&app, &message);
         }
     });
@@ -528,20 +551,12 @@ fn boot_runtime_in_background(app: AppHandle) {
 
 fn report_boot_failure(app: &AppHandle, message: &str) {
     pet::runtime_failed(app);
-    kill_runtime(app);
-    eprintln!("lumo-desktop: {message}");
-    let log_path = app.state::<RuntimeLogPath>().0.display().to_string();
-    boot_eval(
-        app,
-        &format!(
-            "window.__lumoBoot.fail({}, {})",
-            js_string(message),
-            js_string(&log_path)
-        ),
-    );
+    stop_child(app);
+    log_stage(app, message);
     if let Some(window) = main_window(app) {
         let _ = window.set_title("Lumo — 本地运行时未启动");
     }
+    runtime_lifecycle::failed(app, message);
 }
 
 fn boot_eval(app: &AppHandle, script: &str) {
@@ -588,10 +603,14 @@ fn show_main_window(app: &AppHandle) {
 }
 
 fn kill_runtime(app: &AppHandle) {
-    desktop_connections::shutdown();
     if let Some(shutdown) = app.try_state::<RuntimeShutdown>() {
         shutdown.0.store(true, Ordering::SeqCst);
     }
+    desktop_connections::shutdown();
+    stop_child(app);
+}
+
+fn stop_child(app: &AppHandle) {
     if let Some(runtime) = app.try_state::<LocalRuntime>() {
         if let Ok(mut child) = runtime.0.lock() {
             if let Some(process) = child.as_mut() {
@@ -736,6 +755,7 @@ fn main() {
                 .map(|dir| dir.join("runtime.log"))
                 .unwrap_or_else(|_| PathBuf::from("runtime.log"));
             app.manage(ShellStarted(shell_started));
+            app.manage(runtime_lifecycle::Lifecycle::new(shell_started));
             app.manage(RuntimeLogPath(log_path));
             app.manage(LocalRuntime(Mutex::new(None)));
             app.manage(RuntimeShutdown(AtomicBool::new(false)));
@@ -758,7 +778,13 @@ fn main() {
                 .resizable(true)
                 .initialization_script(INTRINSIC_TO_STRING_SHIM)
                 .initialization_script("window.__LUMO_DESKTOP__ = true;")
+                .initialization_script("if (location.protocol === 'http:' && location.hostname === '127.0.0.1' && location.pathname !== '/boot.html') window.__LUMO_RUNTIME_STATUS__ = 'ready';")
                 .initialization_script(pet::EXTERNAL_LINKS_SCRIPT)
+                .on_page_load(|window, payload| {
+                    if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                        runtime_lifecycle::loaded(&window, payload.url());
+                    }
+                })
                 .on_navigation(move |url| {
                     if url.scheme() == "lumo-workspace" {
                         if let Err(error) = server_workspace::handle_local_request(&navigation_handle, url) {
@@ -779,6 +805,7 @@ fn main() {
                 })
                 .build()?;
             log_stage(&handle, "主窗口已创建（启动页）");
+            runtime_lifecycle::stage(&handle, "创建主窗口");
             if let Err(error) = pet::setup(&handle) {
                 log_stage(&handle, &format!("桌面伙伴未能创建：{error}"));
             }
@@ -786,10 +813,14 @@ fn main() {
                 eprintln!("lumo-desktop: failed to create tray icon: {error}");
             }
             log_stage(&handle, "菜单栏图标已创建");
+            runtime_lifecycle::stage(&handle, "准备桌面服务");
             boot_runtime_in_background(handle);
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == MAIN_WINDOW && matches!(event, tauri::WindowEvent::Focused(true)) {
+                runtime_lifecycle::request_check(window.app_handle(), Check::Focus);
+            }
             // 关闭主窗口就是退出应用；退出路径会杀掉它自己启动的 runtime 进程组。
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == pet::WINDOW {
@@ -809,6 +840,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             open_runtime_log,
+            runtime_lifecycle::retry_runtime_boot,
             pet::pet_snapshot,
             pet::pet_set_expanded,
             pet::pet_start_drag,
@@ -835,6 +867,7 @@ fn main() {
         .expect("error while building Lumo desktop");
 
     app.run(|app, event| match event {
+        RunEvent::Resumed => runtime_lifecycle::request_check(app, Check::Wake),
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => server_workspace::show_active_workspace(app),
         RunEvent::ExitRequested { .. } | RunEvent::Exit => {

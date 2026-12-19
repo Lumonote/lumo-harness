@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Input, StateDot, IconGlobeOutlineRegular, IconEditOutlineRegular, IconTrashOutlineRegular, IconLinkOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { onRuntimeStatus, runtimeStatus } from './runtime-status.ts'
+import { DiagnosticPanel } from './workbench-guide.tsx'
 import { AddIcon, RefreshIcon, SettingsIcon } from './chat-icons.tsx'
 import { useEnvironmentConnection } from './environment-connection.ts'
 import { SERVER_BOOK_EVENT, SERVER_BOOK_KEY, type SavedServer } from './server-book.ts'
@@ -20,9 +22,13 @@ export function openEnvironment() {
 
 export function EnvironmentEntry({ wide = true }: { wide?: boolean }) {
   const { state } = useEnvironmentConnection()
+  const [runtime, setRuntime] = useState(() => runtimeStatus())
+  useEffect(() => onRuntimeStatus(setRuntime), [])
+  const warning = runtime === 'offline' ? '本机服务暂时离线' : runtime === 'exited' ? '运行时退出，请重启应用' : ''
+  const label = warning ? '环境与连接 · ' + warning : '环境与连接'
   if (desktopWorkspaceMode() === 'server') return <div className="lumo-native-content lumo-environment-entry"><a className="lumo-mode-return" href={localWorkspaceLink} aria-label="返回本地模式"><IconGlobeOutlineRegular size={17} />{wide ? <span>服务器模式 · 返回本地</span> : null}</a></div>
-  return <div className="lumo-native-content lumo-environment-entry"><Button size="sm" type="button" aria-label="环境与连接" title="环境与连接" onClick={openEnvironment}>
-    <IconGlobeOutlineRegular size={17} />{wide ? <span className="lumo-environment-entry-label">环境与连接</span> : null}{state ? <StateDot size={8} state={state === 'connected' ? 'done' : state === 'connecting' ? 'ongoing' : 'error'} /> : null}
+  return <div className="lumo-native-content lumo-environment-entry"><Button size="sm" type="button" aria-label={label} title={label} onClick={openEnvironment}>
+    <IconGlobeOutlineRegular size={17} />{wide ? <span className="lumo-environment-entry-label">{warning || '环境与连接'}</span> : null}{warning ? <StateDot size={8} state="error" /> : state ? <StateDot size={8} state={state === 'connected' ? 'done' : state === 'connecting' ? 'ongoing' : 'error'} /> : null}
   </Button></div>
 }
 
@@ -71,6 +77,7 @@ export function EnvironmentPanel({ deployment, navigate, refresh, loading }: {
         {deployment ? <Button size="sm" type="button" onClick={() => navigate(deployment.mode === 'local' ? 'local' : 'operations')}><SettingsIcon size={14} />{deployment.mode === 'local' ? '本机管理' : '集群与服务'}</Button> : null}
         {deployment?.mode === 'local' ? <Button size="sm" type="button" onClick={() => navigate('hosts')}><IconLinkOutlineRegular size={14} />SSH 远端机器</Button> : null}
       </div>
+      <DiagnosticPanel />
     </section>
     <section className="lumo-server-book" aria-label="服务器地址簿">
       <header><div><h2>{choosingServer ? '选择服务器' : '服务器模式'}</h2><p>{shellMode === 'local' ? '选择服务器后，在应用内使用 Lumo 平台账号登录。本地项目与对话保留，可随时返回。' : '打开服务器工作台，使用对应服务器的 Lumo 平台账号登录。'}</p></div><Button ref={addButton} size="sm" type="button" aria-label="添加服务器" title="添加服务器" disabled={!bookReady || saving} onClick={() => { setEditing(undefined); setDraft({ name: '', origin: '' }) }}><AddIcon size={17} /></Button></header>

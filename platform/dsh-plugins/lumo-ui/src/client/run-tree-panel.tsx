@@ -13,6 +13,8 @@ import type { Ask } from '../../../../shared/seam-contracts/asks.ts'
 import { effectiveStatus } from '../../../../shared/seam-contracts/asks.ts'
 import { api } from './api.ts'
 import { RunTreeStream } from './run-tree-stream.ts'
+import { onRuntimeStatus, runtimeStatus, type RuntimeStatus } from './runtime-status.ts'
+import { HANDOFF_DIAGNOSTICS, RunTreeHandoffs } from './run-tree-handoffs.tsx'
 import { BusyButton, Empty, Notice } from './surface-shell.tsx'
 import './run-tree-panel.css'
 
@@ -53,19 +55,42 @@ export function RunTreePanel<T extends RunTreeTask>({ tasks, showRuns, limit = 8
 
   const loadSnapshot = useCallback(() => streamRef.current?.refresh() ?? Promise.resolve(), [])
   useEffect(() => {
-    const stream = new RunTreeStream(signal => api('/lumo/api/run-tree', { signal }), setTree, setNotice)
-    streamRef.current = stream
-    const source = typeof EventSource === 'undefined' ? undefined : new EventSource('/lumo/api/run-tree/events')
-    source?.addEventListener('hello', () => stream.hello())
-    source?.addEventListener('delta', message => {
-      try { stream.delta(JSON.parse((message as MessageEvent<string>).data) as RunTreeDelta) }
-      catch { void stream.refresh() }
-    })
-    if (source) source.onerror = () => stream.disconnected()
-    return () => { source?.close(); stream.dispose(); streamRef.current = null; syncGeneration.current++ }
+    let source: EventSource | undefined
+    const close = () => {
+      source?.close()
+      source = undefined
+      streamRef.current?.dispose()
+      streamRef.current = null
+      syncGeneration.current++
+    }
+    const connect = (status?: RuntimeStatus) => {
+      if (status === 'offline' || status === 'exited') {
+        close()
+        setLoading(false)
+        setNotice(status === 'offline' ? '本机运行时暂时不可用，运行树已暂停更新。' : '本机运行时已退出，请重启桌面应用。')
+        return
+      }
+      if (!streamRef.current) {
+        const stream = new RunTreeStream(signal => api('/lumo/api/run-tree', { signal }), setTree, setNotice)
+        streamRef.current = stream
+        source = typeof EventSource === 'undefined' ? undefined : new EventSource('/lumo/api/run-tree/events')
+        source?.addEventListener('hello', () => stream.hello())
+        source?.addEventListener('delta', message => {
+          try { stream.delta(JSON.parse((message as MessageEvent<string>).data) as RunTreeDelta) }
+          catch { void stream.refresh() }
+        })
+        if (source) source.onerror = () => stream.disconnected()
+      }
+      // On wake read the authoritative snapshot, never replay link/Ask writes.
+      if (status === 'ready') void streamRef.current.refresh()
+    }
+    connect(runtimeStatus())
+    const unsubscribe = onRuntimeStatus(connect)
+    return () => { unsubscribe(); close() }
   }, [])
 
   const sync = useCallback(async () => {
+    if (!streamRef.current) return
     const generation = ++syncGeneration.current
     const current = () => generation === syncGeneration.current
     setLoading(true); setNotice('')
@@ -83,6 +108,7 @@ export function RunTreePanel<T extends RunTreeTask>({ tasks, showRuns, limit = 8
         }
       })
       if (links.length) await api('/lumo/api/run-tree/links', { method: 'POST', body: JSON.stringify({ nodes: links }) })
+      if (!current()) return
       const askList = await api<{ asks: Ask[] }>('/lumo/api/asks').then(r => r.asks ?? []).catch(() => [] as Ask[])
       if (!current()) return
       setAsks(askList)
@@ -103,7 +129,7 @@ export function RunTreePanel<T extends RunTreeTask>({ tasks, showRuns, limit = 8
     return buildRunTree(Object.values(tree.nodes)).filter(item => ids.has(item.node.id) || item.node.kind === 'subagent')
   }, [tree, visible])
   const node = selected ? tree.nodes[selected] : undefined
-  const nodeAsks = node ? asks.filter(ask => node.askIds.includes(ask.id) || (node.sessionId !== undefined && ask.source.session_ref === node.sessionId)) : []
+  const nodeAsks = node ? asks.filter(ask => node.askIds.includes(ask.id) || (ask.source.session_ref && tree.sessions[ask.source.session_ref] === node.id)) : []
   const task = node?.rootTaskId ? visible.find(t => taskNodeId(t.id) === node.rootTaskId) : undefined
 
   return <div className="lumo-run-tree" data-run-tree="v1">
@@ -121,6 +147,7 @@ export function RunTreePanel<T extends RunTreeTask>({ tasks, showRuns, limit = 8
         {node.endedAt ? <><dt>结束</dt><dd>{node.endedAt}</dd></> : null}
         {node.detail ? <><dt>说明</dt><dd>{node.detail}</dd></> : null}
       </dl>
+      {node.handoffs?.length ? <RunTreeHandoffs steps={node.handoffs} /> : null}
       {nodeAsks.length ? <div><span className="lumo-inspector-label">待处理 Ask</span>{nodeAsks.map(ask => <p key={ask.id} data-ask-id={ask.id}><b>{ask.title}</b> <small>{effectiveStatus(ask)} · 到“待处理审批与提问”中处理</small></p>)}</div> : null}
       {task && showRuns ? <BusyButton className="lumo-small" onClick={() => void showRuns(task)}>执行详情</BusyButton> : null}
     </aside> : null}
@@ -129,13 +156,14 @@ export function RunTreePanel<T extends RunTreeTask>({ tasks, showRuns, limit = 8
 
 function RunTreeRow({ item, depth, collapsed, toggle, selected, select }: { item: RunTreeItem; depth: number; collapsed: Record<string, boolean>; toggle: (id: string) => void; selected: string; select: (id: string) => void }) {
   const { node, children } = item
+  const latest = node.handoffs?.at(-1)
   const open = !collapsed[node.id]
   return <li role="treeitem" aria-expanded={children.length ? open : undefined} aria-selected={selected === node.id} data-node-kind={node.kind} data-status={node.status}>
     <div className="lumo-run-tree-row" style={{ paddingLeft: depth * 16 }}>
       {children.length ? <button type="button" className="lumo-run-tree-toggle" aria-label={open ? '折叠' : '展开'} onClick={() => toggle(node.id)}>{open ? '▾' : '▸'}</button> : <span className="lumo-run-tree-toggle" aria-hidden="true">·</span>}
       <button type="button" className="lumo-run-tree-node" onClick={() => select(node.id)}>
         <i aria-hidden="true" style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 4, background: RUN_TREE_STATUS_COLOR[node.status], marginRight: 6 }} />
-        <small>{KIND_LABEL[node.kind]}</small> <b>{node.title}</b> <small>{node.agent ?? ''} · {RUN_TREE_STATUS_LABEL[node.status]}{node.askIds.length ? ` · ${node.askIds.length} 个 Ask` : ''}</small>
+        <small>{KIND_LABEL[node.kind]}</small> <b>{node.title}</b> <small>{node.agent ?? ''} · {RUN_TREE_STATUS_LABEL[node.status]}{latest ? ` · 交接 ${node.handoffs?.length} 次 · ${HANDOFF_DIAGNOSTICS[latest.phase].label}` : ''}{node.askIds.length ? ` · ${node.askIds.length} 个 Ask` : ''}</small>
       </button>
     </div>
     {children.length && open ? <ul role="group">{children.map(child => <RunTreeRow key={child.node.id} item={child} depth={depth + 1} collapsed={collapsed} toggle={toggle} selected={selected} select={select} />)}</ul> : null}

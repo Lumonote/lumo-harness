@@ -12,7 +12,7 @@ import { dirname } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import { ASK_RUN_TREE_EVENT } from '../../../shared/seam-contracts/asks.ts'
-import { applyRunTreeEvent, emptyRunTree, runNodeId, selectRootTask, subagentNodeId, type RunTreeDelta, type RunTreeEvent, type RunTreeNode, type RunTreeState } from '../../../shared/seam-contracts/run-tree.ts'
+import { applyRunTreeEvent, emptyRunTree, HANDOFF_PHASES, REMOTE_HANDOFF_EVENT, runNodeId, selectRootTask, subagentNodeId, type HandoffNotice, type RemoteHandoff, type RunTreeDelta, type RunTreeEvent, type RunTreeNode, type RunTreeState } from '../../../shared/seam-contracts/run-tree.ts'
 
 const MAX_NODES = 5000
 
@@ -50,12 +50,30 @@ export class RunTreeStore {
   snapshot(filter: { rootTaskId?: string; sessionIds?: string[] } = {}): { seq: number; nodes: RunTreeNode[] } {
     let nodes = filter.rootTaskId ? selectRootTask(this.state, filter.rootTaskId) : Object.values(this.state.nodes)
     if (filter.sessionIds?.length) {
-      const wanted = new Set(filter.sessionIds)
-      nodes = nodes.filter(n => n.kind !== 'subagent' || wanted.has(n.sessionId ?? '') || subtreeOf(this.state, n, wanted))
+      const wanted = new Set(filter.sessionIds.map(id => this.state.sessions[id]).filter((id): id is string => !!id))
+      nodes = nodes.filter(n => n.kind !== 'subagent' || wanted.has(n.id) || subtreeOf(this.state, n, wanted))
     }
     return { seq: this.state.seq, nodes }
   }
   subscribe(listener: (delta: RunTreeDelta) => void): () => void { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
+  recordHandoff({ childSessionId, steps }: HandoffNotice): void {
+    const id = subagentNodeId(childSessionId)
+    // A delayed diagnostic may not retarget another session or roll back a
+    // later transfer. Cleanup updates can still arrive after subagent/end.
+    if ([childSessionId, ...steps.map(step => step.toRun)].some(key => {
+      const owner = this.state.sessions[key]
+      return owner !== undefined && owner !== id
+    })) return
+    const previous = this.state.nodes[id]?.handoffs ?? []
+    for (const [index, step] of previous.entries()) {
+      const next = steps[index]
+      if (!next || step.toRun !== next.toRun || step.fromNode !== next.fromNode || step.startedAt !== next.startedAt
+        || step.updatedAt > next.updatedAt || (step.toNode && step.toNode !== next.toNode)
+        || (step.acceptedAt !== undefined && step.acceptedAt !== next.acceptedAt)) return
+      if (['completed', 'aborted', 'failed', 'lost', 'limit', 'setup_failed', 'hung'].includes(step.phase) && step.phase !== next.phase) return
+    }
+    this.apply({ type: 'node.upsert', node: { kind: 'subagent', id, sessionId: childSessionId, handoffs: steps } })
+  }
   /** 超限时丢弃最早结束的终态子 Agent（内存视图；日志保留供审计） */
   private prune(protectedNodeId?: string): void {
     const nodes = { ...this.state.nodes }
@@ -82,6 +100,7 @@ export class RunTreeStore {
       if (!leaf) break
       delete nodes[leaf.id]
       if (leaf.sessionId && sessions[leaf.sessionId] === leaf.id) delete sessions[leaf.sessionId]
+      for (const step of leaf.handoffs ?? []) if (sessions[step.toRun] === leaf.id) delete sessions[step.toRun]
       delete resume[leaf.id]
       if (leaf.parentId) {
         const count = (childCounts.get(leaf.parentId) ?? 1) - 1
@@ -109,14 +128,14 @@ function targetNodeId(state: RunTreeState, event: RunTreeEvent): string | undefi
   return undefined
 }
 
-function subtreeOf(state: RunTreeState, node: RunTreeNode, sessions: Set<string>): boolean {
+function subtreeOf(state: RunTreeState, node: RunTreeNode, ancestors: Set<string>): boolean {
   const seen = new Set<string>()
   let id = node.parentId
   while (id !== undefined && !seen.has(id)) {
     seen.add(id)
     const parent = state.nodes[id]
     if (parent === undefined) return false
-    if (parent.sessionId && sessions.has(parent.sessionId)) return true
+    if (ancestors.has(parent.id)) return true
     id = parent.parentId
   }
   return false
@@ -136,6 +155,10 @@ export function registerRunTreeCollector(ctx: Context, store: RunTreeStore): voi
     const events = askEvents(link)
     if (typeof events !== 'string') for (const event of events) store.apply(event)
   })
+  ;(ctx as unknown as { on(name: string, listener: (notice: unknown) => void): () => void }).on(REMOTE_HANDOFF_EVENT, value => {
+    const notice = parseHandoff(value)
+    if (notice) store.recordHandoff(notice)
+  })
   on('subagent/end', info => {
     const summary = info.lastAssistantMessage?.map(b => (b.type === 'text' ? b.text ?? '' : '')).join('').trim()
     store.apply({ type: 'subagent.end', runId: String(info.runId), childSessionId: String(info.id), parentSessionId: String(info.parentSessionId), provider: info.provider, stopReason: info.stopReason ?? 'error', at: new Date().toISOString(), ...(summary ? { summary } : {}) })
@@ -144,6 +167,33 @@ export function registerRunTreeCollector(ctx: Context, store: RunTreeStore): voi
 
 const ID = /^[A-Za-z0-9._:@/-]{1,200}$/u
 const STATUSES = new Set(['pending', 'running', 'awaiting_ask', 'succeeded', 'failed', 'cancelled'])
+
+// Allowlist individual fields so that prompt, seed and raw transport errors
+// cannot be copied into the persistent journal or streamed to browsers.
+function parseHandoff(value: unknown): HandoffNotice | undefined {
+  const notice = value as Partial<HandoffNotice> | null
+  const validId = (id: unknown): id is string => typeof id === 'string' && ID.test(id)
+  const validCount = (n: number) => Number.isSafeInteger(n) && n >= 0
+  if (!validId(notice?.childSessionId) || !Array.isArray(notice.steps) || !notice.steps.length || notice.steps.length > 3) return
+  const steps: RemoteHandoff[] = []
+  const seen = new Set([notice.childSessionId])
+  const nodes = new Set<string>()
+  for (const raw of notice.steps) {
+    if (!raw || !HANDOFF_PHASES.includes(raw.phase)) return
+    const { phase, fromRun, fromNode, toRun, toNode, checkpointEvents, startedAt, acceptedAt, updatedAt } = raw
+    const prev = steps.at(-1)
+    if (fromRun !== (prev?.toRun ?? notice.childSessionId) || !validId(fromNode) || !validId(toRun) || seen.has(toRun)) return
+    if (prev && (prev.phase !== 'hung' || prev.toNode !== fromNode)) return
+    nodes.add(fromNode)
+    if (toNode !== undefined && (!validId(toNode) || nodes.has(toNode))) return
+    if (!validCount(checkpointEvents) || !validCount(startedAt) || !validCount(updatedAt) || updatedAt < startedAt) return
+    if (acceptedAt !== undefined && (!toNode || !validCount(acceptedAt) || acceptedAt < startedAt || acceptedAt > updatedAt)) return
+    seen.add(toRun)
+    steps.push({ phase, fromRun, fromNode, toRun, checkpointEvents, startedAt, updatedAt,
+      ...(toNode ? { toNode } : {}), ...(acceptedAt !== undefined ? { acceptedAt } : {}) })
+  }
+  return { childSessionId: notice.childSessionId, steps }
+}
 
 function json(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })

@@ -35,11 +35,11 @@ export const RoleRoomCreate = ({ engines, engineNotice, busy, create, initialAge
     const previous = automaticSkills.current
     automaticSkills.current = new Map()
     setRoles(rows => rows.map(role => previous.has(role.id) ? { ...role, skills: (role.skills ?? []).filter(skill => !previous.get(role.id)!.includes(skill)) } : role))
-    setSkillNotice('')
-    if (!identity || !cwd.trim() || !scenario) return
+    if (!identity || !cwd.trim() || !scenario) { setSkillNotice(''); return }
+    // Reserve the status line while debouncing so role fields stay in place.
+    setSkillNotice('正在匹配工作区已安装的技能…')
     const controller = new AbortController()
     const timer = setTimeout(() => {
-      setSkillNotice('正在匹配工作区已安装的技能…')
       void acpCall<{ skills: AgentSkill[]; complete: boolean; identity: SessionIdentity }>('/lumo/api/acp/rooms/scenario-skills', { method: 'POST', body: JSON.stringify({ cwd }), signal: controller.signal }).then(result => {
         if (controller.signal.aborted) return
         if (!result.identity || scopeKey(result.identity) !== identity) throw new Error('身份已变化，请刷新 Agent 工作台')

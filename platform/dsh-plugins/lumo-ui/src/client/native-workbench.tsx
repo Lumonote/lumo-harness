@@ -3,10 +3,12 @@ import type { ComponentType } from 'react'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import { ConversationCatalog } from './conversation-catalog.tsx'
 import { installConversationHost, type ConversationHost } from './conversation-host.ts'
-import { RoleRoomSurface } from './role-room-surface.tsx'
+import { lazySurface } from './lazy-surface.tsx'
 import { MembersIcon, SettingsIcon } from './chat-icons.tsx'
 import { Glyph } from './surface-shell.tsx'
 import { querySurface, registerNativeSurface, setQuerySurface } from './surface-navigation.ts'
+
+const RoleRoomSurface = lazySurface(() => import('./role-room-surface.tsx').then(m => m.RoleRoomSurface))
 
 /** Public shell slots own layout; engine-specific views occupy only the main column. */
 export function installNativeWorkbench(ctx: Context, Navigation: ComponentType<{ wide: boolean }>, ExpertSkills: ComponentType<{ onClose: () => void }>) {

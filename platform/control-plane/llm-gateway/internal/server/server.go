@@ -305,7 +305,9 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		if err := s.store.ObserveIntent(meterCtx, id, observation); err != nil {
 			s.log.Error("待结算计量保留", "intent", id, "err", err)
 		}
-		if err := s.store.DeploymentOutcome(meterCtx, p.ID, result.Retryable || upErr != nil, time.Since(startedAt)); err != nil {
+		if err := s.store.DeploymentOutcome(meterCtx, p, store.DeploymentResult{
+			Complete: result.Complete, HealthFailure: result.Retryable || upErr != nil, Duration: time.Since(startedAt),
+		}); err != nil {
 			s.log.Warn("部署健康更新失败", "err", err)
 		}
 		cancel()

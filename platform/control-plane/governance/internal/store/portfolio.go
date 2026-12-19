@@ -2,16 +2,30 @@ package store
 
 import (
 	"context"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/lumo-harness/platform/governance/internal/domain"
 )
 
+// PortfolioBoundary contains the last plan returned in database sort order.
+// A cursor never substitutes for membership or per-task authorization.
+type PortfolioBoundary struct {
+	Project string `json:"project"`
+	Plan    string `json:"plan"`
+}
+
+const PortfolioPageSize = 48
+
 // PortfolioSnapshot bounds the working set, keeps all selected projects in the
 // same snapshot and applies the same membership and task scopes as ProjectPlans.
-// Larger directories fall back to the existing paginated reader.
-func (s *Store) PortfolioSnapshot(ctx context.Context, realm, user string, projects []string, admin bool) ([]*domain.ProjectPlan, bool, error) {
-	if len(projects) == 0 || len(projects) > 12 {
+// Only the first 48 plans are hydrated. Each continuation repeats all access checks.
+func (s *Store) PortfolioSnapshot(ctx context.Context, realm, user string, projects []string, admin bool, boundary ...PortfolioBoundary) ([]*domain.ProjectPlan, bool, error) {
+	if len(projects) == 0 || len(projects) > 12 || len(boundary) > 1 {
 		return nil, false, ErrBadRequest
+	}
+	var after PortfolioBoundary
+	if len(boundary) == 1 {
+		after = boundary[0]
 	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
@@ -36,7 +50,8 @@ func (s *Store) PortfolioSnapshot(ctx context.Context, realm, user string, proje
 		return nil, false, err
 	}
 	rows, err = tx.Query(ctx, `SELECT `+planColumns+` FROM governance_project_plans p
- WHERE realm=$1 AND project_id=ANY($2) ORDER BY project_id,id LIMIT 49`, realm, projects)
+ WHERE realm=$1 AND project_id=ANY($2) AND (project_id,id)>($3::text,$4::text)
+ ORDER BY project_id,id LIMIT $5`, realm, projects, after.Project, after.Plan, PortfolioPageSize+1)
 	if err != nil {
 		return nil, false, err
 	}
@@ -44,8 +59,12 @@ func (s *Store) PortfolioSnapshot(ctx context.Context, realm, user string, proje
 	if err != nil {
 		return nil, false, err
 	}
-	if len(plans) > 48 {
+	more := len(plans) > PortfolioPageSize
+	if more && len(boundary) == 0 {
 		return nil, true, nil
+	}
+	if more {
+		plans = plans[:PortfolioPageSize]
 	}
 	if err = planBindings(ctx, tx, plans, true); err != nil {
 		return nil, false, err
@@ -55,5 +74,5 @@ func (s *Store) PortfolioSnapshot(ctx context.Context, realm, user string, proje
 			return nil, false, err
 		}
 	}
-	return plans, false, tx.Commit(ctx)
+	return plans, more, tx.Commit(ctx)
 }

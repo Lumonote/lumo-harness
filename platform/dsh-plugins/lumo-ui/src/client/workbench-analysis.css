@@ -1,0 +1,12 @@
+.lumo-analysis { border-block: 1px solid var(--lumo-line); margin-block: 12px; padding-block: 12px; min-width: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.lumo-analysis > summary { cursor: pointer; font-weight: 600; line-height: 1.65; }
+.lumo-analysis[open] > summary { margin-bottom: 12px; }
+.lumo-analysis .lumo-analysis-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(148px,100%),1fr)); gap: 12px; margin-block: 12px; }
+.lumo-analysis .lumo-analysis-fields label { display: grid; min-width: 0; gap: 5px; font-size: 12px; }
+.lumo-analysis-fields :is(input, select) { box-sizing: border-box; width: 100%; min-width: 0; min-height: 34px; padding-inline: 8px; color: inherit; background: transparent; border: 1px solid var(--lumo-line); border-radius: 6px; }
+.lumo-analysis-table { overflow-x: auto; max-width: 100%; }
+.lumo-analysis-table table { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 1.6; text-align: left; }
+.lumo-analysis-table :is(th,td) { border-bottom: 1px solid var(--lumo-line); padding: 9px 10px 9px 0; min-width: 6em; vertical-align: top; }
+.lumo-analysis small { font-size: 12px; line-height: 1.65; display: block; margin-block: 4px; }
+.lumo-analysis > ol { margin: 8px 0; padding-inline-start: 20px; }
+.lumo-analysis li { margin-block: 6px; }

@@ -102,6 +102,9 @@ type PlanBinding struct {
 	Worker           string      `json:"worker,omitempty"`
 	Node             string      `json:"node,omitempty"`
 	Updated          *time.Time  `json:"updated,omitempty"`
+	RunCost          *float64    `json:"run_cost,omitempty"`
+	RetryCost        *float64    `json:"retry_cost,omitempty"`
+	FailedCost       *float64    `json:"failed_cost,omitempty"`
 	Cost             *float64    `json:"cost,omitempty"`
 	Restricted       bool        `json:"restricted,omitempty"`
 	Issue            string      `json:"issue,omitempty"`

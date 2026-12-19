@@ -55,6 +55,7 @@ import type { CallbackInbox } from '../../../shared/subagent-receipts.ts'
 import type { PlacementRecovery } from './placement-recovery.ts'
 import type { PlacementResult } from './client.ts'
 import { HungSubagentError, RemoteSubagentError } from './error.ts'
+import { recoveryChain, type PlacedRun, type Transfer } from './recovery-chain.ts'
 import { describeProjectWorkspace } from './project-workspace.ts'
 import { confirmRemoteReceipt, schedulerOutcome } from './result-recovery.ts'
 import { parseProjectWorkspaceBindings, projectWorkspaceCapability, type ProjectWorkspaceBinding } from '../../../shared/seam-contracts/subagent-host.ts'
@@ -156,7 +157,7 @@ export class RemoteSubagentProvider implements SubagentProvider {
     this.callbackHost = config.callbackHost ?? '127.0.0.1'
   }
 
-  private admit(operation: () => Promise<SubagentRun>): Promise<SubagentRun> {
+  private admit<T extends SubagentRun>(operation: () => Promise<T>): Promise<T> {
     if (this.closed) return Promise.reject(new RemoteSubagentError('Remote provider is closed', 'REMOTE_PROVIDER_CLOSED'))
     const admission = operation()
     this.admissions.add(admission)
@@ -168,23 +169,11 @@ export class RemoteSubagentProvider implements SubagentProvider {
     return this.admit(async () => {
       const cancel = new AbortController()
       const input = { ...request, signal: AbortSignal.any([request.signal, this.shutdown.signal, cancel.signal]) }
-      let current = await this.startRun(input)
-      const first = current
-      const avoidNodes: string[] = []
-      const limit = Math.min(3, Math.max(0, this.config.hungRetryLimit ?? 1))
-      const result = (async () => {
-        for (let attempt = 0; ; attempt++) {
-          try { return await current.result }
-          catch (error) {
-            if (!(error instanceof HungSubagentError) || attempt >= limit || !handoffFromPrompt(input.prompt)) throw error
-            input.signal.throwIfAborted()
-            avoidNodes.push(error.recovery.nodeId)
-            current = await this.startRun(input, error.recovery.seed, avoidNodes)
-          }
-        }
-      })()
-      void result.catch(() => {})
-      return remoteRunHandle(String(first.id), result, async () => { cancel.abort(); await current.dispose() })
+      const first = await this.startRun(input)
+      // Recovery admissions must also drain on shutdown before the pool closes.
+      const chain = recoveryChain(first, input, cancel, this.config.hungRetryLimit ?? 1,
+        (transfer, seed, avoidNodes) => this.admit(() => this.startRun(input, seed, avoidNodes, undefined, transfer.childId, transfer)))
+      return remoteRunHandle(String(first.id), chain.result, chain.stop)
     })
   }
 
@@ -259,7 +248,7 @@ export class RemoteSubagentProvider implements SubagentProvider {
     }
   }
 
-  private async startRun(request: ResolvedSubagentStartRequest, recoverySeed?: unknown[], avoidNodes?: string[], continuation?: { sessionId: string; nodeId: string }, childIdOverride?: string): Promise<SubagentRun> {
+  private async startRun(request: ResolvedSubagentStartRequest, recoverySeed?: unknown[], avoidNodes?: string[], continuation?: { sessionId: string; nodeId: string }, childIdOverride?: string, transfer?: Transfer): Promise<PlacedRun> {
     const childId = SessionId(childIdOverride ?? randomUUID())
     // per-run 鉴权能力段(评审 Important):secret 随 callbackUrl 下达,承载节点
     // 原样 POST 回执即落地 —— 回调接口网络开放、无调用方认证,能力段即最小鉴权;
@@ -356,6 +345,9 @@ export class RemoteSubagentProvider implements SubagentProvider {
       }
 		pendingEntry.attempt = placement.attempt
       if (continuation && placement.nodeId !== continuation.nodeId) throw new Error('Scheduler changed the durable adapter host')
+      if (avoidNodes?.includes(placement.nodeId)) throw new RemoteSubagentError('Scheduler returned a previously stopped node', 'REMOTE_RECOVERY_NODE_REUSED')
+      transfer?.assigned(placement.nodeId)
+      request.signal.throwIfAborted()
       pendingEntry.nodeId = placement.nodeId
 		const nodeId = placement.nodeId
 	  const nodeUrl = await this.resolveNodeUrl(nodeId)
@@ -416,7 +408,7 @@ export class RemoteSubagentProvider implements SubagentProvider {
         }
       pendingEntry.reconcilable = true
       this.watch(result)
-      return remoteRunHandle(childId, result, async () => { await stop(); await this.reconcile() })
+      return Object.assign(remoteRunHandle(childId, result, async () => { await stop(); await this.reconcile() }), { nodeId })
     } catch (e) {
       // 未被承载侧接受的 child 不存在可结集回执:摘表,不给 mock host 留幽灵
       this.pending.delete(childId)
@@ -430,7 +422,13 @@ export class RemoteSubagentProvider implements SubagentProvider {
             else await cancelPlacement({ base: this.scheduler, realm: this.realm, childId, controlPlaneToken: this.controlPlaneToken, ...placement })
           } else if (this.config.placementRecovery && placementOwnerToken) await this.config.placementRecovery.cancel(childId, placement, placementOwnerToken)
           else await cancelPlacement({ base: this.scheduler, realm: this.realm, childId, controlPlaneToken: this.controlPlaneToken, ...placement })
-        } catch { /* Durable recovery retries after connectivity returns. Preserve the start error. */ }
+        } catch {
+          // Recovery uses a fresh child ID. Keep a retry fenced to that ID and
+          // assignment even when the initial cancellation response was lost.
+          transfer?.cleanupFailed(async () => {
+            await cancelPlacement({ base: this.scheduler, realm: this.realm, childId, controlPlaneToken: this.controlPlaneToken, ...placement })
+          })
+        }
       } else if (ownsPlacementRecovery && e instanceof ReceiptConflictError) {
         // Registration conflict proves another durable owner may be running
         // this task ID. Release our setup marker without touching Scheduler.

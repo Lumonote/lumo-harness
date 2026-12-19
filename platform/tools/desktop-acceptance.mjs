@@ -8,6 +8,7 @@ import { createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { verifyWorkbenchAssets } from '../desktop/verify-workbench-assets.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -111,8 +112,11 @@ export async function verifyPackagedWorkbench(runtime, expectedDigest) {
   const client = join(runtime, 'node_modules/@lumo/dsh-platform-ui/lib/client.js')
   const stat = await lstat(client)
   assert(stat.isFile() && !stat.isSymbolicLink(), 'Missing regular packaged workbench client')
-  const actualDigest = createHash('sha256').update(await readFile(client)).digest('hex')
+  const code = await readFile(client)
+  const actualDigest = createHash('sha256').update(code).digest('hex')
   assert.equal(actualDigest, expectedDigest, 'Packaged workbench client does not match runtime manifest SHA-256')
+  // Older signed clients predate code splitting. New clients bind all local modules.
+  if (code.includes('/lumo/api/ui-assets/')) verifyWorkbenchAssets(dirname(client), code.toString('utf8'))
   return actualDigest
 }
 

@@ -1,8 +1,8 @@
 import type { RoomAppearance } from '../../../acp-engines/src/role-room-model.ts'
 import { EngineLogo } from './engine-logo.tsx'
 
-export const DEFAULT_APPEARANCE: RoomAppearance = { logo: 'auto', color: '#5078d4' }
-const colors = [['蓝色', '#5078d4'], ['绿色', '#33856d'], ['橙色', '#dd7b28'], ['紫色', '#8c61c6'], ['玫红', '#c45778']] as const
+import { DEFAULT_APPEARANCE, colors } from './room-palette.ts'
+export { DEFAULT_APPEARANCE }
 const icons = {
   team: <><circle cx="9" cy="8" r="3" /><path d="M3 20v-3a6 6 0 0 1 12 0v3m1-15a3 3 0 0 1 0 6m3 9v-3a6 6 0 0 0-2-4" /></>,
   bolt: <path d="m14 2-10 12h7l-1 8 10-12h-7z" />,

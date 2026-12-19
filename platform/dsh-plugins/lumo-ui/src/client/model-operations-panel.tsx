@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 
+import { ModelComparison } from './model-comparison.tsx'
+
 type Request = <T>(path: string, init?: RequestInit) => Promise<T>
-interface Deployment {
+export interface Deployment {
+  outcomeSuccesses?: number; outcomeFailures?: number
   id: string; logicalModel: string; actualModel: string; upstreamBaseUrl: string; apiKeySet: boolean
   priceInPerMtok: number; priceOutPerMtok: number; tenantAllowlist: string[]; capabilities: string[]
   enabled: boolean; healthy: boolean; approvedFallback: boolean; priority: number; failures: number; circuitUntil: string | null
@@ -78,6 +81,7 @@ export function ModelOperationsPanel({ request, actor, platformAdmin }: { reques
     <div className="lumo-section-title"><h2>模型部署与费用核对</h2><button className={button} disabled={busy} onClick={() => { setEditing(null); setSelected(null); void load() }}>刷新模型管理</button></div>
     <p>管理平台级部署、允许访问的租户和候补模型；未知用量保留待核对，确认提供方证据后再入账。</p>
     {error ? <p role="alert">{error}</p> : null}{notice ? <p role="status">{notice}</p> : null}
+    {deployments.length ? <ModelComparison rows={deployments} /> : null}
     <h3>部署</h3><button className={button} disabled={busy} onClick={() => setEditing('new')}>新增模型部署</button>
     <ul>{deployments.map(row => <li key={row.id}><b>{row.id}</b> · {row.logicalModel} → {row.actualModel} · {row.enabled ? '启用' : '停用'} · {row.healthy ? '健康' : '不可用'} · {row.failures} 次失败{row.circuitUntil ? ` · 熔断至 ${row.circuitUntil}` : ''}<button className={button} disabled={busy} onClick={() => setEditing(row)}>编辑 {row.id}</button></li>)}</ul>
     {editing ? <form key={draft?.id ?? 'new'} onSubmit={saveDeployment}><fieldset disabled={busy}><legend>{draft ? `编辑部署 ${draft.id}` : '新增部署'}</legend>

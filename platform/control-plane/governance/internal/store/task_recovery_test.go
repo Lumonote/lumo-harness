@@ -9,6 +9,14 @@ import (
 )
 
 func TestProjectPlanRecoveryMigration(t *testing.T) {
+	facts, err := os.ReadFile("../../../../deploy/migrations/069_progress_facts.sql")
+	if err != nil || string(facts) != progressFactsDDL {
+		t.Fatal("incremental progress migration differs from startup schema", err)
+	}
+	turns, err := os.ReadFile("../../../../deploy/migrations/068_governance_delivery.sql")
+	if err != nil || string(turns) != deliveryTurnsDDL {
+		t.Fatal("delivery fairness migration differs from startup schema", err)
+	}
 	notices, err := os.ReadFile("../../../../deploy/migrations/067_manager_notices.sql")
 	if err != nil || string(notices) != managerNoticesDDL {
 		t.Fatal("manager notices migration differs from startup schema", err)

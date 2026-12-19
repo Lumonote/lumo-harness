@@ -16,7 +16,14 @@ func NormalizeRoles(header string) map[string]bool {
 
 // All list variants apply authorization before pagination.
 func delegationVisibilityQuery(realm, userID string, all, departmentScope bool) (string, []any) {
-	query := delegationSelect + ` WHERE t.realm=$1`
+	where, args := delegationVisibilityPredicate(realm, userID, all, departmentScope)
+	return delegationSelect + where, args
+}
+
+// A single request may execute this predicate for both counts and page
+// keys. Check expirations at the snapshot timestamp in both statements.
+func delegationVisibilityPredicate(realm, userID string, all, departmentScope bool) (string, []any) {
+	query := ` WHERE t.realm=$1`
 	args := []any{realm}
 	if !all {
 		query += ` AND EXISTS(SELECT 1 FROM governance_users WHERE realm=$1 AND id=$2 AND status='active') AND (t.requester_user_id=$2 OR t.assignee_user_id=$2`
@@ -30,7 +37,7 @@ func delegationVisibilityQuery(realm, userID string, all, departmentScope bool) 
 			)
 			SELECT 1 FROM ancestors a
 			WHERE a.requester_user_id=$2 OR a.assignee_user_id=$2 OR EXISTS (
-				SELECT 1 FROM governance_task_collaborators g WHERE g.realm=t.realm AND g.task_id=a.id AND (g.expires_at IS NULL OR g.expires_at>clock_timestamp()) AND (
+				SELECT 1 FROM governance_task_collaborators g WHERE g.realm=t.realm AND g.task_id=a.id AND (g.expires_at IS NULL OR g.expires_at>CURRENT_TIMESTAMP) AND (
 				(g.subject_type='user' AND g.subject_id=$2)
 				OR (g.subject_type='department' AND EXISTS (
 					SELECT 1 FROM governance_users u
@@ -45,7 +52,7 @@ func delegationVisibilityQuery(realm, userID string, all, departmentScope bool) 
 			query += ` OR EXISTS (
 				SELECT 1
 				FROM governance_departments managed
-				JOIN governance_user_roles ur ON ur.realm=t.realm AND ur.user_id=$2 AND ur.role_id='dept_manager' AND (ur.expires_at IS NULL OR ur.expires_at>clock_timestamp())
+				JOIN governance_user_roles ur ON ur.realm=t.realm AND ur.user_id=$2 AND ur.role_id='dept_manager' AND (ur.expires_at IS NULL OR ur.expires_at>CURRENT_TIMESTAMP)
 				JOIN governance_roles role ON role.realm=ur.realm AND role.id=ur.role_id AND role.status='active'
 				LEFT JOIN governance_users requester ON requester.realm=t.realm AND requester.id=a.requester_user_id
 				LEFT JOIN governance_departments requester_dept ON requester_dept.realm=t.realm AND requester_dept.id=requester.primary_dept_id AND requester_dept.status='active'

@@ -6,7 +6,7 @@ import bundles from '../tsdown.config.ts'
 
 afterEach(() => { document.head.querySelectorAll('style[data-library-style-test]').forEach(node => node.remove()); document.body.replaceChildren() })
 it('emits the complete official Word stylesheet and lays out the toolbar as a flex row', () => {
-  const importer = resolve(import.meta.dirname, '../src/client/library-format-editors.tsx')
+  const importer = resolve(import.meta.dirname, '../src/client/library-word-editor.tsx')
   const imports = [...readFileSync(importer, 'utf8').matchAll(/^import ['"]([^'"]+\.css)['"]/gmu)].map(match => match[1]!)
   const plugin = bundles.flatMap(bundle => bundle.plugins).find(value => value.name === 'lumo-css-inline')
   if (!plugin || !('resolveId' in plugin) || !('load' in plugin)) throw new Error('CSS bundler not configured')

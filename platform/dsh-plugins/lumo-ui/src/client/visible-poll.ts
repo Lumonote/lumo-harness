@@ -1,9 +1,12 @@
+import { onRuntimeStatus, runtimeStatus } from './runtime-status.ts'
+
 /** Schedule from completion so a slow response never queues a second poll.
  * A handled failure can return false to request the same backoff as a rejection. */
 export function visiblePoll(read: () => Promise<void | boolean>, interval: number): () => void {
   let timer: number | undefined
   let pending = false, stopped = false, delay = interval
-  const visible = () => !stopped && !document.hidden && navigator.onLine !== false
+  let status = runtimeStatus()
+  const visible = () => !stopped && !document.hidden && (status ? status === 'ready' : navigator.onLine !== false)
   const run = async () => {
     if (pending || !visible()) return
     pending = true
@@ -20,6 +23,9 @@ export function visiblePoll(read: () => Promise<void | boolean>, interval: numbe
     window.clearTimeout(timer)
     if (visible()) void run()
   }
+  const restored = (event: PageTransitionEvent) => { if (event.persisted) resume() }
+  const unsubscribe = onRuntimeStatus(value => { status = value; resume() })
+  window.addEventListener('pageshow', restored)
   document.addEventListener('visibilitychange', resume)
   window.addEventListener('offline', resume)
   window.addEventListener('online', resume)
@@ -27,6 +33,8 @@ export function visiblePoll(read: () => Promise<void | boolean>, interval: numbe
   return () => {
     stopped = true
     window.clearTimeout(timer)
+    window.removeEventListener('pageshow', restored)
+    unsubscribe()
     document.removeEventListener('visibilitychange', resume)
     window.removeEventListener('offline', resume)
     window.removeEventListener('online', resume)

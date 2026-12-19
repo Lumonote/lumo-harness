@@ -71,9 +71,23 @@ func (s *Store) WorkforceProgressSnapshot(ctx context.Context, realm, userID str
 // Cursor identity includes normalized predicates. The cursor never conveys
 // authority: every request rebuilds current authorized rows and scope totals.
 func WorkforceProgressCursor(realm, userID, scope string, filter domain.WorkforceProgressFilter, cursor string) (func(domain.DelegatedTask) bool, func(domain.DelegatedTask) string, error) {
+	boundary, identity, err := workforceBoundary(realm, userID, scope, filter, cursor)
+	if err != nil {
+		return nil, nil, err
+	}
+	after := func(task domain.DelegatedTask) bool {
+		return cursor == "" || task.CreatedAt.Before(boundary.Created) || task.CreatedAt.Equal(boundary.Created) && task.ID < boundary.ID
+	}
+	encode := func(task domain.DelegatedTask) string {
+		return encodeWorkforceCursor(identity, task.CreatedAt, task.ID)
+	}
+	return after, encode, nil
+}
+
+func workforceBoundary(realm, userID, scope string, filter domain.WorkforceProgressFilter, cursor string) (delegationCursor, string, error) {
 	filter.Normalize()
 	if err := filter.Validate(); err != nil {
-		return nil, nil, fmt.Errorf("%w: %v", ErrBadRequest, err)
+		return delegationCursor{}, "", fmt.Errorf("%w: %v", ErrBadRequest, err)
 	}
 	raw, _ := json.Marshal([]any{realm, userID, scope, filter})
 	hash := sha256.Sum256(raw)
@@ -81,21 +95,19 @@ func WorkforceProgressCursor(realm, userID, scope string, filter domain.Workforc
 	var boundary delegationCursor
 	if cursor != "" {
 		if len(cursor) > 4096 {
-			return nil, nil, fmt.Errorf("%w: invalid workforce cursor", ErrBadRequest)
+			return delegationCursor{}, "", fmt.Errorf("%w: invalid workforce cursor", ErrBadRequest)
 		}
 		decoded, err := base64.RawURLEncoding.DecodeString(cursor)
 		if err != nil || json.Unmarshal(decoded, &boundary) != nil || boundary.Version != 2 || boundary.Scope != identity || boundary.Created.IsZero() || boundary.ID == "" || len(boundary.ID) > 200 {
-			return nil, nil, fmt.Errorf("%w: invalid workforce cursor or changed filters", ErrBadRequest)
+			return delegationCursor{}, "", fmt.Errorf("%w: invalid workforce cursor or changed filters", ErrBadRequest)
 		}
 	}
-	after := func(task domain.DelegatedTask) bool {
-		return cursor == "" || task.CreatedAt.Before(boundary.Created) || task.CreatedAt.Equal(boundary.Created) && task.ID < boundary.ID
-	}
-	encode := func(task domain.DelegatedTask) string {
-		data, _ := json.Marshal(delegationCursor{Version: 2, Scope: identity, Created: task.CreatedAt, ID: task.ID})
-		return base64.RawURLEncoding.EncodeToString(data)
-	}
-	return after, encode, nil
+	return boundary, identity, nil
+}
+
+func encodeWorkforceCursor(identity string, created time.Time, id string) string {
+	data, _ := json.Marshal(delegationCursor{Version: 2, Scope: identity, Created: created, ID: id})
+	return base64.RawURLEncoding.EncodeToString(data)
 }
 
 // BuildWorkforceProgressPage receives only authorized snapshot rows. Filtering,

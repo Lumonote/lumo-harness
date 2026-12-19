@@ -15,7 +15,7 @@ import (
 	"github.com/lumo-harness/platform/governance/internal/domain"
 )
 
-func taskTestStore(t *testing.T) *Store {
+func taskTestStore(t testing.TB) *Store {
 	t.Helper()
 	dsn := os.Getenv("LUMO_TEST_PG_DSN")
 	if dsn == "" {

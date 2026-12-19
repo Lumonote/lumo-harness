@@ -53,6 +53,10 @@ func TestDeploymentFallbackBeforeOutputAndTenantPolicy(t *testing.T) {
 	if first.Load() != 1 || second.Load() != 1 {
 		t.Fatal("both attempts expected")
 	}
+	rows, err := st.AllDeployments(context.Background())
+	if err != nil || len(rows) != 2 || rows[0].OutcomeFailures != 1 || rows[1].OutcomeSuccesses != 1 {
+		t.Fatalf("deployment outcome counters: %+v %v", rows, err)
+	}
 	var pending, settled int
 	pool.QueryRow(context.Background(), `SELECT count(*) FROM llm_meter_intents WHERE phase='pending'`).Scan(&pending)
 	pool.QueryRow(context.Background(), `SELECT count(*) FROM llm_meter_intents WHERE phase='settled' AND deployment_id='b' AND upstream_request_id='provider-req'`).Scan(&settled)
@@ -355,14 +359,11 @@ func TestSelectableRoutingPolicyUsesOnlyApprovedEligibleDeployments(t *testing.T
 	if err := pool.QueryRow(ctx, `SELECT deployment_id FROM llm_meter_intents ORDER BY created_at DESC LIMIT 1`).Scan(&picked); err != nil || picked != "approved" {
 		t.Fatalf("price policy=%s %v", picked, err)
 	}
-	if err := st.DeploymentOutcome(ctx, "primary", false, 5*time.Millisecond); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.DeploymentOutcome(ctx, "approved", false, 100*time.Millisecond); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.DeploymentOutcome(ctx, "unapproved", false, time.Millisecond); err != nil {
-		t.Fatal(err)
+	for id, duration := range map[string]time.Duration{"primary": 5 * time.Millisecond, "approved": 100 * time.Millisecond, "unapproved": time.Millisecond} {
+		d := store.Deployment{ID: id, LogicalModel: "test-model", ActualModel: id, UpstreamBaseURL: up.URL}
+		if err := st.DeploymentOutcome(ctx, d, store.DeploymentResult{Complete: true, Duration: duration}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := pool.Exec(ctx, `UPDATE llm_providers SET routing_policy='latency' WHERE model='test-model'`); err != nil {
 		t.Fatal(err)
@@ -523,5 +524,57 @@ func TestUnpricedKnownTokensDebitOnceBeforeMonetaryReconciliation(t *testing.T) 
 	assertBalances()
 	if len(readOutbox(t, pool)) != 1 {
 		t.Fatal("expected exactly one priced event")
+	}
+}
+
+func TestDeploymentResultsSeparateCompletionFromHealthAndIgnoreOldRoutes(t *testing.T) {
+	ctx := context.Background()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer upstream.Close()
+	ts, pool := setup(t, upstream.URL)
+	seedBudgets(t, pool, 100000, 100000, 100000, 100000)
+	st := store.New(pool)
+	d := store.Deployment{ID: "obs", LogicalModel: "test-model", ActualModel: "v1", UpstreamBaseURL: upstream.URL, TenantAllowlist: []string{"r1"}, Capabilities: []string{"chat", "stream"}, Enabled: true, Healthy: true, PriceInPerMtok: 3, PriceOutPerMtok: 15}
+	write := func(value store.Deployment) {
+		t.Helper()
+		if err := st.PutDeployment(ctx, value, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() store.Deployment {
+		t.Helper()
+		rows, err := st.AllDeployments(ctx)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("unexpected deployment rows: %d %v", len(rows), err)
+		}
+		return rows[0]
+	}
+	write(d)
+	resp, _ := call(t, ts, false, nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatal(resp.StatusCode)
+	}
+	if got := read(); got.OutcomeSuccesses != 0 || got.OutcomeFailures != 1 || got.Failures != 0 || got.CircuitUntil != nil || got.LatencyMs != nil {
+		t.Fatalf("rejection counted as success or circuit trip: %+v", got)
+	}
+	success := store.DeploymentResult{Complete: true, Duration: 100 * time.Millisecond}
+	if err := st.DeploymentOutcome(ctx, d, success); err != nil {
+		t.Fatal(err)
+	}
+	d.Priority = 2
+	write(d)
+	if got := read(); got.OutcomeSuccesses != 1 || got.OutcomeFailures != 1 || got.LatencyMs == nil || *got.LatencyMs != 100 {
+		t.Fatalf("priority edit lost observations: %+v", got)
+	}
+	next := d
+	next.ActualModel = "v2"
+	write(next)
+	if err := st.DeploymentOutcome(ctx, d, success); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(); got.OutcomeSuccesses != 0 || got.OutcomeFailures != 0 || got.LatencyMs != nil {
+		t.Fatalf("old route leaked into new model: %+v", got)
 	}
 }

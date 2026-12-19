@@ -6,6 +6,7 @@ import { libraryContentReference } from '../../../shared/seam-contracts/library-
 import type { KnowledgeLibraryManagerService, ObjectStoreService } from './library-services.ts'
 import { documentChunks, publicLibraryFile } from './library-document.ts'
 import { EDITOR_LIMIT, editableDocumentText, validateEditableDocument } from './library-content-format.ts'
+import { handleWorkbenchAsset } from './workbench-assets.ts'
 import { handleDocumentEditorAsset } from './document-editor-assets.ts'
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 export const libraryEditorIdentity = (identity: RequestIdentity): string => hash(Buffer.from(JSON.stringify([identity.realm, identity.userId, identity.projectId ?? '', identity.deptId ?? '', [...identity.roles].sort()])))
@@ -16,6 +17,7 @@ export async function handleLibraryContentRoutes(req: IncomingMessage, res: Serv
   readBody(req: IncomingMessage, limit?: number): Promise<Buffer>
   writeJson(res: ServerResponse, status: number, value: unknown): void
 }): Promise<boolean> {
+  if (await handleWorkbenchAsset(req, res)) return true
   if (handleDocumentEditorAsset(req, res)) return true
   const url = new URL(req.url ?? '/', 'http://lumo.local')
   const editorIdentity = libraryEditorIdentity(deps.identity)

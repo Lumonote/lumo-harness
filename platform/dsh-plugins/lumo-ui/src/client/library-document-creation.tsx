@@ -1,13 +1,10 @@
 import { useRef, useState } from 'react'
-import { blankDocumentBytes } from '@docx-editor.dev/core'
-import ExcelJS from 'exceljs'
 import { api } from './api.ts'
-import { saveWorkbook } from './library-workbook.ts'
 import type { KnowledgeLibraryFile } from './surface-types.ts'
 
 export async function blankLibraryDocument(format: 'docx' | 'xlsx' | 'md' | 'html'): Promise<Uint8Array<ArrayBuffer>> {
-  if (format === 'docx') return new Uint8Array(blankDocumentBytes())
-  if (format === 'xlsx') { const book = new ExcelJS.Workbook(); book.addWorksheet('工作表 1'); return saveWorkbook(book) }
+  if (format === 'docx') return (await import('./library-word-editor.tsx')).blankWord()
+  if (format === 'xlsx') return (await import('./library-sheet-editor.tsx')).blankSheet()
   return new TextEncoder().encode(format === 'html' ? '<p><br></p>' : '# 新文档\n')
 }
 export function LibraryDocumentCreation({ folderId, disabled, onCreated }: { folderId: string | null; disabled: boolean; onCreated(file: KnowledgeLibraryFile): void | Promise<void> }) {

@@ -73,15 +73,17 @@ function DeliveryList({ report, inspect }: { report: DeliveryReport; inspect: Pr
   const [query, setQuery] = useState('')
   const match = (...values: string[]) => values.some(v => v.toLowerCase().includes(query.trim().toLowerCase()))
   const files = report.files.filter(({ row, file }) => match(row.n.title, row.n.id, fileLabel(file), file.sha256))
-  const tasks = report.tasks.filter(({ row, missing, item }) => (filter !== '待补证' || missing.length)
+  const tasks = report.tasks.filter(({ row, missing, item, warnings }) => (filter !== '待补证' || missing.length)
+    && (filter !== '需复核' || warnings.length)
     && (match(row.n.title, row.n.id, item?.manifest ?? '') || item?.files.some(f => match(fileLabel(f), f.sha256))))
   return <section className="pm-dlv-list" aria-label="交付明细">
     <div className="pm-dlv-filter">
       <div role="group" aria-label="清单视图">
-        {['全部任务', '待补证', '成果文件'].map(v => <button key={v} type="button" aria-pressed={filter === v} onClick={() => setFilter(v)}>{v}</button>)}
+        {['全部任务', '待补证', '需复核', '成果文件'].map(v => <button key={v} type="button" aria-pressed={filter === v} onClick={() => setFilter(v)}>{v}</button>)}
       </div>
       <input type="search" aria-label="查找交付" placeholder="查找任务、文件或摘要" value={query} onChange={e => setQuery(e.target.value)} />
     </div>
+    {filter === '需复核' && <small className="pm-dlv-empty">按可见证据标记完整性、退回和版本问题。文件内容仍需人工验收。</small>}
     {filter === '成果文件' ? files.length ? files.map(({ row, file }, i) =>
       <button className="pm-dlv-file" key={i} type="button" onClick={() => inspect(row.n.id)}>
         <FileTypeIcon path={file.name} size={24}/>
@@ -91,7 +93,7 @@ function DeliveryList({ report, inspect }: { report: DeliveryReport; inspect: Pr
       </button>) : <small className="pm-dlv-empty">没有匹配的可见文件</small>
       : tasks.length ? <>
         <div className="pm-dlv-labels" aria-hidden="true"><span>任务</span><span>执行者</span><span>验收状态</span><span>证据完整度</span></div>
-        {tasks.map(({ row, item, retries, late, closed, coverage, missing }) =>
+        {tasks.map(({ row, item, retries, late, closed, coverage, missing, warnings, nextSteps }) =>
           <details className="pm-delivery-item" key={row.n.id}>
             <summary>
               <span className="pm-dlv-name"><span>{row.n.id}</span><b>{row.n.title}</b></span>
@@ -108,8 +110,14 @@ function DeliveryList({ report, inspect }: { report: DeliveryReport; inspect: Pr
                 <b>验收条款</b>
                 <small>{[row.n.due && '承诺 ' + row.n.due, closed && '验收 ' + closed + (late ? '（逾期）' : ''), retries && '追加运行 ' + retries + ' 次', money(row.b.cost)].filter(Boolean).join(' · ')}</small>
               </div>
+              {row.b.cost !== undefined && <>
+                <small>当前运行 {money(row.b.run_cost)} · 追加运行合计 {money(row.b.retry_cost)} · 失败运行合计 {money(row.b.failed_cost)}</small>
+                <small>上述金额可能重叠。多次运行共用的会话只计入任务总额，跨任务的会话不计入。</small>
+              </>}
               <ol>{row.n.criteria.map((c, i) => <li key={i}>{c}</li>)}</ol>
               {missing.length ? <p>待核对 · {missing.join('、')}</p> : null}
+              {warnings.map(w => <p key={w}>需复核 · {w}</p>)}
+              {nextSteps.length > 0 && <details><summary>如何补齐证据</summary><ul>{nextSteps.map(step => <li key={step}>{step}</li>)}</ul></details>}
               {item ? <>
                 <small>任务 {item.task} · 第 {item.attempt} 次运行 {item.run}</small>
                 {item.manifest ? <small>清单 SHA-256 · <code>{item.manifest}</code> · {item.entries} 个文本块</small> : null}
