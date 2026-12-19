@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { createRequire } from 'node:module'
+import { workbenchChunks } from './workbench-chunks.mjs'
 import { DOCUMENT_ASSET_FILES, DOCUMENT_ASSET_PREFIX, documentAssetDirectory } from './src/document-editor-assets.ts'
 
 const id = '@lumo/dsh-platform-ui'
@@ -24,9 +25,12 @@ const browser = {
   entry: { client: 'src/client/index.tsx' },
   outDir: 'lib', format: 'cjs', platform: 'browser', dts: false, sourcemap: true, clean: false, minify: true,
   alias: { exceljs: createRequire(import.meta.url).resolve('exceljs/dist/exceljs.min.js'), fflate: createRequire(import.meta.url).resolve('fflate/browser') },
-  noExternal: [/^@docx-editor\.dev\//u, /^(?:exceljs|dompurify|marked|fflate)(?:\/|$)/u],
-  external: [/^react(?:\/|$)/u, /^react-dom(?:\/|$)/u, /^@deepseek-ai\/dsh-client-ui-primitives$/u, /^@deepseek-ai\/dsh-client-ui-renderer(\/|$)/u, /^@deepseek-ai\/dsh-client-ui-theme(\/|$)/u,
-    /^@deepseek-ai\/dsh-client-ui-sidebar-documentpreview\/client$/u],
+  define: { 'import.meta.env': '{"DEV":false}' },
+  deps: {
+    alwaysBundle: [/^@docx-editor\.dev\//u, /^(?:exceljs|dompurify|marked|fflate)(?:\/|$)/u],
+    neverBundle: [/^react(?:\/|$)/u, /^react-dom(?:\/|$)/u, /^@deepseek-ai\/dsh-client-ui-primitives$/u, /^@deepseek-ai\/dsh-client-ui-renderer(\/|$)/u, /^@deepseek-ai\/dsh-client-ui-theme(\/|$)/u,
+      /^@deepseek-ai\/dsh-client-ui-sidebar-documentpreview\/client$/u],
+  },
   plugins: [cssPlugin, {
     name: 'lumo-word-shaper',
     resolveDynamicImport(source: string, importer: string) {
@@ -38,11 +42,10 @@ const browser = {
     },
   }],
   outputOptions: {
-    inlineDynamicImports: true,
+    codeSplitting: true,
     entryFileNames: 'client.js',
-    banner: `window.__ModuleLoader__.load({ id: ${JSON.stringify(id)}, factory: (require) => {`,
-    footer: 'return module.exports; } });',
-    intro: 'var module = { exports: {} }; var exports = module.exports;',
+    chunkFileNames: '[name]-[hash].js',
+    plugins: [workbenchChunks(id)],
   },
 }
 
@@ -52,9 +55,11 @@ const node = {
   outDir: 'lib', format: 'esm', platform: 'node', dts: false, sourcemap: true, clean: false,
   // This public source subpath uses TypeScript parameter properties. Bundle it
   // so the packaged Node process never has to execute uncompiled dependency TS.
-  external: (source: string) => source !== '@deepseek-ai/dsh-host-authentication-token/src/browser-auth.ts'
-    && (/^@deepseek-ai\//u.test(source) || /^node:/u.test(source)),
-  noExternal: ['@deepseek-ai/dsh-host-authentication-token/src/browser-auth.ts'],
+  deps: {
+    neverBundle: (source: string) => source !== '@deepseek-ai/dsh-host-authentication-token/src/browser-auth.ts'
+      && (/^@deepseek-ai\//u.test(source) || /^node:/u.test(source)),
+    alwaysBundle: ['@deepseek-ai/dsh-host-authentication-token/src/browser-auth.ts'],
+  },
   plugins: [{
     name: 'lumo-mcp-relay',
     generateBundle(this: { emitFile(asset: { type: 'asset'; fileName: string; source: string }): string }) {

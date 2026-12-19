@@ -1,4 +1,4 @@
-import { applyRunTreeEvent, emptyRunTree, type RunTreeDelta, type RunTreeNode, type RunTreeState } from '../../../../shared/seam-contracts/run-tree.ts'
+import { applyRunTreeEvent, emptyRunTree, indexRunTreeSessions, type RunTreeDelta, type RunTreeNode, type RunTreeState } from '../../../../shared/seam-contracts/run-tree.ts'
 
 type Snapshot = { seq: number; nodes: RunTreeNode[] }
 
@@ -56,7 +56,7 @@ export class RunTreeStream {
         const state = emptyRunTree()
         for (const node of snap.nodes) {
           state.nodes[node.id] = node
-          if (node.sessionId) state.sessions[node.sessionId] = node.id
+          indexRunTreeSessions(state.sessions, node)
         }
         state.seq = snap.seq
         this.state = state

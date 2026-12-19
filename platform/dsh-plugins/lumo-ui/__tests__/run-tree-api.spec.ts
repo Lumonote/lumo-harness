@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { REMOTE_HANDOFF_EVENT, type RunTreeDelta } from '../../../shared/seam-contracts/run-tree.ts'
 import { askEvents, handleRunTreeRoute, linkEvents, registerRunTreeCollector, RunTreeStore } from '../src/run-tree-api.ts'
 
 function fakeRes() {
@@ -11,6 +15,44 @@ function fakeRes() {
 const deps = (body: unknown) => ({ readBody: async () => Buffer.from(JSON.stringify(body)) })
 
 describe('run-tree api', () => {
+  it('replays bounded handoffs, aliases successor sessions, and keeps late cleanup separate from DSH status', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lumo-run-tree-'))
+    try {
+      const file = join(dir, 'events.jsonl')
+      const store = new RunTreeStore(file)
+      const ctx = new EventEmitter()
+      registerRunTreeCollector(ctx as never, store)
+      const deltas: RunTreeDelta[] = []
+      store.subscribe(delta => deltas.push(delta))
+      const life = { runId: 'dsh', provider: 'lumo-remote', parentSessionId: 'root', id: 'c1' }
+      const step = { phase: 'hung', fromRun: 'c1', fromNode: 'node1', toRun: 'c2', toNode: 'node2', checkpointEvents: 8, startedAt: 10, acceptedAt: 20, updatedAt: 30 }
+      const next = { ...step, phase: 'stop_unknown', fromRun: 'c2', fromNode: 'node2', toRun: 'c3', toNode: 'node3', startedAt: 40, acceptedAt: 50, updatedAt: 60 }
+      const send = (steps: unknown[]) => ctx.emit(REMOTE_HANDOFF_EVENT, { childSessionId: 'c1', steps, prompt: 'secret' })
+      for (const steps of [[null], [next], [step, step], [{ ...step, checkpointEvents: -1 }], [{ ...step, toNode: 'node1' }], [{ ...step, phase: 'oops' }]]) send(steps)
+      expect(deltas).toHaveLength(0)
+      send([{ ...step, phase: 'running', seed: 'secret' }])
+      ctx.emit('subagent/start', life)
+      send([step, { ...next, transportError: 'secret' }])
+      ctx.emit('subagent/start', { ...life, id: 'nested', parentSessionId: 'c3' })
+      store.apply({ type: 'ask.pending', askId: 'question', sessionRef: 'c3' })
+      expect(store.snapshot({ sessionIds: ['c2'] }).nodes).toMatchObject([
+        { id: 'subagent:c1', title: 'lumo-remote', status: 'awaiting_ask', handoffs: [step, next], askIds: ['question'] },
+        { id: 'subagent:nested', parentId: 'subagent:c1' },
+      ])
+      ctx.emit('subagent/end', { ...life, stopReason: 'aborted' })
+      send([step, { ...next, phase: 'stop_pending', updatedAt: 70 }])
+      const seq = store.snapshot().seq
+      send([step])
+      send([step, next])
+      send([step, { ...next, toRun: 'nested', updatedAt: 80 }])
+      expect(store.snapshot().seq).toBe(seq)
+      expect(store.snapshot().nodes[0]).toMatchObject({ status: 'cancelled', handoffs: [step, { phase: 'stop_pending' }] })
+      expect(deltas.at(-1)?.event).toMatchObject({ type: 'node.upsert', node: { id: 'subagent:c1', handoffs: [step, { phase: 'stop_pending' }] } })
+      expect(JSON.stringify(deltas)).not.toContain('secret')
+      expect(readFileSync(file, 'utf8')).not.toContain('secret')
+      expect(new RunTreeStore(file).snapshot({ sessionIds: ['c3'] })).toEqual(store.snapshot())
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
   it('ignores unrelated paths and 503 without store', async () => {
     const { res, out } = fakeRes()
     expect(await handleRunTreeRoute({ method: 'GET', url: '/' } as IncomingMessage, res, '/lumo/api/asks', new RunTreeStore(), deps({}))).toBe(false)

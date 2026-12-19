@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '../../../../deepseek-harness/node_modules/@testing-library/react/dist/index.js'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { KnowledgeSurface } from '../src/client/index.tsx'
+import { KnowledgeSurface } from '../src/client/knowledge-surface.tsx'
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
@@ -385,4 +385,35 @@ describe('knowledge coordination and versioned source edits', () => {
     await waitFor(() => expect((screen.getByRole('textbox', { name: '知识来源标题' }) as HTMLInputElement).value).toBe(first.title))
     expect(screen.getByRole('button', { name: '删除来源' }).matches(':disabled')).toBe(false)
   })
+})
+
+it('checks retrieval rank and citations against the selected source version and clears results on space change',async()=>{
+  const {fetch}=mount(path=>path.endsWith('/query') ? response(result('运维制度原文')) : undefined)
+  await screen.findByRole('button',{name:'operations',exact:true})
+  submitQuery()
+  fireEvent.click(await screen.findByText('检索质量与引用核对'))
+  fireEvent.change(screen.getByLabelText('预期命中的来源'),{target:{value:first.docId}})
+  expect(screen.getByText(/首个匹配排名第 1，倒数排名 1.000/)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button',{name:'逐条核对原文'}))
+  expect(await screen.findByText(/原文一致 1 \/ 1/)).toBeTruthy()
+  const reads=fetch.mock.calls.filter(([path])=>String(path).endsWith('/sources/'+first.docId))
+  expect(reads).toHaveLength(1)
+  expect(reads[0]?.[1]?.cache).toBe('no-store')
+  fireEvent.click(screen.getByRole('button',{name:'finance',exact:true}))
+  expect(screen.queryByText(/原文一致/)).toBeNull()
+  expect(writes(fetch)).toEqual([])
+})
+
+it('aborts source verification on a space change and discards delayed text', async()=>{
+  const late=deferred<Response>()
+  const { fetch }=mount(path=>path.endsWith('/sources/'+first.docId) ? late.promise : undefined)
+  await screen.findByRole('button',{name:'operations',exact:true})
+  submitQuery()
+  fireEvent.click(await screen.findByText('检索质量与引用核对'))
+  fireEvent.click(screen.getByRole('button',{name:'逐条核对原文'}))
+  const read=fetch.mock.calls.find(([path])=>String(path).endsWith('/sources/'+first.docId))
+  fireEvent.click(screen.getByRole('button',{name:'finance',exact:true}))
+  expect(read?.[1]?.signal?.aborted).toBe(true)
+  await act(async()=>late.resolve(response({source:source()})))
+  expect(screen.queryByText(/原文一致|运维制度原文/)).toBeNull()
 })

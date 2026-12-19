@@ -60,7 +60,13 @@ export async function handleCapabilityProgressRoutes(req: IncomingMessage, res: 
     if (!requireClusterReady(config, res)) return true
     if (req.method !== 'GET') { writeJson(res, 405, { error: 'method not allowed' }); return true }
     const params = new URL(req.url ?? '/', 'http://lumo.local').searchParams
-    if (params.size < 1 || params.size > 12 || [...params.keys()].some(key => key !== 'project')) {
+    const projects = params.getAll('project')
+    const cursor = params.getAll('cursor'), known = params.getAll('known')
+    if (!projects.length || projects.length > 12 || new Set(projects).size !== projects.length
+      || projects.some(id => !/^[A-Za-z0-9_.:-]{1,160}$/u.test(id) || id === '.' || id === '..')
+      || [...params.keys()].some(key => !['project','cursor','known'].includes(key))
+      || cursor.length > 1 || cursor.some(value => !/^[A-Za-z0-9_-]{1,1024}$/u.test(value))
+      || known.length > 1 || known.some(value => !/^[a-f0-9]{64}$/u.test(value))) {
       writeJson(res, 400, { error: 'invalid portfolio batch' }); return true
     }
     writeUpstream(res, await upstream(config, identity, 'governance', `/v1/workforce/portfolio?${params}`, req))

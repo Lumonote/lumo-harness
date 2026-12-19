@@ -183,3 +183,21 @@ it('opens existing memory controls only for the currently accepted run and keeps
     expect(fetch.mock.calls.some(args => (args as unknown as [string, RequestInit])[1]?.method === 'POST')).toBe(false)
   } finally { vi.unstubAllGlobals() }
 })
+
+it('keeps warnings, guidance and overlapping cost categories tied to the authorized attempt', () => {
+  const { plan, rows, items } = sample()
+  Object.assign(rows[0]!.b, { cost:2, run_cost:1.25, retry_cost:1.25, failed_cost:0.75 })
+  items[0]!.truncated = true
+  items[1]!.gate = 'reject-batch'
+  const report = deliveryReport(rows,items)
+  const exported = JSON.parse(deliveryExport(plan,report))
+  expect(exported.tasks[0]).toMatchObject({ attributed_usd:2, current_run_usd:1.25,retry_usd:1.25,failed_usd:0.75 })
+  expect(exported.tasks[0].quality_warnings.join()).toMatch(/截断.*同名/)
+  expect(exported.tasks[1].evidence_next_steps.join()).toContain('退回')
+  expect(exported.tasks[2].evidence_next_steps.join()).toContain('先分派')
+  items[0]!.run='previous'
+  const changed=deliveryReport(rows,items)
+  expect(changed.tasks[0]!.item).toBeUndefined()
+  expect(changed.tasks[0]!.warnings.join()).not.toContain('截断')
+  expect(changed.clashes).toEqual([])
+})

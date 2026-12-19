@@ -374,6 +374,9 @@ importers:
       '@deepseek-ai/dsh-host-webserver':
         specifier: link:../../../deepseek-harness/packages/host/webserver
         version: link:../../../deepseek-harness/packages/host/webserver
+      '@deepseek-ai/dsh-session':
+        specifier: link:../../../deepseek-harness/packages/core/session
+        version: link:../../../deepseek-harness/packages/core/session
       '@deepseek-ai/dsh-skill':
         specifier: link:../../../deepseek-harness/packages/skill/skill
         version: link:../../../deepseek-harness/packages/skill/skill

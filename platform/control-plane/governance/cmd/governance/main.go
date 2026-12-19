@@ -226,11 +226,17 @@ func main() {
 		log.Error("invalid recovery provider configuration", "error", err)
 		os.Exit(2)
 	}
+	deliveryMax, err := strconv.Atoi(envOr("LUMO_GOVERNANCE_DELIVERY_MAX", "4"))
+	if err != nil || deliveryMax < 1 || deliveryMax > 32 {
+		log.Error("LUMO_GOVERNANCE_DELIVERY_MAX must be between 1 and 32")
+		os.Exit(2)
+	}
 	srv, err := server.New(st, server.Config{
 		DeploymentMode:      mode,
 		ClusterStatus:       *clusterStatus,
 		Health:              readinessSource,
 		SchedulerURL:        envOr("LUMO_SCHEDULER_URL", ""),
+		DeliveryMax:         deliveryMax,
 		ClusterID:           envOr("LUMO_CLUSTER_ID", ""),
 		ControlPlaneToken:   os.Getenv("LUMO_CONTROL_PLANE_TOKEN"),
 		BotTeamsURL:         os.Getenv("LUMO_BOT_TEAMS_URL"),

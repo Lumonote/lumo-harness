@@ -8,6 +8,7 @@ export interface PlanNode {
 }
 export interface PlanSpec { title: string; cluster: string; reviewer: string; parallel: number; person_limit?: number; reminder_hours: number; nodes: PlanNode[] }
 export interface Binding {
+  run_cost?: number; retry_cost?: number; failed_cost?: number
   attempt?: number; run?: string
   delivery_attempts?: number; queued_since?: string; retry_at?: string; delivering?: boolean
   scheduling?: 'pending' | 'deferred' | 'queued'; avoid_node?: string; failure_kind?: string
@@ -76,7 +77,7 @@ function validateBindings(p: Plan) {
       || (b.delivering !== undefined && typeof b.delivering !== 'boolean')
       || (b.avoid_node !== undefined && (!b.run || !executionID(b.avoid_node)))
       || (b.failure_kind !== undefined && typeof b.failure_kind !== 'string')
-      || (b.cost !== undefined && !Number.isFinite(b.cost)) || (b.updated !== undefined && !Number.isFinite(Date.parse(b.updated)))
+      || [b.cost,b.run_cost,b.retry_cost,b.failed_cost].some(v => v !== undefined && !Number.isFinite(v)) || (b.updated !== undefined && !Number.isFinite(Date.parse(b.updated)))
       || [b.node,b.worker,b.issue,b.business,b.state].some(v => v !== undefined && typeof v !== 'string')
       || (b.inputs && (!Array.isArray(b.inputs) || !b.inputs.every(v => ids.has(v.node) && key(v.run) && /^[a-f0-9]{64}$/u.test(v.digest))))) throw new Error('计划执行记录无效')
     bindings[id] = b.restricted ? { restricted: true } : b

@@ -14,6 +14,7 @@ import { PlanMemory } from './plan-memory.tsx'
 import { ManagerReports } from './project-manager.tsx'
 import { analyzePlan, changePlan, changedNodes, money, newPlan, projectReport, readPlans, type Actor, type Plan, type PlanPage, type PlanRow, type PlanSpec } from './project-plan.ts'
 import { WorkforceProgressPanel } from './workforce-progress-panel.tsx'
+import { samplePlan } from './project-sample.ts'
 import './project-work.css'
 
 interface Props {
@@ -97,6 +98,7 @@ function ScopedProjectWork(props: Props) {
       {!id ? <strong>{room ? '群组关联计划' : '项目计划'}</strong> : null}
       {!room && !id && !editor ? <><button type="button" aria-pressed={progress} onClick={() => { setManager(false); setProgress(!progress) }}>任务进度</button>
         <button type="button" aria-pressed={manager} onClick={() => { setProgress(false); setManager(!manager) }}>巡检与报告</button></> : null}
+      {!room && canEdit && !editor && !id ? <button type="button" title="预填一份可编辑的示例计划，保存前不会派单" onClick={() => { setProgress(false); setManager(false); setEditor({ source: crypto.randomUUID(), spec: samplePlan() }) }}>使用示例计划</button> : null}
       {!room && canEdit && !editor && !id ? <button type="button" className="pm-primary" onClick={() => { setProgress(false); setManager(false); setEditor({ source: crypto.randomUUID(), spec: newPlan() }) }}><AddIcon />新建计划</button> : null}
     </div><button type="button" className="pm-icon" aria-label="刷新计划" title="刷新计划" disabled={loading && !page || saving} onClick={() => { offline.current = false; refresh() }}><RefreshIcon /></button></div>
     {error ? <p role="alert">{error}</p> : null}

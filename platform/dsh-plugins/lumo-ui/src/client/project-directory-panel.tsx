@@ -10,6 +10,7 @@ export interface ProjectDirectoryItem {
 export interface ProjectDirectoryResponse {
   viewer?: DirectoryActor
   portfolio_batch?: boolean
+  portfolio_scope?: string
   projects: ProjectDirectoryItem[]
   summary: { total: number; active: number; archived: number }
   total: number; limit: number; offset: number; hasMore: boolean

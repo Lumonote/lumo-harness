@@ -1,11 +1,17 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"regexp"
 	"time"
 
 	"github.com/lumo-harness/platform/governance/internal/domain"
+	"github.com/lumo-harness/platform/governance/internal/store"
 )
 
 type portfolioAssignment struct {
@@ -137,6 +143,34 @@ func (s *portfolioSummary) add(p *domain.ProjectPlan, now time.Time) {
 
 var portfolioKey = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,160}$`)
 
+type portfolioCursor struct {
+	Scope string `json:"scope"`
+	store.PortfolioBoundary
+}
+
+func portfolioStamp(value any) (string, error) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func portfolioAfter(cursor, scope string, rows map[string]*portfolioSummary) (store.PortfolioBoundary, error) {
+	var token portfolioCursor
+	if cursor == "" {
+		return token.PortfolioBoundary, nil
+	}
+	if len(cursor) <= 1024 {
+		data, err := base64.RawURLEncoding.DecodeString(cursor)
+		if err == nil && json.Unmarshal(data, &token) == nil && token.Scope == scope && rows[token.Project] != nil && portfolioKey.MatchString(token.Plan) {
+			return token.PortfolioBoundary, nil
+		}
+	}
+	return store.PortfolioBoundary{}, errors.New("invalid portfolio cursor")
+}
+
 func (s *Server) portfolio(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCluster(w) {
 		return
@@ -148,7 +182,18 @@ func (s *Server) portfolio(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	params := r.URL.Query()
 	ids := params["project"]
-	if len(params) != 1 || len(ids) < 1 || len(ids) > 12 {
+	for key, values := range params {
+		if key != "project" && ((key != "cursor" && key != "known") || len(values) != 1 || values[0] == "") {
+			writeError(w, 400, "invalid_filter", "项目组合参数无效")
+			return
+		}
+	}
+	known := params.Get("known")
+	if _, err := hex.DecodeString(known); err != nil || (known != "" && len(known) != 64) {
+		writeError(w, 400, "invalid_snapshot", "项目组合版本无效")
+		return
+	}
+	if len(ids) < 1 || len(ids) > 12 {
 		writeError(w, 400, "invalid_projects", "每批请选择 1 至 12 个项目")
 		return
 	}
@@ -164,39 +209,63 @@ func (s *Server) portfolio(w http.ResponseWriter, r *http.Request) {
 		}
 		rows[id] = &portfolioSummary{ID: id, Assignments: []portfolioAssignment{}}
 	}
-	plans, paginate, err := s.store.PortfolioSnapshot(ctx, c.realm, c.userID, ids, isRealmAdmin(c))
+	scope, _ := portfolioStamp([]any{c.realm, c.userID, ids})
+	after, err := portfolioAfter(params.Get("cursor"), scope, rows)
+	if err != nil {
+		writeError(w, 400, "invalid_cursor", "请重新读取当前账号下的项目组合")
+		return
+	}
+	plans, paginate, err := s.store.PortfolioSnapshot(ctx, c.realm, c.userID, ids, isRealmAdmin(c), after)
 	if err != nil {
 		s.respondStoreError(w, err)
 		return
 	}
 	result := map[string]any{"user": c.userID, "realm": c.realm, "paginate": paginate}
-	if !paginate {
-		allowed, err := s.taskPageAccess(ctx, c)
-		if err != nil {
-			s.respondStoreError(w, err)
-			return
-		}
-		now := time.Now()
-		for _, p := range plans {
-			for key, b := range p.Bindings {
-				if b.Task == "" {
-					continue
-				}
-				ok, err := allowed(p.Project, b.Task)
-				if err != nil {
-					s.respondStoreError(w, err)
-					return
-				}
-				if !ok {
-					p.Bindings[key] = domain.PlanBinding{Restricted: true}
-				}
+	// Older clients see paginate=true and use the original plans route.
+	// New clients consume the compact partial summaries and continue by key.
+	if paginate {
+		last := plans[len(plans)-1]
+		cursor, _ := json.Marshal(portfolioCursor{scope, store.PortfolioBoundary{Project: last.Project, Plan: last.ID}})
+		result["next_cursor"] = base64.RawURLEncoding.EncodeToString(cursor)
+	}
+
+	allowed, err := s.taskPageAccess(ctx, c)
+	if err != nil {
+		s.respondStoreError(w, err)
+		return
+	}
+	now := time.Now()
+	for _, p := range plans {
+		for key, b := range p.Bindings {
+			if b.Task == "" {
+				continue
 			}
-			rows[p.Project].add(p, now)
+			ok, err := allowed(p.Project, b.Task)
+			if err != nil {
+				s.respondStoreError(w, err)
+				return
+			}
+			if !ok {
+				p.Bindings[key] = domain.PlanBinding{Restricted: true}
+			}
 		}
-		ordered := make([]*portfolioSummary, 0, len(ids))
-		for _, id := range ids {
-			ordered = append(ordered, rows[id])
-		}
+		rows[p.Project].add(p, now)
+	}
+	ordered := make([]*portfolioSummary, 0, len(ids))
+	for _, id := range ids {
+		ordered = append(ordered, rows[id])
+	}
+	// A matching revision alone is insufficient. Task visibility, metering
+	// and date-based risk may change independently of a plan edit.
+	stamp, err := portfolioStamp([]any{scope, after, result["next_cursor"], ordered})
+	if err != nil {
+		s.respondStoreError(w, err)
+		return
+	}
+	result["snapshot"] = stamp
+	if known == stamp {
+		result["unchanged"] = true
+	} else {
 		result["projects"] = ordered
 	}
 	writeJSON(w, 200, result)

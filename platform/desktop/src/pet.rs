@@ -268,14 +268,18 @@ pub fn runtime_failed(app: &AppHandle) {
     }
 }
 
-pub fn allow_main_navigation(app: &AppHandle, url: &tauri::Url) -> bool {
+pub fn is_boot_page(app: &AppHandle, url: &tauri::Url) -> bool {
     let bundled_boot = ((url.scheme() == "tauri" && url.host_str() == Some("localhost"))
         || (url.scheme() == "http" && url.host_str() == Some("tauri.localhost")))
         && url.path() == "/boot.html";
     let development_boot = app.config().build.dev_url.as_ref().is_some_and(|base| {
         cfg!(debug_assertions) && url.origin() == base.origin() && url.path() == "/boot.html"
     });
-    if bundled_boot || development_boot {
+    bundled_boot || development_boot
+}
+
+pub fn allow_main_navigation(app: &AppHandle, url: &tauri::Url) -> bool {
+    if is_boot_page(app, url) {
         return true;
     }
     app.try_state::<PetState>().is_some_and(|state| {

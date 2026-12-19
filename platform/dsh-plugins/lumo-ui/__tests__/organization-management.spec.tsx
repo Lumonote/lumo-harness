@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '../../../../deepseek-harness/node_modules/@testing-library/react/dist/index.js'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { OrganizationManagement } from '../src/client/index.tsx'
+import { OrganizationManagement } from '../src/client/organization-management.tsx'
 
 interface DirectoryUser { id: string; display_name: string; primary_dept_id: string; status: string }
 interface DirectoryPage { users: DirectoryUser[]; total: number; has_more: boolean }

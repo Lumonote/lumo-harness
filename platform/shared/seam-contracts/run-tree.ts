@@ -17,6 +17,26 @@
 export type RunTreeNodeKind = 'task' | 'run' | 'subagent'
 export type RunTreeStatus = 'pending' | 'running' | 'awaiting_ask' | 'succeeded' | 'failed' | 'cancelled'
 
+/** Internal Cordis notice. Never include the prompt, checkpoint data or transport errors. */
+export const REMOTE_HANDOFF_EVENT = 'lumo/remote-handoff'
+export const HANDOFF_PHASES = ['placing', 'starting', 'running', 'stopping', 'stop_pending', 'stop_unknown',
+  'aborted', 'completed', 'failed', 'hung', 'limit', 'setup_failed', 'lost'] as const
+export interface RemoteHandoff {
+  phase: typeof HANDOFF_PHASES[number]
+  fromRun: string
+  fromNode: string
+  toRun: string
+  toNode?: string
+  checkpointEvents: number
+  startedAt: number
+  acceptedAt?: number
+  updatedAt: number
+}
+export interface HandoffNotice {
+  childSessionId: string
+  steps: RemoteHandoff[]
+}
+
 export interface RunTreeNode {
   id: string
   kind: RunTreeNodeKind
@@ -33,6 +53,7 @@ export interface RunTreeNode {
   endedAt?: string | undefined
   askIds: string[]
   detail?: string
+  handoffs?: RemoteHandoff[]
 }
 
 export interface RunTreeState {
@@ -70,6 +91,12 @@ export function emptyRunTree(): RunTreeState { return { nodes: {}, sessions: {},
 export function subagentNodeId(childSessionId: string): string { return `subagent:${childSessionId}` }
 export function runNodeId(runId: string): string { return `run:${runId}` }
 export function taskNodeId(taskId: string): string { return `task:${taskId}` }
+
+/** A recovered child keeps its public session, even when the new host uses a fresh ID. */
+export function indexRunTreeSessions(sessions: RunTreeState['sessions'], node: RunTreeNode): void {
+  if (node.sessionId) sessions[node.sessionId] = node.id
+  for (const step of node.handoffs ?? []) sessions[step.toRun] ??= node.id
+}
 
 function isTerminalStatus(status: RunTreeStatus | undefined): status is (typeof TERMINAL_STATUSES)[number] {
   return status !== undefined && TERMINAL_STATUSES.includes(status)
@@ -157,7 +184,7 @@ export function applyRunTreeEvent(prev: RunTreeState, event: RunTreeEvent): RunT
       if (old?.status === 'awaiting_ask' && merged.status === 'running') merged.status = 'awaiting_ask'
       if (merged.rootTaskId === undefined) merged.rootTaskId = merged.kind === 'task' ? merged.id : rootOf(state, merged.parentId)
       state.nodes[merged.id] = merged
-      if (merged.sessionId) state.sessions[merged.sessionId] = merged.id
+      indexRunTreeSessions(state.sessions, merged)
       return state
     }
     case 'subagent.start': {
@@ -166,7 +193,7 @@ export function applyRunTreeEvent(prev: RunTreeState, event: RunTreeEvent): RunT
       const old = state.nodes[id]
       const merged = mergeNode(old, {
         id, kind: 'subagent', parentId, rootTaskId: old?.rootTaskId ?? rootOf(state, parentId),
-        status: 'running', title: event.name ?? old?.title ?? event.provider, agent: event.provider,
+        status: 'running', title: event.name ?? (old?.title === id ? undefined : old?.title) ?? event.provider, agent: event.provider,
         ...(event.model ? { model: event.model } : {}), sessionId: event.childSessionId,
         startedAt: old?.startedAt ?? event.at, endedAt: undefined, detail: `dsh-run:${event.runId}`,
       })

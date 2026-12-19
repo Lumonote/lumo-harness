@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { analyzePlan, money, PlanScopeError, readPlans, type Actor, type Plan } from './project-plan.ts'
 import { executionID, type RemoteRequest } from './chat-remote-api.ts'
 import type { ProjectDirectoryResponse } from './project-directory-panel.tsx'
 import { projectQueue, waitingCounts } from './plan-advice.ts'
 import { ProjectDependencies } from './project-dependencies.tsx'
-import { readPortfolioBatch } from './portfolio-batch.ts'
+import { readPortfolioBatch, type PortfolioCache } from './portfolio-batch.ts'
+import { PortfolioTrend, portfolioScope } from './portfolio-trend.tsx'
 import './plan-calendar.css'
 import { ActivityIcon, BackIcon, DownIcon, FolderIcon, MembersIcon, NextIcon, RefreshIcon } from './chat-icons.tsx'
 import './project-portfolio.css'
@@ -103,13 +104,20 @@ async function readProject(request: RemoteRequest, actor: Actor, project: Projec
   return { ...summary(project), unavailable: true }
 }
 
-export async function scanPortfolio(request: RemoteRequest, actor: Actor, offset: number, all: boolean, signal: AbortSignal, progress: (count: number, total: number) => void) {
+export async function scanPortfolio(request: RemoteRequest, actor: Actor, offset: number, all: boolean, signal: AbortSignal, progress: (count: number, total: number) => void,
+  cache?: {previous: PortfolioCache; current: PortfolioCache; onEnvironment?(environment: string | undefined): void}) {
+  let environment: string | undefined
   const rows: PortfolioSummary[] = [], seen = new Set<string>(), limit = all ? 60 : 12
   let total: number | undefined, more = true, start = all ? 0 : offset
   while (more) {
     signal.throwIfAborted()
     const directory = await request<ProjectDirectoryResponse>(`/lumo/api/projects/directory?status=active&limit=${limit}&offset=${start}&sort=${all ? 'name' : 'recent'}`, { signal, cache: 'no-store' })
+    signal.throwIfAborted()
     if (directory.viewer?.realm !== actor.realm || directory.viewer.userId !== actor.userId) throw new PlanScopeError('项目身份已变化')
+    if (directory.portfolio_scope !== undefined && (typeof directory.portfolio_scope !== 'string' || !/^[a-f0-9]{64}$/u.test(directory.portfolio_scope))) throw new PlanScopeError('项目环境无效')
+    if (total !== undefined && environment !== directory.portfolio_scope) throw new PlanScopeError('项目环境已变化')
+    environment = directory.portfolio_scope
+    if (total === undefined) cache?.onEnvironment?.(environment)
     if (!Array.isArray(directory.projects) || !Number.isSafeInteger(directory.total) || directory.total < 0 || directory.offset !== start
       || directory.projects.length > limit || typeof directory.hasMore !== 'boolean' || (directory.hasMore && !directory.projects.length)
       || (total !== undefined && directory.total !== total)) throw Error('项目目录已变化，请刷新项目组合')
@@ -121,7 +129,7 @@ export async function scanPortfolio(request: RemoteRequest, actor: Actor, offset
     for (let i = 0; i < directory.projects.length; i += 12) {
       signal.throwIfAborted()
       const batch = directory.projects.slice(i, i + 12)
-      const combined = directory.portfolio_batch === true ? await readPortfolioBatch(request, actor, batch, signal) : undefined
+      const combined = directory.portfolio_batch === true ? await readPortfolioBatch(request, actor, batch, signal, cache && environment ? {...cache,environment} : undefined) : undefined
       if (combined) {
         signal.throwIfAborted()
         rows.push(...combined)
@@ -140,7 +148,7 @@ export async function scanPortfolio(request: RemoteRequest, actor: Actor, offset
     start += directory.projects.length
     if (more && (start >= total || start > 100000) || !more && start !== total) throw Error('目录扫描未完成，请刷新或切回当前页')
   }
-  return { ...compareProjects(rows), more }
+  return { ...compareProjects(rows), more, environment }
 }
 
 interface Props { request: RemoteRequest; actor: Actor; open(id: string, plan?: string, node?: string): void }
@@ -152,21 +160,46 @@ function ScopedPortfolio({ request, actor, open }: Props) {
   const [expanded, setExpanded] = useState(false), [all, setAll] = useState(false), [offset, setOffset] = useState(0), [epoch, setEpoch] = useState(0)
   const [data, setData] = useState<Awaited<ReturnType<typeof scanPortfolio>>>(), [error, setError] = useState(''), [progress, setProgress] = useState('')
   const [query, setQuery] = useState(''), [pageSize,setPageSize] = useState(60)
+  const pages = useRef<PortfolioCache>(new Map())
+  const environment = useRef<string | undefined>(undefined)
+  const [refreshing, setRefreshing] = useState(false)
   useEffect(() => {
-    setData(undefined); setError(''); setProgress('')
-    if (!expanded) return
+    setError(''); setProgress('')
+    const invalidate = () => { pages.current.clear(); setData(undefined); setRefreshing(false) }
+    if (!expanded) { invalidate(); return }
+    const current: PortfolioCache = new Map()
+    setRefreshing(true)
     const controller = new AbortController(), { signal } = controller
     let busy = true
-    void scanPortfolio(request, actor, offset, all, signal, (count, total) => setProgress(`${count} / ${total}`))
-      .then(result => { if (!signal.aborted) setData(result) })
-      .catch(e => { if (!signal.aborted) { setError(String(e)); controller.abort() } })
+    // A desktop BFF can switch clusters while keeping the same realm/user.
+    // Hide the previous scope as soon as the directory reports that change.
+    const onEnvironment = (next: string | undefined) => {
+      if (environment.current === next) return
+      environment.current = next
+      pages.current.clear()
+      setData(undefined); setQuery(''); setPageSize(60)
+    }
+    void scanPortfolio(request, actor, offset, all, signal, (count, total) => setProgress(`${count} / ${total}`), {previous: pages.current,current,onEnvironment})
+      .then(result => {
+        if (signal.aborted) return
+        pages.current = current
+        setData(result)
+        setRefreshing(false)
+      })
+      .catch(e => { if (!signal.aborted) { invalidate(); setError(String(e)); controller.abort() } })
       .finally(() => { busy = false })
     const refresh = () => { if (!busy && !document.hidden) setEpoch(v => v + 1) }
-    const offline = () => { controller.abort(); busy = false; setData(undefined); setError('项目组合已断开连接') }
+    const offline = () => { controller.abort(); busy = false; invalidate(); setError('项目组合已断开连接') }
     window.addEventListener('focus', refresh); window.addEventListener('online', refresh); window.addEventListener('offline', offline)
     const timer = window.setInterval(refresh, all ? 180000 : 60000)
     return () => { controller.abort(); window.removeEventListener('focus', refresh); window.removeEventListener('online', refresh); window.removeEventListener('offline', offline); window.clearInterval(timer) }
   }, [actor.realm, actor.userId, offset, epoch, expanded, all, request])
+  const changeView = (every: boolean, next: number) => {
+    if (all === every && offset === next) return
+    pages.current.clear()
+    setData(undefined); setAll(every); setOffset(next)
+  }
+  const storage = data && portfolioScope(actor,data.environment,all,data.rows)
   const incomplete = data?.rows.filter(r => r.unavailable || r.limited).length ?? 0
   const filtered = data?.rows.filter(r => r.name.toLowerCase().includes(query.trim().toLowerCase())) ?? []
   return <details className="pm-portfolio pf-overview" onToggle={e => setExpanded(e.currentTarget.open)}>
@@ -174,16 +207,18 @@ function ScopedPortfolio({ request, actor, open }: Props) {
     {expanded ? <div className="pm-work">
       <div className="pf-toolbar">
         <div className="pm-tabs">
-          <button type="button" aria-pressed={!all} onClick={() => setAll(false)}>当前页</button>
-          <button type="button" aria-pressed={all} onClick={() => setAll(true)}>全部活跃项目</button>
+          <button type="button" aria-pressed={!all} onClick={() => changeView(false,offset)}>当前页</button>
+          <button type="button" aria-pressed={all} onClick={() => changeView(true,offset)}>全部活跃项目</button>
         </div>
         <button type="button" className="pm-icon" title="刷新项目组合" aria-label="刷新项目组合" onClick={() => setEpoch(v => v + 1)}><RefreshIcon /></button>
         {data ? <small role="status"><b>{data.rows.length} 个项目</b><b>{data.shared.length} 位共用执行者</b>
+          {refreshing ? <span>更新中… {progress}</span> : null}
           {incomplete ? <span className="pf-alert">{incomplete} 个项目数据不完整</span> : '仅含可见任务'}</small> : null}
       </div>
       {error ? <p role="alert">{error}</p> : !data ? <small role="status">读取项目组合… {progress}</small> : <>
-        <ProjectDependencies key={JSON.stringify([epoch,offset,all])} rows={data.rows} open={open} />
-        <ResourcePressure data={data} open={open} />
+        <ProjectDependencies key={JSON.stringify([data.environment,offset,all])} rows={data.rows} open={open} storage={storage} />
+        {storage ? <PortfolioTrend key={storage} storage={storage} rows={data.rows} /> : null}
+        <ResourcePressure key={data.environment} data={data} open={open} />
         <section className="pf-panel">
           <div className="pm-line pf-header">
             <h3 className="pf-heading"><ActivityIcon />项目进展</h3>
@@ -195,7 +230,7 @@ function ScopedPortfolio({ request, actor, open }: Props) {
             {r.unavailable ? <span /> : <span><b>{r.risks} 项待处理</b><small>{money(r.cost)}</small></span>}<NextIcon />
           </button>)}
           {filtered.length > pageSize ? <button type="button" onClick={() => setPageSize(n => n + 60)}>更多项目 · 剩余 {filtered.length-pageSize}</button> : null}
-          {!all && (data.more || offset > 0) ? <div className="pm-actions"><button type="button" disabled={!offset} onClick={() => setOffset(offset - 12)}><BackIcon />上一组</button><button type="button" disabled={!data.more} onClick={() => setOffset(offset + 12)}>下一组<NextIcon /></button></div> : null}
+          {!all && (data.more || offset > 0) ? <div className="pm-actions"><button type="button" disabled={!offset} onClick={() => changeView(false,offset - 12)}><BackIcon />上一组</button><button type="button" disabled={!data.more} onClick={() => changeView(false,offset + 12)}>下一组<NextIcon /></button></div> : null}
         </section>
       </>}
     </div> : null}
@@ -230,9 +265,11 @@ function ResourcePressure({data,open}: { data: ReturnType<typeof compareProjects
 function ResourceGroup({group,peak,open}: { group:Resource; peak:number; open: Props['open'] }) {
   const [expanded,toggle] = useState(false), [limit,setLimit] = useState(20)
   const { worker, tasks, queued, urgent } = group
+  const occupant = urgent && tasks.findLast(t => !t.queued && t.project !== urgent.project && t.priority < urgent.priority)
   const minimum = Math.max(1, tasks.length - queued.length)
   const [capacity, setCapacity] = useState(0)
-  const simulation = capacity ? projectQueue(tasks, capacity) : undefined
+  const activeCapacity = capacity >= minimum && capacity <= tasks.length ? capacity : 0
+  const simulation = activeCapacity ? projectQueue(tasks, activeCapacity) : undefined
   const faster = simulation && capacity < 100 ? projectQueue(tasks, capacity+1) : undefined
   return <details className="pf-resource" open={expanded}>
     <summary onClick={e => { e.preventDefault(); toggle(!expanded) }}>
@@ -243,13 +280,21 @@ function ResourceGroup({group,peak,open}: { group:Resource; peak:number; open: P
         <i style={{width:`${100*queued.length/peak}%`}} /></span>
     </summary>
     {expanded ? <>
-      {urgent ? <small>建议优先核对 {urgent.name} 的 {urgent.node}（优先级 {urgent.priority}，{urgent.downstream ?? 0} 项下游等待）。确认调度状态和可用名额，再调整尚未派发的任务。</small> : null}
+      {urgent && occupant ? <section className="pf-conflict" aria-label="跨项目资源冲突建议">
+        <b>{urgent.name} 的 {urgent.node} 正在排队，优先级 {urgent.priority}，影响 {urgent.downstream ?? 0} 项下游任务。</b>
+        <small>{occupant.name} 的 {occupant.node} 占用同一资源，优先级 {occupant.priority}。先核对排队原因和剩余名额，再与在办任务负责人确认交付时间。可在计划修订中调整尚未派发的任务。</small>
+        <div className="pm-actions">
+          <button type="button" className="pm-primary" onClick={() => open(urgent.project,urgent.plan,urgent.node)}>核对排队任务</button>
+          <button type="button" onClick={() => open(occupant.project,occupant.plan,occupant.node)}>查看资源占用任务</button>
+          {minimum < 100 ? <button type="button" onClick={() => setCapacity(minimum)}>试算增加名额</button> : null}
+        </div>
+      </section> : null}
       {queued.length && minimum <= 100 ? <div className="pm-actions pm-queue">
-        <label>模拟资源名额<select value={capacity} onChange={e => setCapacity(+e.target.value)}>
+        <label>模拟资源名额<select value={activeCapacity} onChange={e => setCapacity(+e.target.value)}>
           <option value={0}>不试算</option>
           {Array.from({length:Math.min(tasks.length,100)-minimum+1},(_,i) => <option key={i} value={minimum+i}>{minimum+i} 个</option>)}
         </select></label>
-        {capacity ? <small role="status">{simulation ?
+        {activeCapacity ? <small role="status">{simulation ?
           `可见任务需 ${simulation.days} 天${faster && faster.days < simulation.days ? ' · 增加 1 个名额可缩短 ' + (simulation.days-faster.days) + ' 天' : ''}。保留已派名额，按完整工期、优先级和承诺日期推演，同级同日按项目轮换。仅供比较。`
           : '缺少工期或可用名额，无法推演等待时间。'}</small> : null}
       </div> : null}

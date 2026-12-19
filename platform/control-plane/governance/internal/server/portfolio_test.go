@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -136,4 +137,73 @@ func TestProjectReportInboxAndOwnerReview(t *testing.T) {
 	if err = st.ApplyInboxReads(ctx, "r1", "u1", entries); err != nil || !entries[0].Read {
 		t.Fatal(entries, err)
 	}
+}
+
+func TestPortfolioSummaryPagesRecheckMembershipAndVersion(t *testing.T) {
+	st, pool := receiptHTTPStore(t)
+	ctx := context.Background()
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`CREATE TABLE projects(id text PRIMARY KEY,realm text,status text);
+ CREATE TABLE project_members(project_id text,user_id text,role text,PRIMARY KEY(project_id,user_id));
+ INSERT INTO projects VALUES('p','r1','active'),('q','r1','active');
+ INSERT INTO project_members VALUES('p','u1','owner'),('p','u2','viewer'),('q','u1','owner'),('q','u2','viewer');
+ INSERT INTO governance_roles(realm,id,name,status) VALUES('r1','manager','Manager','active');
+ INSERT INTO governance_user_roles(realm,user_id,role_id,granted_by) VALUES('r1','u1','manager','fixture'),('r1','u2','manager','fixture');
+ INSERT INTO governance_project_plans(id,realm,project_id,owner_id,room_id,source_id,spec)
+ SELECT 'plan-'||i,'r1',CASE WHEN i<=45 THEN 'p' ELSE 'q' END,'u1','room','source-'||i,
+ '{"nodes":[{"id":"A","instruction":"private specification"}],"reminder_hours":24}'
+ FROM generate_series(1,49) i;`)
+	s, err := New(st, Config{DeploymentMode: domain.ModeCluster, ClusterStatus: domain.ClusterReady, Health: healthyCluster()}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	s.Register(mux)
+	type page struct {
+		User      string             `json:"user"`
+		Projects  []portfolioSummary `json:"projects"`
+		Cursor    string             `json:"next_cursor"`
+		Snapshot  string             `json:"snapshot"`
+		Unchanged bool               `json:"unchanged"`
+	}
+	read := func(query, user string, status int) page {
+		t.Helper()
+		w := collaborationRequest(mux, "GET", "/v1/workforce/portfolio?"+query, user, "")
+		if w.Code != status || strings.Contains(w.Body.String(), "private specification") {
+			t.Fatalf("status %d: %s", w.Code, w.Body)
+		}
+		var reply page
+		if status == 200 && (json.Unmarshal(w.Body.Bytes(), &reply) != nil || reply.User != user || len(reply.Snapshot) != 64) {
+			t.Fatal(w.Body)
+		}
+		return reply
+	}
+	const batch = "project=q&project=p"
+	first := read(batch, "u1", 200)
+	if len(first.Projects) != 2 || first.Projects[0].ID != "q" || first.Projects[0].Count != 3 || first.Projects[1].Count != 45 || first.Cursor == "" {
+		t.Fatal(first)
+	}
+	next := batch + "&cursor=" + first.Cursor
+	last := read(next, "u1", 200)
+	if len(last.Projects) != 2 || last.Projects[0].Count != 1 || last.Projects[1].Count != 0 || last.Cursor != "" {
+		t.Fatal(last)
+	}
+	if repeated := read(batch+"&known="+first.Snapshot, "u1", 200); !repeated.Unchanged || repeated.Cursor != first.Cursor || repeated.Projects != nil {
+		t.Fatal(repeated)
+	}
+	read(next, "u2", 400)
+	read("project=p&cursor="+first.Cursor, "u1", 400)
+	read(next+"&cursor=x", "u1", 400)
+	read(batch+"&known=bad", "u1", 400)
+	exec(`UPDATE governance_project_plans SET issues='{"A":"blocked"}' WHERE project_id='p'`)
+	if changed := read(batch+"&known="+first.Snapshot, "u1", 200); changed.Unchanged || len(changed.Projects) != 2 || changed.Projects[1].Risks != 45 {
+		t.Fatal(changed)
+	}
+	exec(`DELETE FROM project_members WHERE project_id='q' AND user_id='u1'`)
+	read(next+"&known="+last.Snapshot, "u1", 403)
 }

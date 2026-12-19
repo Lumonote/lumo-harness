@@ -227,3 +227,59 @@ func TestRunSchedulingFairClaimWindow(t *testing.T) {
 		t.Fatal("unfair batch", items, err)
 	}
 }
+
+// A new tenant must not wait behind an arbitrarily deep ready queue, even
+// when congestion reduces admission to a single delivery lane.
+func TestRunSchedulingRotatesRealmsBeyondCandidateWindow(t *testing.T) {
+	s := taskTestStore(t)
+	ctx := context.Background()
+	if _, err := s.pool.Exec(ctx, `
+ INSERT INTO governance_delegation_tasks(id,realm,title,intent,requester_user_id,assignee_user_id,state)
+ SELECT 'task'||n,CASE WHEN n<=180 THEN 'large' ELSE 'small' END,'task','intent','manager','employee','QUEUED' FROM generate_series(1,182) n;
+ INSERT INTO governance_task_runs(id,realm,task_id,attempt,worker_id,state)
+ SELECT 'run-'||id,realm,id,1,'user:employee','QUEUED' FROM governance_delegation_tasks;
+ INSERT INTO governance_task_scheduling(run_id,realm,next_attempt_at)
+ SELECT id,realm,now()-CASE WHEN realm='large' THEN interval '1 hour' ELSE interval '1 minute' END FROM governance_task_runs`); err != nil {
+		t.Fatal(err)
+	}
+	for _, realm := range []string{"large", "small", "large", "small"} {
+		got, err := s.ClaimRunSchedules(ctx, 1)
+		if err != nil || len(got) != 1 || got[0].Realm != realm {
+			t.Fatalf("expected realm %s, got %+v err %v", realm, got, err)
+		}
+	}
+}
+
+func TestRunSchedulingNotifications(t *testing.T) {
+	s := taskTestStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	wake := make(chan struct{}, 1)
+	done := make(chan error, 1)
+	go func() { done <- s.ListenRunSchedules(ctx, wake) }()
+	wait := func() {
+		t.Helper()
+		select {
+		case <-wake:
+		case err := <-done:
+			t.Fatal("notification listener failed", err)
+		case <-ctx.Done():
+			t.Fatal("notification timeout")
+		}
+	}
+	wait() // LISTEN is active before committing the next insert.
+	run := seedScheduledTask(t, s, "notify")
+	wait()
+	if claim := claimScheduledRun(t, s, run.ID); claim.RunID != run.ID {
+		t.Fatal("notified without durable run")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal("listener cancellation", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("listener survived cancellation")
+	}
+}

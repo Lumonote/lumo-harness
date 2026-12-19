@@ -29,37 +29,68 @@ const runDeliveryDDL = `ALTER TABLE governance_task_scheduling
   ADD COLUMN IF NOT EXISTS lease_until TIMESTAMPTZ;
 `
 
+const deliveryTurnsDDL = `CREATE TABLE IF NOT EXISTS governance_delivery_turns (
+ realm TEXT PRIMARY KEY, last_served TIMESTAMPTZ NOT NULL DEFAULT '-infinity'
+);
+CREATE INDEX IF NOT EXISTS governance_delivery_ready_by_realm
+ ON governance_task_scheduling(realm,next_attempt_at,run_id) WHERE delivered_at IS NULL;
+INSERT INTO governance_delivery_turns(realm)
+ SELECT DISTINCT realm FROM governance_task_scheduling WHERE delivered_at IS NULL
+ ON CONFLICT DO NOTHING;
+CREATE OR REPLACE FUNCTION governance_enqueue_delivery() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ INSERT INTO governance_delivery_turns(realm) VALUES(NEW.realm) ON CONFLICT DO NOTHING;
+ PERFORM pg_notify('lumo_governance_run_ready','');
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER governance_wake_delivery AFTER INSERT ON governance_task_scheduling
+ FOR EACH ROW WHEN (NEW.delivered_at IS NULL) EXECUTE FUNCTION governance_enqueue_delivery();
+`
+
 type PendingRun struct {
 	Realm, RunID, AvoidNodeID string
 	Attempts                  int
 	token                     string
 }
 
-// ClaimRunSchedules atomically leases only as many runs as can be sent now.
-// Round-robin within an oldest-first window prevents a busy project from
-// consuming every slot and bounds per-poll sorting. No lock spans an RPC.
-// Scheduler still deduplicates ambiguous submissions using the stable run ID.
+// ClaimRunSchedules rotates ready realms before reading project candidates.
+// A realm with an arbitrarily deep backlog cannot hide another realm. Lock
+// its turn only for the claim statement. Concurrent replicas skip it and the
+// delivery rows, and a lost lease never rolls back another replica's turn.
 func (s *Store) ClaimRunSchedules(ctx context.Context, limit int) ([]PendingRun, error) {
 	if limit < 1 || limit > 32 {
 		return nil, ErrBadRequest
 	}
-	rows, err := s.pool.Query(ctx, `WITH due AS MATERIALIZED (
-	  SELECT run_id, realm, next_attempt_at FROM governance_task_scheduling
-	  WHERE delivered_at IS NULL AND next_attempt_at <= statement_timestamp()
-	    AND (lease_until IS NULL OR lease_until <= statement_timestamp())
-	  ORDER BY next_attempt_at,run_id LIMIT 128
-	), ranked AS (
-	  SELECT d.run_id, d.next_attempt_at,
-	         row_number() OVER (PARTITION BY d.realm,t.project_id ORDER BY d.next_attempt_at,d.run_id) AS turn
-	  FROM due d JOIN governance_task_runs r ON r.realm=d.realm AND r.id=d.run_id
-	  JOIN governance_delegation_tasks t ON t.realm=d.realm AND t.id=r.task_id
-	), picked AS (
-	  SELECT q.run_id FROM governance_task_scheduling q JOIN ranked c ON c.run_id=q.run_id
-	  WHERE q.delivered_at IS NULL AND q.next_attempt_at <= statement_timestamp()
-	    AND (q.lease_until IS NULL OR q.lease_until <= statement_timestamp())
-	  ORDER BY c.turn,c.next_attempt_at,q.run_id LIMIT $1 FOR UPDATE OF q SKIP LOCKED
-	)
-	UPDATE governance_task_scheduling q
+	rows, err := s.pool.Query(ctx, `WITH tenants AS MATERIALIZED (
+    SELECT realm,last_served FROM governance_delivery_turns t
+    WHERE EXISTS (SELECT FROM governance_task_scheduling q
+      WHERE q.realm=t.realm AND q.delivered_at IS NULL AND q.next_attempt_at<=statement_timestamp()
+        AND (q.lease_until IS NULL OR q.lease_until<=statement_timestamp()))
+    ORDER BY last_served,realm LIMIT $1 FOR UPDATE SKIP LOCKED
+ ), due AS MATERIALIZED (
+    SELECT t.realm,t.last_served,q.run_id,q.next_attempt_at
+    FROM tenants t CROSS JOIN LATERAL (
+      SELECT run_id,next_attempt_at FROM governance_task_scheduling q WHERE q.realm=t.realm
+        AND q.delivered_at IS NULL AND q.next_attempt_at<=statement_timestamp()
+        AND (q.lease_until IS NULL OR q.lease_until<=statement_timestamp())
+      ORDER BY next_attempt_at,run_id LIMIT 128
+    ) q
+ ), projects AS (
+    SELECT d.*,row_number() OVER (PARTITION BY d.realm,t.project_id ORDER BY d.next_attempt_at,d.run_id) AS project_turn
+    FROM due d JOIN governance_task_runs r ON r.realm=d.realm AND r.id=d.run_id
+    JOIN governance_delegation_tasks t ON t.realm=d.realm AND t.id=r.task_id
+ ), ranked AS (
+    SELECT p.*,row_number() OVER (PARTITION BY realm ORDER BY project_turn,next_attempt_at,run_id) AS round
+    FROM projects p
+ ), picked AS MATERIALIZED (
+    SELECT q.realm,q.run_id FROM governance_task_scheduling q JOIN ranked c ON c.run_id=q.run_id AND c.realm=q.realm
+    WHERE q.delivered_at IS NULL AND q.next_attempt_at <= statement_timestamp()
+      AND (q.lease_until IS NULL OR q.lease_until <= statement_timestamp())
+    ORDER BY c.round,c.last_served,c.next_attempt_at,q.run_id LIMIT $1 FOR UPDATE OF q SKIP LOCKED
+ ), served AS (
+    UPDATE governance_delivery_turns SET last_served=clock_timestamp() WHERE realm IN (SELECT realm FROM picked)
+ )
+ UPDATE governance_task_scheduling q
 	SET delivery_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '60 seconds',
 	    delivery_attempts=q.delivery_attempts+1
 	FROM picked p WHERE p.run_id=q.run_id

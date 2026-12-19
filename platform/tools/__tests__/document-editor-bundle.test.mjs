@@ -35,7 +35,7 @@ for (const [platform, importer] of [
       }],
     })
     try {
-      const { output } = await bundle.generate({ format: 'cjs', inlineDynamicImports: true })
+      const { output } = await bundle.generate({ format: 'cjs', codeSplitting: false })
       assert.equal(output.length, 1)
       assert.ok(output[0].code.includes(`import("${DOCUMENT_ASSET_PREFIX}${DOCUMENT_ASSET_FILES[0]}")`))
     } finally { await bundle.close() }
@@ -45,4 +45,54 @@ for (const [platform, importer] of [
 test('other editor chunks and packages retain their normal bundle resolution', () => {
   assert.equal(wordShaper.resolveDynamicImport('./other.js', String.raw`D:\node_modules\@docx-editor.dev\core\dist\index.mjs`), null)
   assert.equal(wordShaper.resolveDynamicImport(source, String.raw`D:\node_modules\another-package\dist\index.mjs`), null)
+})
+
+test('split entry registers synchronously, shares host and app state, and evaluates a deferred editor once', async t => {
+  const { constants, runInNewContext } = await import('node:vm')
+  const { mkdir, mkdtemp, readdir, rm, writeFile } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join, resolve } = await import('node:path')
+  const { WORKBENCH_ASSET_PREFIX } = await import('../../dsh-plugins/lumo-ui/src/workbench-assets.ts')
+  const root = await mkdtemp(join(tmpdir(), 'lumo-split-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const assets = join(root, 'ui-assets')
+  const stale = 'old-editor-' + '0'.repeat(24) + '.mjs'
+  await mkdir(assets)
+  await writeFile(join(assets, stale), '')
+  await writeFile(join(assets, 'keep.txt'), '')
+  const modules = {
+    main: 'export {selection} from "shared"; export const enter=()=>import("library-sheet-editor");',
+    shared: 'export const selection={project:"one"};',
+    'library-sheet-editor': 'import {selection} from "shared"; import {boot} from "host"; boot(); export {selection};',
+  }
+  const file = name => resolve(root, 'src/client', name + '.ts')
+  const bundle = await rolldown({
+    input: 'main', platform: 'browser', external: ['host'],
+    plugins: [{
+      name: 'test-ui',
+      resolveId: name => Object.hasOwn(modules, name) ? file(name) : null,
+      load: path => Object.entries(modules).find(([name]) => path === file(name))?.[1],
+    }],
+  })
+  try {
+    const { output } = await bundle.write({ ...browserBuild.outputOptions, dir: root, format: 'cjs', minify: true })
+    const files = await readdir(assets)
+    assert(!files.includes(stale))
+    assert(files.includes('keep.txt'))
+    const script = output.find(item => item.fileName === 'client.js').code
+    assert.ok(script.includes(WORKBENCH_ASSET_PREFIX))
+    const local = pathToFileURL(join(root, 'ui-assets')).href + '/'
+    let entry, calls = 0
+    runInNewContext(script.replaceAll(WORKBENCH_ASSET_PREFIX, local), {
+      URL, window: { location: { origin: 'https://fixture.invalid' }, __ModuleLoader__: { load(record) { entry = record } } },
+    }, { importModuleDynamically: constants.USE_MAIN_CONTEXT_DEFAULT_LOADER })
+    const rootModule = entry.factory(id => { assert.equal(id, 'host'); return { boot() { ++calls } } })
+    assert.equal(calls, 0)
+    rootModule.selection.project = 'two'
+    const [a, b] = await Promise.all([rootModule.enter(), rootModule.enter()])
+    assert.equal(a, b)
+    assert.equal(a.selection, rootModule.selection)
+    assert.equal(a.selection.project, 'two')
+    assert.equal(calls, 1)
+  } finally { await bundle.close() }
 })

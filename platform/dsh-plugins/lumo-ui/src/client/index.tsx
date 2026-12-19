@@ -1,8 +1,12 @@
+import type { NativeConversationBridge } from './conversation-bridge.ts'
+import { localizedTaskState } from './task-labels.ts'
+import { OrganizationManagement, type DirectoryUser } from './organization-management.tsx'
+export { OrganizationManagement }
+import type { CreativeSeed } from './creative-surfaces.tsx'
 import { lazySurface } from './lazy-surface.tsx'
 import { visiblePoll } from './visible-poll.ts'
 import { DiffReviewPanel } from './diff-review-panel.tsx'
-import { CreativeContextFields, useCreativeContext } from './creative-context.tsx'
-import { consumeCreativeConversation, creativePrompt, refreshCreativeMaterials, startCreativeConversation, takeKnowledgeCreation, type CreativeMaterials } from './creative-handoff.ts'
+import { consumeCreativeConversation } from './creative-handoff.ts'
 import { selectCurrentProject } from './project-selection.ts'
 import { prepareSkillConversation, consumeSkillConversation } from './skill-conversation.ts'
 import { SidebarNavigation } from './sidebar-navigation.tsx'
@@ -11,7 +15,7 @@ import { installAgentProjectServices, type AgentProjectServices } from './agent-
 import { installEnvironmentConnection, type EnvironmentConnection } from './environment-connection.ts'
 import { EnvironmentEntry } from './environment-panel.tsx'
 import { localizedSkillName, localizedProvider, localizedSource, localizedSkillKind, localizedVisibility, localizedSkillDescription, localizedSkillWhenToUse, type RuntimeSkill } from './skill-labels.ts'
-import type { Surface, ServiceState, NodeState, DeploymentState, Row, Overview, AuthAccount } from './surface-types.ts'
+import type { Surface, ServiceState, DeploymentState, Row, Overview, AuthAccount } from './surface-types.ts'
 import { ApiError, api, optionalApi, type OptionalApiResult } from './api.ts'
 import { surfaceMeta, availableSurfaces, navigationSurfaces, OPEN_EVENT, CLOSE_EVENT, querySurface, setQuerySurface, openSurface, allowWorkbenchNavigation } from './surface-navigation.ts'
 import { Glyph, WorkbenchRail, BusyButton, ConfirmButton, SpotlightCard, ClickSpark, Section, Empty, Notice, formatSync, WorkspaceHero, Metric } from './surface-shell.tsx'
@@ -27,6 +31,9 @@ const RoleRoomSurface = lazySurface(() => import('./role-room-surface.tsx').then
 const ComputerUsePanel = lazySurface(() => import('./computer-use-panel.tsx').then(m => m.ComputerUsePanel))
 const AccountSurface = lazySurface(() => import('./account-surface.tsx').then(m => m.AccountSurface))
 const MarketSurface = lazySurface(() => import('./market-surface.tsx').then(m => m.MarketSurface))
+const CollaborationSurface = lazySurface(() => import('./collaboration-surface.tsx').then(m => m.CollaborationSurface))
+const PresentationSurface = lazySurface(() => import('./creative-surfaces.tsx').then(m => m.PresentationSurface))
+const OpenDesignSurface = lazySurface(() => import('./creative-surfaces.tsx').then(m => m.OpenDesignSurface))
 const KnowledgeSurface = lazySurface(() => import('./knowledge-surface.tsx').then(m => m.KnowledgeSurface))
 import {
   useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore,
@@ -51,14 +58,9 @@ import {
   type ThemeRegistryState,
 } from './themes.ts'
 import './workbench-styles.ts'
-// 协作空间的布局与状态派生是纯函数（见 collaboration-layout.ts 的文件头）：
-// 同一个任务必须永远落在同一个位置，否则「右上角那个」就不再是一句有效的指代。
-import { employeeFlowEdges, layoutCollaboration, NODE_LIFT_Y, type AgentInput, type EmployeeInput, type EmployeeState, type FlowTaskInput } from './collaboration-layout.ts'
-// 任务板与员工视图共用同一套几何常量，所以切换视图时同一件事不会跳到别处。
-import { layoutTaskBoard, type BoardTaskInput, type BoardTaskState, type TeamProgressInput } from './collaboration-board.ts'
 // 侧边栏登录态的映射规则（纯函数，见该文件头）：三条分支的区别就是它的全部内容。
 import { resolveSidebarIdentity, type SidebarIdentity } from './sidebar-identity.ts'
-import { ClusterNodesPanel, SchedulerClustersPanel, SkillAccessPanel, ConnectorManifestPanel, ConnectorAccountPanel, AgentPresetEditor, FlowManagementPanel, TaskIntentContractPanel, TaskCollaboratorsPanel, TaskCollaborationPanel, TaskEvidencePanel, SessionControlPanel, ThreadBoardPanel, type AgentPreset, type TaskIntentFacts, type TaskIntentContract, type TaskScoreBreakdown, type TaskResultFacts, type TaskCollaborationFacts } from './cluster-panels.tsx'
+import { ClusterNodesPanel, SchedulerClustersPanel, SkillAccessPanel, ConnectorManifestPanel, ConnectorAccountPanel, AgentPresetEditor, FlowManagementPanel, TaskIntentContractPanel, TaskCollaboratorsPanel, TaskCollaborationPanel, TaskEvidencePanel, SessionControlPanel, type AgentPreset, type TaskIntentFacts, type TaskIntentContract, type TaskScoreBreakdown, type TaskResultFacts, type TaskCollaborationFacts } from './cluster-panels.tsx'
 import { downloadFile } from './download-file.ts'
 import { AgentOutputProfileField, TEXT_OUTPUT_PROFILE, agentOutputProfileError, agentOutputProfileLabel, useClusterCapabilities } from './cluster-panels.tsx'
 import { ModelOperationsPanel } from './model-operations-panel.tsx'
@@ -73,18 +75,11 @@ import { WorkforceProgressPanel, TaskProgressPanel } from './workforce-progress-
 import { AutomationManagementPanel } from './automation-management-panel.tsx'
 import { DailyBrief } from './daily-brief.tsx'
 import { PersonalInboxPanel } from './personal-inbox-panel.tsx'
-import { UserSecurityPanel } from './user-security-panel.tsx'
-import { IdentityProviderPanel } from './identity-provider-panel.tsx'
-import { TeamLauncher, type TeamCapabilities } from './team-launcher.tsx'
-import { OPERATIONS_TARGET_EVENT, PROJECTS_CHANGED_EVENT, openOperationsTarget, takeOperationsTarget, type OperationsArea } from './operations-navigation.ts'
+import { OPERATIONS_TARGET_EVENT, PROJECTS_CHANGED_EVENT, takeOperationsTarget, type OperationsArea } from './operations-navigation.ts'
 import { RunReviewPanel, type ReviewActor } from './run-review-panel.tsx'
-import { UserDirectoryPagination, userDirectoryURL } from './user-directory.tsx'
-import { DirectoryUserPicker } from './directory-user-picker.tsx'
-import { RolePermissionsPanel } from './role-permissions-panel.tsx'
 import { RecoveryWorkflowPanel } from './recovery-workflow-panel.tsx'
 import { FlowRunsPanel, flowVersionChanges, type FlowDefinition } from './flow-runs-panel.tsx'
 import { StorageQuotaPanel } from './storage-quota-panel.tsx'
-import type { ThreadFacts } from './thread-board.ts'
 import { installDesktopPetBridge, registerDesktopPetSurface, type DesktopPetServices } from './desktop-pet.ts'
 import { DesktopPetTasks } from './desktop-pet-tasks.tsx'
 import { installComputerUseServices, type ComputerUseClientServices } from './computer-use-services.ts'
@@ -128,12 +123,7 @@ interface TaskRun { id: string; attempt: number; worker_id: string; session_ref?
 interface TaskAuditEvent { id: string; event: string; actor: string; detail: Record<string, unknown>; created_at: string }
 interface PermissionDecision { allowed: boolean; action: string; reason: string; matched_policies: string[] }
 interface WorkerProfile { worker_id: string; worker_kind: 'human' | 'agent'; display_name: string; status: string; runtime_status?: string; runtime_updated_at?: string; active_tasks: number; load: number; max_concurrency: number; eligible: boolean }
-interface GovernanceRole { id: string; name: string; description?: string; status: string; parent_role_id?: string; permission_revision?: number }
-interface GovernanceDepartment { id: string; name: string; parent_dept_id?: string; manager_user_id?: string; status: string }
 type AssignmentMode = 'auto' | 'manual'
-interface DirectoryUser { id: string; display_name: string; primary_dept_id?: string; status?: string }
-interface UserRole { role_id: string; name: string; status: string; expires_at?: string; granted_by: string }
-interface UserAccess { username: string; login_enabled: boolean; local_login_enabled?: boolean; roles: UserRole[]; oidc_available?: boolean; oidc_issuer?: string; oidc?: { issuer: string; subject: string; enabled: boolean } }
 
 interface ConnectorApproval {
   id: string; requester_user_id: string; project_id?: string; connector_id: string; connector_version: number; operation: string
@@ -184,14 +174,6 @@ function localizedServiceHealth(service: ServiceState): string {
   return `HTTP ${service.status}`
 }
 
-function localizedTaskState(state: string): string {
-  return ({
-    DRAFT: '草稿', ROUTING: '路由中', ASSIGNED: '已分派', EXECUTING: '执行中',
-    VERIFYING: '待核验', IN_REVIEW: '待评审', DONE: '已验收', REJECTED: '已驳回', ARCHIVED: '已归档',
-    QUEUED: '排队中', RUNNING: '运行中', CANCELLING: '取消中', COMPLETED: '运行完成', FAILED: '运行失败',
-    CANCELLED: '已取消', BLOCKED: '已阻塞',
-  } as Record<string, string>)[state] ?? state
-}
 
 // Cancellation is an execution-state safety signal and must not be hidden by
 // the independently tracked business state (for example, ASSIGNED).
@@ -279,12 +261,6 @@ function SidebarIdentityChip({ wide }: { wide: boolean }) {
   </button>
 }
 
-interface NativeConversationBridge {
-  sessionId?: string | undefined
-  getDraft(): string
-  setDraft(text: string): void
-  submit(): void
-}
 
 let nativeConversationBridge: NativeConversationBridge | null = null
 const nativeConversationBridges = new Set<NativeConversationBridge>()
@@ -322,186 +298,12 @@ function NativeConversationBridgeMount({ input, inputActions, sessionId }: { ses
   return handoffError ? <Notice error>{handoffError}</Notice> : null
 }
 
-const designFormats = [
-  { id: 'ui', label: '界面原型', icon: '⌘', prompt: '为当前项目建立一个清晰的核心任务界面，先锁定信息层级、状态与主操作。' },
-  { id: 'wireframe', label: '线框图', icon: '▦', prompt: '梳理关键流程的低保真线框，标出用户决策点与异常分支。' },
-  { id: 'mobile', label: '移动应用', icon: '▯', prompt: '把核心流程压缩为移动端单手可完成的任务路径，并定义反馈状态。' },
-  { id: 'brand', label: '品牌视觉', icon: '◇', prompt: '建立品牌视觉方向、字体、色彩和可复用图形语言。' },
-  { id: 'deck', label: '演示文稿', icon: '▤', prompt: '为演示文稿建立版式与视觉叙事，产物仍由开放设计工作流执行。' },
-  { id: 'document', label: '文档', icon: '▧', prompt: '把内容组织成清晰、可阅读并可继续编辑的视觉文档。' },
-] as const
-
-type CreativeSurface = 'design' | 'presentation'
-type CreativeExample = {
-  id: string
-  skillName: string
-  kind: string
-  title: string
-  description: string
-  className: string
-  prompt: string
-  seed: string
-}
-
-const creativePreviewClasses: Record<CreativeSurface, readonly string[]> = {
-  design: ['sunset', 'blueprint', 'mosaic', 'mobile'],
-  presentation: ['violet', 'blue', 'green', 'orange', 'cyan', 'purple'],
-}
-
-function isCreativeSkill(skill: RuntimeSkill, surface: CreativeSurface): boolean {
-  const searchable = `${skill.name} ${skill.description} ${skill.whenToUse ?? ''}`.toLowerCase()
-  if (surface === 'presentation') {
-    if (skillCommandName(skill.name) === 'open-design') return false
-    return /ppt|presentation|slide|deck|演示|幻灯/u.test(searchable)
-  }
-  return /open[- ]?design|prototype|landing|dashboard|visual|design|image|原型|落地页|看板|视觉/u.test(searchable)
-}
-
-function skillCommandName(name: string): string {
-  return name.replace(/^.*\//u, '')
-}
-
-function creativeExamples(snapshot: SkillSnapshot, surface: CreativeSurface): CreativeExample[] {
-  const classes = creativePreviewClasses[surface]
-  return snapshot.skills
-    .filter(skill => skill.invocation.userInvocable && isCreativeSkill(skill, surface))
-    .map((skill, index) => {
-      const title = localizedSkillName(skill.name)
-      const description = localizedSkillDescription(skill)
-      const seed = localizedSkillWhenToUse(skill)
-      return {
-        id: `${surface}:${skill.name}`,
-        skillName: skill.name,
-        kind: localizedProvider(skill.provider),
-        title,
-        description,
-        className: classes[index % classes.length]!,
-        prompt: seed,
-        seed,
-      }
-    })
-}
-
-function useRuntimeSkills(): SkillSnapshot | null {
-  const [snapshot, setSnapshot] = useState<SkillSnapshot | null>(null)
-  useEffect(() => {
-    let mounted = true
-    void optionalApi<SkillSnapshot>('/lumo/api/skills', { complete: false, skills: [] }).then(next => {
-      if (mounted) setSnapshot({ ...next.data, ...(next.error === undefined ? {} : { error: next.error }) })
-    })
-    return () => { mounted = false }
-  }, [])
-  return snapshot
-}
-
-interface SkillDemo { id: string; skill: string; title: string; summary: string; kind: 'image' | 'html'; url: string }
-interface SkillDemoSnapshot { complete: boolean; demos: SkillDemo[]; error?: string }
-
-function useSkillDemos(): SkillDemoSnapshot | null {
-  const [snapshot, setSnapshot] = useState<SkillDemoSnapshot | null>(null)
-  useEffect(() => {
-    let mounted = true
-    void optionalApi<SkillDemoSnapshot>('/lumo/api/skills/demos', { complete: false, demos: [] }).then(next => {
-      if (mounted) setSnapshot({ ...next.data, ...(next.error === undefined ? {} : { error: next.error }) })
-    })
-    return () => { mounted = false }
-  }, [])
-  return snapshot
-}
-
-/** 原生示例卡片：图片直接 <img>，HTML 示例放进无权限的 iframe，绝不再画 CSS 假预览。 */
-function SkillDemoCard({ demo, label, onPick }: { demo: SkillDemo; label: string; onPick: (demo: SkillDemo) => void }) {
-  return <button type="button" className="lumo-demo-card" aria-label={`使用原生示例：${demo.title}`} onClick={() => onPick(demo)}>
-    <span className="lumo-demo-frame">{demo.kind === 'html'
-      ? <iframe src={demo.url} title={demo.title} sandbox="" loading="lazy" tabIndex={-1} />
-      : <img src={demo.url} alt="" loading="lazy" />}</span>
-    <span><small>{label}</small><b>{demo.title}</b>{demo.summary ? <em>{demo.summary}</em> : null}</span>
-  </button>
-}
-
-interface GalleryPage { title: string; description: string; url: string }
-interface GalleryCollection { id: string; title: string; description: string; category: string; tags: string[]; cover: string; pages: GalleryPage[]; downloads: Array<{ label: string; url: string }> }
-interface Gallery { skill: 'ppt-master' | 'open-design'; title: string; source: string; fetchedAt: string; collections: GalleryCollection[] }
-type GalleryState = { available: true; gallery: Gallery } | { available: false; skill: string; error: string }
-
-/** 上游技能项目自己公开的完整样例（经宿主同源代理）；不可达时 available=false，页面回退到本地模板。 */
-function useUpstreamGallery(skill: Gallery['skill']): GalleryState | null {
-  const [state, setState] = useState<GalleryState | null>(null)
-  useEffect(() => {
-    let mounted = true
-    void optionalApi<GalleryState>(`/lumo/api/skills/demos/upstream?skill=${skill}`, { available: false, skill, error: '' }).then(next => {
-      if (!mounted) return
-      setState(next.data.available ? next.data : { available: false, skill, error: next.error ?? next.data.error })
-    })
-    return () => { mounted = false }
-  }, [skill])
-  return state
-}
-
-function galleryCategories(collections: GalleryCollection[]): string[] {
-  return ['全部', ...new Set(collections.map(item => item.category))]
-}
-
-type GalleryFocus = { collection: GalleryCollection; index: number }
-
-/** 资源失败时保留样例信息；查看器内可以重新请求当前图片。 */
-function GalleryImage({ src, title, lazy = false, retry = false }: { src: string; title: string; lazy?: boolean; retry?: boolean }) {
-  const [failed, setFailed] = useState(false)
-  const [attempt, setAttempt] = useState(0)
-  return <span className="lumo-gallery-image">{failed
-    ? <span className="lumo-gallery-image-error" role="status"><span>预览图片暂时无法加载</span>{retry ? <BusyButton className="lumo-secondary lumo-small" onClick={() => { setFailed(false); setAttempt(value => value + 1) }}>重新加载图片</BusyButton> : null}</span>
-    : <img key={attempt} src={src} alt={title} loading={lazy ? 'lazy' : 'eager'} onError={() => setFailed(true)} />}</span>
-}
-
-/**
- * 完整样例查看器：逐页翻看上游样例（PPT 的每一页幻灯片 / OpenDesign 的每张截图），
- * 底部可直接把当前样例送进创作意图。嵌在工作台对话框内部，Esc 只关闭自己。
- */
-function GalleryViewer({ focus, useLabel, onIndex, onClose, onUse }: { focus: GalleryFocus; useLabel: string; onIndex: (index: number) => void; onClose: () => void; onUse: (collection: GalleryCollection, page: GalleryPage) => void }) {
-  const ref = useRef<HTMLElement>(null)
-  const { collection, index } = focus
-  const pages = collection.pages
-  const page = pages[Math.min(index, pages.length - 1)] ?? pages[0]!
-  useFocusTrap(ref, true)
-  const step = (delta: number) => { if (pages.length) onIndex((index + delta + pages.length) % pages.length) }
-  const onKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (event.key === 'ArrowRight') { event.preventDefault(); event.stopPropagation(); step(1) }
-    else if (event.key === 'ArrowLeft') { event.preventDefault(); event.stopPropagation(); step(-1) }
-    else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose() }
-  }
-  return <div className="lumo-gallery-layer" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
-    <section ref={ref} tabIndex={-1} className="lumo-gallery-viewer" role="dialog" aria-modal="true" aria-label={`样例：${collection.title}`} onKeyDown={onKeyDown}>
-      <header><div><span className="lumo-eyebrow">{collection.category}</span><b>{collection.title}</b>{collection.description ? <small>{collection.description}</small> : null}</div><div><span className="lumo-gallery-counter" aria-live="polite">{index + 1} / {pages.length}</span><button type="button" className="lumo-quiet" aria-label="关闭样例查看器" onClick={onClose}>×</button></div></header>
-      <div className="lumo-gallery-stage"><button type="button" className="lumo-gallery-nav prev" aria-label="上一页" disabled={pages.length < 2} onClick={() => step(-1)}>‹</button><figure><GalleryImage key={page.url} src={page.url} title={page.title} retry /><figcaption><b>{page.title}</b>{page.description ? <span>{page.description}</span> : null}</figcaption></figure><button type="button" className="lumo-gallery-nav next" aria-label="下一页" disabled={pages.length < 2} onClick={() => step(1)}>›</button></div>
-      {pages.length > 1 ? <div className="lumo-gallery-strip" role="tablist" aria-label="样例页面">{pages.map((item, position) => <button type="button" role="tab" key={`${collection.id}:${String(position)}`} aria-selected={position === index} aria-label={`第 ${String(position + 1)} 页：${item.title}`} className={position === index ? 'active' : ''} onClick={() => onIndex(position)}><GalleryImage key={item.url} src={item.url} title="" lazy /></button>)}</div> : null}
-      <footer><div>{collection.downloads.map(item => <a key={item.url} href={item.url} target="_blank" rel="noreferrer noopener">{item.label}</a>)}</div><BusyButton className="lumo-primary" onClick={() => onUse(collection, page)}>{useLabel}</BusyButton></footer>
-    </section>
-  </div>
-}
-
-function GalleryCollectionCard({ collection, onOpen }: { collection: GalleryCollection; onOpen: (collection: GalleryCollection, index: number) => void }) {
-  return <button type="button" className="lumo-gallery-card" aria-label={`查看样例：${collection.title}`} onClick={() => onOpen(collection, 0)}>
-    <span className="lumo-demo-frame"><GalleryImage key={collection.cover} src={collection.cover} title="" lazy /></span>
-    <span><small>{collection.category} · {collection.pages.length} 页</small><b>{collection.title}</b>{collection.description ? <em>{collection.description}</em> : null}{collection.tags.length ? <span className="lumo-gallery-tags">{collection.tags.slice(0, 4).map(tag => <i key={tag}>{tag}</i>)}</span> : null}</span>
-  </button>
-}
-
-function GalleryPageCard({ collection, index, onOpen }: { collection: GalleryCollection; index: number; onOpen: (collection: GalleryCollection, index: number) => void }) {
-  const page = collection.pages[index]!
-  return <button type="button" className="lumo-gallery-card" aria-label={`查看样例：${page.title}`} onClick={() => onOpen(collection, index)}>
-    <span className="lumo-demo-frame"><GalleryImage key={page.url} src={page.url} title="" lazy /></span>
-    <span><small>{collection.category}</small><b>{page.title}</b>{page.description ? <em>{page.description}</em> : null}</span>
-  </button>
-}
-
 /** Lumo 创作命令：在原生 `/` 菜单里登记，回车后打开对应工作台，命令后的文字作为创作意图。 */
 const lumoCreativeCommands = [
   { name: 'design', label: '开放设计', description: '打开开放设计工作台，用原生 open-design 技能生成设计产物', kind: 'design' as const },
   { name: 'ppt', label: 'PPT 生成', description: '打开 PPT 生成工作台，用原生 ppt-master 模板生成演示文稿', kind: 'presentation' as const },
 ] as const
 
-type DesignFormatId = (typeof designFormats)[number]['id']
-type CreativeSeed = { kind: 'design'; skillName?: string; formatId?: DesignFormatId; brief?: string } | { kind: 'presentation'; skillName?: string; openHash?: boolean; brief?: string }
 let creativeSeed: CreativeSeed | null = null
 
 function openCreativeSurface(seed: CreativeSeed): void {
@@ -1285,569 +1087,6 @@ function OrchestrationTopology({ tasks, busy, cancel, retry, reassign, showRuns 
   </div>
 }
 
-// 协作空间：**节点是注册节点的员工，边是员工之间的上下游，智能体挂在它服务的员工下面。**
-//
-// 拼接全在 `collaboration-layout.ts` 的纯函数里（有单测）；这里只负责取四个面、渲染，
-// 以及把「未绑定」如实画出来。
-//
-// 四个面各司其职，**谁也不替谁说话**：
-//   `/lumo/api/users`                 → 员工是谁
-//   `/lumo/api/desktop-nodes`         → 每个员工名下有哪些注册节点、在不在线
-//   `/lumo/api/delegations`           → 任务在谁手里；上下游由父子任务的承担者折出来
-//   `/lumo/api/collaboration/teams`   → dsh 的团队名册；成员靠 `ownerUserId` 挂到员工下
-//
-// 四个读面**各自降级**：任何一个拿不到，只在图上少一块并说明原因，不让整张图变空——
-// 空图读起来是「组织里没有任何协作」，那是一个结论，而事实只是某个面没读到。
-const employeeStateLabels: Record<EmployeeState, string> = {
-  'awaiting-review': '等待审核',
-  offline: '节点离线',
-  blocked: '下游阻塞',
-  executing: '执行中',
-  delivered: '已交付',
-  queued: '排队中',
-  unknown: '无任务',
-}
-
-const boardTaskStateLabels: Record<BoardTaskState, string> = {
-  // 「可认领」与「阻塞」都来自 `teamProgress()` 的派生集合，不是从状态字面量推的——
-  // pending 的任务里，这两者的差别正是整张任务板唯一值得区分的一件事。
-  ready: '可认领',
-  blocked: '阻塞',
-  executing: '执行中',
-  delivered: '已完成',
-  failed: '失败',
-  queued: '排队中',
-  unknown: '状态未知',
-}
-
-interface CollabUser { id: string; display_name?: string; status?: string }
-interface CollabNode { id: string; owner_user_id?: string; status?: string }
-interface CollabTeamMember { name: string; role?: string; model?: string; status?: string; ownerUserId?: string }
-interface CollabTeam {
-  id: string
-  name: string
-  topology?: string
-  settled?: boolean
-  members?: CollabTeamMember[]
-  // 宿主路由把 `team.tasks` 与 `progress` 一起带出来了（见 lumo-ui/src/index.ts 的
-  // collaboration/teams 分支）。任务板视图直接用它们，**不在客户端重算 ready/blocked**
-  // ——那套判据是 agentTeams 自己的定义，重算就会有两份会分叉的规则。
-  tasks?: BoardTaskInput[]
-  progress?: TeamProgressInput
-}
-
-/**
- * `/lumo/api/delegations` 的行：协作图与线程看板读的是**同一批行**，只是两份切片。
- *
- * 分开声明而不是各拿一个宽类型：图要的是承担者与父子关系，看板要的是时间戳与节点
- * （静默时长、等待上限都落在 `updated_at` 上）。合成一个类型之后，两边会开始互相以为
- * 对方已经读过自己要的字段——而「看板把没有时间戳的行当成刚有动静」这类错不会报错。
- */
-type DelegationRow = FlowTaskInput & ThreadFacts
-interface ThreadFleet {
-  threads: ThreadFacts[]
-  capabilities: { threadRegistry: boolean; controlState: boolean }
-  errors: string[]
-  pagination?: { nextTaskCursor: string; nextThreadCursor: string; taskCount: number }
-}
-
-/**
- * 渲染坐标系：`renderY(y) = -y`。
- *
- * 布局函数给的 y 是 `-depth * NODE_LIFT_Y`（越深越靠上），取反之后**上游落在上面、
- * 下游往下流**——这是读图的人默认的方向，也是「谁在等谁」这句话的读法。
- *
- * 取反只发生在渲染这一层，`collaboration-layout.ts` 一个字不动：位置的确定性来自
- * 那个纯函数（同深度按 id 排序、同一批数据换个顺序请求位置不变），这里只决定哪一头朝上。
- */
-function nodeTransform(x: number, y: number): CSSProperties {
-  // 用 translate(-50%,-50%) 让节点以自己的中心落在给定坐标上，不再靠
-  // `margin: -48px 0 0 -88px` 这种把节点尺寸写死一半的写法——卡片高度随内容变，
-  // 那个 48 从来只是近似，改一次字号就会歪。
-  return { transform: `translate(calc(${x}px - 50%), calc(${-y}px - 50%))` }
-}
-
-/** 层带：一层一条横线加一个层号，给「同一层」一条横向基准。 */
-function layerTransform(level: number): CSSProperties {
-  return { transform: `translate(0, ${level * NODE_LIFT_Y}px)` }
-}
-
-/**
- * 一条光轨的几何：**从 from 摆到 to**。
- *
- * 元素锚在 from（`left:50%/top:50%` 让世界原点落在画布中心），`transform-origin: 0 50%`
- * 让旋转绕它的左端发生，长度取两点距离——于是它恰好覆盖 from→to 这一段。
- *
- * 旧写法把元素锚在**中点**却仍按全长延伸，画出来的是 mid → (3·to − from)/2：
- * 前半段没画，末端还多出一截越过目标、指向空气的线。这张图「谁给谁供活」全靠这几条线，
- * 所以那不是一个视觉小瑕疵——它是在陈述一个不成立的关系。
- */
-function railGeometry(from: { x: number; y: number }, to: { x: number; y: number }): CSSProperties {
-  const dx = to.x - from.x
-  const dy = from.y - to.y
-  return {
-    width: `${Math.hypot(dx, dy).toFixed(1)}px`,
-    transform: `translate(${from.x}px, ${-from.y}px) rotate(${((Math.atan2(dy, dx) * 180) / Math.PI).toFixed(2)}deg)`,
-  }
-}
-
-/**
- * 世界层的变换：缩放 + 把整张图垂直居中。
- *
- * 平移量要**乘 zoom**：transform 从右往左生效，`translateY(…) scale(…)` 是先缩放再平移，
- * 平移落在父坐标系里。少了这个乘法，图会随着缩放一路滑出画布。
- */
-function worldTransform(levels: number, zoom: number): CSSProperties {
-  const centre = ((Math.max(levels, 1) - 1) / 2) * NODE_LIFT_Y
-  return { transform: `translateY(${(-centre * zoom).toFixed(1)}px) scale(${zoom})` }
-}
-
-/** 图例的一行：颜色条 + 状态名 + 在当前这张图上出现的次数。 */
-function CollaborationLegend({ entries }: { entries: Array<{ state: string; label: string; count: number }> }): ReactNode {
-  return <div className="lumo-collaboration-legend">
-    {entries.map(entry => <div key={entry.state} className={entry.state}>
-      <i aria-hidden="true" />
-      <span>{entry.label}</span>
-      <em>{entry.count}</em>
-    </div>)}
-  </div>
-}
-
-function collaborationReadError(reason: unknown): string {
-  if (reason instanceof ApiError) {
-    const detail = typeof reason.body === 'object' && reason.body !== null
-      ? (reason.body as { detail?: unknown }).detail : undefined
-    return `${reason.status} · ${typeof detail === 'string' && detail !== '' ? detail : reason.message}`
-  }
-  return reason instanceof Error ? reason.message : String(reason)
-}
-
-function CollaborationSurface({ onClose }: { onClose: () => void }) {
-  const bridge = useNativeConversationBridge()
-  const [teamCapabilities, setTeamCapabilities] = useState<TeamCapabilities | null>(null)
-  const [users, setUsers] = useState<CollabUser[] | null>(null)
-  const [nodes, setNodes] = useState<CollabNode[] | null>(null)
-  const [delegations, setDelegations] = useState<DelegationRow[] | null>(null)
-  const [threadFleet, setThreadFleet] = useState<ThreadFleet | null>(null)
-  const [teams, setTeams] = useState<CollabTeam[] | null>(null)
-  const [runtimeNodes, setRuntimeNodes] = useState<NodeState[] | null>(null)
-  const [deploymentMode, setDeploymentMode] = useState<DeploymentState['mode'] | null>(null)
-  const [absent, setAbsent] = useState<string[]>([])
-  const [errorDetails, setErrorDetails] = useState<Record<string, string>>({})
-  const [loading, setLoading] = useState(true)
-  const [updatedAt, setUpdatedAt] = useState<Date | null>(null)
-  const [selected, setSelected] = useState<string | null>(null)
-  // 任务板上选中的是**任务**，不是人。两张图各选各的：右栏该说谁的事，取决于你点的是
-  // 哪张图上的东西。共用一个 selected 的后果是任务板上点一个任务、右栏开始讲某位员工的
-  // 注册节点——答非所问比不答更费人的时间。
-  const [selectedTask, setSelectedTask] = useState<string | null>(null)
-  const [zoom, setZoom] = useState(0.8)
-  // 三个视图共用同一批读面，切换时同一件事不会跳到别处：
-  //   'people' 答「谁在等谁」，'board' 答「哪一条卡住了」，
-  //   'threads' 答「现在该我做什么」——而且是分格回答：要进入心流的审，与只要一次点击的答。
-  const [view, setView] = useState<'people' | 'board' | 'threads' | 'progress'>('people')
-  const [teamId, setTeamId] = useState<string | null>(null)
-  const [goal, setGoal] = useState('')
-  const [fleetPages, setFleetPages] = useState([{ task: '', thread: '' }])
-  const fleetPagesRef = useRef(fleetPages)
-  const loadGeneration = useRef(0)
-  const fleetPage = fleetPages[fleetPages.length - 1]!
-
-  const load = useCallback(async (requestedPages?: { task: string; thread: string }[]) => {
-    const generation = ++loadGeneration.current
-    const targetPages = requestedPages ?? fleetPagesRef.current
-    const targetPage = targetPages[targetPages.length - 1]!
-    setLoading(true)
-    // 先读部署形态。Standalone/Local 的三个治理面有明确的 Cluster 门禁；
-    // 在那两种形态里请求它们只会得到永久的 403，不能当成暂时故障提示重试。
-    const [overviewFace, teamFace] = await Promise.allSettled([
-      api<Overview>('/lumo/api/overview'),
-      api<{ teams?: CollabTeam[]; capabilities?: TeamCapabilities | null }>('/lumo/api/collaboration/teams'),
-    ])
-    if (generation !== loadGeneration.current) return
-    const missing: string[] = []
-    const details: Record<string, string> = {}
-    const failed = (label: string, reason: unknown): null => {
-      missing.push(label)
-      details[label] = collaborationReadError(reason)
-      return null
-    }
-    const mode = overviewFace.status === 'fulfilled' ? overviewFace.value.deployment.mode : null
-    const clusterOnly = mode === 'local' || mode === 'standalone'
-    setDeploymentMode(mode)
-    setTeamCapabilities(teamFace.status === 'fulfilled' ? teamFace.value.capabilities ?? null : null)
-    setTeams(teamFace.status === 'fulfilled' ? teamFace.value?.teams ?? [] : failed('智能体名册', teamFace.reason))
-    // Scheduler 的 `/v1/nodes` 在 Standalone / Cluster 形态背后读 Nacos Naming。
-    setRuntimeNodes(overviewFace.status === 'fulfilled' ? overviewFace.value.cluster.nodes ?? [] : failed('Nacos 节点目录', overviewFace.reason))
-    if (clusterOnly) {
-      setUsers(null)
-      setNodes(null)
-      setDelegations(null)
-      setThreadFleet(null)
-      setSelected(null)
-      setView('board')
-    } else {
-      // Cluster 三个治理面各自降级；overview 失败时也尝试读取，避免丢掉可用数据。
-      const [userFace, nodeFace, delegationFace, threadFace] = await Promise.allSettled([
-        api<{ users?: CollabUser[] }>('/lumo/api/users'),
-        api<{ nodes?: CollabNode[] }>('/lumo/api/desktop-nodes'),
-        api<DelegationRow[] | { tasks: DelegationRow[] }>('/lumo/api/delegations'),
-        api<ThreadFleet>(`/lumo/api/collaboration/threads?${new URLSearchParams({ task_cursor: targetPage.task, thread_after: targetPage.thread })}`),
-      ])
-      if (generation !== loadGeneration.current) return
-      setUsers(userFace.status === 'fulfilled' ? userFace.value?.users ?? [] : failed('员工目录', userFace.reason))
-      setNodes(nodeFace.status === 'fulfilled' ? nodeFace.value?.nodes ?? [] : failed('注册节点', nodeFace.reason))
-      const taskRows = delegationFace.status === 'fulfilled'
-        ? Array.isArray(delegationFace.value) ? delegationFace.value : delegationFace.value?.tasks : undefined
-      setDelegations(Array.isArray(taskRows) ? taskRows : failed('委派任务', delegationFace.status === 'rejected' ? delegationFace.reason : '响应不是任务列表'))
-      if (threadFace.status === 'fulfilled' && Array.isArray(threadFace.value?.threads)
-        && typeof threadFace.value?.capabilities?.controlState === 'boolean'
-        && typeof threadFace.value?.capabilities?.threadRegistry === 'boolean' && Array.isArray(threadFace.value.errors)
-        && (targetPage.thread === '' || threadFace.value.capabilities.threadRegistry)
-        && (threadFace.value.pagination === undefined || (
-          threadFace.value.pagination !== null && typeof threadFace.value.pagination === 'object'
-          && typeof threadFace.value.pagination.nextTaskCursor === 'string'
-          && typeof threadFace.value.pagination.nextThreadCursor === 'string'
-          && Number.isInteger(threadFace.value.pagination.taskCount)
-          && threadFace.value.pagination.taskCount >= 0 && threadFace.value.pagination.taskCount <= 200))) {
-        setThreadFleet(threadFace.value)
-        fleetPagesRef.current = targetPages
-        setFleetPages(targetPages)
-        if (threadFace.value.errors.length > 0) failed('线程聚合', threadFace.value.errors.join('；'))
-      } else {
-        // Keep the last successful page and its cursor together. A failed page
-        // read must never relabel the default delegation list as the next page.
-        if (threadFace.status === 'rejected' && threadFace.reason instanceof ApiError
-          && (threadFace.reason.status === 401 || threadFace.reason.status === 403)) {
-          setThreadFleet(null)
-          setDelegations(null)
-          fleetPagesRef.current = [{ task: '', thread: '' }]
-          setFleetPages(fleetPagesRef.current)
-          failed('线程聚合', threadFace.reason)
-        } else failed('线程聚合', `读取失败，仍显示上次成功读取的页面；${collaborationReadError(threadFace.status === 'rejected' ? threadFace.reason : '响应不是可读的线程页')}`)
-      }
-      if (userFace.status === 'fulfilled') {
-        const first = (userFace.value?.users ?? [])[0]
-        if (first !== undefined) setSelected(current => current ?? first.id)
-      }
-    }
-    setAbsent(missing)
-    setErrorDetails(details)
-    setUpdatedAt(new Date())
-    setLoading(false)
-  }, [])
-
-  useEffect(() => {
-    void load()
-    return () => { loadGeneration.current++ }
-  }, [load])
-
-  const employees = useMemo<EmployeeInput[]>(() => (users ?? []).map(user => ({
-    id: user.id,
-    name: user.display_name ?? user.id,
-    // 条件展开而不是直接写 `status: node.status`：客户端配置开了
-    // exactOptionalPropertyTypes，「有值但可能是 undefined」与「这个键可以没有」
-    // 是两回事——把 undefined 显式塞进可选属性在这里是类型错误，而在别处只是不严谨。
-    nodes: (nodes ?? []).filter(node => node.owner_user_id === user.id)
-      .map(node => ({ id: node.id, ...node.status === undefined ? {} : { status: node.status } })),
-  })), [users, nodes])
-
-  const agents = useMemo<AgentInput[]>(() => (teams ?? []).flatMap(team =>
-    (team.members ?? []).map(member => ({
-      name: member.name,
-      ...member.role === undefined ? {} : { role: member.role },
-      ...member.model === undefined ? {} : { model: member.model },
-      ...member.status === undefined ? {} : { status: member.status },
-      // **原样透传**：缺省就是缺省。这里若补一个空串，客户端就再也分不出
-      // 「没绑定」与「绑定到了一个空 id」，而图上看起来都只是「没挂上」。
-      ...member.ownerUserId === undefined ? {} : { ownerUserId: member.ownerUserId },
-      teamId: team.id,
-      teamName: team.name,
-    }))), [teams])
-
-  const graph = useMemo(() => {
-    const tasks = delegations ?? []
-    const edges = employeeFlowEdges(tasks, new Set(employees.map(employee => employee.id)))
-    return layoutCollaboration(employees, edges, tasks, agents)
-  }, [employees, delegations, agents])
-
-  const positioned = useMemo(() => new Map(graph.placed.map(node => [node.id, node])), [graph])
-  const selectedEmployee = selected === null ? undefined : positioned.get(selected)
-
-  // 任务板**按团队**：TeamTask 属于某个团队，不跨团队存在。
-  const activeTeam = useMemo(() => {
-    if (teams === null || teams.length === 0) return null
-    return teams.find(team => team.id === teamId) ?? teams[0] ?? null
-  }, [teams, teamId])
-  const board = useMemo(() => activeTeam === null
-    ? null
-    : layoutTaskBoard(activeTeam.tasks ?? [], activeTeam.progress ?? null), [activeTeam])
-  const boardPlaced = useMemo(() => new Map((board?.placed ?? []).map(node => [node.id, node])), [board])
-  const selectedTaskNode = selectedTask === null ? undefined : boardPlaced.get(selectedTask)
-  const selectedTaskFlow = useMemo(() => {
-    if (selectedTask === null || board === null) return { upstream: [] as string[], downstream: [] as string[] }
-    const label = (id: string): string => boardPlaced.get(id)?.subject ?? id
-    return {
-      upstream: board.edges.filter(edge => edge.to === selectedTask).map(edge => label(edge.from)),
-      downstream: board.edges.filter(edge => edge.from === selectedTask).map(edge => label(edge.to)),
-    }
-  }, [board, boardPlaced, selectedTask])
-  // 图例只列**当前这张图上真出现过的**状态。写死一张全量表迟早会说出一个图上没有的状态，
-  // 而图例的全部用处就是替读的人解释他正看着的这一张图。顺序取状态表本身的顺序
-  // （即 employeeState 的优先级），所以「最该被看到的」排在最前。
-  const employeeLegend = useMemo(() => (Object.keys(employeeStateLabels) as EmployeeState[])
-    .map(state => ({ state, label: employeeStateLabels[state], count: graph.placed.filter(node => node.state === state).length }))
-    .filter(entry => entry.count > 0), [graph])
-
-  const totalDesktopNodes = employees.reduce((sum, employee) => sum + (employee.nodes?.length ?? 0), 0)
-  const onlineDesktopNodes = employees.reduce((sum, employee) => sum + (employee.nodes?.filter(node => node.status?.trim().toUpperCase() === 'ONLINE').length ?? 0), 0)
-  const attentionCount = graph.placed.filter(node => ['awaiting-review', 'blocked', 'offline'].includes(node.state)).length
-  const executingCount = graph.placed.filter(node => node.state === 'executing').length
-  const clusterOnly = deploymentMode === 'local' || deploymentMode === 'standalone'
-  const readableFaces = clusterOnly ? 2 : 5
-  const teamTasks = (teams ?? []).flatMap(team => team.tasks ?? [])
-  const viewMeta = view === 'people'
-    ? { eyebrow: '组织脉络', title: '协作关系图', description: '从上游到下游，查看每个人正在推进什么，以及谁在等待谁。' }
-    : view === 'board'
-      ? { eyebrow: '任务依赖', title: '任务流向图', description: '沿着依赖关系定位阻塞点，快速找到可以立即认领的下一步。' }
-      : { eyebrow: '注意力路由', title: '线程看板', description: '把需要深度审阅、轻量回应和持续观察的线程分开处理。' }
-  const statusLabel = loading ? '正在同步' : absent.length > 0 ? '部分数据不可用' : clusterOnly ? '单例数据已同步' : '数据已同步'
-
-  return <section className={`lumo-collaboration ${view === 'threads' || view === 'progress' ? 'solo' : ''}`}>
-    <header className="lumo-collaboration-hero">
-      <button type="button" className="lumo-collaboration-back" onClick={onClose} aria-label="返回对话">
-        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12.5 4.5-5.5 5.5 5.5 5.5" /><path d="M7.5 10H17" /></svg>
-        返回对话
-      </button>
-      <div className="lumo-collaboration-hero-copy">
-        <span className="lumo-collaboration-kicker"><i aria-hidden="true" /> 团队与任务</span>
-        <h1>团队协作</h1>
-        <p>把团队、任务和需要你做的决定放在同一张图里。先看阻塞，再推进下一步。</p>
-      </div>
-      <div className={`lumo-collaboration-sync ${absent.length > 0 ? 'degraded' : ''}`}>
-        <div className="lumo-collaboration-sync-head"><span>数据链路</span><b><i aria-hidden="true" />{statusLabel}</b></div>
-
-        <div className="lumo-collaboration-sync-foot"><span>{absent.length > 0 ? `缺少 ${absent.length} 个读面` : `${readableFaces} 个适用读面连接正常`}</span><time>{updatedAt === null ? '等待首次同步' : `更新于 ${updatedAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`}</time></div>
-        <button type="button" className="lumo-collaboration-refresh" onClick={() => void load()} disabled={loading}>
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 7a6.5 6.5 0 1 0 .2 5.4" /><path d="M16 3v4h-4" /></svg>
-          {loading ? '同步中' : '重新读取'}
-        </button>
-      </div>
-    </header>
-
-    {clusterOnly ? <div className="lumo-collaboration-metrics" aria-label="协作概览">
-      <div><span>智能体团队</span><b>{teams === null ? '—' : teams.length}</b><small>{teams === null ? '名册未读到' : '本节点的团队'}</small></div>
-      <div><span>团队成员</span><b>{teams === null ? '—' : agents.length}</b><small>由智能体名册提供</small></div>
-      <div><span>团队任务</span><b>{teams === null ? '—' : teamTasks.length}</b><small>按团队展示依赖</small></div>
-      <div><span>执行节点</span><b>{runtimeNodes === null ? '—' : runtimeNodes.length}</b><small>Nacos 健康实例</small></div>
-    </div> : <div className="lumo-collaboration-metrics" aria-label="协作概览">
-      <div><span>团队成员</span><b>{graph.placed.length}</b><small>{graph.unbound.length > 0 ? `${graph.unbound.length} 个智能体待绑定` : '绑定关系正常'}</small></div>
-      <div><span>正在推进</span><b>{executingCount}</b><small>{delegations?.length ?? 0} 条任务线程</small></div>
-      <div className={attentionCount > 0 ? 'attention' : ''}><span>需要关注</span><b>{attentionCount}</b><small>{attentionCount > 0 ? '审核、阻塞或离线' : '当前没有阻塞'}</small></div>
-      <div><span>员工节点在线</span><b>{onlineDesktopNodes}<i>/{totalDesktopNodes}</i></b><small>{totalDesktopNodes === 0 ? '尚未注册节点' : `${Math.round((onlineDesktopNodes / totalDesktopNodes) * 100)}% 可用`}</small></div>
-    </div>}
-
-    <section className="lumo-collaboration-fleet" aria-label="Nacos 执行节点">
-      <header><div><span>execution layer</span><b>Nacos 执行节点</b></div><em>{runtimeNodes === null ? '读取失败' : `${runtimeNodes.length} 个健康实例`}</em></header>
-      {runtimeNodes === null
-        ? <p>节点目录这次没有返回；协作图仍保留其他读面的真实结果。</p>
-        : runtimeNodes.length === 0
-          ? <p>当前 realm 的 Nacos 目录里没有健康、已启用的执行节点。</p>
-          : <div className="lumo-collaboration-fleet-list">{runtimeNodes.map((node, index) => <article key={node.node_id ?? `${node.cluster_id ?? 'node'}-${index}`}>
-            <i aria-hidden="true" /><div><b>{node.node_id ?? '未命名节点'}</b><span>{node.cluster_id ?? 'default'} · 容量 {node.capacity ?? 1}</span></div>
-            <small>{node.residency || '未声明驻留域'}</small>
-            <em>{(node.capabilities ?? []).length > 0 ? (node.capabilities ?? []).join(' · ') : '通用执行'}</em>
-          </article>)}</div>}
-    </section>
-
-    <div className="lumo-collaboration-commandbar">
-      <div className="lumo-collaboration-views" role="tablist" aria-label="协作视图">
-        <button type="button" role="tab" aria-label="协作空间" aria-selected={view === 'people'} className={view === 'people' ? 'active' : ''} disabled={clusterOnly} onClick={() => setView('people')}><span>协作空间</span><small>{clusterOnly ? '需就绪的集群' : '谁在等待谁'}</small></button>
-        <button type="button" role="tab" aria-label="任务流向" aria-selected={view === 'board'} className={view === 'board' ? 'active' : ''} onClick={() => setView('board')}><span>任务流向</span><small>哪里被卡住</small></button>
-        <button type="button" role="tab" aria-label="团队进度" aria-selected={view === 'progress'} className={view === 'progress' ? 'active' : ''} disabled={clusterOnly} onClick={() => setView('progress')}><span>团队进度</span><small>进展、阻塞与交接</small></button>
-        <button type="button" role="tab" aria-label="线程看板" aria-selected={view === 'threads'} className={view === 'threads' ? 'active' : ''} disabled={clusterOnly} onClick={() => setView('threads')}><span>线程看板</span><small>{clusterOnly ? '需就绪的集群' : '现在处理什么'}</small></button>
-      </div>
-      <div className="lumo-collaboration-controls">
-        {view === 'board' && teams !== null && teams.length > 0
-          ? <label className="lumo-collaboration-team-filter"><span>团队</span><select aria-label="选择团队" value={activeTeam?.id ?? ''} onChange={event => setTeamId(event.target.value)}>{teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}</select></label>
-          : null}
-        {view === 'threads' || view === 'progress' ? null : <span className="lumo-collaboration-zoom" aria-label="画布缩放">
-          <button type="button" aria-label="缩小空间" onClick={() => setZoom(value => Math.max(0.4, Number((value - 0.1).toFixed(2))))}>−</button>
-          <span>{Math.round(zoom * 100)}%</span>
-          <button type="button" aria-label="放大空间" onClick={() => setZoom(value => Math.min(1.6, Number((value + 0.1).toFixed(2))))}>＋</button>
-        </span>}
-      </div>
-    </div>
-
-    {view === 'progress' ? <WorkforceProgressPanel request={api} onOpen={id => openOperationsTarget({ kind: 'task', id })} /> : <div className={`lumo-collaboration-layout ${view === 'threads' ? 'solo' : ''}`}>
-    <main className="lumo-collaboration-stage">
-      <header className="lumo-collaboration-panel-head">
-        <div><span>{viewMeta.eyebrow}</span><h2>{viewMeta.title}</h2><p>{viewMeta.description}</p></div>
-        <p className="lumo-collaboration-caption">{view === 'people'
-          ? `${graph.placed.length} 名员工 · ${graph.edges.length} 条上下游 · ${graph.unbound.length} 个未绑定智能体`
-          : view === 'threads'
-            ? `${threadFleet?.threads.length ?? delegations?.length ?? 0} 条线程与任务（当前页） · 按注意力分五格`
-            : board === null
-              ? '还没有可显示的团队'
-              : `${board.placed.length} 条任务 · ${board.edges.length} 条依赖 · 阻塞 ${board.placed.filter(node => node.state === 'blocked').length} · 可认领 ${board.placed.filter(node => node.state === 'ready').length}`}</p>
-      </header>
-      {clusterOnly ? <div className="lumo-collaboration-notice" role="status">
-        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3 18 17H2z" /><path d="M10 7v4M10 14v.1" /></svg>
-        <span><b>当前是{deploymentMode === 'local' ? '本地单机' : '服务器单例'}部署</b>员工目录、注册节点和委派任务由就绪的 Cluster 提供。这里展示当前可用的智能体团队与执行节点。</span>
-      </div> : null}
-      {absent.length > 0 ? <div className="lumo-collaboration-notice" role="status">
-        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3 18 17H2z" /><path d="M10 7v4M10 14v.1" /></svg>
-        <span><b>部分信息暂时不可用</b>{absent.map(label => `${label}：${errorDetails[label] ?? '读取失败'}`).join('；')}。画布中的空白不代表没有数据。</span>
-      </div> : null}
-      {view === 'threads' ? <nav className="lumo-fleet-pages" aria-label="线程与任务分页">
-        <span>{loading ? '正在读取 · ' : ''}第 {fleetPages.length} 次读取 · 本页 {threadFleet?.pagination?.taskCount ?? delegations?.length ?? 0} 个任务{threadFleet === null ? '（仅治理任务首批）' : ''}</span>
-        <button type="button" disabled={loading || fleetPages.length === 1} onClick={() => void load(fleetPages.slice(0, -1))}>返回上一页</button>
-        <button type="button" disabled={loading || fleetPages.length === 1} onClick={() => void load([{ task: '', thread: '' }])}>回到首页</button>
-        <button type="button" disabled={loading || !threadFleet?.pagination?.nextThreadCursor} onClick={() => void load([...fleetPages, { task: fleetPage.task, thread: threadFleet!.pagination!.nextThreadCursor }])}>下一批线程</button>
-        <button type="button" disabled={loading || !threadFleet?.pagination?.nextTaskCursor} onClick={() => void load([...fleetPages, { task: threadFleet!.pagination!.nextTaskCursor, thread: '' }])}>下一页任务</button>
-      </nav> : null}
-      {view === 'threads'
-        ? <ThreadBoardPanel
-          threads={threadFleet?.threads ?? delegations ?? []}
-          loading={loading && threadFleet === null && delegations === null}
-          error={threadFleet === null && absent.includes('委派任务') ? '线程与任务这次没读到；空白不表示没有线程。' : ''}
-          label={localizedTaskState}
-          controlState={threadFleet?.capabilities.controlState ?? false}
-        />
-        : view === 'board'
-        ? (board === null || board.placed.length === 0
-          ? <div className={`lumo-collaboration-empty ${teams === null ? 'degraded' : ''}`}><span className="lumo-collaboration-empty-mark"><Glyph surface="operations" /></span><div><b>{teams === null ? '暂时无法读取智能体名册' : teams.length === 0 ? '还没有智能体团队' : '这个团队还没有任务'}</b><p>{teams === null ? '请查看上方的具体错误，修复后重新读取。' : teams.length === 0 ? '团队创建后，成员与任务依赖会显示在这里。' : '任务板按团队展示。目标被分发后，任务与依赖关系会出现在这里。'}</p></div></div>
-          : <div className="lumo-collaboration-space">
-            <div className="lumo-collaboration-world" style={worldTransform(board.depths, zoom)}>
-              {Array.from({ length: board.depths }, (_, level) => <div key={level} className="lumo-collaboration-layer" style={layerTransform(level)}>
-                <span>第 {level + 1} 层</span>
-              </div>)}
-              {board.edges.map(edge => {
-                const from = boardPlaced.get(edge.from)
-                const to = boardPlaced.get(edge.to)
-                if (from === undefined || to === undefined) return null
-                return <i key={`${edge.from}->${edge.to}`} className={`lumo-collaboration-rail ${to.state}`} style={railGeometry(from, to)} />
-              })}
-              {board.placed.map(node => <button
-                type="button"
-                key={node.id}
-                className={`lumo-collaboration-node task ${node.state} ${selectedTask === node.id ? 'selected' : ''}`}
-                style={nodeTransform(node.x, node.y)}
-                onClick={() => setSelectedTask(node.id)}
-              >
-                <span className="lumo-collaboration-owner">{node.id} · {node.assignee}</span>
-                <b>{node.subject}</b>
-                <small className="lumo-collaboration-state">{boardTaskStateLabels[node.state]}</small>
-              </button>)}
-            </div>
-          </div>)
-        : loading && users === null && nodes === null
-        ? <div className="lumo-collaboration-loading" role="status" aria-label="正在读取员工与注册节点"><i /><i /><i /><span>正在建立协作关系图</span></div>
-        : users === null && nodes === null
-          ? <div className="lumo-collaboration-empty degraded"><span className="lumo-collaboration-empty-mark"><Glyph surface="collaboration" /></span><div><b>暂时无法建立协作关系图</b><p>员工目录和注册节点都没有返回。可以重新读取，或稍后再试。</p></div><button type="button" onClick={() => void load()}>重新读取</button></div>
-        : graph.placed.length === 0
-          ? <div className="lumo-collaboration-empty"><span className="lumo-collaboration-empty-mark"><Glyph surface="collaboration" /></span><div><b>等待第一位协作者加入</b><p>当前 realm 还没有员工记录。添加成员和注册节点后，这里会自动形成协作图。</p></div></div>
-          : <div className="lumo-collaboration-space">
-            <div className="lumo-collaboration-world" style={worldTransform(graph.depths, zoom)}>
-              {/* 层带先画，所以它在线与节点之下。层号把「谁在上游」直接写出来，
-                  不再让读的人从纵坐标反推——而这张图的全部内容就是这件事。 */}
-              {Array.from({ length: graph.depths }, (_, level) => <div key={level} className="lumo-collaboration-layer" style={layerTransform(level)}>
-                <span>第 {level + 1} 层</span>
-              </div>)}
-              {graph.edges.map(edge => {
-                const from = positioned.get(edge.from)
-                const to = positioned.get(edge.to)
-                if (from === undefined || to === undefined) return null
-                return <i key={`${edge.from}->${edge.to}`} className="lumo-collaboration-rail" style={railGeometry(from, to)} />
-              })}
-              {graph.placed.map(node => <button
-                type="button"
-                key={node.id}
-                className={`lumo-collaboration-node ${node.state} ${selected === node.id ? 'selected' : ''}`}
-                style={nodeTransform(node.x, node.y)}
-                onClick={() => setSelected(node.id)}
-              >
-                <span className="lumo-collaboration-owner">{node.name}</span>
-                {/* 状态与节点数分两行。挤成一行时，196px 的卡片放不下
-                    「等待审核 · 注册节点 1/1 在线」，于是它从「在线」中间断开——
-                    而中文里断在词中间比换行本身难读得多。 */}
-                <small className="lumo-collaboration-state">{employeeStateLabels[node.state]}</small>
-                <small className="lumo-collaboration-nodes">注册节点 {node.onlineNodes}/{node.nodeCount} 在线</small>
-                {node.agents.length > 0
-                  ? <span className="lumo-collaboration-agents">{node.agents.map(item => <i key={item.name} title={item.role ?? ''}>{item.name}{item.status === 'working' ? ' · 工作中' : ''}</i>)}</span>
-                  : <small className="lumo-collaboration-nobody">名下没有智能体</small>}
-              </button>)}
-            </div>
-          </div>}
-      {clusterOnly && agents.length > 0 ? <div className="lumo-collaboration-unbound">
-        <b>智能体成员 {agents.length}</b><span>{agents.map(item => `${item.name} · ${item.teamName}`).join('、')}</span>
-      </div> : !clusterOnly && graph.unbound.length > 0 ? <div className="lumo-collaboration-unbound">
-        <b>未绑定智能体 {graph.unbound.length}</b>
-        {/* 单独成区而不是随便挂一个人：挂错人的智能体看起来是正常的，比空着难发现得多。 */}
-        <span>这些成员没有 `ownerUserId`，因此不知道它们为谁工作。{graph.unbound.map(item => item.name).join('、')}</span>
-      </div> : null}
-    </main>
-    {/* 线程看板**没有右栏**：它吃的是同一个委派读面、五格自带全部信息，而预留着的
-        320–380px 会把五格各挤到九十来像素宽——「陈亦然 · 12 分 钟前」那种拦腰断词
-        就是这么挤出来的。看板要的是宽度，不是面板。 */}
-    {view === 'threads' ? null : <aside className="lumo-collaboration-detail">
-      <header><span>context</span><b>{view === 'board' ? '任务详情' : '协作者详情'}</b></header>
-      {view === 'board'
-        ? (selectedTaskNode === undefined
-          ? <>
-            <div className="lumo-collaboration-detail-card intro"><span className="lumo-collaboration-detail-icon"><Glyph surface="operations" /></span><b>点一个任务查看依赖</b><p>光轨从上游指向下游。阻塞的路径会变成琥珀色，方便快速定位等待点。</p></div>
-            {board !== null ? <div className="lumo-collaboration-detail-card"><div className="lumo-collaboration-detail-title"><b>当前团队</b><span>{activeTeam?.name ?? '未选择团队'}</span></div>
-              <div className="lumo-compact-list">
-                <div><span><b>任务</b><small>{board.placed.length} 条</small></span></div>
-                <div><span><b>依赖</b><small>{board.edges.length} 条</small></span></div>
-                <div><span><b>阻塞</b><small>{board.placed.filter(node => node.state === 'blocked').length} 条 · 下游全在等</small></span></div>
-                <div><span><b>可认领</b><small>{board.placed.filter(node => node.state === 'ready').length} 条 · 现在就能动手</small></span></div>
-              </div>
-            </div> : null}
-          </>
-          : <div className="lumo-collaboration-detail-card"><div className="lumo-collaboration-detail-title"><b>{selectedTaskNode.subject}</b><span>{boardTaskStateLabels[selectedTaskNode.state]}</span></div>
-            <div className="lumo-compact-list">
-              <div><span><b>任务 ID</b><small>{selectedTaskNode.id}</small></span></div>
-              <div><span><b>承担者</b><small>{selectedTaskNode.assignee}</small></span></div>
-              <div><span><b>依赖链深度</b><small>第 {selectedTaskNode.depth + 1} 层</small></span></div>
-              <div><span><b>上游</b><small>{selectedTaskFlow.upstream.length === 0 ? '没有上游，它就是这条链的起点' : selectedTaskFlow.upstream.join('、')}</small></span></div>
-              <div><span><b>下游</b><small>{selectedTaskFlow.downstream.length === 0 ? '没有下游' : selectedTaskFlow.downstream.join('、')}</small></span></div>
-            </div>
-          </div>)
-        : <>
-          {selectedEmployee === undefined
-            ? <div className="lumo-collaboration-detail-card intro"><span className="lumo-collaboration-detail-icon"><Glyph surface="collaboration" /></span><b>选中一名协作者</b><p>查看他的注册节点、上下游深度，以及正在为他工作的智能体。</p></div>
-            : <div className="lumo-collaboration-detail-card"><div className="lumo-collaboration-detail-title"><b>{selectedEmployee.name}</b><span>{employeeStateLabels[selectedEmployee.state]}</span></div>
-              <div className="lumo-compact-list">
-                <div><span><b>注册节点</b><small>{selectedEmployee.nodeCount === 0 ? '该员工还没有注册节点' : `${selectedEmployee.onlineNodes}/${selectedEmployee.nodeCount} 在线`}</small></span></div>
-                <div><span><b>名下智能体</b><small>{selectedEmployee.agents.length === 0 ? '没有智能体为他工作' : selectedEmployee.agents.map(item => item.name).join('、')}</small></span></div>
-                <div><span><b>上下游深度</b><small>第 {selectedEmployee.depth + 1} 层{graph.edges.some(edge => edge.to === selectedEmployee.id) ? ' · 有上游在给它供活' : ''}</small></span></div>
-              </div>
-            </div>}
-          <div className="lumo-collaboration-detail-card"><div className="lumo-collaboration-detail-title"><b>状态图例</b><span>本图出现的状态</span></div>
-            <CollaborationLegend entries={employeeLegend} />
-          </div>
-        </>}
-    </aside>}
-    </div>}
-
-    <TeamLauncher capabilities={teamCapabilities} bridge={bridge} onPrepared={onClose} />
-
-    {/* 目标入口。它只把文字交给「项目」里唯一的委派流程，不在这里复制创建契约。 */}
-    <form className="lumo-collaboration-goal" onSubmit={event => {
-      event.preventDefault()
-      const text = goal.trim()
-      if (text === '') return
-      handOffDelegationGoal(text, 'operations')
-      setGoal('')
-    }}>
-      <div className="lumo-collaboration-goal-copy"><span>新目标</span><b>{clusterOnly ? '治理委派需要就绪的集群' : '把下一件事交给团队'}</b></div>
-      <label><Glyph surface="collaboration" /><input value={goal} onChange={event => setGoal(event.target.value)} disabled={clusterOnly} placeholder={clusterOnly ? '当前部署无法使用治理委派' : '描述目标、期望结果和时间要求…'} aria-label="描述目标" /></label>
-      <BusyButton type="submit" className="lumo-primary" disabled={clusterOnly || goal.trim() === ''}>下达目标 <span aria-hidden="true">↗</span></BusyButton>
-    </form>
-  </section>
-}
-
 function OperationsSurface({ area, setArea }: { area: OperationsArea; setArea: (area: OperationsArea) => void }) {
   const bridge = useNativeConversationBridge()
   const [data, setData] = useState<Overview>(emptyOverview)
@@ -2274,425 +1513,6 @@ function OperationsSurface({ area, setArea }: { area: OperationsArea; setArea: (
   </div>
 }
 
-export function OrganizationManagement({ view }: { view: 'users' | 'departments' | 'roles' }) {
-  const pageSize = 50
-  const [users, setUsers] = useState<DirectoryUser[]>([])
-  const [roles, setRoles] = useState<GovernanceRole[]>([])
-  const [departments, setDepartments] = useState<GovernanceDepartment[]>([])
-  const [selectedUserID, setSelectedUserID] = useState('')
-  const [selectedRoleID, setSelectedRoleID] = useState('')
-  const [editingDepartment, setEditingDepartment] = useState<GovernanceDepartment | null>(null)
-  const [editingRole, setEditingRole] = useState<GovernanceRole | null>(null)
-  const [permissionRole, setPermissionRole] = useState<GovernanceRole | null>(null)
-  const [creating, setCreating] = useState(false)
-  const [query, setQuery] = useState('')
-  const [search, setSearch] = useState('')
-  const [status, setStatus] = useState('all')
-  const [departmentID, setDepartmentID] = useState('')
-  const [page, setPage] = useState({ total: 0, offset: 0, hasMore: false, search: '', status: 'all', departmentID: '' })
-  const [loading, setLoading] = useState(true)
-  const [access, setAccess] = useState<UserAccess | null>(null)
-  const [accessError, setAccessError] = useState('')
-  const [revision, setRevision] = useState(0)
-  const [busy, setBusy] = useState('')
-  const [notice, setNotice] = useState('')
-  const [error, setError] = useState('')
-  const selected = users.find(user => user.id === selectedUserID)
-  const sequence = useRef(0)
-  const pendingSelection = useRef('')
-  const pendingMutation = useRef(false)
-  const currentPage = page.search === search && page.status === status && page.departmentID === departmentID
-  const searchPending = query.trim() !== search
-  useEffect(() => { const timer = window.setTimeout(() => setSearch(query.trim()), 250); return () => window.clearTimeout(timer) }, [query])
-  const load = useCallback(async (offset = 0) => {
-    const current = ++sequence.current
-    setLoading(true)
-    try {
-      type DirectoryPage = { users?: DirectoryUser[]; total?: number; has_more?: boolean }
-      const readPage = (requestedOffset: number) => api<DirectoryPage>(userDirectoryURL({ query: search, status, departmentId: departmentID, limit: pageSize, offset: requestedOffset }))
-      const [firstPage, roleResult, departmentResult] = await Promise.all([
-        readPage(offset), api<{ roles?: GovernanceRole[] }>('/lumo/api/roles'), api<{ departments?: GovernanceDepartment[] }>('/lumo/api/departments'),
-      ])
-      if (current !== sequence.current) return
-      let userResult = firstPage
-      let resolvedOffset = offset
-      // A directory can shrink while an administrator is on a later page.
-      // Keep the displayed rows and range together until a valid page arrives.
-      for (let correction = 0; resolvedOffset > 0 && typeof userResult.total === 'number' && resolvedOffset >= userResult.total; correction++) {
-        resolvedOffset = correction < 2 ? Math.max(0, Math.floor((userResult.total - 1) / pageSize) * pageSize) : 0
-        userResult = await readPage(resolvedOffset)
-        if (current !== sequence.current) return
-      }
-      const preferredID = search === pendingSelection.current && status === 'all' && !departmentID ? pendingSelection.current : ''
-      while (preferredID && !userResult.users?.some(user => user.id === preferredID) && userResult.has_more && (userResult.users?.length ?? 0) > 0) {
-        resolvedOffset += pageSize
-        userResult = await readPage(resolvedOffset)
-        if (current !== sequence.current) return
-      }
-      setUsers(userResult.users ?? []); setRoles(roleResult.roles ?? []); setDepartments(departmentResult.departments ?? [])
-      setPage({ total: userResult.total ?? userResult.users?.length ?? 0, offset: resolvedOffset, hasMore: userResult.has_more ?? false, search, status, departmentID })
-      setSelectedUserID(id => userResult.users?.some(user => user.id === preferredID) ? preferredID : userResult.users?.some(user => user.id === id) ? id : userResult.users?.[0]?.id ?? '')
-      if (pendingSelection.current === preferredID) pendingSelection.current = ''
-      setSelectedRoleID(id => roleResult.roles?.some(role => role.id === id && role.status === 'active') ? id : roleResult.roles?.find(role => role.status === 'active')?.id ?? '')
-      setError('')
-    } catch (reason) { if (current === sequence.current) setError(reason instanceof Error ? reason.message : String(reason)) }
-    finally { if (current === sequence.current) setLoading(false) }
-  }, [search, status, departmentID])
-  useEffect(() => { void load(0); return () => { sequence.current++ } }, [load])
-  useEffect(() => {
-    setAccess(null); setAccessError('')
-    if (!selectedUserID || creating) return
-    let active = true
-    void api<UserAccess>(`/lumo/api/users/${encodeURIComponent(selectedUserID)}/access`)
-      .then(value => { if (active) setAccess(value) })
-      .catch(reason => { if (active) setAccessError(reason instanceof Error ? reason.message : String(reason)) })
-    return () => { active = false }
-  }, [selectedUserID, creating, revision])
-  const run = async (key: string, success: string, operation: () => Promise<unknown>, refresh = true): Promise<boolean> => {
-    if (pendingMutation.current) return false
-    pendingMutation.current = true; setBusy(key); setError(''); setNotice('')
-    try { await operation(); setNotice(success); if (refresh) await load(currentPage ? page.offset : 0); setRevision(value => value + 1); return true }
-    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); return false }
-    finally { pendingMutation.current = false; setBusy('') }
-  }
-  const saveUser = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    const form = event.currentTarget
-    const fields = new FormData(form)
-    const displayName = String(fields.get('display_name') ?? '').trim()
-    const body = { display_name: displayName, primary_dept_id: String(fields.get('primary_dept_id') ?? '') }
-    if (creating) {
-      const id = String(fields.get('id') ?? '').trim()
-      const password = String(fields.get('password') ?? '')
-      if (password !== String(fields.get('confirmation') ?? '')) { setError('两次输入的密码不一致。'); return }
-      if (await run('user', `用户「${displayName}」已创建。`, () => api('/lumo/api/users', { method: 'POST', body: JSON.stringify({ ...body, id, username: String(fields.get('username') ?? '').trim(), password }) }), false)) {
-        form.reset(); pendingSelection.current = id; setCreating(false); setQuery(id); setSearch(id); setStatus('all'); setDepartmentID('')
-        if (search === id && status === 'all' && !departmentID) void load(0)
-      }
-    } else if (selected) {
-      await run('user', `用户「${displayName}」已更新。`, () => api(`/lumo/api/users/${encodeURIComponent(selected.id)}`, { method: 'PUT', body: JSON.stringify({ ...body, status: String(fields.get('status') ?? 'active') }) }))
-    }
-  }
-  const saveCredentials = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (!selected) return
-    const form = event.currentTarget; const fields = new FormData(form)
-    const password = String(fields.get('password') ?? '')
-    if (password !== String(fields.get('confirmation') ?? '')) { setError('两次输入的密码不一致。'); return }
-    if (await run('credentials', '登录凭证已更新，原有会话已失效。', () => api(`/lumo/api/users/${encodeURIComponent(selected.id)}/credentials`, { method: 'PUT', body: JSON.stringify({ username: String(fields.get('username') ?? '').trim(), password }) }))) form.reset()
-  }
-  const linkOIDC = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (!selected) return
-    const subject = String(new FormData(event.currentTarget).get('subject') ?? '')
-    await run('oidc', '企业身份已关联。', () => api(`/lumo/api/users/${encodeURIComponent(selected.id)}/oidc`, { method: 'PUT', body: JSON.stringify({ subject }) }))
-  }
-  const assignRole = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (!selectedUserID || !selectedRoleID) return
-    const expiry = String(new FormData(event.currentTarget).get('expires_at') ?? '')
-    await run('role', '角色分配已保存。', () => api(`/lumo/api/users/${encodeURIComponent(selectedUserID)}/roles/${encodeURIComponent(selectedRoleID)}`, { method: 'PUT', body: JSON.stringify({ expires_at: expiry ? new Date(expiry).toISOString() : null }) }))
-  }
-  const revokeRole = async (role: UserRole) => {
-    await run(`revoke-${role.role_id}`, `角色「${role.name}」已撤销。`, () => api(`/lumo/api/users/${encodeURIComponent(selectedUserID)}/roles/${encodeURIComponent(role.role_id)}`, { method: 'DELETE' }))
-  }
-  const saveDepartment = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault(); const form = event.currentTarget; const fields = new FormData(form); const name = String(fields.get('name') ?? '').trim(); if (!name) return
-    const body = { name, parent_dept_id: String(fields.get('parent_dept_id') ?? ''), manager_user_id: String(fields.get('manager_user_id') ?? '').trim(), ...(editingDepartment ? { status: String(fields.get('status') ?? 'active') } : {}) }
-    if (await run('department', `部门「${name}」已${editingDepartment ? '更新' : '创建'}。`, () => api(`/lumo/api/departments${editingDepartment ? `/${encodeURIComponent(editingDepartment.id)}` : ''}`, { method: editingDepartment ? 'PUT' : 'POST', body: JSON.stringify(body) }))) { form.reset(); setEditingDepartment(null) }
-  }
-  const saveRole = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault(); const form = event.currentTarget; const fields = new FormData(form)
-    const body = { name: String(fields.get('name') ?? '').trim(), description: String(fields.get('description') ?? '').trim(), ...(editingRole ? { status: String(fields.get('status') ?? 'active') } : { id: String(fields.get('id') ?? '').trim() }) }
-    if (await run('catalog-role', `角色已${editingRole ? '更新' : '创建'}。`, () => api(`/lumo/api/roles${editingRole ? `/${encodeURIComponent(editingRole.id)}` : ''}`, { method: editingRole ? 'PUT' : 'POST', body: JSON.stringify(body) }))) { form.reset(); setEditingRole(null) }
-  }
-  const canParentDepartment = (department: GovernanceDepartment) => {
-    if (department.status !== 'active') return false
-    const visited = new Set<string>()
-    let current: GovernanceDepartment | undefined = department
-    while (current) {
-      if (current.id === editingDepartment?.id || visited.has(current.id)) return false
-      visited.add(current.id)
-      current = departments.find(item => item.id === current?.parent_dept_id)
-    }
-    return true
-  }
-  const statusName = (value?: string) => value === 'disabled' ? '已停用' : value === 'suspended' ? '已暂停' : '正常'
-  const visible = users
-  const departmentOptions = departments.filter(department => department.status === 'active').map(department => <option key={department.id} value={department.id}>{department.name}</option>)
-  const title = view === 'users' ? '用户管理' : view === 'departments' ? '部门管理' : '角色管理'
-  const meta = loading ? '正在同步' : view === 'users' ? `${page.total} 位用户` : view === 'departments' ? `${departments.length} 个部门` : `${roles.length} 个角色`
-  return <Section title={title} meta={meta} actions={<div className="lumo-form-actions"><BusyButton className="lumo-secondary" busy={loading} disabled={Boolean(busy) || searchPending} onClick={() => void load(currentPage ? page.offset : 0)}>刷新</BusyButton>{view === 'users' ? <BusyButton className="lumo-primary" disabled={Boolean(busy)} onClick={() => { setCreating(true); setError(''); setNotice('') }}>新建用户</BusyButton> : null}</div>}>
-    {error ? <Notice error>{error}</Notice> : null}
-    {notice ? <Notice close={() => setNotice('')}>{notice}</Notice> : null}
-    {view === 'users' ? <IdentityProviderPanel request={api} /> : null}
-    <div className="lumo-organization-grid" id="lumo-organization-users" hidden={view !== 'users'}>
-      <div>
-        <div className="lumo-organization-filter"><label><span>搜索用户</span><input value={query} disabled={Boolean(busy)} onChange={event => setQuery(event.target.value)} placeholder="名称或用户 ID" /></label><label><span>用户状态</span><select value={status} disabled={Boolean(busy)} onChange={event => setStatus(event.target.value)}><option value="all">全部状态</option><option value="active">正常</option><option value="suspended">已暂停</option><option value="disabled">已停用</option></select></label><label><span>所属部门</span><select value={departmentID} disabled={Boolean(busy)} onChange={event => setDepartmentID(event.target.value)}><option value="">全部部门</option>{departments.map(department => <option key={department.id} value={department.id}>{department.name}{department.status === 'active' ? '' : '（已停用）'}</option>)}</select></label></div>
-        <div className="lumo-organization-users" aria-label="用户目录" aria-busy={loading || searchPending}>{visible.map(user => <button type="button" key={user.id} className={!creating && selectedUserID === user.id ? 'selected' : ''} disabled={Boolean(busy) || loading || searchPending || !currentPage} aria-pressed={!creating && selectedUserID === user.id} onClick={() => { setSelectedUserID(user.id); setCreating(false); setError(''); setNotice('') }}><span><b>{user.display_name}</b><small>{user.id} · {departments.find(department => department.id === user.primary_dept_id)?.name ?? (user.primary_dept_id || '未分配部门')}</small></span><em>{statusName(user.status)}</em></button>)}</div>
-        {!visible.length ? <Empty>{loading ? '正在读取用户。' : error ? '用户目录读取失败。' : '没有匹配的用户。'}</Empty> : null}
-        {error && visible.length ? <p className="lumo-muted">目录尚未更新，当前显示上次成功读取的结果。</p> : null}
-        <UserDirectoryPagination total={page.total} limit={pageSize} offset={page.offset} hasMore={page.hasMore} loading={loading || searchPending || Boolean(busy) || !currentPage} onOffsetChange={offset => void load(offset)} />
-      </div>
-      <div className="lumo-organization-detail">
-        {creating || selected ? <>
-          <h3>{creating ? '新建用户' : selected!.display_name}</h3>
-          <form key={creating ? 'create' : `${selected!.id}:${selected!.display_name}:${selected!.status}:${selected!.primary_dept_id}`} className="lumo-governance-form lumo-user-form" onSubmit={saveUser} aria-label={creating ? '新建用户' : '用户资料'}>
-            {creating ? <label><span>用户 ID</span><input name="id" required maxLength={128} pattern="[A-Za-z0-9_\x2d][A-Za-z0-9._\x2d]{0,127}" /></label> : null}
-            <label><span>显示名称</span><input name="display_name" required maxLength={160} defaultValue={creating ? '' : selected?.display_name} /></label>
-            <label><span>主部门</span><select name="primary_dept_id" defaultValue={creating ? '' : selected?.primary_dept_id ?? ''}><option value="">未分配</option>{!creating && selected?.primary_dept_id && !departments.some(department => department.id === selected.primary_dept_id && department.status === 'active') ? <option value={selected.primary_dept_id}>{selected.primary_dept_id}</option> : null}{departmentOptions}</select></label>
-            {creating ? <><label><span>登录名</span><input name="username" required maxLength={128} autoComplete="off" /></label><label><span>初始密码</span><input name="password" type="password" required minLength={10} maxLength={72} autoComplete="new-password" /></label><label><span>确认密码</span><input name="confirmation" type="password" required minLength={10} maxLength={72} autoComplete="new-password" /></label></> : <label><span>状态</span><select name="status" defaultValue={selected?.status ?? 'active'}><option value="active">正常</option><option value="suspended">暂停</option><option value="disabled">停用</option></select></label>}
-            <div className="lumo-user-form-actions"><BusyButton type="submit" busy={busy === 'user'} disabled={Boolean(busy)} className="lumo-primary">{creating ? '创建用户' : '保存资料'}</BusyButton>{creating ? <BusyButton className="lumo-secondary" disabled={Boolean(busy)} onClick={() => setCreating(false)}>取消</BusyButton> : null}</div>
-          </form>
-          {!creating && selected ? <>
-            {view === 'users' ? <UserSecurityPanel key={selected.id} request={api} userId={selected.id} userName={selected.display_name} refreshKey={revision} disabled={Boolean(busy)} /> : null}
-            {accessError ? <Notice error>{accessError}</Notice> : null}
-            {access ? <>
-              <h3>本地登录凭证 <small>{access.username ? (access.local_login_enabled ?? access.login_enabled) ? '可登录' : '登录已停用' : '未设置'}</small></h3>
-              <form key={`${selected.id}:${access.username}:${revision}`} className="lumo-governance-form lumo-user-form" onSubmit={saveCredentials} aria-label="登录凭证">
-                <label><span>登录名</span><input name="username" required maxLength={128} defaultValue={access.username} autoComplete="off" /></label><label><span>新密码</span><input name="password" type="password" required minLength={10} maxLength={72} autoComplete="new-password" /></label><label><span>确认新密码</span><input name="confirmation" type="password" required minLength={10} maxLength={72} autoComplete="new-password" /></label><div className="lumo-user-form-actions"><BusyButton type="submit" busy={busy === 'credentials'} disabled={Boolean(busy)} className="lumo-danger">{access.username ? '重置登录凭证' : '设置登录凭证'}</BusyButton></div>
-              </form>
-              {access.oidc_available || access.oidc ? <>
-                <h3>企业身份 <small>{access.oidc ? access.oidc.enabled ? '已关联' : '已解除' : '未关联'}{!access.oidc_available ? ' · 身份源未启用' : ''}</small></h3>
-                <form key={`oidc:${selected.id}:${revision}`} className="lumo-governance-form lumo-user-form" onSubmit={linkOIDC} aria-label="企业身份">
-                  <label><span>身份提供方</span><input value={access.oidc?.issuer ?? access.oidc_issuer ?? ''} readOnly /></label>
-                  <label><span>企业用户标识（sub）</span><input name="subject" required maxLength={255} defaultValue={access.oidc?.subject ?? ''} readOnly={Boolean(access.oidc)} autoComplete="off" /></label>
-                  <div className="lumo-user-form-actions">{access.oidc?.enabled ? <BusyButton className="lumo-danger" busy={busy === 'oidc'} disabled={Boolean(busy)} onClick={() => void run('oidc', '企业身份已解除，相关登录会话已撤销。', () => api(`/lumo/api/users/${encodeURIComponent(selected.id)}/oidc`, { method: 'DELETE' }))}>解除关联</BusyButton> : <BusyButton type="submit" className="lumo-primary" busy={busy === 'oidc'} disabled={Boolean(busy) || !access.oidc_available || selected.status !== 'active' || Boolean(access.oidc && access.oidc.issuer !== access.oidc_issuer)}>{access.oidc ? '恢复关联' : '关联企业身份'}</BusyButton>}</div>
-                </form>
-              </> : null}
-              <h3>已分配角色</h3>
-              <div className="lumo-organization-roles">{access.roles.map(role => <div key={role.role_id}><span><b>{role.name}</b><small>{role.expires_at ? `到期 ${new Date(role.expires_at).toLocaleString('zh-CN')}` : '长期有效'}{role.status !== 'active' ? ' · 已停用' : role.expires_at && Date.parse(role.expires_at) <= Date.now() ? ' · 已过期' : ''}</small></span><BusyButton className="lumo-danger lumo-small" busy={busy === `revoke-${role.role_id}`} disabled={Boolean(busy)} onClick={() => void revokeRole(role)} aria-label={`撤销角色 ${role.name}`}>撤销</BusyButton></div>)}</div>
-              {!access.roles.length ? <Empty>尚未分配角色。</Empty> : null}
-              <form className="lumo-organization-controls" onSubmit={assignRole}><label><span>角色</span><select value={selectedRoleID} onChange={event => setSelectedRoleID(event.target.value)}>{roles.filter(role => role.status === 'active').map(role => <option key={role.id} value={role.id}>{role.name}</option>)}</select></label><label><span>到期时间</span><input name="expires_at" type="datetime-local" /></label><BusyButton type="submit" className="lumo-primary" busy={busy === 'role'} disabled={Boolean(busy) || !selectedRoleID}>分配角色</BusyButton></form>
-            </> : !accessError ? <Empty>正在读取用户权限。</Empty> : null}
-          </> : null}
-        </> : <Empty>请选择用户。</Empty>}
-      </div>
-    </div>
-    <div className="lumo-organization-grid lumo-organization-catalogs" hidden={view === 'users'}>
-      <div id="lumo-organization-departments" hidden={view !== 'departments'}><h3>部门目录</h3><div className="lumo-compact-list">{departments.map(department => <div key={department.id}><span><b>{department.name}</b><small>{department.id}{department.parent_dept_id ? ` · 上级 ${department.parent_dept_id}` : ''}</small></span><em>{department.status === 'active' ? '正常' : '已停用'}</em><BusyButton className="lumo-secondary lumo-small" disabled={Boolean(busy)} onClick={() => setEditingDepartment(department)}>编辑</BusyButton></div>)}</div>
-        <h3>{editingDepartment ? `编辑部门 · ${editingDepartment.name}` : '新建部门'}</h3>
-        <form key={editingDepartment?.id ?? 'new-department'} className="lumo-governance-form lumo-user-form" onSubmit={saveDepartment}>
-          <label><span>部门名称</span><input name="name" required maxLength={160} defaultValue={editingDepartment?.name ?? ''} /></label>
-          <label><span>上级部门</span><select name="parent_dept_id" defaultValue={editingDepartment?.parent_dept_id ?? ''}><option value="">根部门</option>{departments.filter(canParentDepartment).map(department => <option key={department.id} value={department.id}>{department.name}</option>)}</select></label>
-          {view === 'departments' ? <DirectoryUserPicker request={api} initialUserId={editingDepartment?.manager_user_id ?? ''} disabled={Boolean(busy)} /> : null}
-          {editingDepartment ? <label><span>状态</span><select name="status" defaultValue={editingDepartment.status}><option value="active">正常</option><option value="disabled">停用</option></select></label> : null}
-          <div className="lumo-user-form-actions"><BusyButton type="submit" busy={busy === 'department'} disabled={Boolean(busy)} className="lumo-primary">{editingDepartment ? '保存部门' : '创建部门'}</BusyButton>{editingDepartment ? <BusyButton className="lumo-secondary" disabled={Boolean(busy)} onClick={() => setEditingDepartment(null)}>取消</BusyButton> : null}</div>
-        </form>
-      </div>
-      <div id="lumo-organization-roles" hidden={view !== 'roles'}><h3>角色目录</h3><div className="lumo-compact-list">{roles.map(role => <div key={role.id}><span><b>{role.name}</b><small>{role.id}{role.description ? ` · ${role.description}` : ''}</small></span><em>{role.status === 'active' ? '正常' : '已停用'}</em><BusyButton className="lumo-secondary lumo-small" disabled={Boolean(busy)} onClick={() => setEditingRole(role)}>编辑</BusyButton><BusyButton className="lumo-secondary lumo-small" disabled={Boolean(busy)} onClick={() => setPermissionRole(role)}>配置权限</BusyButton></div>)}</div>
-        {view === 'roles' && permissionRole ? <RolePermissionsPanel key={permissionRole.id} request={api} role={roles.find(role => role.id === permissionRole.id) ?? permissionRole} roles={roles} disabled={Boolean(busy)} refreshKey={revision} /> : null}
-        <h3>{editingRole ? `编辑角色 · ${editingRole.name}` : '新建角色'}</h3>
-        <form key={editingRole?.id ?? 'new-role'} className="lumo-governance-form lumo-user-form" onSubmit={saveRole}>
-          <label><span>角色 ID</span><input name="id" required readOnly={Boolean(editingRole)} defaultValue={editingRole?.id ?? ''} maxLength={128} pattern="[A-Za-z0-9_\x2d][A-Za-z0-9._\x2d]{0,127}" /></label>
-          <label><span>角色名称</span><input name="name" required maxLength={160} defaultValue={editingRole?.name ?? ''} /></label>
-          <label><span>角色说明</span><input name="description" maxLength={500} defaultValue={editingRole?.description ?? ''} /></label>
-          {editingRole ? <label><span>状态</span><select name="status" defaultValue={editingRole.status}><option value="active">正常</option><option value="disabled">停用</option></select></label> : null}
-          <div className="lumo-user-form-actions"><BusyButton type="submit" busy={busy === 'catalog-role'} disabled={Boolean(busy)} className="lumo-primary">{editingRole ? '保存角色' : '创建角色'}</BusyButton>{editingRole ? <BusyButton className="lumo-secondary" disabled={Boolean(busy)} onClick={() => setEditingRole(null)}>取消</BusyButton> : null}</div>
-        </form>
-      </div>
-    </div>
-  </Section>
-}
-
-function StudioComposerTools({ format, command, submitLabel, busy = false, disabled = false }: { format: ReactNode; command: string; submitLabel: string; busy?: boolean; disabled?: boolean }) {
-  return <div className='lumo-studio-tools'><span>{format}</span><em>/{command}</em><button type='submit' className='lumo-studio-send' aria-label={submitLabel} disabled={disabled || busy}>{busy ? '…' : '↑'}</button></div>
-}
-
-function OpenDesignSurface({ onConversationStart }: { onConversationStart: () => void }) {
-  const creation = useCreativeContext()
-  const bridge = useNativeConversationBridge()
-  const runtime = useRuntimeSkills()
-  const designExamples = runtime === null ? [] : creativeExamples(runtime, 'design')
-  const [seed] = useState(() => takeCreativeSeed('design'))
-  const [materialSeed] = useState(() => takeKnowledgeCreation('design'))
-  const [materials, setMaterials] = useState<CreativeMaterials | undefined>(materialSeed)
-  const [sending, setSending] = useState(false)
-  const sendPending = useRef(false)
-  const sendLifetime = useRef(0)
-  useEffect(() => () => { sendLifetime.current++ }, [])
-  const creationRef = useRef({ target: creation.target, materials }); creationRef.current = { target: creation.target, materials }
-  const seededExample = designExamples.find(example => example.skillName === seed?.skillName) ?? null
-  const [selectedExample, setSelectedExample] = useState<CreativeExample | null>(null)
-  const [format, setFormat] = useState<DesignFormatId>(() => seed?.formatId ?? (materialSeed?.kind === 'report' ? 'document' : 'ui'))
-  const [category, setCategory] = useState('全部')
-  const [brief, setBrief] = useState(seed?.brief ?? (materialSeed?.kind === 'report' ? '根据所选资料撰写报告，区分事实、推断和建议，提供来源引用，先确认大纲再生成可编辑文档。' : ''))
-  const [notice, setNotice] = useState('')
-  const [focus, setFocus] = useState<GalleryFocus | null>(null)
-  const gallery = useUpstreamGallery('open-design')
-  const collections = gallery?.available ? gallery.gallery.collections : []
-  const categories = galleryCategories(collections)
-  const demos = useSkillDemos()
-  const designDemos = demos === null ? [] : demos.demos.filter(demo => designExamples.some(example => example.skillName === demo.skill))
-  const openDesignExample = designExamples.find(item => skillCommandName(item.skillName) === 'open-design') ?? null
-  useEffect(() => {
-    if (selectedExample !== null || seededExample === null) return
-    setSelectedExample(seededExample)
-    setBrief(`${seededExample.prompt} 参考「${seededExample.title}」的信息层级，但保持当前项目的品牌与内容。`)
-    setNotice(`已从首页载入「${seededExample.title}」，可继续补充后发送。`)
-  }, [seededExample?.skillName, selectedExample])
-  const active = designFormats.find(item => item.id === format) ?? designFormats[0]
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (sendPending.current) return
-    if (!creation.ready) { setNotice('请先选择可用项目和工作区。'); return }
-    const skill = selectedExample ?? designExamples[0]
-    if (skill === undefined && materialSeed?.kind !== 'report') {
-      setNotice(runtime === null ? '正在同步设计技能，请稍后再试。' : '当前运行时没有可用的设计技能，请先同步技能目录。'); return
-    }
-    const target = creation.target, scopeKey = JSON.stringify({ target, materials }), lifetime = sendLifetime.current
-    sendPending.current = true; setSending(true); setNotice('')
-    try {
-      const verified = materials?.sources.length ? await refreshCreativeMaterials(materials) : undefined
-      if (lifetime !== sendLifetime.current) return
-      if (JSON.stringify(creationRef.current) !== scopeKey) throw new Error('项目或工作区已变化，请核对后重新发送。')
-      const intent = brief.trim() || active.prompt
-      const task = materialSeed?.kind === 'report' ? `根据资料生成可编辑报告。${intent}` : `/${skillCommandName(skill!.skillName)} 创建${active.label}。${intent} 请遵循产物优先工作流。`
-      const prompt = creativePrompt(task, target, verified)
-      if (!await startCreativeConversation(prompt, target, verified, materialSeed?.kind === 'report' ? '资料报告' : active.label, bridge, creation.native.host)) throw new Error('原生会话尚未就绪，请先打开工作区。')
-      onConversationStart()
-    } catch (reason) { if (lifetime === sendLifetime.current) setNotice(reason instanceof Error ? reason.message : String(reason)) }
-    finally { sendPending.current = false; if (lifetime === sendLifetime.current) setSending(false) }
-  }
-  const useDemo = (demo: SkillDemo) => {
-    const example = designExamples.find(item => item.skillName === demo.skill) ?? null
-    setSelectedExample(example)
-    setBrief(`参考「${demo.title}」这个原生示例的结构与视觉层级，${active.prompt} 保持当前项目的品牌与内容。`)
-    setNotice(`已载入原生示例「${demo.title}」，可继续补充后发送。`)
-  }
-  const useGalleryPage = (collection: GalleryCollection, page: GalleryPage) => {
-    setSelectedExample(openDesignExample)
-    setBrief(`参考 OpenDesign 官方示例「${page.title}」（${collection.title}）：${page.description || collection.description} ${active.prompt} 保持当前项目的品牌与内容。`)
-    setFocus(null)
-    setNotice(`已载入 OpenDesign 示例「${page.title}」，可继续补充后发送。`)
-  }
-  const visibleCollections = category === '全部' ? collections : collections.filter(item => item.category === category)
-  return <div className="lumo-studio-page lumo-creative-studio lumo-design-studio lumo-workspace-page">
-    <WorkspaceHero surface="design" onClose={onConversationStart} statement="从一句想法开始，生成可继续编辑的设计方案。" description="选择产物类型和参考样例，再把创作意图发送到当前会话。">
-      <div className={'lumo-workspace-status' + (bridge === null || runtime === null || designExamples.length === 0 ? ' degraded' : '')}><span>创作状态</span><b><i aria-hidden="true" />{bridge === null ? '等待会话' : runtime === null ? '同步技能目录' : designExamples.length ? '设计技能已就绪' : '暂无设计技能'}</b><dl><div><dt>技能</dt><dd>{designExamples.length}</dd></div><div><dt>官方示例</dt><dd>{collections.length}</dd></div><div><dt>当前类型</dt><dd>{active.label}</dd></div></dl><small>原生技能 /open-design</small></div>
-    </WorkspaceHero>
-    <section className="lumo-creation-section" aria-label="开放设计创作">
-    <div className="lumo-studio-tabs" role="tablist" aria-label="开放设计产物类型">{designFormats.map(item => <button type="button" role="tab" aria-selected={item.id === format} aria-label={`选择开放设计类型：${item.label}`} key={item.id} className={item.id === format ? 'active' : ''} onClick={() => { setFormat(item.id); setNotice('') }}><i>{item.icon}</i>{item.label}</button>)}</div>
-    <CreativeContextFields context={creation} materials={materials} onRemove={index => setMaterials(current => current ? { ...current, sources: current.sources.filter((_, at) => at !== index) } : undefined)} /><form className="lumo-studio-composer" onSubmit={submit}><fieldset disabled={sending} className="lumo-creative-fields">{selectedExample ? <span className="lumo-selected-example">{selectedExample.title}<button type="button" aria-label="移除设计样例" onClick={() => { setSelectedExample(null); setBrief('') }}>×</button></span> : null}<textarea aria-label="开放设计创作意图" rows={5} value={brief} onChange={event => setBrief(event.target.value)} placeholder="描述你想设计的产品、页面或流程" /><StudioComposerTools format={<><i>{active.icon}</i>{active.label}</>} command={selectedExample ? skillCommandName(selectedExample.skillName) : 'open-design'} submitLabel={materialSeed?.kind === 'report' ? '生成资料报告' : '发送到 OpenDesign'} busy={sending} disabled={!creation.ready} /></fieldset></form>
-    {notice ? <div className="lumo-studio-notice" role="status">{notice}<button type="button" aria-label="关闭提示" onClick={() => setNotice('')}>×</button></div> : null}
-    </section>
-    <section className="lumo-inspiration" aria-label="OpenDesign 官方示例"><header><div><b>OpenDesign 完整示例</b><span>来自 open-design 仓库 README「演示」章节的真实产物截图，按原型 / 仪表盘 / 演示文稿 / 图片 / 视频分类；点开逐张查看，再送进创作意图</span></div>{gallery?.available ? <a href={gallery.gallery.source} target="_blank" rel="noreferrer noopener">上游原文 ↗</a> : null}</header>
-      {gallery === null ? <p role="status">正在拉取 OpenDesign 示例…</p> : gallery.available ? <>
-        <div className="lumo-studio-categories" aria-label="设计样例分类">{categories.map(item => <button type="button" key={item} className={category === item ? 'active' : ''} onClick={() => setCategory(item)}>{item}</button>)}</div>
-        <div className="lumo-gallery-grid">{visibleCollections.flatMap(collection => collection.pages.map((_page, index) => <GalleryPageCard key={`${collection.id}:${String(index)}`} collection={collection} index={index} onOpen={(item, position) => setFocus({ collection: item, index: position })} />))}</div>
-      </> : <Empty>OpenDesign 示例暂时不可用{gallery.error ? `：${gallery.error}` : ''}。可以直接描述意图发送，或使用下方本地示例。</Empty>}
-    </section>
-    {demos !== null && designDemos.length ? <section className="lumo-inspiration" aria-label="本地技能示例"><header><div><b>本地技能示例</b><span>已装配技能目录里自带的真实文件</span></div></header><div className="lumo-demo-grid">{designDemos.map(demo => <SkillDemoCard key={demo.id} demo={demo} label={localizedSkillName(demo.skill)} onPick={useDemo} />)}</div></section> : null}
-    {focus === null ? null : <GalleryViewer focus={focus} useLabel="以此样例创建" onIndex={index => setFocus({ collection: focus.collection, index })} onClose={() => setFocus(null)} onUse={useGalleryPage} />}
-  </div>
-}
-
-function presentationHashQuery(value: string): string | null {
-  const match = value.match(/(?:^|\s)#([^\s#]*)$/u)
-  return match?.[1] ?? null
-}
-
-function PresentationSurface({ onConversationStart }: { onConversationStart: () => void }) {
-  const creation = useCreativeContext()
-  const bridge = useNativeConversationBridge()
-  const runtime = useRuntimeSkills()
-  const presentationExamples = runtime === null ? [] : creativeExamples(runtime, 'presentation')
-  const [seed] = useState(() => takeCreativeSeed('presentation'))
-  const [materials, setMaterials] = useState<CreativeMaterials | undefined>(() => takeKnowledgeCreation('presentation'))
-  const [sending, setSending] = useState(false)
-  const sendPending = useRef(false)
-  const sendLifetime = useRef(0)
-  useEffect(() => () => { sendLifetime.current++ }, [])
-  const creationRef = useRef({ target: creation.target, materials }); creationRef.current = { target: creation.target, materials }
-  const seededExample = presentationExamples.find(example => example.skillName === seed?.skillName) ?? null
-  const [draft, setDraft] = useState(seed?.openHash ? '#' : seed?.brief ?? '')
-  const [focus, setFocus] = useState<GalleryFocus | null>(null)
-  const [style, setStyle] = useState('全部')
-  const gallery = useUpstreamGallery('ppt-master')
-  const collections = gallery?.available ? gallery.gallery.collections : []
-  const styles = galleryCategories(collections)
-  const visibleCollections = style === '全部' ? collections : collections.filter(item => item.category === style)
-  const [selected, setSelected] = useState<CreativeExample | null>(null)
-  const [popup, setPopup] = useState(seed?.openHash === true)
-  const [activeIndex, setActiveIndex] = useState(0)
-  const [notice, setNotice] = useState('')
-  const useGalleryDeck = (collection: GalleryCollection, page: GalleryPage) => {
-    const example = presentationExamples[0] ?? null
-    setSelected(example)
-    const detail = draft.replace(/^#[^\s]+\s*/u, '').replace(/参考 PPT Master 官方示例「[^」]*」[^。]*。\s*/u, '').trim()
-    setDraft(`${example === null ? '' : `#${example.title} `}参考 PPT Master 官方示例「${collection.title}」（${collection.category}，共 ${String(collection.pages.length)} 页，当前看的是「${page.title}」）：${collection.description}。${detail}`.trimEnd())
-    setPopup(false)
-    setFocus(null)
-    setNotice(`已选择 PPT Master 示例「${collection.title}」，继续描述听众、时长和重点后发送。`)
-  }
-  useEffect(() => {
-    if (selected !== null || seededExample === null) return
-    setSelected(seededExample)
-    setDraft(`#${seededExample.title} `)
-  }, [seededExample?.skillName, selected])
-  const query = presentationHashQuery(draft) ?? ''
-  const matches = presentationExamples.filter(example => `${example.title}${example.description}`.includes(query))
-  useEffect(() => { setActiveIndex(index => Math.min(index, Math.max(matches.length - 1, 0))) }, [matches.length])
-  const changeDraft = (value: string) => {
-    setDraft(value)
-    const hash = presentationHashQuery(value)
-    setPopup(hash !== null)
-    if (!value.startsWith(`#${selected?.title ?? ''}`)) setSelected(null)
-  }
-  const choose = (example: CreativeExample | undefined) => {
-    if (example === undefined) return
-    setSelected(example)
-    setDraft(`#${example.title} `)
-    setPopup(false)
-    setNotice(`已插入「${example.title}」样例，继续描述听众、时长和重点后发送。`)
-  }
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (sendPending.current) return
-    if (!creation.ready) { setNotice('请先选择可用项目和工作区。'); return }
-    const example = selected ?? presentationExamples.find(item => draft.startsWith(`#${item.title}`)) ?? presentationExamples[0]
-    if (example === undefined) {
-      setNotice(runtime === null ? '正在同步演示技能，请稍后再试。' : '当前运行时没有可用的 PPT 技能，请先同步技能目录。'); return
-    }
-    const target = creation.target, scopeKey = JSON.stringify({ target, materials }), lifetime = sendLifetime.current
-    sendPending.current = true; setSending(true); setNotice('')
-    try {
-      const verified = materials?.sources.length ? await refreshCreativeMaterials(materials) : undefined
-      if (lifetime !== sendLifetime.current) return
-      if (JSON.stringify(creationRef.current) !== scopeKey) throw new Error('项目或工作区已变化，请核对后重新发送。')
-      const detail = draft.replace(/^#[^\s]+\s*/u, '').trim()
-      const prompt = creativePrompt(`/${skillCommandName(example.skillName)} 使用「${example.title}」样例生成原生可编辑 PPTX。${example.seed}${detail ? ` 用户补充：${detail}` : ''} 请遵循 ppt-master 的内容确认、设计确认和生成审阅门禁。`, target, verified)
-      if (!await startCreativeConversation(prompt, target, verified, '资料演示文稿', bridge, creation.native.host)) throw new Error('原生会话尚未就绪，请先打开工作区。')
-      onConversationStart()
-    } catch (reason) { if (lifetime === sendLifetime.current) setNotice(reason instanceof Error ? reason.message : String(reason)) }
-    finally { sendPending.current = false; if (lifetime === sendLifetime.current) setSending(false) }
-  }
-  const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (popup && event.key === 'ArrowDown') { event.preventDefault(); setActiveIndex(index => matches.length ? (index + 1) % matches.length : 0) }
-    else if (popup && event.key === 'ArrowUp') { event.preventDefault(); setActiveIndex(index => matches.length ? (index - 1 + matches.length) % matches.length : 0) }
-    else if (popup && event.key === 'Enter') { event.preventDefault(); choose(matches[activeIndex]) }
-    else if (popup && event.key === 'Escape') { event.preventDefault(); setPopup(false) }
-    else if (!popup && event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit() }
-  }
-  return <div className="lumo-studio-page lumo-creative-studio lumo-presentation-studio lumo-workspace-page">
-    <WorkspaceHero surface="presentation" onClose={onConversationStart} statement="先选故事结构，再和 AI 一起完成整套演示。" description="选一个样例，补充听众和时长，再发送到当前会话。">
-      <div className={'lumo-workspace-status' + (bridge === null ? ' degraded' : '')}><span>创作状态</span><b><i aria-hidden="true" />{bridge === null ? '等待会话' : '会话已就绪'}</b><dl><div><dt>技能样例</dt><dd>{presentationExamples.length}</dd></div><div><dt>官方示例</dt><dd>{collections.length}</dd></div><div><dt>已选择</dt><dd>{selected ? '1' : '0'}</dd></div></dl><small>原生技能 /ppt-master</small></div>
-    </WorkspaceHero>
-    <ol className="lumo-presentation-steps"><li className="active"><i>1</i>选择样例</li><li><i>2</i>对话完善</li><li><i>3</i>生成文稿</li></ol>
-    <div className="lumo-presentation-layout"><main><section className="lumo-creation-section" aria-label="演示文稿创作"><div className="lumo-assistant-prompt"><Glyph surface="skills" /><p>告诉我这次演示的主题、听众和预计时长。你也可以输入 <b>#</b> 从样例开始。</p></div><div className={`lumo-presentation-composer-wrap ${popup ? 'popup-open' : ''}`}>
-      {popup ? <section className="lumo-example-popup" role="dialog" aria-label="选择演示样例"><header><b># 选择演示样例</b><span>{query ? `筛选：${query}` : '输入样例名可筛选'}</span></header><div>{matches.map((example, index) => <button type="button" key={example.id} className={activeIndex === index ? 'active' : ''} onMouseEnter={() => setActiveIndex(index)} onClick={() => choose(example)}><i className={example.className} /><span><b>{example.title}</b><small>{example.description}</small></span></button>)}</div><footer>↑↓ 选择 · Enter 插入 · Esc 关闭</footer></section> : null}
-      <CreativeContextFields context={creation} materials={materials} onRemove={index => setMaterials(current => current ? { ...current, sources: current.sources.filter((_, at) => at !== index) } : undefined)} /><form className="lumo-presentation-composer" onSubmit={submit}><fieldset disabled={sending} className="lumo-creative-fields">{selected ? <span className="lumo-selected-example">#{selected.title}<button type="button" aria-label="移除演示样例" onClick={() => { setSelected(null); setDraft('') }}>×</button></span> : null}<textarea autoFocus aria-label="PPT 对话输入" rows={5} value={draft} onChange={event => changeDraft(event.target.value)} onKeyDown={onKeyDown} placeholder="输入 # 选择样例，然后继续描述听众、时长和重点" /><StudioComposerTools format={<>▤ 演示文稿</>} command={selected ? skillCommandName(selected.skillName) : 'ppt-master'} submitLabel="发送到 PPT Master" busy={sending} disabled={!creation.ready} /></fieldset></form>
-    </div>{notice ? <div className="lumo-studio-notice" role="status">{notice}<button type="button" aria-label="关闭提示" onClick={() => setNotice('')}>×</button></div> : null}</section>
-    <section className="lumo-inspiration" aria-label="PPT Master 官方示例"><header><div><b>PPT Master 完整示例</b><span>来自 ppt-master 示例站的真实生成结果，每个示例都能逐页翻看全部幻灯片并下载 PPTX</span></div>{gallery?.available ? <a href={gallery.gallery.source} target="_blank" rel="noreferrer noopener">示例站 ↗</a> : null}</header>
-      {gallery === null ? <p role="status">正在拉取 PPT Master 示例…</p> : gallery.available ? <>
-        <div className="lumo-studio-categories" aria-label="演示风格筛选">{styles.map(item => <button type="button" key={item} className={style === item ? 'active' : ''} onClick={() => setStyle(item)}>{item}</button>)}</div>
-        <div className="lumo-gallery-grid">{visibleCollections.map(collection => <GalleryCollectionCard key={collection.id} collection={collection} onOpen={(item, index) => setFocus({ collection: item, index })} />)}</div>
-      </> : <Empty>PPT Master 示例暂时不可用{gallery.error ? `：${gallery.error}` : ''}；仍可用 # 选择本地样例生成。</Empty>}
-    </section></main></div>
-    {focus === null ? null : <GalleryViewer focus={focus} useLabel="用这个样例生成" onIndex={index => setFocus({ collection: focus.collection, index })} onClose={() => setFocus(null)} onUse={useGalleryDeck} />}
-  </div>
-}
-
 function useThemeRegistry(): ThemeRegistryState {
   return useSyncExternalStore(subscribeThemeRegistry, getThemeRegistryState, getThemeRegistryState)
 }
@@ -2706,6 +1526,11 @@ function useActiveThemeIdentity(): { surface: string; emphasis: string; effects:
   return { surface: identity.surface, emphasis: identity.emphasis, effects: identity.effects }
 }
 
+function WorkbenchNavigation({ wide }: { wide: boolean }) {
+  const bridge = useNativeConversationBridge()
+  return <SidebarNavigation wide={wide} bridge={bridge} />
+}
+
 function NativeExpertSkills({ onClose }: { onClose: () => void }) {
   const identity = useActiveThemeIdentity()
   return <section className="lumo-workbench lumo-native-workbench" data-lumo-surface={identity.surface} data-lumo-emphasis={identity.emphasis} data-lumo-effects={identity.effects} data-lumo-view="skillhub" aria-label="专家与技能">
@@ -2716,6 +1541,7 @@ function NativeExpertSkills({ onClose }: { onClose: () => void }) {
 function Workbench({ surface, close, select, commandOpen, toggleCommand }: { surface: Surface; close: () => void; select: (surface: Surface) => void; commandOpen: boolean; toggleCommand: () => void }) {
   const ref = useRef<HTMLElement>(null)
   const meta = surfaceMeta[surface]
+  const bridge = useNativeConversationBridge()
   const identity = useActiveThemeIdentity()
   const [localMode, setLocalMode] = useState(false)
   useEffect(() => {
@@ -2734,7 +1560,7 @@ function Workbench({ surface, close, select, commandOpen, toggleCommand }: { sur
   }, [surface])
   return <div className="lumo-backdrop"><section ref={ref} tabIndex={-1} className="lumo-workbench" data-lumo-surface={identity.surface} data-lumo-emphasis={identity.emphasis} data-lumo-effects={identity.effects} data-lumo-view={surface} role="dialog" aria-modal="true" aria-label={`${meta.label}工作台`}>
     <WorkbenchRail surface={surface} available={primaryNavigation} select={select} />
-    <div className="lumo-workbench-main"><header className="lumo-workbench-header"><div className="lumo-header-location"><span>Lumo 工作台</span><i>›</i><b>{meta.label}</b><small>{meta.eyebrow}</small></div></header><main>{surface === 'agents' ? <RoleRoomSurface onClose={close} /> : surface === 'computer' ? <ComputerUsePanel onClose={close} /> : surface === 'collaboration' ? <CollaborationSurface onClose={close} /> : surface === 'knowledge' ? <KnowledgeSurface onClose={close} /> : surface === 'skills' ? <SkillsSurface onClose={close} /> : surface === 'connectors' ? <ConnectorsSurface onClose={close} /> : surface === 'design' ? <OpenDesignSurface onConversationStart={close} /> : surface === 'presentation' ? <PresentationSurface onConversationStart={close} /> : surface === 'market' || surface === 'operations' ? <MarketSurface onClose={close} initialArea={surface === 'operations' ? (pendingDelegationGoal ? 'delivery' : 'projects') : undefined} renderOperations={(area, setArea) => <OperationsSurface area={area} setArea={setArea} />} renderSurface={target => target === 'skills' ? <SkillsSurface onClose={close} /> : target === 'connectors' ? <ConnectorsSurface onClose={close} /> : target === 'skillhub' ? <SkillHubSurface onClose={close} /> : target === 'agents' ? <RoleRoomSurface onClose={close} /> : <AccountSurface onClose={close} />} /> : surface === 'skillhub' ? <SkillHubSurface onClose={close} /> : <AccountSurface onClose={close} />}</main><footer className="lumo-workbench-footer"><span>在对话中输入 /design 或 /ppt，开始创作</span><span>Esc 返回对话</span></footer></div>
+    <div className="lumo-workbench-main"><header className="lumo-workbench-header"><div className="lumo-header-location"><span>Lumo 工作台</span><i>›</i><b>{meta.label}</b><small>{meta.eyebrow}</small></div></header><main>{surface === 'agents' ? <RoleRoomSurface onClose={close} /> : surface === 'computer' ? <ComputerUsePanel onClose={close} /> : surface === 'collaboration' ? <CollaborationSurface onClose={close} bridge={bridge} handOffDelegationGoal={handOffDelegationGoal} /> : surface === 'knowledge' ? <KnowledgeSurface onClose={close} /> : surface === 'skills' ? <SkillsSurface onClose={close} /> : surface === 'connectors' ? <ConnectorsSurface onClose={close} /> : surface === 'design' ? <OpenDesignSurface onConversationStart={close} bridge={bridge} takeCreativeSeed={takeCreativeSeed} /> : surface === 'presentation' ? <PresentationSurface onConversationStart={close} bridge={bridge} takeCreativeSeed={takeCreativeSeed} /> : surface === 'market' || surface === 'operations' ? <MarketSurface onClose={close} initialArea={surface === 'operations' ? (pendingDelegationGoal ? 'delivery' : 'projects') : undefined} renderOperations={(area, setArea) => <OperationsSurface area={area} setArea={setArea} />} renderSurface={target => target === 'skills' ? <SkillsSurface onClose={close} /> : target === 'connectors' ? <ConnectorsSurface onClose={close} /> : target === 'skillhub' ? <SkillHubSurface onClose={close} /> : target === 'agents' ? <RoleRoomSurface onClose={close} /> : <AccountSurface onClose={close} />} /> : surface === 'skillhub' ? <SkillHubSurface onClose={close} /> : <AccountSurface onClose={close} />}</main><footer className="lumo-workbench-footer"><span>在对话中输入 /design 或 /ppt，开始创作</span><span>Esc 返回对话</span></footer></div>
     <CommandPalette open={commandOpen} surface={surface} available={available} select={select} close={toggleCommand} />
   </section></div>
 }
@@ -2920,7 +1746,7 @@ export function apply(ctx: ClientContext): void {
     computerCtx.effect(() => installComputerUseServices(window, { sessions, layout } as unknown as ComputerUseClientServices), 'lumo-ui: current conversation computer controls')
   })
   installLumoThemes(ctx)
-  installNativeWorkbench(ctx, SidebarNavigation, NativeExpertSkills)
+  installNativeWorkbench(ctx, WorkbenchNavigation, NativeExpertSkills)
   // 通过公开品牌槽统一展开和收起状态的名称与图标。
   ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register(
     { name: 'sidebar.brand.mark' },

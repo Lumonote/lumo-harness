@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import { WorkbenchGuide } from './workbench-guide.tsx'
+import type { NativeConversationBridge } from './conversation-bridge.ts'
 import { DailyBrief } from './daily-brief.tsx'
 import { api } from './api.ts'
 import { selectCurrentProject, useCurrentProjectId } from './project-selection.ts'
@@ -16,7 +18,7 @@ function projectStatusLabel(status: string | undefined): string {
   return status ?? '未声明状态'
 }
 
-export function SidebarNavigation({ wide }: { wide: boolean }) {
+export function SidebarNavigation({ wide, bridge = null }: { wide: boolean; bridge?: NativeConversationBridge | null }) {
   const projectTriggerRef = useRef<HTMLButtonElement>(null)
   const projectSwitcherRef = useRef<HTMLDivElement>(null)
   const projectMenuRef = useRef<HTMLDivElement>(null)
@@ -158,6 +160,7 @@ export function SidebarNavigation({ wide }: { wide: boolean }) {
       </div>
     ) : null}
     {wide && ready && !localMode ? <DailyBrief request={api} open={()=>openOperationsTarget({kind:'area',area:'progress'})}/> : null}
+    {wide && <WorkbenchGuide local={localMode} bridge={bridge} />}
     {visibleSurfaces.map(surface => <button type="button" key={surface} className={active === surface ? 'active' : ''} aria-current={active === surface ? 'page' : undefined} title={surfaceMeta[surface].label} aria-label={surfaceMeta[surface].label} onClick={() => openSurface(surface)}><Glyph surface={surface} />{wide ? <span>{surfaceMeta[surface].label}</span> : null}</button>)}
   </nav>
 }

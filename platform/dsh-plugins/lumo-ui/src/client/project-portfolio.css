@@ -119,3 +119,22 @@ details.pf-overview {
 @media (max-width:600px) {
   details.pf-overview { --pf-gutter:10px; }
 }
+
+.pf-conflict,.pf-trend {
+  display:grid; gap:10px; margin-block:0 12px;
+}
+.pf-conflict {
+  padding:12px; border-inline-start:3px solid var(--pm-risk); border-radius:4px;
+  background:var(--pf-risk-wash);
+}
+.pf-trend { overflow-x:auto; font-variant-numeric:tabular-nums; }
+.pf-trend table { width:100%; border-collapse:collapse; text-align:end; font-size:13px; }
+.pf-trend th,.pf-trend td { padding:8px 4px; border-bottom:1px solid var(--lumo-line); white-space:nowrap; }
+.pf-trend th { text-align:start; font-weight:550; }
+.pf-trend th + th { text-align:end; }
+.pf-trend tbody tr:first-child { background:var(--pm-well); }
+.pf-trend button { justify-self:start; }
+@container plan (max-width:540px) {
+  .pf-overview .pf-panel > summary:has(small) { flex-wrap:wrap; }
+  .pf-overview .pf-panel > summary small { flex-basis:100%; order:2; }
+}

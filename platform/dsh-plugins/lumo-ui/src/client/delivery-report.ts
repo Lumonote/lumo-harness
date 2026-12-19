@@ -100,7 +100,14 @@ function checklist(row: PlanRow, item: DeliveryItem | undefined) {
   ] as const
   const missing = passed.filter(([, ok]) => !ok).map(([label]) => label)
   const coverage = Math.round(100 * (1 - missing.length / passed.length))
-  return { missing, coverage }
+  const guidance = {
+    '完成回执': !row.b.task ? '先分派任务并等待首次运行。' : row.b.state === 'FAILED' ? '查看失败原因，处理后重新执行。' : '核对当前运行状态和完成回执。',
+    '交付清单': '检查执行者是否已提交清单，并确认你有权查看。',
+    '独立审核记录': '请独立审核人核对本次运行及清单版本。',
+    '组合验证': item?.gate === 'reject-batch' ? '本批已退回，修正后重新提交验证。' : '等待组合验证通过。',
+    '业务验收': '请业务负责人按验收条款确认本次交付。',
+  }
+  return { missing, coverage, nextSteps: missing.map(label => guidance[label]) }
 }
 
 export function deliveryReport(rows: PlanRow[], items: DeliveryItem[]) {
@@ -112,10 +119,27 @@ export function deliveryReport(rows: PlanRow[], items: DeliveryItem[]) {
     const closed = row.done && item?.gate === 'pass' && item.gate_at ? day(new Date(item.gate_at)) : ''
     const late = !!closed && !!row.n.due && closed > row.n.due
     const retries = Math.max(0, (row.b.attempt ?? 1) - 1)
-    return { row, item, closed, late, retries, ...checklist(row, item) }
+    const proof = checklist(row, item)
+    const warnings: string[] = []
+    if (row.done && proof.missing.length) warnings.push('业务已验收，但当前可见证据不完整')
+    if (item?.truncated) warnings.push('清单已截断，请打开完整运行记录')
+    if (item?.gate === 'reject-batch') warnings.push('组合验证退回了整批交付')
+    if (item?.receipt === 'COMPLETED' && !item.files.length) warnings.push('未列出可见文件，请核对是否仅需文本交付')
+    const versions = new Map<string, string>()
+    for (const file of item?.files ?? []) {
+      const key = JSON.stringify([file.source, file.repository, file.name])
+      if (versions.has(key) && versions.get(key) !== file.sha256) {
+        warnings.push('本次运行有同名文件对应多个版本，请指定验收版本')
+        break
+      }
+      versions.set(key, file.sha256)
+    }
+    return { row, item, closed, late, retries, warnings, ...proof }
   })
   const files = tasks.flatMap(t => (t.item?.files ?? []).map(file => ({ file, row: t.row })))
   const clashes = conflicts(tasks.flatMap(t => t.item ? [t.item] : []))
+  const conflicting = new Set(clashes.flatMap(clash => clash.nodes))
+  for (const task of tasks) if (conflicting.has(task.row.n.id)) task.warnings.push('多个任务交付了不同版本的同名文件，请核对最终版本')
   const milestones = [...Map.groupBy(tasks, t => t.row.n.milestone)].map(([name, group]) => {
     const costs = group.flatMap(t => t.row.b.cost === undefined ? [] : [t.row.b.cost])
     return { name: name || '未分组', total: group.length, accepted: group.filter(t => t.row.done).length,
@@ -142,10 +166,12 @@ export function deliveryExport(plan: Plan, report: DeliveryReport, now = new Dat
     project: plan.project, plan: plan.id, revision: plan.revision, generated_at: now.toISOString(),
     visible_only: true, restricted: report.limited, truncated: report.truncated, milestones: report.milestones,
     workers: report.workers, conflicts: report.clashes,
-    tasks: report.tasks.map(({ row, item, retries, missing, coverage, closed }) => ({
+    tasks: report.tasks.map(({ row, item, retries, missing, coverage, closed, warnings, nextSteps }) => ({
       node: row.n.id, title: row.n.title, milestone: row.n.milestone, criteria: row.n.criteria,
       state: row.state, accepted: row.done, due: row.n.due, accepted_at_utc: closed || null,
-      attributed_usd: row.b.cost ?? null, retries, evidence_coverage_percent: coverage, missing,
+      attributed_usd: row.b.cost ?? null, current_run_usd: row.b.run_cost ?? null, retry_usd: row.b.retry_cost ?? null,
+      failed_usd: row.b.failed_cost ?? null, retries, evidence_coverage_percent: coverage, missing,
+      quality_warnings: warnings, evidence_next_steps: nextSteps,
       evidence: item ? { task: item.task, run: item.run, attempt: item.attempt, receipt: item.receipt,
         worker: item.worker, manifest: item.manifest, entries: item.entries, truncated: !!item.truncated,
         files: item.files.map(f => ({ name: f.name, source: f.source, sha256: f.sha256, ...(f.source === 'repository' ? { repository: f.repository, base: f.base } : {}) })),

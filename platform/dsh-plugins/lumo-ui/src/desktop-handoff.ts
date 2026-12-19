@@ -1,5 +1,6 @@
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type { WebEntryUrl } from '@deepseek-ai/dsh-host-webserver'
 
@@ -35,6 +36,21 @@ function writeHandoff(file: string, url: string): void {
  */
 export function registerDesktopHandoff(ctx: Context, file: string): void {
   ctx.inject(['webServer'], (webCtx) => {
+    // Public per-launch marker, independent of browser credentials. The shell
+    // never sends the launch URL, token or cookies in a readiness request.
+    const marker = process.env['LUMO_DESKTOP_PROBE_ID']
+    let ready = false
+    if (marker && /^[a-f0-9]{32}$/u.test(marker)) {
+      webCtx.effect(() => webCtx.webServer.register({
+        kind: 'exact', path: '/lumo/desktop-ready', auth: 'anonymous',
+        handler: (req: IncomingMessage, res: ServerResponse) => {
+          if (req.method !== 'HEAD') res.writeHead(405, { allow: 'HEAD' })
+          else if (!ready) res.writeHead(503, { 'cache-control': 'no-store' })
+          else res.writeHead(204, { 'cache-control': 'no-store', 'x-lumo-runtime': marker })
+          res.end()
+        },
+      }), 'lumo-ui: desktop runtime readiness')
+    }
     const announce = (): void => {
       const webServer = webCtx.get('webServer')
       // 树可能在装配途中被拆掉（提前 SIGTERM）；给一个已死服务写入口只会误导壳。
@@ -42,7 +58,10 @@ export function registerDesktopHandoff(ctx: Context, file: string): void {
       const entries: WebEntryUrl[] = []
       webCtx.emit(webServer, 'webserver/entry-url', `http://${LOOPBACK_HOST}:${String(webServer.port)}`, entries)
       const entry = entries.find(entry => entry.open)
-      if (entry !== undefined) writeHandoff(file, entry.url)
+      if (entry !== undefined) {
+        writeHandoff(file, entry.url)
+        ready = true
+      }
     }
     const loader = webCtx.get('loader') as LoaderLike | undefined
     const settled = loader?.await()
