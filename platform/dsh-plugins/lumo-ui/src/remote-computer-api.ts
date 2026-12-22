@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { RemoteComputerLocalRequest } from './remote-computer-types.ts'
+import { createBrowserGuard } from './computer-use-api.ts'
 export interface RemoteComputerLocalService {
   list(): RemoteComputerLocalRequest[] | Promise<RemoteComputerLocalRequest[]>
   decide(id: string, input: { digest: string; approve: boolean }): Promise<unknown>
@@ -15,12 +16,10 @@ function json(res: ServerResponse, status: number, value: unknown): void {
   res.setHeader('content-type','application/json; charset=utf-8'); res.setHeader('cache-control','no-store'); res.setHeader('x-content-type-options','nosniff'); res.writeHead(status); res.end(JSON.stringify(value))
 }
 export function remoteComputerHandler(ctx: Services, local: boolean) {
+  const admit = local ? createBrowserGuard(ctx) : undefined
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    if (!local) { json(res,404,{error:'remote_computer_local_only'}); return }
-    const connection = ctx.get('connection') as { browserPeer: object; admit(req: IncomingMessage): {peer:object}|{rejection:number} } | undefined
-    if (!connection) { json(res,503,{error:'browser_auth_unavailable'}); return }
-    const admission = connection.admit(req)
-    if ('rejection' in admission || admission.peer !== connection.browserPeer) { json(res,'rejection' in admission ? admission.rejection : 403,{error:'browser_auth_required'}); return }
+    if (!admit) { json(res,404,{error:'remote_computer_local_only'}); return }
+    if (!await admit(req, res)) return
     const path = new URL(req.url ?? '/','http://local.invalid').pathname
     const match = path.match(/^\/lumo\/api\/remote-computer\/([A-Za-z0-9_-]{43})\/(decide|revoke)$/u)
     if (path !== PREFIX && !match) { json(res,404,{error:'unknown_remote_computer_endpoint'}); return }

@@ -319,7 +319,7 @@ describe('Lumo native Harness integration', () => {
     workbenchMain.scrollTop = 720
     fireEvent.click(screen.getByRole('button', { name: '打开管理工作台' }))
     expect(await screen.findByRole('heading', { name: '管理工作台' })).toBeTruthy()
-    expect(screen.getByRole('searchbox', { name: '查找管理功能' })).toBeTruthy()
+    await screen.findByRole('searchbox', { name: '查找管理功能' })
     const tools = await workToolsContent()
     expect(tools.queryByRole('button', { name: /开放设计|PPT 生成/ })).toBeNull()
     expect(calls.some(call => call.includes('/lumo/api/registry/'))).toBe(false)

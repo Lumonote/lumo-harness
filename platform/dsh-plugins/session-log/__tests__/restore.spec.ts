@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
-import SessionStore, { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { createMemorySession, mountMemorySessions } from './memory-sessions.ts'
 
 import { PgSessionLog } from '../src/pg-log.ts'
 import { apply } from '../src/index.ts'
@@ -75,7 +76,7 @@ async function bootNode(schema: string, holder: string) {
   await pg.init()
   const ctx = new Context()
   ctx.provide('tools', new ToolsStub(ctx))
-  await ctx.plugin(SessionStore)
+  await mountMemorySessions(ctx)
   const spoolDirectory = await mkdtemp(join(tmpdir(), 'lumo-restore-'))
   onTestFinished(() => rm(spoolDirectory, { recursive: true, force: true }))
   await apply(ctx, { connectionString: dsn, holder, leaseTtlMs: 30_000, spoolDirectory })
@@ -98,7 +99,7 @@ describe(`从复制日志重建 —— 对真 PG（需 SESSION_LOG_TEST_DSN，�
     let expected: readonly SessionEvent[]
     try {
       await resetSchema(a.pg)
-      const session = a.ctx.sessions.create(SessionId(ref), { seed: [eventOf(0), eventOf(1, 'step/start')] })
+      const session = await createMemorySession(a.ctx, ref, [eventOf(0), eventOf(1, 'step/start')])
       session.append('turn/start', { turn: 3 } as never)
       expected = session.snapshotEvents()
       // 复制是队列异步的：等它真的落库再「杀」这个节点，否则验的不是重建而是竞态。

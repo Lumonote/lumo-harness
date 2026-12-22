@@ -176,7 +176,8 @@ jobs:
           # re-export alone points at styles absent from lib/types on clean CI.
           pnpm --dir ../deepseek-harness/packages/client/ui-primitives exec tsdown
           pnpm --dir ../deepseek-harness/packages/client/ui-theme exec tsdown
-          # The assembly regression loads the public browser module factory.
+          # The renderer loads the slot registry through its own client factory.
+          pnpm --dir ../deepseek-harness/packages/client/ui-slots exec tsdown
           pnpm --dir ../deepseek-harness --filter @deepseek-ai/dsh-client-ui-renderer run bundle
 
       - name: Verify CI evidence tools and release contracts
