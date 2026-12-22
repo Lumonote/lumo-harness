@@ -23,7 +23,7 @@ func runtimeQuestionFixture(t *testing.T) (*Store, domain.RuntimeQuestionCommand
  INSERT INTO projects VALUES ('p','realm','active');
  INSERT INTO project_members VALUES ('p','employee','editor'),('p','manager','owner');
  UPDATE governance_delegation_tasks SET project_id='p',assignee_worker_id='agent:a',
-  intent=E'/clarify Which currency?\\nProduce a budget summary',assigned_node_id='device-a',scheduler_task_id='clarify-run-1';
+  intent=E'/clarify Which currency?\nProduce a budget summary',assigned_node_id='device-a',scheduler_task_id='clarify-run-1';
  UPDATE governance_task_runs SET worker_id='agent:a',session_ref='session',scheduler_task_id=id;
  INSERT INTO governance_agent_presets(realm,id,name,project_id,owner_user_id,provider,model_ref,max_concurrency)
   VALUES('realm','a','A','p','employee','provider','model',1);

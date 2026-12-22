@@ -46,7 +46,7 @@ describe.skipIf(!dsn)('execution host process lease and crash receipts', () => {
     await pool.query(`INSERT INTO job_execution(session_ref,node_id,job_id,kind,label,status,started_at,started_recorded) VALUES
       ('parent','N1','child','subagent','work','stopping',1,true),('parent','N1','unrelated','subagent','work','running',1,true),
       ('parent','N2','child','subagent','work','running',1,true),('other','N1','child','subagent','work','running',1,true)`)
-    await pool.query("INSERT INTO job_event_seq VALUES ('parent', 9)")
+    await pool.query("INSERT INTO job_event_seq (session_ref, next_seq) VALUES ('parent', 9)")
     if (status !== 'failed') await previous.guard.callbackStore(request).enqueue('realm', request.callbackUrl, { ...result, stopReason: status === 'killed' ? 'aborted' : 'completed' })
     await expire()
     const next = await owner()
@@ -57,7 +57,9 @@ describe.skipIf(!dsn)('execution host process lease and crash receipts', () => {
       { session_ref: 'parent', node_id: 'N1', job_id: 'child', status, finished_recorded: true },
     ])
     expect((await pool.query('SELECT seq,event_type,status,job_id FROM job_result_event')).rows)
-      .toEqual([{ seq: '8', event_type: 'job/finished', status, job_id: 'child' }])
+      .toEqual([{ seq: '9', event_type: 'job/finished', status, job_id: 'child' }])
+    expect((await pool.query("SELECT next_seq FROM job_event_seq WHERE session_ref='parent'")).rows)
+      .toEqual([{ next_seq: '10' }])
   })
 
   it('admits one of concurrent boot acquisitions and never displaces a live owner', async () => {
