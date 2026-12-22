@@ -3,6 +3,7 @@ import type pg from 'pg'
 import { assertExecutionPreset, type ExecutionPreset } from './worker-binding.ts'
 import type { RuntimeReportConfig } from './runtime-report.ts'
 import { governedDeliveryRequest, type TrustedDeliveryReceipt } from './trusted-delivery.ts'
+import { CLARIFIED_TEXT_PROFILE, clarificationRequested } from './runtime-question.ts'
 
 export interface GovernedTask {
   id: string
@@ -18,6 +19,9 @@ export interface GovernedExecution {
    * its own attempt sequence for each runId, stored on the execution row. */
   attempt: number
   sessionRef: string
+  instanceId?: string
+  questionToken?: string
+  questionMode?: typeof CLARIFIED_TEXT_PROFILE
   deadlineMS: number
   cancelled?: boolean
   task: GovernedTask
@@ -114,6 +118,11 @@ export class PgGovernedDispatch {
       const execution: GovernedExecution = { runId: row.run_id, attempt: row.run_attempt,
         deadlineMS: Number(row.deadline_ms), cancelled: row.cancelled, task: row.task, preset: row.preset,
         sessionRef: `gov-${createHash('sha256').update(JSON.stringify([realm, row.run_id])).digest('hex')}` }
+      if (clarificationRequested(execution)) {
+        execution.instanceId = this.instanceId
+        execution.questionMode = CLARIFIED_TEXT_PROFILE
+        execution.questionToken = randomUUID()
+      }
       const inserted = await client.query(`INSERT INTO lumo_governed_executions
         (run_id,realm,node_id,worker_id,project_id,instance_id,attempt,execution)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(run_id) DO NOTHING RETURNING run_id`,

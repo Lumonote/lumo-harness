@@ -13,6 +13,41 @@ async function invoke(method: string, url: string, body?: unknown, settings = co
  return result
 }
 afterEach(() => vi.unstubAllGlobals())
+it('forwards only scoped task questions and preserves a stale answer conflict', async () => {
+ const fetch = vi.fn().mockResolvedValueOnce(Response.json({items:[],next_cursor:''}))
+   .mockResolvedValueOnce(Response.json({items:[]}))
+   .mockResolvedValueOnce(Response.json({error:'changed'}, {status:409}))
+ vi.stubGlobal('fetch',fetch)
+ const inbox='/lumo/api/workforce/questions', task='/lumo/api/tasks/job-1/questions'
+ expect((await invoke('GET',inbox+'?cursor=a_B-1')).status).toBe(200)
+ expect(fetch.mock.calls[0]).toMatchObject(['http://governance.test/v1/workforce/questions?cursor=a_B-1',
+   {headers:{'X-Lumo-Realm':'realm-a','X-Lumo-User':'alice'}}])
+ await invoke('GET',task)
+ expect(fetch.mock.calls[1]![0]).toBe('http://governance.test/v1/tasks/job-1/questions')
+ const body={realm:'realm-a',user:'alice',action:'answer',id:'41005481-48bc-4934-a579-7ee8d6ec0001',operation_id:'41005481-48bc-4934-a579-7ee8d6ec0002',run_id:'job-1:attempt:2',attempt:2,expected_revision:1,text:'先核对金额'}
+ expect(await invoke('POST',task,body)).toEqual({status:409,body:{error:'changed'}})
+ expect(fetch.mock.calls[2]![1]).toMatchObject({method:'POST',body:JSON.stringify(body),headers:{'X-Lumo-User':'alice'}})
+ expect((await invoke('POST',task,{...body,user:'bob'})).status).toBe(403)
+ expect((await invoke('POST',task,{...body,action:'approve'})).status).toBe(400)
+ expect((await invoke('POST',task,{...body,action:'poll'})).status).toBe(400)
+ expect((await invoke('POST',task,{...body,action:'claim',question_token:'worker-only'})).status).toBe(400)
+ expect((await invoke('GET',inbox+'?realm=other')).status).toBe(400)
+ expect((await invoke('GET',inbox+'?cursor=a&cursor=b')).status).toBe(400)
+ expect((await invoke('GET',task.replace('job-1','bad%2Fid'))).status).toBe(400)
+ expect((await invoke('POST',task+'?cursor=a',body)).status).toBe(400)
+ expect((await invoke('POST',inbox,body)).status).toBe(405)
+ expect((await invoke('DELETE',task)).status).toBe(405)
+ expect(fetch).toHaveBeenCalledTimes(3)
+})
+it('routes human revocation only to the user-scoped task endpoint', async () => {
+ const fetch = vi.fn().mockResolvedValue(Response.json({status:'cancelled'}))
+ vi.stubGlobal('fetch',fetch)
+ const body={realm:'realm-a',user:'alice',action:'revoke',id:'41005481-48bc-4934-a579-7ee8d6ec0001',
+   operation_id:'41005481-48bc-4934-a579-7ee8d6ec0002',run_id:'job-1:attempt:2',attempt:2,expected_revision:3}
+ expect((await invoke('POST','/lumo/api/tasks/job-1/questions',body)).status).toBe(200)
+ expect(fetch.mock.calls[0]).toMatchObject(['http://governance.test/v1/tasks/job-1/questions',
+   {method:'POST',body:JSON.stringify(body),headers:{'X-Lumo-User':'alice'}}])
+})
 it('routes schedule failures to the flows inbox with trusted identity and bounded filters', async () => {
  const fetch = vi.fn().mockResolvedValue(Response.json({items:[],next_cursor:''})); vi.stubGlobal('fetch',fetch)
  const settings = {...config,flowsUrl:'http://flows.test'}

@@ -8,6 +8,9 @@ import { useConversationSearch } from './use-conversation-search.ts'
 import { ChatButton } from './chat-button.tsx'
 import { FolderIcon, RefreshIcon } from './chat-icons.tsx'
 import { CLOSE_EVENT } from './surface-navigation.ts'
+import { visiblePoll } from './visible-poll.ts'
+import { recordTiming, timingNow } from './workbench-timing.ts'
+import { onRuntimeStatus, runtimeStatus } from './runtime-status.ts'
 import './conversation-catalog.css'
 
 import { CATALOG_CHANGED, refreshConversationCatalog, useCatalogSelection } from './conversation-events.ts'
@@ -22,31 +25,52 @@ export function ConversationCatalog({ wide, expandSidebar, useSectionScroller }:
   const source = native.host
   const external = snapshot.source === source ? snapshot : { identity: '', sessions: [], rooms: [] }
   const search = useConversationSearch(query, external.identity)
+  const inFlight = useRef<AbortController | undefined>(undefined)
   const refresh = useCallback(async () => {
     const at = ++generation.current
+    inFlight.current?.abort()
+    const request = new AbortController()
+    inFlight.current = request
+    const started = timingNow()
     try {
       const [sessions, rooms] = await Promise.all([
-        acpCall<{ identity: SessionIdentity; sessions: SessionView[] }>('/lumo/api/acp/sessions'),
-        acpCall<{ identity: SessionIdentity; rooms: RoomSummary[] }>('/lumo/api/acp/rooms?includeArchived=true'),
+        acpCall<{ identity: SessionIdentity; sessions: SessionView[] }>('/lumo/api/acp/sessions', { signal: request.signal }),
+        acpCall<{ identity: SessionIdentity; rooms: RoomSummary[] }>('/lumo/api/acp/rooms?includeArchived=true', { signal: request.signal }),
       ])
       if (at !== generation.current || source !== conversationHost()) return
       const identity = scopeKey(sessions.identity)
-      if (identity !== scopeKey(rooms.identity)) throw new Error('身份已变化，请刷新对话记录')
+      if (identity !== scopeKey(rooms.identity)) {
+        setExternal({ source, identity: '', sessions: [], rooms: [] })
+        throw new Error('身份已变化，请刷新对话记录')
+      }
       setExternal({ source, identity, sessions: sessions.sessions.filter(row => scopeKey(row) === identity), rooms: rooms.rooms }); setError('')
+      recordTiming('initialRead', started, true)
     } catch (reason) {
       if (at !== generation.current || source !== conversationHost()) return
       const status = (reason as { status?: number }).status
       if ([401, 403, 501].includes(status ?? 0)) setExternal({ source, identity: '', sessions: [], rooms: [] })
       setError(status === 501 ? '' : reason instanceof Error ? reason.message : String(reason))
+      return false
     }
   }, [source])
   useEffect(() => {
+    if (runtimeStatus() === 'ready') { recordTiming('runtime', undefined, true); return }
+    return onRuntimeStatus(status => { if (status === 'ready') recordTiming('runtime', undefined, true) })
+  }, [])
+  useEffect(() => {
+    if (!wide) return
+    recordTiming('controls', undefined, true)
+    if (external.identity) recordTiming('directory', undefined, true)
+  }, [wide, external.identity])
+  useEffect(() => {
     setExternal({ source, identity: '', sessions: [], rooms: [] }); setError('')
-    void refresh()
-    const onRefresh = () => { if (!document.hidden) void refresh() }, timer = setInterval(onRefresh, 15_000)
-    window.addEventListener('focus', onRefresh); window.addEventListener(CATALOG_CHANGED, onRefresh)
-    return () => { ++generation.current; clearInterval(timer); window.removeEventListener('focus', onRefresh); window.removeEventListener(CATALOG_CHANGED, onRefresh) }
-  }, [refresh])
+    if (!wide) return
+    const stop = visiblePoll(refresh, 15_000, ['focus'])
+    // Explicit invalidations must supersede an in-flight pre-write snapshot.
+    const invalidate = () => { if (!document.hidden) void refresh() }
+    window.addEventListener(CATALOG_CHANGED, invalidate)
+    return () => { ++generation.current; inFlight.current?.abort(); stop(); window.removeEventListener(CATALOG_CHANGED, invalidate) }
+  }, [refresh, wide])
   const manage = async (entry: HistoryEntry, change: { title?: string; archived?: boolean; pinned?: boolean }) => {
     if (entry.kind === 'native') {
       if (!source) throw new Error('原生宿主尚未连接')
@@ -55,7 +79,7 @@ export function ConversationCatalog({ wide, expandSidebar, useSectionScroller }:
       if (source !== conversationHost() || !external.identity) throw new Error('连接已切换，请刷新对话记录')
       const { title, ...metadata } = change
       await acpCall(`/lumo/api/acp/${entry.kind === 'room' ? 'rooms' : 'sessions'}/${encodeURIComponent(entry.id)}/metadata`, { method: 'POST', body: JSON.stringify({ ...metadata, ...(title === undefined ? {} : { [entry.kind === 'room' ? 'name' : 'title']: title }) }) })
-      refreshConversationCatalog(); await refresh()
+      refreshConversationCatalog()
     }
   }
   const openNative = (id: string) => { window.dispatchEvent(new Event(CLOSE_EVENT)); source?.uiWorkspace.openSession(id) }

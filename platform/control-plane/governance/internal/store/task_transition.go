@@ -10,6 +10,27 @@ import (
 )
 
 func (s *Store) TransitionBusinessTask(ctx context.Context, realm, taskID, event, actor string, gate domain.IntegrationGateFacts) (domain.DelegatedTask, error) {
+	return s.TransitionWithCandidate(ctx, realm, taskID, event, actor, gate, nil)
+}
+
+func (s *Store) TransitionWithCandidate(ctx context.Context, realm, taskID, event, actor string, gate domain.IntegrationGateFacts, reader CandidateReader) (domain.DelegatedTask, error) {
+	var proof *CandidateProof
+	if event == "complete" && gate.ContractTestsPass && gate.SmokePass && reader != nil {
+		t, err := s.Candidate(ctx, realm, taskID)
+		if err != nil {
+			return domain.DelegatedTask{}, err
+		}
+		if t != nil {
+			result, err := s.readCandidateGroup(ctx, *t, actor, reader)
+			if err != nil {
+				return domain.DelegatedTask{}, err
+			}
+			if err = s.RecordCandidateObservation(ctx, actor, *t, &result.Result); err != nil {
+				return domain.DelegatedTask{}, err
+			}
+			proof = result
+		}
+	}
 	tx, err := s.beginOrganizationChange(ctx, realm)
 	if err != nil {
 		return domain.DelegatedTask{}, err
@@ -97,6 +118,11 @@ func (s *Store) TransitionBusinessTask(ctx context.Context, realm, taskID, event
 		// 而不是一条没有理由的 ROUTING。
 		fields["integration_verdict"] = string(verdict)
 		fields["independent_review"] = enforcedReview
+		if next == domain.BusinessDone {
+			if err = enforceCandidateTx(ctx, tx, realm, taskID, actor, enforcedReview, proof, fields); err != nil {
+				return domain.DelegatedTask{}, err
+			}
+		}
 
 		fields["batch_tasks"] = summary.Total + 1
 

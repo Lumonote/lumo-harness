@@ -12,8 +12,9 @@ import { ROOM_LIMITS, RoomError, roomConfig, roomRole, roomAppearance, roomOrder
 import { RoleRoomStore } from './role-room-store.ts'
 import { runRoleTurn, type RoomEngine } from './role-room-turn.ts'
 import { mergeRoomTool } from './room-tools.ts'
+import { assertGroupBinding, checkCoverage, repositoryOptions } from './project-repositories.ts'
 import { ProjectWorkflowRunner } from './project-workflow-runner.ts'
-import { capabilityList, workflowSessions, parseHandoff } from './project-workflow-model.ts'
+import { capabilityList, workflowSessions, parseHandoff, projectCandidate, repositoryEntries } from './project-workflow-model.ts'
 import { loadProjectRules, projectRulesPrompt } from './project-practice-rules.ts'
 
 interface ActiveRoom { room: RoleRoom; controller: AbortController; busy: boolean; storageError?: string; releaseWorkspace?: () => void; progressTimer?: ReturnType<typeof setTimeout> }
@@ -57,7 +58,13 @@ export class RoleRooms {
     return this.events.subscribe(this.view(id, scope), after, listener)
   }
   private sessionState(room: RoleRoom) {
-    return { sessionModels: Object.fromEntries(room.roles.flatMap(r => {
+    const options = repositoryOptions(room)
+    const visible = room.workflows?.filter(run => {
+      try { assertGroupBinding(room, run); return true } catch { return false }
+    })
+    return { ...(options ? {repositoryOptions: options} : {}),
+      ...(visible && visible.length !== room.workflows?.length ? {workflows: structuredClone(visible)} : {}),
+      sessionModels: Object.fromEntries(room.roles.flatMap(r => {
       const models = r.sessionId ? this.host.get(r.sessionId, room)?.models : undefined
       return models ? [[r.id, models]] : []
     })), sessionStates: Object.fromEntries(room.roles.map(r => [r.id, r.sessionId ? this.host.get(r.sessionId, room)?.state ?? 'missing' : 'new'])) }
@@ -241,7 +248,7 @@ export class RoleRooms {
     return this.view(id, scope)
   }
   async workflow(id: string, value: unknown, scope: SessionScope): Promise<RoomView> {
-    const input = value as { action?: string; id?: string; runId?: string; roles?: unknown; handoff?: unknown; expected?: string } | undefined
+    const input = value as { action?: string; id?: string; runId?: string; roles?: unknown; handoff?: unknown; expected?: string; repositoryId?: string; candidate?: string } | undefined
     if (!input || !['prepare', 'update', 'suggest', 'run', 'merge', 'validate', 'reconcile', 'terminate', 'capabilities', 'roles','handoff'].includes(input.action ?? '')) throw new RoomError('项目流程操作无效', 400)
     const room = this.owned(id, scope), runner = new ProjectWorkflowRunner(this.host, undefined, this.skills)
     if (input.action === 'capabilities' || input.action === 'roles') {
@@ -266,6 +273,13 @@ export class RoleRooms {
     if (previous) { if (previous.requestDigest !== digest) throw new RoomError('流程标识已用于不同配置'); return this.view(id, scope) }
     const run = input.action !== 'prepare' ? room.workflows?.find(run => run.id === input.runId) : undefined
     if (input.action !== 'prepare' && !run) throw new RoomError('项目流程不存在', 404)
+    if (run?.group && input.action !== 'terminate') {
+      assertGroupBinding(room, run)
+      if (input.action === 'handoff') throw new RoomError('多仓流程不能向未支持选仓的项目计划移交')
+      if (input.action === 'merge' && (!repositoryEntries(run).some(e => e.id === input.repositoryId)
+        || input.candidate !== projectCandidate(run))) throw new RoomError('请选择目标仓库并重新确认当前组合版本')
+      if (input.action === 'run' || input.action === 'validate') checkCoverage(run)
+    }
     if (run && input.action === 'handoff') {
       this.assertIdle(room)
       const target = parseHandoff(input.handoff), old = run.handoff
@@ -293,8 +307,15 @@ export class RoleRooms {
     if (input.action === 'validate' && (!['failed', 'cancelled', 'interrupted', 'ready'].includes(run!.state) || run!.tasks.some(t => t.state !== 'completed'))) throw new RoomError('请先完成实现任务并核对隔离工作区，再重新验收')
     if (input.action === 'reconcile' && !['failed', 'cancelled', 'interrupted', 'ready'].includes(run!.state)) throw new RoomError('当前流程无需核对合并回执')
     if (input.action === 'run' && !run!.checks.length) throw new RoomError('请先配置至少一条实际验收命令')
-    const releaseWorkspace = this.host.reserveWorkspace?.(room.cwd, `room:${id}`)
-    const live: ActiveRoom = { room, controller: new AbortController(), busy: true, ...(releaseWorkspace ? { releaseWorkspace } : {}) }
+    const releases: (() => void)[] = []
+    const releaseWorkspace = () => { for (const release of releases.splice(0).reverse()) release() }
+    try {
+      for (const cwd of [room.cwd, ...(run?.group?.peers ?? []).map(peer => peer.repository.root)]) {
+        const release = this.host.reserveWorkspace?.(cwd, `room:${id}`)
+        if (release) releases.push(release)
+      }
+    } catch (error) { releaseWorkspace(); throw error }
+    const live: ActiveRoom = { room, controller: new AbortController(), busy: true, releaseWorkspace }
     this.active.set(id, live)
     if (input.action === 'prepare') {
       try {
@@ -307,7 +328,7 @@ export class RoleRooms {
     const originalState = run!.state
     run!.state = input.action === 'suggest' ? 'planning' : input.action === 'merge' ? 'merging' : input.action === 'reconcile' ? originalState : input.action === 'validate' ? 'validating' : 'running'
     try { this.persist(live) } catch (error) { run!.state = originalState; releaseWorkspace?.(); live.busy = false; this.active.delete(id); throw error }
-    void runner.perform(room, run!, input.action as 'suggest' | 'run' | 'merge' | 'validate' | 'reconcile', () => this.persist(live), live.controller.signal)
+    void runner.perform(room, run!, input.action as 'suggest' | 'run' | 'merge' | 'validate' | 'reconcile', () => this.persist(live), live.controller.signal, input.repositoryId)
       .catch(error => { live.storageError = message(error); live.controller.abort() })
       .finally(() => { releaseWorkspace?.(); try { this.finishActivity(live) } catch (error) { live.storageError = message(error); this.notify(room, true) } })
     return this.view(id, scope)

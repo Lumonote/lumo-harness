@@ -12,6 +12,7 @@ import { PlanTrajectory } from './plan-trajectory.tsx'
 import { ApiError } from './api.ts'
 import { PlanMemory } from './plan-memory.tsx'
 import { ManagerReports } from './project-manager.tsx'
+import { ThreadAttentionPanel } from './thread-attention-panel.tsx'
 import { analyzePlan, changePlan, changedNodes, money, newPlan, projectReport, readPlans, type Actor, type Plan, type PlanPage, type PlanRow, type PlanSpec } from './project-plan.ts'
 import { WorkforceProgressPanel } from './workforce-progress-panel.tsx'
 import { samplePlan } from './project-sample.ts'
@@ -103,6 +104,8 @@ function ScopedProjectWork(props: Props) {
     </div><button type="button" className="pm-icon" aria-label="刷新计划" title="刷新计划" disabled={loading && !page || saving} onClick={() => { offline.current = false; refresh() }}><RefreshIcon /></button></div>
     {error ? <p role="alert">{error}</p> : null}
     {loading && !page ? <small role="status">正在读取项目计划…</small> : null}
+    {page && !room && !id && !editor && !progress && !manager ?
+      <ThreadAttentionPanel project={project} actor={{realm:page.realm,userId:page.user}} request={request} open={open}/> : null}
     {progress && page ? <WorkforceProgressPanel key={project} project={project} request={request} {...(open ? { onOpen: open } : {})} /> : null}
     {manager && page ? <ManagerReports key={JSON.stringify([page.realm,page.user,page.role,epoch])} actor={{ realm:page.realm,userId:page.user }} project={project} request={request} editable={page.role==='owner'} open={open} analyze={props.analyze}/> : null}
     {editor && page ? <PlanEditor initial={editor.spec} {...(editor.plan ? { plan: editor.plan } : {})} actor={{ realm: page.realm, userId: page.user }} project={project} request={request} close={() => setEditor(undefined)} submit={submit} /> : null}

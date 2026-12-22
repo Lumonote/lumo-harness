@@ -95,6 +95,22 @@ describe.skipIf(!dsn)('governed dispatch PostgreSQL transactions', () => {
     expect(await store.shouldStop(retry)).toBe(true)
   })
 
+  it('persists one private clarification enrollment for the admitted instance and no credentials on ordinary runs', async () => {
+    await seed('question')
+    await pool.query(`UPDATE governance_delegation_tasks SET intent=$1, intent_contract=$2 WHERE scheduler_task_id='question'`,
+      ['/clarify 请确认币种\n撰写预算摘要',JSON.stringify({depth:0,objective:'撰写预算摘要'})])
+    const first = (await store.take())!
+    expect(first.questionMode).toBe('platform-clarified-text-v1')
+    expect(first.questionToken).toMatch(/^[a-f0-9-]{36}$/u)
+    const row=(await pool.query("SELECT execution,instance_id FROM lumo_governed_executions WHERE run_id='question'")).rows[0]
+    expect(row.execution).toMatchObject({instanceId:row.instance_id,questionToken:first.questionToken,
+      questionMode:first.questionMode,task:{id:first.task.id},preset:{id:config.binding.agentId,model_ref:'mock'}})
+    await seed('ordinary')
+    const second=(await store.take())!
+    expect(second.questionToken).toBeUndefined()
+    expect(second.questionMode).toBeUndefined()
+  })
+
   it('admits once under concurrent consumption and commits both projections with a stable session', async () => {
     await seed()
     const claimed = (await Promise.all([store.take(), store.take(), store.take()])).filter(Boolean)

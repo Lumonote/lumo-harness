@@ -1,3 +1,9 @@
+{{- if not (has .Values.llmCapacity.mode (list "off" "shadow" "auto")) }}
+{{- fail "llmCapacity.mode must be off, shadow or auto" }}
+{{- end }}
+{{- if and (ne .Values.llmCapacity.mode "off") (not (and .Values.services.flows.enabled (index .Values.services "llm-gateway").enabled)) }}
+{{- fail "llmCapacity requires both flows and llm-gateway" }}
+{{- end }}
 {{- if and .Values.deviceGateway.istioIngress.enabled (not .Values.deviceGateway.enabled) }}
 {{- fail "deviceGateway.enabled must be true when deviceGateway.istioIngress.enabled=true" }}
 {{- end }}
@@ -106,6 +112,18 @@ spec:
               valueFrom: { secretKeyRef: { name: {{ $.Values.production.databaseSecret | quote }}, key: LUMO_PG_DSN, optional: false } }
             - name: REGISTRY_PG_DSN
               valueFrom: { secretKeyRef: { name: {{ $.Values.production.databaseSecret | quote }}, key: REGISTRY_PG_DSN, optional: false } }
+            {{- end }}
+            {{- if and (eq $name "governance") (index $.Values.services "connector-gateway").enabled }}
+            - name: LUMO_CONNECTOR_GATEWAY_URL
+              value: {{ printf "http://%s-connector-gateway:%v" (include "lumo-platform.name" $) (index $.Values.services "connector-gateway").port | quote }}
+            {{- end }}
+            {{- if or (eq $name "flows") (eq $name "llm-gateway") }}
+            - name: LUMO_LLM_CAPACITY_MODE
+              value: {{ $.Values.llmCapacity.mode | quote }}
+            {{- if ne $.Values.llmCapacity.mode "off" }}
+            - name: LUMO_LLM_CAPACITY_SECRET
+              valueFrom: { secretKeyRef: { name: {{ required "llmCapacity.secretName is required" $.Values.llmCapacity.secretName | quote }}, key: LUMO_LLM_CAPACITY_SECRET, optional: false } }
+            {{- end }}
             {{- end }}
             {{- if eq $name "flows" }}
             - name: LUMO_AGENT_TEAMS_URL

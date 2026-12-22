@@ -13,24 +13,25 @@ import (
 // PlanDelivery is an index, never an approval. The transition endpoint remains
 // authoritative and revalidates proofs, grants, effects and child deliveries.
 type PlanDelivery struct {
-	Node        string         `json:"node"`
-	Task        string         `json:"task"`
-	Run         string         `json:"run"`
-	Attempt     int            `json:"attempt"`
-	Worker      string         `json:"worker"`
-	State       string         `json:"state"`
-	Business    string         `json:"business"`
-	Receipt     string         `json:"receipt,omitempty"`
-	Manifest    string         `json:"manifest,omitempty"`
-	Entries     int            `json:"entries"`
-	Files       []DeliveryFile `json:"files"`
-	Truncated   bool           `json:"truncated,omitempty"`
-	Gate        string         `json:"gate,omitempty"`
-	GateAt      *time.Time     `json:"gate_at,omitempty"`
-	Actor       string         `json:"actor,omitempty"`
-	Reviewer    string         `json:"reviewer,omitempty"`
-	ReviewRun   string         `json:"review_run,omitempty"`
-	Publication string         `json:"publication,omitempty"`
+	Node         string                        `json:"node"`
+	Task         string                        `json:"task"`
+	Run          string                        `json:"run"`
+	Attempt      int                           `json:"attempt"`
+	Worker       string                        `json:"worker"`
+	State        string                        `json:"state"`
+	Business     string                        `json:"business"`
+	Receipt      string                        `json:"receipt,omitempty"`
+	Manifest     string                        `json:"manifest,omitempty"`
+	Entries      int                           `json:"entries"`
+	Files        []DeliveryFile                `json:"files"`
+	Truncated    bool                          `json:"truncated,omitempty"`
+	Gate         string                        `json:"gate,omitempty"`
+	GateAt       *time.Time                    `json:"gate_at,omitempty"`
+	Actor        string                        `json:"actor,omitempty"`
+	Reviewer     string                        `json:"reviewer,omitempty"`
+	ReviewRun    string                        `json:"review_run,omitempty"`
+	Verification *domain.CandidateVerification `json:"verification,omitempty"`
+	Publication  string                        `json:"publication,omitempty"`
 }
 
 type DeliveryFile struct {
@@ -49,7 +50,10 @@ const planDeliveryQuery = `SELECT b.node_id,t.id,r.id,r.attempt,r.worker_id,r.st
  coalesce(jsonb_array_length(nullif(m.manifest->'entries','null'::jsonb)),0),
  coalesce(a.files,'[]'),coalesce(f.files,'[]'),coalesce(jsonb_array_length(nullif(m.manifest->'files','null'::jsonb)),0),
  coalesce(g.verdict,''),g.created_at,coalesce(g.actor,''),coalesce(g.reviewer,''),coalesce(g.review_run,''),
- coalesce(pub.status,'')
+ coalesce(pub.status,''),coalesce(m.manifest->>'scope',''),
+ coalesce(ci.revision::text,''),coalesce(frozen.enforce,false),coalesce(ci.repository_id,''),
+ CASE WHEN frozen.enforce AND frozen.candidate_kind='merge_group' THEN 'merge_group' ELSE coalesce(ci.candidate_kind,'push') END,
+ CASE WHEN frozen.enforce AND cardinality(frozen.peer_repository_ids)>0 THEN frozen.peer_repository_ids ELSE coalesce(ci.peer_repository_ids,'{}'::text[]) END
  FROM governance_plan_bindings b
  JOIN governance_project_plans p ON p.id=b.plan_id AND p.rev=$4 AND p.realm=$1 AND p.project_id=$2
  JOIN governance_delegation_tasks t ON t.id=b.task_id AND t.realm=p.realm AND t.project_id=p.project_id
@@ -64,6 +68,16 @@ const planDeliveryQuery = `SELECT b.node_id,t.id,r.id,r.attempt,r.worker_id,r.st
     AND d.contract->>'task_id'=t.id AND d.contract->>'run_id'=r.id AND d.manifest->>'contract_digest'=d.contract_digest
  LEFT JOIN governance_repository_publications pub ON pub.realm=r.realm AND pub.task_id=t.id
     AND pub.run_id=r.id AND pub.manifest_digest=m.digest
+ LEFT JOIN LATERAL (
+   SELECT revision,repository_id,candidate_kind,peer_repository_ids FROM governance_candidate_policies
+   WHERE realm=t.realm AND project_id=t.project_id AND lower(repository)=lower(m.manifest#>>'{repository,repository}')
+   ORDER BY revision DESC LIMIT 1
+ ) ci ON true
+ LEFT JOIN LATERAL (
+   SELECT enforce,candidate_kind,peer_repository_ids FROM governance_candidate_policies
+   WHERE realm=t.realm AND project_id=t.project_id AND lower(repository)=lower(m.manifest#>>'{repository,repository}')
+     AND issued_at<=t.created_at ORDER BY revision DESC LIMIT 1
+ ) frozen ON true
  LEFT JOIN LATERAL (
    SELECT jsonb_agg(jsonb_build_object('source','artifact','name',name,'sha256',sha256) ORDER BY created_at,id) files
    FROM (SELECT name,sha256,created_at,id FROM governance_task_artifacts
@@ -130,9 +144,11 @@ func (s *Store) ReadPlanDelivery(ctx context.Context, p *domain.ProjectPlan, use
 		var item PlanDelivery
 		var art, files []byte
 		var count int
+		var scope string
+		var target domain.CandidateTarget
 		if err := rows.Scan(&item.Node, &item.Task, &item.Run, &item.Attempt, &item.Worker, &item.State, &item.Business,
 			&item.Receipt, &item.Manifest, &item.Entries, &art, &files, &count, &item.Gate, &item.GateAt, &item.Actor,
-			&item.Reviewer, &item.ReviewRun, &item.Publication); err != nil {
+			&item.Reviewer, &item.ReviewRun, &item.Publication, &scope, &target.Revision, &target.Required, &target.RepositoryID, &target.Kind, &target.PeerIDs); err != nil {
 			return nil, err
 		}
 		b := p.Bindings[item.Node]
@@ -153,6 +169,16 @@ func (s *Store) ReadPlanDelivery(ctx context.Context, p *domain.ProjectPlan, use
 			if file.Name == "" || !taskArtifactHash.MatchString(file.SHA256) ||
 				file.Source == "repository" && (file.Repository == "" || file.Base == "") {
 				return nil, ErrConflict
+			}
+		}
+		if item.Manifest != "" {
+			item.Verification = &domain.CandidateVerification{State: "not_applicable", Scope: "not_applicable", Combination: "not_applicable"}
+			if scope == domain.ClosedRepositoryOutputProfile {
+				v := target.Unknown()
+				item.Verification = &v
+				if len(item.Files) > 0 {
+					item.Verification.Repository = item.Files[0].Repository
+				}
 			}
 		}
 		items = append(items, item)

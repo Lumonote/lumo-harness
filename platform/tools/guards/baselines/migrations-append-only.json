@@ -68,6 +68,11 @@
     "066_run_delivery_leases.sql": "397ac73c0712ef2033233496fd4c3978769e1d49e1ae4af11a131a4d3576fa72",
     "067_manager_notices.sql": "da46d81e98d16088d44eebb591649d06b1416859b662ebdb54f894f6f53b277d",
     "068_governance_delivery.sql": "5e9c2ec34d129c26d873ccb7519bae3e138f42e103cf670179c8125bf93d5e81",
-    "069_progress_facts.sql": "cac6f912401e234cb22da5e85e11747152b5c9df66f15c5a7bf2493e519e8c39"
+    "069_progress_facts.sql": "cac6f912401e234cb22da5e85e11747152b5c9df66f15c5a7bf2493e519e8c39",
+    "070_thread_command_audit.sql": "d23823c684ceb0684ac2c7cc064c4865dd317271ba0228aff9502eb9e107c4fb",
+    "071_candidate_checks.sql": "33d0197b5b835c277736302abaed5ac780a6bd81e9185ca710702afdf5014ae9",
+    "072_task_questions.sql": "d81ea365db3acc3fee44c6ed5bde06d7220ef2c439114a3ff325168e90602ff2",
+    "073_runtime_questions.sql": "7b1f2f310d360d4ceaf123d7d4f869b08542e07995c0026437dce03240c0b9ec",
+    "075_candidate_combinations.sql": "e1d43e9f0058a2f96ec799a647d5e0434097038273a943ff4ae6cb0d8bd45c7c"
   }
 }

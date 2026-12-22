@@ -199,6 +199,7 @@ type Caller struct {
 type Invocation struct {
 	// Optional frozen manifest revision supplied by a trusted orchestration host.
 	ExpectedConnectorVersion int               `json:"expectedConnectorVersion,omitempty"`
+	ExpectedAdapter          string            `json:"expectedAdapter,omitempty"`
 	ConnectorID              string            `json:"-"`
 	Operation                string            `json:"operation"`
 	PathParams               map[string]string `json:"pathParams,omitempty"`
@@ -249,6 +250,7 @@ type OperationContract struct {
 	Operation        string `json:"operation"`
 	ConnectorVersion int    `json:"connectorVersion"`
 	Effect           string `json:"effect"`
+	Adapter          string `json:"adapter,omitempty"`
 }
 
 type ExecutionRef struct {

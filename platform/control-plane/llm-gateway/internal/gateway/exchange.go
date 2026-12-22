@@ -38,6 +38,15 @@ func (g *Gateway) Exchange(ctx context.Context, up Upstream, body []byte, stream
 		result.Retryable = true
 		return result, err
 	}
+	return g.ExchangeAdmitted(ctx, up, body, stream, w, admission)
+}
+
+// ExchangeAdmitted consumes one live admission. Internal callers have already
+// checked the budget, immutable operation and provider account before dispatch.
+func (g *Gateway) ExchangeAdmitted(ctx context.Context, up Upstream, body []byte, stream bool, w http.ResponseWriter, admission ProviderAdmission) (result Result, err error) {
+	if g.sharedUsage != nil && (admission.id == "" || admission.key != providerKey(up)) {
+		return result, ErrProviderStateUnavailable
+	}
 	status, retryAfter := 0, ""
 	defer func() {
 		if ctx.Err() != nil && status == 0 {

@@ -84,7 +84,13 @@ func main() {
 		os.Exit(2)
 	}
 	bus := trigger.New()
+	capacity, err := observability.NewCapacityPolicy(os.Getenv("LUMO_LLM_CAPACITY_MODE"), os.Getenv("LUMO_LLM_CAPACITY_SECRET"), os.Getenv("LUMO_CONTROL_PLANE_TOKEN"))
+	if err != nil {
+		log.Error("invalid scheduled answer policy", "err", err)
+		os.Exit(2)
+	}
 	flowEngine := engine.New(engine.RuntimeConfig{
+		Capacity:            capacity,
 		AgentTeamsURL:       os.Getenv("LUMO_AGENT_TEAMS_URL"),
 		AgentTriggerTimeout: agentTriggerTimeout,
 		RemoteComputerUse:   os.Getenv("LUMO_REMOTE_COMPUTER_USE") == "true",
@@ -154,6 +160,9 @@ func main() {
 	worker := trigger.NewWorker(st, bus, envOr("LUMO_FLOW_WORKER_ID", "flows-worker"))
 	worker.SetErrorHandler(func(err error) { log.Error("flow trigger worker error", "err", err) })
 	go worker.Run(ctx)
+	if capacity.Mode == "auto" {
+		go flowEngine.RecoverAnswerWaits(ctx, st, log)
+	}
 
 	// cron 调度生产者：把 project_automations 里到期的 cron 自动化变成持久触发。
 	// 多个副本同时跑是安全的——推进游标用的是 CAS，抢先的赢、后到的什么都不做，

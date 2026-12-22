@@ -37,7 +37,15 @@ export async function handleCapabilityProgressRoutes(req: IncomingMessage, res: 
   if (await handleMemorySearch(req, res, { principal: identity,
     governance: (path, method, body) => upstream(config, identity, 'governance', path, req, method, body),
     ...(deps.authenticatedKnowledge ? { knowledge: deps.authenticatedKnowledge } : {}), writeJson })) return true
-  if (await collaborationRoute(req, res, { readBody, reject: (status, error) => writeJson(res, status, { error }), forward: async (path, method, body) => { writeUpstream(res, await upstream(config, identity, 'governance', path, req, method, body)) } })) return true
+  if (await collaborationRoute(req, res, { readBody, reject: (status, error) => writeJson(res, status, { error }), forward: async (path, method, body) => {
+    // Only a single plan's delivery projection can do the bounded 12s CI read.
+    // Give Governance time to return unverified results on connector timeout.
+    const query = new URL(path, 'http://local')
+    const check = method === 'GET' && query.pathname.endsWith('/plans') && query.searchParams.has('id')
+      && query.searchParams.get('delivery') === '1'
+    const transport = check && config.timeoutMs < 16_000 ? { ...config, timeoutMs: 16_000 } : config
+    writeUpstream(res, await upstream(transport, identity, 'governance', path, req, method, body))
+  } })) return true
   const modelOperations = pathname.match(/^\/lumo\/api\/model-operations\/(deployments(?:\/([^/]+))?|metering\/pending|metering\/([^/]+)\/reconcile)$/u)
   if (modelOperations) {
     // These are platform-wide deployment and billing records. A realm admin
@@ -70,6 +78,38 @@ export async function handleCapabilityProgressRoutes(req: IncomingMessage, res: 
       writeJson(res, 400, { error: 'invalid portfolio batch' }); return true
     }
     writeUpstream(res, await upstream(config, identity, 'governance', `/v1/workforce/portfolio?${params}`, req))
+    return true
+  }
+  const taskQuestions = pathname.match(/^\/lumo\/api\/tasks\/([^/]+)\/questions$/u)
+  if (taskQuestions || pathname === '/lumo/api/workforce/questions') {
+    if (!requireClusterReady(config, res)) return true
+    const task = safeID(taskQuestions?.[1])
+    if (taskQuestions && !task) { writeJson(res, 400, { error: 'invalid task id' }); return true }
+    if (req.method !== 'GET' && !(task && req.method === 'POST')) { writeJson(res, 405, { error: 'method not allowed' }); return true }
+    const params = new URL(req.url ?? '/', 'http://lumo.local').searchParams
+    if (params.size && (req.method !== 'GET' || params.size !== 1 || !/^[A-Za-z0-9_-]{1,1024}$/u.test(params.get('cursor') ?? ''))) {
+      writeJson(res, 400, { error: 'invalid question filter' }); return true
+    }
+    let body: Buffer | undefined
+    if (req.method === 'POST') {
+      try {
+        const input = JSON.parse((await readBody(req, 32 << 10)).toString('utf8'))
+        if (input?.realm !== identity.realm || input?.user !== identity.userId) {
+          writeJson(res, 403, { error: 'question identity changed' }); return true
+        }
+        const allowed = ['realm','user','action','id','operation_id','run_id','attempt','expected_revision','text','target_user_id']
+        if (Object.keys(input).some(key => !allowed.includes(key))
+          || !['ask','answer','cancel','revoke','offer','accept','decline','withdraw','claim','consume','resume'].includes(input.action)) {
+          writeJson(res, 400, { error: 'invalid question action' }); return true
+        }
+        // Re-encode the validated scope. Governance checks task access, actor, run and revision on every mutation.
+        body = Buffer.from(JSON.stringify(input))
+      } catch (error) {
+        writeJson(res, error instanceof RangeError ? 413 : 400, { error: 'invalid question body' }); return true
+      }
+    }
+    const target = task ? `/v1/tasks/${encodeURIComponent(task)}/questions` : '/v1/workforce/questions'
+    writeUpstream(res, await upstream(config, identity, 'governance', target + (params.size ? `?${params}` : ''), req, req.method, body, 'application/json'))
     return true
   }
   if (pathname === '/lumo/api/workforce/inbox') {

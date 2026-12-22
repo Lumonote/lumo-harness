@@ -4,6 +4,7 @@ import type { NativeConversationBridge } from './conversation-bridge.ts'
 import { openOperationsTarget } from './operations-navigation.ts'
 import { onRuntimeStatus, runtimeStatus, type RuntimeStatus } from './runtime-status.ts'
 import { samplePlan } from './project-sample.ts'
+import { workbenchTimings } from './workbench-timing.ts'
 import { openSurface } from './surface-navigation.ts'
 import type { Overview } from './surface-types.ts'
 import './workbench-guide.css'
@@ -100,6 +101,7 @@ export function useDiagnostics() {
 
 export function DiagnosticPanel() {
   const {status,check,busy} = useDiagnostics()
+  const [timings, setTimings] = useState(workbenchTimings)
   return <div className="lumo-diagnostic">
     <button type="button" disabled={busy} onClick={()=>void check()}>{busy ? '正在检查…' : status ? '重新自检' : '运行环境自检'}</button>
     <div role="status" aria-live="polite">{typeof status === 'string' ? status : status && <>
@@ -107,6 +109,15 @@ export function DiagnosticPanel() {
       <p>{status.mode === 'local' ? '本机模式无需集群服务。可在本机管理检查模型与引擎配置。' : '服务检查通过 '+status.healthy+' / '+status.total}</p>
       {status.issues.length > 0 && <ul>{status.issues.map(issue=><li key={issue}>{issue}</li>)}</ul>}
     </>}</div>
+    <details onToggle={e => { if (e.currentTarget.open) setTimings(workbenchTimings()) }}>
+      <summary>本页加载耗时</summary>
+      <p>观察到运行时就绪、首个控件和目录挂载均从工作台模块初始化起算。仅统计本页各阶段最近 100 次采样，满 20 次显示分位数。单位为毫秒。</p>
+      {timings.length ? <ul>{timings.map(item => <li key={item.stage}>
+        {item.label} · {item.last} ms{item.count > 1 && ` · ${item.count} 次`}
+        {item.p95 !== undefined && ` · P50 ${item.p50} / P95 ${item.p95}`}
+      </li>)}</ul> : <p>暂无采样</p>}
+      <button type="button" onClick={() => setTimings(workbenchTimings())}>刷新耗时</button>
+    </details>
   </div>
 }
 

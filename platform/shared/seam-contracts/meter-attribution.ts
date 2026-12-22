@@ -13,8 +13,11 @@ export interface SessionMeterAttribution {
 }
 
 export interface MeterDelegationRef { id: string }
+/** A pending grant is still single use. Only a trusted coordinator sees its deadline. */
+export interface PendingMeterGrant extends MeterDelegationRef { childSession: string; expiresAt: string }
 export interface MeterDelegationStore {
-  issue(realm: string, parentSession: string, childSession: string, attribution: SessionMeterAttribution): Promise<MeterDelegationRef>
+  issue(realm: string, parentSession: string, childSession: string, attribution: SessionMeterAttribution): Promise<MeterDelegationRef & { expiresAt?: string }>
+  replacePending?(realm: string, parentSession: string, previous: PendingMeterGrant, childSession: string, attribution: SessionMeterAttribution): Promise<PendingMeterGrant>
   adopt(ref: MeterDelegationRef, realm: string, parentSession: string, childSession: string): Promise<SessionMeterAttribution>
   assertActive(ref: MeterDelegationRef): Promise<void>
   release(ref: MeterDelegationRef): Promise<void>
@@ -29,6 +32,7 @@ export interface SessionMeterScope {
   resolve(sessionRef: string): SessionMeterAttribution | undefined
   capture?(sessionRef: string): { attribution: SessionMeterAttribution | undefined; assertCurrent(): Promise<void> }
   delegate?(realm: string, parentSession: string, childSession: string): Promise<MeterDelegationRef | undefined>
+  delegatePending?(realm: string, parentSession: string, childSession: string, previous?: PendingMeterGrant): Promise<PendingMeterGrant>
   adopt?(ref: MeterDelegationRef, realm: string, parentSession: string, childSession: string): Promise<() => Promise<void>>
 }
 
@@ -60,7 +64,28 @@ export class SessionMeterRegistry implements SessionMeterScope {
     if (!this.delegations) throw new Error('metering: durable delegation is unavailable')
     await captured.assertCurrent()
     const ref = await this.delegations.issue(realm, parentSession, childSession, captured.attribution)
-    try { await captured.assertCurrent(); return ref } catch (e) { await this.delegations.release(ref); throw e }
+    // The remote-subagent wire only accepts an opaque id.
+    try { await captured.assertCurrent(); return { id: ref.id } } catch (e) { await this.delegations.release(ref); throw e }
+  }
+
+  async delegatePending(realm: string, parentSession: string, childSession: string, previous?: PendingMeterGrant): Promise<PendingMeterGrant> {
+    const captured = this.capture(parentSession)
+    await this.ready
+    await captured.assertCurrent()
+    if (!captured.attribution || !this.delegations || (previous && !this.delegations.replacePending)) {
+      throw new Error('metering: pending command requires a live parent and durable delegation')
+    }
+    const grant = previous
+      ? await this.delegations.replacePending!(realm, parentSession, previous, childSession, captured.attribution)
+      : { childSession, ...await this.delegations.issue(realm, parentSession, childSession, captured.attribution) }
+    try {
+      if (!grant.expiresAt || !Number.isFinite(Date.parse(grant.expiresAt))) throw new Error('metering: missing grant deadline')
+      await captured.assertCurrent()
+      return { id: grant.id, childSession: grant.childSession, expiresAt: grant.expiresAt }
+    } catch (error) {
+      await this.delegations.release(grant)
+      throw error
+    }
   }
 
   async adopt(ref: MeterDelegationRef, realm: string, parentSession: string, childSession: string): Promise<() => Promise<void>> {

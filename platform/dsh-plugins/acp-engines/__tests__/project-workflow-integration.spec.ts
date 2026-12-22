@@ -11,7 +11,7 @@ import { JsonRpcConnection, memoryTransportPair } from '../src/jsonrpc.ts'
 import { ACP_METHODS } from '../src/acp-protocol.ts'
 import { RoleRooms } from '../src/role-rooms.ts'
 import { RoleRoomStore } from '../src/role-room-store.ts'
-import type { ProjectTaskInput, ProjectWorkflowInput } from '../src/project-workflow-model.ts'
+import { decodeProjectWorkflow, type ProjectTaskInput, type ProjectWorkflowInput } from '../src/project-workflow-model.ts'
 
 const scope = { realm: 'local', userId: 'developer', projectId: 'project' }
 const cleanup: Array<() => void> = []
@@ -262,5 +262,98 @@ describe('project practice in real isolated repositories (model transport fixtur
     expect(restored.state).toBe('interrupted'); expect(restored.tasks.some(t => t.state === 'interrupted')).toBe(true)
     f.rooms.stop('room', scope); expect((await f.finish()).state).toBe('cancelled')
     expect(git(f.cwd, 'rev-parse', 'HEAD')).toBe(f.base)
+  }, 30_000)
+})
+
+function pairedFixture() {
+  const f = fixture()
+  const primary = f.rooms.view('room', scope).cwd
+  const api = join(primary, '..', 'api')
+  mkdirSync(api)
+  git(api, 'init', '-b', 'main')
+  git(api, 'config', 'user.name', 'Workflow Test')
+  git(api, 'config', 'user.email', 'workflow@example.invalid')
+  writeFileSync(join(api, 'AGENTS.md'), 'API_RULE_2026')
+  git(api, 'add', '.')
+  git(api, 'commit', '-m', 'api')
+  const base = git(api, 'rev-parse', 'HEAD')
+  const spec = { ...scope, hostId: 'host-A', revision: 8, primary, peers: [{id: 'api', root: api}] }
+  vi.stubEnv('LUMO_NODE_ID', spec.hostId)
+  vi.stubEnv('LUMO_PROJECT_REPOSITORIES', JSON.stringify([spec]))
+  cleanup.push(() => vi.unstubAllEnvs())
+  f.input.repositories = {hostId: spec.hostId, revision: spec.revision, ids: ['api']}
+  f.input.tasks![1]!.repositoryId = 'api'
+  f.input.tasks![1]!.dependsOn = ['alpha']
+  f.input.checks = [
+    {id: 'api-unit', repositoryId: 'api', command: process.execPath, args: ['-e', "require('node:fs').accessSync('beta.txt')"]},
+    {id: 'contract', command: process.execPath, args: ['-e', `
+      const peers = JSON.parse(process.env.LUMO_PROJECT_CANDIDATES)
+      if (process.env.LUMO_PROJECT_REPOSITORIES || !peers.api.commit || process.cwd() !== peers.main.path) process.exit(4)
+      require('node:fs').accessSync(peers.api.path + '/beta.txt')
+      require('node:fs').accessSync('alpha.txt')
+    `]},
+  ]
+  const merge = (repositoryId: string, candidate: string) =>
+    f.rooms.workflow('room', {action: 'merge', runId: f.input.id, repositoryId, candidate}, scope)
+  return { ...f, spec, api, apiBase: base, merge }
+}
+
+describe('project repository sets', () => {
+  it('verifies the combined snapshot and only fast-forwards an explicitly confirmed repository', async () => {
+    const f = pairedFixture()
+    expect(f.rooms.view('room',scope).repositoryOptions).toEqual(f.input.repositories)
+    await f.prepare(); await f.action('run')
+    const ready = await f.finish()
+    expect(ready.state, ready.error).toBe('ready')
+    const peer = ready.group!.peers[0]!
+    expect(peer.repository.baseCommit).toBe(f.apiBase)
+    expect(f.prompts[1]!.text).toContain('API_RULE_2026')
+    expect(ready.results.map(r => r.commit)).toEqual([peer.commit, ready.commit])
+    const candidate = ready.review!.candidate!
+    expect(candidate).toContain(peer.commit)
+    const previous = { savedAt: ready.updatedAt, results: ready.results, commit: ready.commit, peerCommits: [peer.commit], review: ready.review }
+    expect(() => decodeProjectWorkflow({ ...ready, previousEvidence: [previous] })).not.toThrow()
+    expect(() => decodeProjectWorkflow({ ...ready, previousEvidence: [{ ...previous, peerCommits: [peer.repository.baseCommit] }] })).toThrow('验收结果')
+    expect(git(f.api, 'rev-parse', 'HEAD')).toBe(f.apiBase)
+    await expect(f.action('merge')).rejects.toThrow('目标仓库')
+    await expect(f.merge('api', 'stale')).rejects.toThrow('目标仓库')
+    await f.merge('api', candidate)
+    const partial = await f.finish()
+    expect(partial.state, partial.error).toBe('ready')
+    expect(partial.group!.merged).toEqual(['api'])
+    expect(git(f.api, 'rev-parse', 'HEAD')).toEqual(peer.commit)
+    expect(git(f.cwd, 'rev-parse', 'HEAD')).toEqual(f.base)
+    writeFileSync(join(f.cwd, 'pending.txt'), 'keep')
+    await f.merge('main', candidate)
+    expect((await f.finish()).state).toBe('failed')
+    expect(git(f.cwd, 'rev-parse', 'HEAD')).toEqual(f.base)
+    expect(readFileSync(join(f.cwd, 'pending.txt'), 'utf8')).toBe('keep')
+    rmSync(join(f.cwd, 'pending.txt'))
+    await f.action('reconcile')
+    expect((await f.finish()).group!.merged).toEqual(['api'])
+    await f.merge('main', candidate)
+    expect((await f.finish()).state).toBe('merged')
+    expect(new RoleRoomStore(f.file).get('room')!.workflows![0]!.group!.merged).toEqual(['api', 'main'])
+  }, 60_000)
+  it('rejects unbound repositories and invalidates a changed host or revision', async () => {
+    const f = pairedFixture()
+    f.input.repositories!.ids = ['../hidden']
+    await expect(f.prepare()).rejects.toThrow('未授权')
+    f.input.repositories!.ids = ['api']
+    await f.prepare()
+    vi.stubEnv('LUMO_NODE_ID','other')
+    expect(f.rooms.view('room',scope).workflows).toEqual([])
+    await expect(f.action('run')).rejects.toThrow('宿主')
+    vi.stubEnv('LUMO_NODE_ID', 'host-A')
+    vi.stubEnv('LUMO_PROJECT_REPOSITORIES',JSON.stringify([{...f.spec,revision: 9}]))
+    await expect(f.action('run')).rejects.toThrow('映射')
+    expect(f.prompts).toHaveLength(0)
+  }, 30_000)
+  it('requires a check per repository before starting any task', async () => {
+    const f = pairedFixture()
+    f.input.checks!.shift()
+    await f.prepare()
+    await expect(f.action('run')).rejects.toThrow('缺少：api')
+    expect(f.prompts).toHaveLength(0)
   }, 30_000)
 })

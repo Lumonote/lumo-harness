@@ -45,8 +45,13 @@ describe('project workflow command evidence', () => {
   })
 
   it('reuses the engine environment filter for platform service credentials', async () => {
-    vi.stubEnv('LUMO_PG_DSN', 'synthetic-test-credential'); vi.stubEnv('LUMO_DESKTOP_HANDOFF_FILE', 'synthetic-handoff')
-    const result = await runProjectCheck(check('if ("LUMO_PG_DSN" in process.env || "LUMO_DESKTOP_HANDOFF_FILE" in process.env) process.exit(5); process.stdout.write("ENV_CLEAN")'), fixture(), 'sha', new AbortController().signal)
+    // Node's environment proxy prints a startup warning into this fixture's merged output.
+    vi.stubEnv('NODE_USE_ENV_PROXY', undefined)
+    const restricted = ['LUMO_PG_DSN', 'LUMO_DESKTOP_HANDOFF_FILE', 'LUMO_LLM_CAPACITY_SECRET',
+      'LUMO_PROJECT_REPOSITORIES', 'LUMO_PROJECT_CANDIDATES']
+    for (const name of restricted) vi.stubEnv(name, 'synthetic-test-value')
+    const code = `if (${JSON.stringify(restricted)}.some(name => name in process.env)) process.exit(5); process.stdout.write("ENV_CLEAN")`
+    const result = await runProjectCheck(check(code), fixture(), 'sha', new AbortController().signal)
     expect(result).toMatchObject({ state: 'passed', output: 'ENV_CLEAN' })
   })
 

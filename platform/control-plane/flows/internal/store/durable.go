@@ -112,6 +112,11 @@ func (s *Store) FinishNode(ctx context.Context, runID, generation int64, nodeID,
 	if tag.RowsAffected() != 1 {
 		return ErrRunFinalized
 	}
+	if status != "succeeded" {
+		if _, err = tx.Exec(ctx, `DELETE FROM flow_answer_waits WHERE run_id=$1 AND generation=$2 AND node_id=$3`, runID, generation, nodeID); err != nil {
+			return err
+		}
+	}
 	if status == "succeeded" {
 		if err = recordNodeOutput(ctx, tx, runID, nodeID, output); err != nil {
 			return err
@@ -366,4 +371,27 @@ func (s *Store) AutomaticRun(ctx context.Context, id int64) (bool, string, strin
 	var realm, flow, executor string
 	err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM flow_manual_requests m WHERE m.trigger_id=r.trigger_id),f.realm,f.id,r.execution_user_id FROM flow_runs r JOIN flows f ON f.id=r.flow_id WHERE r.id=$1`, id).Scan(&manual, &realm, &flow, &executor)
 	return !manual, realm, flow, executor, err
+}
+
+// CheckAnswerNode fences capacity waits to the original automatic running
+// attempt. Replays, revoked/cancelled generations and expired runs cannot send.
+func (s *Store) CheckAnswerNode(ctx context.Context, runID, generation int64, nodeID, executor string) error {
+	var active bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM flow_runs r JOIN flow_manual_node_attempts n
+ ON n.run_id=r.id AND n.generation=r.generation AND n.status='running' AND n.operator='llm.answer'
+ JOIN flows f ON f.id=r.flow_id AND f.version=r.flow_version AND f.author=r.execution_user_id AND f.status IN ('published','targeted')
+ JOIN flow_trigger_outbox t ON t.id=r.trigger_id AND t.realm=f.realm AND t.bot_scope IS NULL AND t.replay_of_run_id IS NULL
+ JOIN project_automations a ON a.automation_id=r.automation_id AND a.project_id=f.project_id AND a.flow_ref=f.id AND a.enabled
+ WHERE r.id=$1 AND r.generation=$2 AND n.node_id=$3 AND r.execution_user_id=$4
+ AND ((to_jsonb(a)->>'stop_at') IS NULL OR (to_jsonb(a)->>'stop_at')::timestamptz>clock_timestamp())
+ AND r.status='running' AND r.ledger_version=$5
+ AND r.claimed_at>(EXTRACT(EPOCH FROM clock_timestamp())*1000)::bigint-$6
+ AND NOT EXISTS(SELECT FROM flow_manual_requests m WHERE m.trigger_id=r.trigger_id))`, runID, generation, nodeID, executor, durableLedgerVersion, RunExpiry.Milliseconds()).Scan(&active)
+	if err != nil {
+		return err
+	}
+	if !active {
+		return ErrRunFinalized
+	}
+	return nil
 }

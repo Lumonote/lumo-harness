@@ -459,3 +459,9 @@ dshExecution:
 flowAgentTriggers:
   runtimeUrl: ""
   timeout: 10m
+
+# Optional admission of reviewed, read-only llm.answer workflow steps.
+# Both services read the same dedicated LUMO_LLM_CAPACITY_SECRET key.
+llmCapacity:
+  mode: "off"
+  secretName: ""

@@ -205,6 +205,21 @@ func (e *Engine) runControlled(ctx context.Context, def *domain.Definition, inpu
 		if complete == len(nodes) {
 			return result, nil
 		}
+		// On crash recovery the only permitted first action is the exact
+		// deferred answer. Never start a sibling on an unverified checkpoint.
+		if target := recoveredAnswerNode(ctx); target != "" && states[target] != "succeeded" {
+			found := false
+			for _, id := range ready {
+				if id == target {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return result, ErrUnknown
+			}
+			ready = []string{target}
+		}
 		if len(ready) == 0 {
 			return result, ErrWaiting
 		}

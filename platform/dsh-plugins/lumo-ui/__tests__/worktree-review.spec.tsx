@@ -15,6 +15,8 @@ it('archives the selected immutable proposal through the existing task artifact 
   expect(request).toHaveBeenLastCalledWith('/lumo/api/tasks/task/runs/run/artifacts', expect.objectContaining({ method: 'POST', body: JSON.stringify(proposal) }))
   expect(request.mock.calls.some(([path]) => path.includes('repository-publication'))).toBe(false)
   expect(screen.getByRole('status').textContent).toContain('源代码仍需独立审核')
+  expect(screen.getByText('工作树版本与范围').parentElement?.textContent).toContain('HEAD 无法覆盖这些内容')
+  expect(screen.getByText(result.digest)).toBeTruthy()
 })
 it('blocks an inconsistent proposal version without creating an artifact', async () => {
   const request = vi.fn().mockImplementation(async path => path.includes('digest=') ? { kind: 'lumo-worktree-proposal-v1', result: { ...result, digest: 'f'.repeat(64) } } : { session_ref: 's1', results: [result] })

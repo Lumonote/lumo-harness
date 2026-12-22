@@ -5,13 +5,25 @@ import { api, ApiError } from './api.ts'
 import { deliveryOutcome, failureLabel, runLabel, schedulingLabel, type Actor, type Plan, type PlanRow } from './project-plan.ts'
 import { matchingRun, PlanRecovery } from './plan-recovery.tsx'
 import { DeliveryVersions } from './delivery-versions.tsx'
+import { VisualEvidence } from './visual-evidence.tsx'
+import { verificationLabels } from './delivery-checks.ts'
 import { ProjectMemoryPanel } from './project-memory-panel.tsx'
 
-interface Audit { event: string; actor: string; created_at: string; detail?: Record<string, unknown> }
+interface Audit { id?: string; event: string; actor: string; created_at: string; detail?: Record<string, unknown> }
 interface Props { request: RemoteRequest; plan: Plan; row: PlanRow; actor: Actor; editable: boolean; task: string; initialRun?: string; open?: ((id: string) => void) | undefined; refresh(): void }
 
-function auditLabel({ event, detail }: Audit) {
+function auditLabel({ id, event, detail }: Audit) {
   const field = (name: string) => typeof detail?.[name] === 'string' ? detail[name] : ''
+  if (event === 'candidate_observed') {
+    const scope = field('scope')
+    const state = field('state')
+    const label = Object.hasOwn(verificationLabels, state)
+      ? verificationLabels[state as keyof typeof verificationLabels] : '未验证'
+    return ['历史代码核验', scope === 'github_merge_group' ? '合并队列' : scope === 'github_push_head' ? '单仓分支' : '',
+      '当时' + label, Number.isSafeInteger(detail?.attempt) && '第 ' + detail?.attempt + ' 次任务运行',
+      Number.isSafeInteger(detail?.ci_attempt) && '第 ' + detail?.ci_attempt + ' 次 CI 运行',
+      hash(id) && '审计凭据 ' + id, '当前结果请在交付页重新核验'].filter(Boolean).join(' · ')
+  }
   if (event === 'scheduler_failed') {
     return [failureLabel(field('failure_kind')) || '调度失败', Number.isSafeInteger(detail?.attempt) && `第 ${detail?.attempt} 次运行`,
       field('run_id'), field('node_id'), Number.isSafeInteger(detail?.scheduler_attempt) && `第 ${detail?.scheduler_attempt} 次调度`].filter(Boolean).join(' · ')
@@ -64,7 +76,8 @@ export function PlanEvidence(props: Props) {
   const reload = () => { setEpoch(x => x + 1); props.refresh() }
   return <div className="pm-evidence" aria-label="执行轨迹与证据">
     {notice ? <p role={notice.failed ? 'alert' : 'status'}>{notice.message}</p> : null}
-    <EvidenceRead key={JSON.stringify([attempt, epoch, b.run, b.attempt, b.worker, b.node, b.state, b.business, b.updated, b.failure_kind])} {...props}
+    <EvidenceRead key={JSON.stringify([props.actor.realm, props.actor.userId, props.plan.project, props.plan.id, props.plan.revision, props.task,
+      attempt, epoch, b.run, b.attempt, b.worker, b.node, b.state, b.business, b.updated, b.failure_kind])} {...props}
       attempt={attempt} select={value => { setAttempt(value); setNotice(undefined) }} reload={() => { setNotice(undefined); reload() }}
       finish={(message, failed) => { setAttempt(''); setNotice({ message, failed }); reload() }} />
   </div>
@@ -118,6 +131,7 @@ function EvidenceRead(props: Props & { attempt: string; select(id: string): void
       {snapshot.result?.files?.map((f, i) => <small className="pm-dlv-artifact" key={i}><FileTypeIcon path={f.name} size={18}/>受控文件 · {f.name}</small>)}
       {snapshot.artifacts.map(a => <small className="pm-dlv-artifact" key={a.id}><FileTypeIcon path={a.name} size={18}/>{a.name} · {a.sha256 || a.id}</small>)}
       </div>
+      {current ? <VisualEvidence {...props} snapshot={snapshot} busy={busy} setBusy={setBusy} /> : null}
       {current ? <DeliveryVersions {...props} snapshot={snapshot} /> : null}
       {open && request === api && current && props.row.done && snapshot.result?.state === 'COMPLETED' ? <section>
         <button type="button" aria-expanded={memory} onClick={() => setMemory(value => !value)}>复用为项目记忆</button>

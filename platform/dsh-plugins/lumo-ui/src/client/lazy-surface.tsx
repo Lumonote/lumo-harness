@@ -1,4 +1,5 @@
-import { Component, Suspense, lazy, useState, type ComponentType, type ReactNode } from 'react'
+import { Component, Suspense, lazy, useEffect, useState, type ComponentType, type ReactNode } from 'react'
+import { recordTiming, timingNow } from './workbench-timing.ts'
 
 class SurfaceBoundary extends Component<{ children: ReactNode; retry(): void }, { failed: boolean }> {
   override state = { failed: false }
@@ -16,8 +17,20 @@ class SurfaceBoundary extends Component<{ children: ReactNode; retry(): void }, 
 /** React caches rejected lazy promises. Create a fresh type on explicit retry. */
 export function lazySurface<P extends object>(load: () => Promise<ComponentType<P>>) {
   const create = () => lazy(async () => {
+    const start = timingNow()
     const View = await load()
-    return { default: ({ input }: { input: P }) => <View {...input} /> }
+    const loaded = timingNow()
+    recordTiming('import', start)
+    let firstMount = true
+    function MeasuredView({ input }: { input: P }) {
+      useEffect(() => {
+        if (firstMount) { firstMount = false; recordTiming('mount', loaded) }
+      }, [])
+      return <View {...input} />
+    }
+    return { default: function LoadedSurface({ input }: { input: P }) {
+      return <MeasuredView input={input} />
+    } }
   })
   const initial = create()
   return function DeferredSurface(props: P) {

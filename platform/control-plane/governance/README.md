@@ -40,3 +40,16 @@ go test -run '^$' -bench '^BenchmarkWorkforcePostgres$' -benchmem -benchtime=1x 
 | 1,000,000 | 2,917 ms | 329,584 B/op | 0 B/op |
 
 测试期间机器负载明显变化。每档仅采样一次，结果可用于复核查询是否完成和内存分配规模，无法推断生产延迟分位数或不同数据量的性能趋势。
+
+## 代码交付与跨仓联测
+
+[候选提交与独立 CI 检查](./candidate-checks.md) 说明只读连接器、分支与合并队列候选、同计划 2–4 仓联测、审批策略、证据追溯与回退。默认不启用强制检查。
+
+## 任务澄清与答复回执
+
+先部署迁移 `072_task_questions.sql` 和治理服务。常规收件箱含 `questions: true` 时，工作台可调用 `GET /v1/workforce/questions` 查询本人参与的问题，按 `next_cursor` 继续翻页。任务页通过 `GET /v1/tasks/{taskID}/questions` 获取当前运行、能否提问和每条问题的可用操作。撤权或切换身份后须丢弃旧列表和游标。
+
+- 当前任务指定的人工执行者可提问，答复人默认是委托人，也可以指定有该任务协作写权限的成员。答复人可提出转交并撤回，候选人可接手或拒绝。接手只转交问题的答复权。执行授权、工具批准、交付验收仍用原有流程。
+- 在同一任务地址用 `POST` 提交 `realm`、`user`、`operation_id`（小写 UUID）、`run_id`、`attempt`、`action` 与 `expected_revision`。新问题用 `ask`、修订 0 及 `text`，其余操作附 `id` 和当前修订。转交用 `offer` 及 `target_user_id`，答复用 `answer` 及 `text`。文本上限 4000 字符。响应丢失时原样重试返回同一收据。冲突后重新查询，禁止对新运行自动重发。
+- 答复落库后须由原执行者分别认领、确认接收、报告已继续。打开页面不会触发回执。人工报告只代表当事人确认，无法证明进程状态或验收通过。运行、节点、执行者失效时原问题只读，不自动迁移。自动接收仅开放给[显式授权的澄清文本任务](./runtime-questions.md)。
+- 集群调度循环每 30 秒采样当前运行中已答复但未确认接收的问题。`lumo_governance_answers_pending` 为总量，`lumo_governance_answers_overdue` 为等待至少 5 分钟的数量，`lumo_governance_answers_oldest_seconds` 为最老等待时长。撤权尚未处置的积压仍计入。用 `lumo_governance_answers_sample_timestamp_seconds` 排除过期采样，多个实例读取同一数据库时取最大值，避免叠加。

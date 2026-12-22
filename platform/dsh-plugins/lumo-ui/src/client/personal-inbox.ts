@@ -12,12 +12,13 @@ export interface InboxEntry {
   business?: string
 }
 export interface ReportNotice { project: string; selected: string; generated: string }
-export interface InboxPage { realm?:string; user?:string; actions?:boolean; notices?: ReportNotice[]; items: InboxEntry[]; total: number; unread: number; next_cursor: string }
+export interface InboxPage { realm?:string; user?:string; actions?:boolean; questions?:boolean; notices?: ReportNotice[]; items: InboxEntry[]; total: number; unread: number; next_cursor: string }
 
 export function isInboxPage(value: unknown): value is InboxPage {
   if (!value || typeof value !== 'object') return false
   const page = value as Partial<InboxPage>
   return (page.actions===undefined || typeof page.actions==='boolean')
+    && (page.questions===undefined || typeof page.questions==='boolean')
     && (page.notices===undefined || Array.isArray(page.notices) && page.notices.every(n=>n && typeof n.project==='string'
       && /^[A-Za-z0-9_.:-]{1,160}$/u.test(n.project) && /^(daily|weekly):\d{4}-\d{2}-\d{2}$/u.test(n.selected) && Number.isFinite(Date.parse(n.generated))))
     && Array.isArray(page.items) && Number.isSafeInteger(page.total) && page.total! >= 0 && Number.isSafeInteger(page.unread) && page.unread! >= 0 && page.unread! <= page.total!

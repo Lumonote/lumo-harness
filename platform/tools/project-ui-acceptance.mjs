@@ -148,6 +148,14 @@ export async function runProjectUI(path, { dependenciesOnly = false } = {}) {
       }
       await page.goto(pathToFileURL(path).href)
       if (dependenciesOnly) { await verifyDependencies(); await page.close(); continue }
+      await button('线程核查').click()
+      await page.getByText('回合已结束，命令回执待补齐', { exact: true }).waitFor()
+      await shot('thread-receipt')
+      await button('核对回执').click()
+      await page.getByText('已核对现有回合，未重新执行任务。', { exact: true }).waitFor()
+      await page.getByText('本页没有需核查的可见命令。', { exact: true }).waitFor()
+      assert.equal(await button('核对回执').count(), 0)
+      await button('线程核查').click()
       await button('使用示例计划').click()
       assert.equal(await page.locator('.pm-editor > label > textarea').first().inputValue(), '示例项目 · 发布复盘')
       assert.equal(await page.locator('.pm-editor > details').count(), 4)

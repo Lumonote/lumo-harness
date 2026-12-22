@@ -93,7 +93,8 @@ func TestProjectPlanDeliveryProjection(t *testing.T) {
  INSERT INTO governance_task_audit(id,realm,task_id,event,actor,detail)
  SELECT 'complete',realm,task_id,'complete','approver',jsonb_build_object('independent_review',jsonb_build_object('verified',true,'producer_run_id',id,'manifest_digest',repeat('e',64),'review_run_id','review'),'integration_verdict','pass','note','hidden-review')
  FROM governance_task_runs;`)
-	if got := read("u1"); len(got) != 1 || got[0].Gate != "pass" || got[0].Actor != "approver" || got[0].ReviewRun != "review" || len(got[0].Files) != 2 || got[0].Files[0].Name != "src/file.ts" || got[0].Files[1].Name != "report.pdf" {
+	if got := read("u1"); len(got) != 1 || got[0].Gate != "pass" || got[0].Actor != "approver" || got[0].ReviewRun != "review" || len(got[0].Files) != 2 || got[0].Files[0].Name != "src/file.ts" || got[0].Files[1].Name != "report.pdf" ||
+		got[0].Verification == nil || got[0].Verification.State != "unverified" || got[0].Verification.Combination != "unsupported" {
 		t.Fatal(got)
 	}
 	if got := read("u2"); len(got) != 0 {

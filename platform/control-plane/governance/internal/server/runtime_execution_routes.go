@@ -13,6 +13,7 @@ func (s *Server) registerRuntimeExecutionRoutes(mux *http.ServeMux) {
 	mux.Handle("PUT /v1/runtime/task-runs/{runID}/result", requireToken(http.HandlerFunc(s.runtimeTaskResult)))
 	mux.Handle("GET /v1/runtime/task-runs/{runID}/progress", requireToken(http.HandlerFunc(s.runtimeTaskProgress)))
 	mux.Handle("PUT /v1/runtime/task-runs/{runID}/progress", requireToken(http.HandlerFunc(s.runtimeTaskProgress)))
+	mux.Handle("POST /v1/runtime/task-runs/{runID}/questions", requireToken(http.HandlerFunc(s.runtimeQuestion)))
 	mux.Handle("GET /v1/runtime/workers/{workerID}/nodes", requireToken(http.HandlerFunc(s.workerNodes)))
 	mux.Handle("GET /v1/runtime/devices", requireToken(http.HandlerFunc(s.runtimeDevices)))
 }
