@@ -45,11 +45,15 @@ async function agent(events: string[], output = '已按人民币计算') {
 
 type Step = 'ask' | 'poll' | 'claim' | 'consume' | 'resume'
 type Command = {action: Step; operation_id: string; expected_revision?: number; id?: string}
+function progressURL(input: string | URL | Request) {
+  const url = new URL(input instanceof Request ? input.url : input)
+  return url.pathname.endsWith('/progress') ? url : undefined
+}
 function authority(events: string[], intercept?: (cmd: Command) => Response | undefined) {
   const calls: Command[] = []
   const status = { ask: 'open', poll: 'answered', claim: 'claimed', consume: 'consumed', resume: 'resumed' }
   const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
-    if (String(url).endsWith('/progress')) return Response.json({can_update:false})
+    if (progressURL(url)) return Response.json({can_update:false})
     const cmd = JSON.parse(String(init?.body)) as Command
     calls.push(cmd)
     events.push(cmd.action)
@@ -92,9 +96,16 @@ it('uses the dispatch loop, consumes the exact reply before the no-tool turn and
         worker_id:'agent:writer', session_ref:e.sessionRef, instance_id:e.instanceId, question_token:e.questionToken})
     }
     for (const [url,init] of fetcher.mock.calls) {
-      if (String(url).endsWith('/progress')) continue
+      expect(init).toMatchObject({redirect:'error',headers:{authorization:'Bearer service','x-lumo-realm':'realm'}})
+      const progress = progressURL(url)
+      if (progress) {
+        expect(init?.method).toBe('GET')
+        expect(progress.origin + progress.pathname).toBe(config.governanceUrl+'/v1/runtime/task-runs/run-1/progress')
+        expect(Object.fromEntries(progress.searchParams)).toEqual({node_id:config.nodeId,session_ref:e.sessionRef})
+        continue
+      }
       expect(url).toBe(config.governanceUrl+'/v1/runtime/task-runs/run-1/questions')
-      expect(init).toMatchObject({method:'POST',redirect:'error',headers:{authorization:'Bearer service','x-lumo-realm':'realm'}})
+      expect(init?.method).toBe('POST')
     }
     expect(requests[0]?.tools ?? []).toEqual([])
     const model = JSON.stringify(requests[0])
