@@ -8,15 +8,16 @@ import * as UserAuth from '../src/index.ts'
 import { closeAuthProxy, listenAuthProxy } from '../src/proxy.ts'
 
 function provideBrowserCredentials(ctx: Context): void {
-  let record: unknown
+  // The signer and login revocation ledger persist independent records.
+  const records = new Map<string, unknown>()
   ctx.provide('credentials' as never, {
-    readRecord: () => Promise.resolve(record),
-    async modifyRecord(_key: unknown, mutate: (current: unknown) => Promise<unknown>) {
-      const next = await mutate(record)
-      if (next !== undefined) record = next
-      return record
+    readRecord: (key: string) => Promise.resolve(records.get(key)),
+    async modifyRecord(key: string, mutate: (current: unknown) => Promise<unknown>) {
+      const next = await mutate(records.get(key))
+      if (next !== undefined) records.set(key, next)
+      return records.get(key)
     },
-    deleteRecord: () => { record = undefined; return Promise.resolve() },
+    deleteRecord: (key: string) => { records.delete(key); return Promise.resolve() },
   } as never)
 }
 

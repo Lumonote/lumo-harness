@@ -26,7 +26,7 @@ interface BrowserConnection {
   readonly authentication?: object
   admit(request: IncomingMessage): { peer: object } | { rejection: number }
 }
-interface ServiceContext { get(name: string): unknown }
+interface ServiceContext { get(name: string): unknown; inject?: Context['inject'] }
 const PREFIX = '/lumo/api/computer-use'
 
 function json(res: ServerResponse, status: number, value: unknown): void {
@@ -53,38 +53,56 @@ async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
   return value as Record<string, unknown>
 }
 
+/** Each local route stays mounted while the optional authentication provider reloads. */
+export function createBrowserGuard(ctx: ServiceContext) {
+  // Connection.admit reads its authentication sub-service in the caller's
+  // Cordis scope. A plain get('connection') on a webServer-only scope throws.
+  let scope: ServiceContext | undefined
+  let browserAuth: { credentials: object; ready: Promise<BrowserAuth> } | undefined
+  ctx.inject?.(['connection', 'connection.authentication'], active => {
+    scope = active
+    active.effect(() => () => { scope = undefined; browserAuth = undefined }, 'lumo-ui: browser admission')
+  })
+  return async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
+    // Older standalone hosts expose only connection and its exact browser Peer.
+    const source = ctx.get('connection.authentication') === undefined ? ctx : scope
+    const connection = source?.get('connection') as BrowserConnection | undefined
+    if (connection === undefined) { json(res, 503, { error: 'browser_auth_unavailable' }); return false }
+    const admission = connection.admit(req)
+    if ('rejection' in admission) { json(res, admission.rejection, { error: 'browser_auth_required' }); return false }
+    if (connection.authentication === undefined) {
+      if (admission.peer !== connection.browserPeer) { json(res, 403, { error: 'browser_auth_required' }); return false }
+    } else {
+      // Token authentication now owns a separate browser Peer. Both browser
+      // and API cookies carry an owner principal, so Peer kind is insufficient.
+      // The live provider checks revocation in admit(). This second verifier
+      // distinguishes a signed browser login from an admitted API operator.
+      const credentials = ctx.get('credentials') as Parameters<typeof BrowserAuth.create>[1] | undefined
+      if (credentials === undefined) { json(res, 503, { error: 'browser_auth_unavailable' }); return false }
+      try {
+        if (browserAuth?.credentials !== credentials) browserAuth = { credentials, ready: BrowserAuth.create(ctx, credentials, 30) }
+        const auth = await browserAuth.ready
+        const secure = (ctx.get('webServer') as { protocol?: string } | undefined)?.protocol === 'https:'
+        if (auth.authenticateBrowser(req, secure) === undefined) { json(res, 403, { error: 'browser_auth_required' }); return false }
+      } catch {
+        browserAuth = undefined
+        json(res, 503, { error: 'browser_auth_unavailable' }); return false
+      }
+    }
+    return true
+  }
+}
+
 /** Separate, more-specific prefix so the general platform API cannot bypass these checks. */
 export function computerUseHandler(ctx: ServiceContext, local: boolean, platform = process.platform, systemRelease = osRelease(), installed = process.env['LUMO_PACKAGED_COMPUTER_USE'] !== '0') {
   // Compare after body transfer: a stop must invalidate an earlier enable even
   // when that enable's request body arrives after the stop has completed.
   let controlRevision = 0
-  let browserAuth: { credentials: object; ready: Promise<BrowserAuth> } | undefined
+  const admit = local ? createBrowserGuard(ctx) : undefined
   const macNativeSupport = platform === 'darwin' && Number.parseInt(systemRelease.split('.')[0] ?? '', 10) >= 23
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    if (!local) { json(res, 404, { error: 'computer_use_local_only' }); return }
-    const connection = ctx.get('connection') as BrowserConnection | undefined
-    if (connection === undefined) { json(res, 503, { error: 'browser_auth_unavailable' }); return }
-    const admission = connection.admit(req)
-    if ('rejection' in admission) { json(res, admission.rejection, { error: 'browser_auth_required' }); return }
-    if (connection.authentication === undefined) {
-      if (admission.peer !== connection.browserPeer) { json(res, 403, { error: 'browser_auth_required' }); return }
-    } else {
-      // Token authentication now owns a separate browser Peer. Both browser
-      // and API cookies carry an owner principal, so Peer kind is insufficient.
-      // Reuse the provider's signed browser-cookie verifier after admission has
-      // already enforced Host/Origin, expiry and configured authentication.
-      const credentials = ctx.get('credentials') as Parameters<typeof BrowserAuth.create>[1] | undefined
-      if (credentials === undefined) { json(res, 503, { error: 'browser_auth_unavailable' }); return }
-      try {
-        if (browserAuth?.credentials !== credentials) browserAuth = { credentials, ready: BrowserAuth.create(ctx, credentials, 30) }
-        const auth = await browserAuth.ready
-        const secure = (ctx.get('webServer') as { protocol?: string } | undefined)?.protocol === 'https:'
-        if (!auth.isAuthenticated(req, secure)) { json(res, 403, { error: 'browser_auth_required' }); return }
-      } catch {
-        browserAuth = undefined
-        json(res, 503, { error: 'browser_auth_unavailable' }); return
-      }
-    }
+    if (!admit) { json(res, 404, { error: 'computer_use_local_only' }); return }
+    if (!await admit(req, res)) return
 
     const pathname = new URL(req.url ?? '/', 'http://local.invalid').pathname
     const action = pathname === PREFIX ? 'status' : pathname === `${PREFIX}/enable` ? 'enable' : pathname === `${PREFIX}/stop` ? 'stop' : undefined

@@ -17,6 +17,8 @@
   "dependencies": {
     "@deepseek-ai/cordis": "link:../../../deepseek-harness/vendor/cordis",
     "@deepseek-ai/dsh-session": "link:../../../deepseek-harness/packages/core/session",
+    "@deepseek-ai/dsh-session-data": "link:../../../deepseek-harness/packages/core/session-data",
+    "@deepseek-ai/dsh-session-store": "link:../../../deepseek-harness/packages/core/session-store",
     "@deepseek-ai/dsh-tools": "link:../../../deepseek-harness/packages/core/tools",
     "@deepseek-ai/schemastery": "link:../../../deepseek-harness/vendor/schemastery",
     "ioredis": "^5.4.0",

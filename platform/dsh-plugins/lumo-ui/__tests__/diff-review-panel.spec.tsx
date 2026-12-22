@@ -7,11 +7,14 @@ const row = { version: 1, session_id: 's1', agent_id: 'agent1', model_id: 'model
 function submit() { fireEvent.change(screen.getByRole('textbox'), { target: { value: 's1' } }); fireEvent.click(screen.getByRole('button', { name: '读取变更' })) }
 describe('diff review UI', () => {
   it('shows attributed changes with old/new line numbers', async () => {
-    const request = vi.fn().mockResolvedValue({ session_ref: 's1', entries: [row] })
+    const request = vi.fn().mockResolvedValue({ session_ref: 's1', entries: [{ ...row, before: 'same\nold', after: 'same\nnew' }] })
     render(<DiffReviewPanel request={request} />); submit()
-    expect(await screen.findByRole('table', { name: 'code.ts 代码变更' })).toBeTruthy()
-    expect(screen.getByRole('table').textContent).toContain('−old')
-    expect(screen.getByRole('table').textContent).toContain('+new')
+    const table = await screen.findByRole('table', { name: 'code.ts 代码变更' })
+    expect(table.textContent).toContain('−old')
+    expect(table.textContent).toContain('+new')
+    expect(table.querySelector('tr.lumo-diff-added')?.getAttribute('title')).toBe('Agent agent1 · model1 · s1')
+    expect(table.querySelector('tr.lumo-diff-removed')?.getAttribute('title')).toBe('Agent agent1 · model1 · s1')
+    expect(table.querySelector('tr.lumo-diff-context')?.getAttribute('title')).toBeNull()
     expect(screen.getByText(/agent1 · provider\/model1/u)).toBeTruthy()
     expect(request).toHaveBeenCalledWith('/lumo/api/diff-review?session=s1')
   })

@@ -94,7 +94,10 @@ it('opens readonly files without edit controls and publishes a historic draft ag
   await waitFor(() => expect((screen.getByLabelText('Markdown 正文') as HTMLTextAreaElement).disabled).toBe(false))
   fireEvent.click(screen.getByText('历史版本')); fireEvent.click(await screen.findByText('载入 v1 为草稿'))
   await waitFor(() => expect((screen.getByLabelText('Markdown 正文') as HTMLTextAreaElement).value).toBe('historic'))
-  fireEvent.click(screen.getByText('保存并更新检索'))
+  // The editor publishes its save handle in an effect after rendering the draft.
+  const save = screen.getByRole<HTMLButtonElement>('button', { name: '保存并更新检索' })
+  await waitFor(() => expect(save.disabled).toBe(false))
+  fireEvent.click(save)
   await waitFor(() => expect(writes).toHaveLength(1))
   expect(writes[0]!.headers).toMatchObject({ 'X-Lumo-Expected-Revision': '3' })
   expect(new TextDecoder().decode(writes[0]!.body as Uint8Array)).toBe('historic')

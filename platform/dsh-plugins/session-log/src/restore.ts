@@ -15,8 +15,8 @@
  *
  * # 走的是 `SessionStore.prepare` + `enter` + `announce` + `flush`
  *
- * alpha.2 的 `SessionStore.prepare` 直接接受会话 id、header 和复制日志种子，并由 Store
- * 补齐恢复标记。进入并发布会话后调用 Store 的 `flush`，失败时摘下已进入的会话。
+ * 先校验复制日志，绑定当前节点的会话状态服务，再由 Store 补齐恢复标记。
+ * 进入并发布会话后调用 Store 的 `flush`，失败时摘下已进入的会话。
  *
  * # 四处**固有损失**，调用方必须知道（都不会报错，只会让重建出来的会话与原来不同）
  *
@@ -41,6 +41,7 @@
  * 而不伪造空历史」是同一条规矩。
  */
 import {
+  checkSessionLog,
   SESSION_FORMAT_VERSION,
   SessionId,
   SessionLogOffset,
@@ -48,6 +49,7 @@ import {
   type SessionEvent,
   type SessionHeader,
 } from '@deepseek-ai/dsh-session'
+import { ArraySessionData } from '@deepseek-ai/dsh-session-data'
 import type { Context } from '@deepseek-ai/cordis'
 
 import type { LogRecord } from '../../../shared/seam-contracts/session-log.ts'
@@ -132,12 +134,11 @@ export async function restoreSession(
   }
 
   const { header, inheritedEventCount } = deriveHeader(sessionRef, events, hints)
-  const session = ctx.sessions.prepare(SessionId(sessionRef), {
-    seed: events,
-    meta: header,
-    inheritedEventCount: SessionLogOffset(inheritedEventCount),
-    eventState: 'detached',
-  })
+  // PG owns this log. Opening or creating a node-local persistence handle
+  // would establish a second writer outside the replication lease.
+  const log = checkSessionLog(header.id, header, events, SessionLogOffset(inheritedEventCount), 'snapshot')
+  const data = new ArraySessionData(log, ctx.sessionData)
+  const session = ctx.sessions.prepare(data, { mode: 'restore' })
 
   const detach = ctx.sessions.enter(session)
   try {

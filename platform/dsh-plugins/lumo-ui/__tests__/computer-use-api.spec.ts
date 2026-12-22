@@ -42,7 +42,7 @@ describe('local computer controls', () => {
   })
   it('requires the actual upstream browser peer for reads and writes', async () => {
     const test = fixture()
-    for (const admission of [{ rejection: 401 }, { rejection: 403 }, { peer: {} }]) {
+    for (const admission of [{ rejection: 401 }, { rejection: 403 }, { rejection: 503 }, { peer: {} }]) {
       test.admit.mockReturnValue(admission)
       expect((await test.call()).status).toBe(admission.rejection ?? 403)
       expect((await test.call('/enable', 'POST', { sessionId: 'real-session', controlRevision: 0 })).status).toBe(admission.rejection ?? 403)
@@ -51,6 +51,17 @@ describe('local computer controls', () => {
     expect(test.service.enable).not.toHaveBeenCalled()
     delete test.services['connection']
     expect((await test.call()).status).toBe(503)
+  })
+  it('fails closed if the token verifier cannot initialize after connection admission', async () => {
+    const test = fixture()
+    test.services['connection'] = { admit: test.admit, authentication: {} }
+    expect(await test.call()).toMatchObject({ status: 503, body: { error: 'browser_auth_unavailable' } })
+    test.services['credentials'] = { modifyRecord: async () => { throw Error('unavailable') } }
+    expect(await test.call('/enable', 'POST', { sessionId: 'session-1', controlRevision: 0 })).toMatchObject({
+      status: 503, body: { error: 'browser_auth_unavailable' },
+    })
+    expect(test.service.snapshot).not.toHaveBeenCalled()
+    expect(test.service.enable).not.toHaveBeenCalled()
   })
   it('requires same-origin JSON even after browser admission', async () => {
     const test = fixture()

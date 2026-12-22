@@ -55,7 +55,17 @@ export function DiffReviewPanel({ request, initialSession = '' }: { request: Req
     {filtered?.map(entry => <details className="lumo-diff-entry" key={`${session}:${entry.seq}:${entry.call_id}:${entry.version_digest ?? ''}`} open={filtered.length === 1}>
       <summary><b>{entry.file}</b><span>{entry.agent_id} · {entry.provider_id}/{entry.model_id}</span></summary>
       <p className="lumo-diff-source">会话 {entry.session_id} · 工具 {entry.tool} · 调用 {entry.call_id} · 记录 {entry.seq}{entry.version_digest ? ` · 版本 ${entry.version_digest.slice(0, 12)}` : ''}</p>
-      <div className="lumo-diff-scroll"><table aria-label={`${entry.file} 代码变更`}><thead><tr><th>原行</th><th>新行</th><th>变更</th></tr></thead><tbody>{diffHunks(entry.before, entry.after).map((hunk, index) => <Fragment key={index}><tr className="lumo-diff-hunk"><td colSpan={3}><code>@@ -{hunk.oldStart},{hunk.oldCount} +{hunk.newStart},{hunk.newCount} @@</code></td></tr>{hunk.lines.map((line, i) => <tr className={`lumo-diff-${line.kind}`} key={i}><td>{line.oldLine ?? ''}</td><td>{line.newLine ?? ''}</td><td><code>{line.kind === 'added' ? '+' : line.kind === 'removed' ? '−' : ' '}{line.text}</code></td></tr>)}</Fragment>)}</tbody></table></div>
+      <div className="lumo-diff-scroll"><table aria-label={`${entry.file} 代码变更`}>
+        <thead><tr><th>原行</th><th>新行</th><th>变更</th></tr></thead>
+        <tbody>{diffHunks(entry.before, entry.after).map((hunk, index) => <Fragment key={index}>
+          <tr className="lumo-diff-hunk"><td colSpan={3}><code>@@ -{hunk.oldStart},{hunk.oldCount} +{hunk.newStart},{hunk.newCount} @@</code></td></tr>
+          {hunk.lines.map((line, i) => <tr className={`lumo-diff-${line.kind}`} key={i}
+            title={line.kind === 'context' ? undefined : `Agent ${entry.agent_id} · ${entry.model_id} · ${entry.session_id}`}>
+            <td>{line.oldLine ?? ''}</td><td>{line.newLine ?? ''}</td>
+            <td><code>{line.kind === 'added' ? '+' : line.kind === 'removed' ? '−' : ' '}{line.text}</code></td>
+          </tr>)}
+        </Fragment>)}</tbody>
+      </table></div>
       <DiffComments key={entry.version_digest ?? String(entry.seq)} entry={entry} request={request} comments={comments.filter(row => belongs(row, entry) && matches(row))} enabled={canComment} stateEnabled={stateEnabled} refresh={() => void load()} added={comment => setComments(rows => rows.some(row => row.id === comment.id) ? rows : [...rows, comment])} />
     </details>)}
     {entries?.length === 200 ? <p>当前显示最近 200 条编辑记录。</p> : null}

@@ -102,7 +102,8 @@ async function checkDiffReview(page, options, report, viewport) {
   await session.fill('ui-fixture-empty')
   assert.equal(await panel.getByRole('table').count(), 0, 'Changing session retained stale diff records')
   await load.click()
-  await panel.getByRole('status').filter({ hasText: '此会话暂无可审阅的编辑记录' }).waitFor()
+  await panel.getByRole('status').filter({ hasText: '此会话暂无工具级编辑记录' }).waitFor()
+  assert.equal(await panel.getByRole('table').count(), 0, 'Empty session displayed diff records')
   await recordPage(page, options, report, `${viewport}-diff-review-empty`)
 }
 
