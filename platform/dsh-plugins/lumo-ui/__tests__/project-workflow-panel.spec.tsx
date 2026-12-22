@@ -3,6 +3,8 @@ import { act } from 'react'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProjectWorkflowPanel, workflowChecks } from '../src/client/project-workflow-panel.tsx'
+import { taskSnapshot } from '../src/client/worktree-evidence.tsx'
+import { WorkflowTiming, firstCheck } from '../src/client/workflow-timing.tsx'
 import { RoleRoomConversation } from '../src/client/role-room-conversation.tsx'
 import { RoleRoomCreate } from '../src/client/role-room-create.tsx'
 import { useRoleRooms } from '../src/client/use-role-rooms.ts'
@@ -188,9 +190,42 @@ describe('project workflow editing and evidence', () => {
       review: { verdict: 'approved', summary: '已核对搜索与空结果', findings: [], commit: 'd'.repeat(40), roleId: 'reviewer' } }
     render(<ProjectWorkflowPanel room={{ ...room, workflows: [finished] }} busy={false} action={action} stop={vi.fn()} inspect={inspect} />)
     expect(screen.getByText('+search()')).toBeTruthy(); expect(screen.getByText('12 tests passed')).toBeTruthy(); expect(screen.getByText('独立评审通过')).toBeTruthy()
+    const snapshot = screen.getByText('工作树版本与范围').parentElement?.textContent
+    expect(snapshot).toContain('工作树基线 未记录有效版本')
+    expect(snapshot).toContain('采集时 HEAD ' + 'd'.repeat(40))
     expect(action).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: '执行详情', hidden: true })); expect(inspect).toHaveBeenCalledWith('task-session')
     fireEvent.click(screen.getByRole('button', { name: '合并到 main' })); await waitFor(() => expect(action).toHaveBeenCalledWith({ action: 'merge', runId: run.id }))
+  })
+
+  it('keeps the logical workflow, workspace key and task distinct in the read-only evidence', () => {
+    const workspace = { runId: '5'.repeat(24), taskId: 'task-search', path: '/private/work', branch: 'review', baseCommit: 'a'.repeat(40) }
+    const task = { ...run.tasks[0]!, workspace, repositoryId: 'api',
+      changes: { head: 'b'.repeat(40), status: ' M secret.ts', files: ['secret.ts'], stat: '', diff: 'private', truncated: true } }
+    const workflow = { ...run, tasks: [task] }
+    const record = taskSnapshot(workflow, task)
+    expect(record).toMatchObject({run: run.id, task: 'search', workspaceRun: workspace.runId, base: workspace.baseCommit,
+      repository:'api', dirty:true, incomplete:true, files:1})
+    expect(JSON.stringify(record)).not.toMatch(/private|secret/u)
+    workspace.taskId = 'task-other'
+    expect(taskSnapshot(workflow, task)).toBeUndefined()
+  })
+
+  it('measures the first matching local check and keeps failures and missing outcomes visible', () => {
+    const check = { id:'ui', command:'test', args:[] }
+    const result = { ...check, output:'', state:'passed' as const, exitCode:0, truncated:false, commit:'a'.repeat(40),
+      startedAt:now, finishedAt:new Date(Date.parse(now)+40).toISOString() }
+    const current: ProjectWorkflow = {...run, state:'ready', checks:[check], results:[result], commit:result.commit}
+    expect(firstCheck(current)).toEqual({ms:40,passed:true})
+    expect(firstCheck({...current, commit:'f'.repeat(40)})).toBeUndefined()
+    expect(firstCheck({...current, results:[{...result,candidate:'old'}]})).toBeUndefined()
+    expect(firstCheck({...current, results:[{...result,exitCode:null}]})).toBeUndefined()
+    expect(firstCheck({...current, results:[{...result,command:'other'}]})).toBeUndefined()
+    const series = Array.from({length:20}, (_,i) => ({...current, id:String(i), results:[{...result,
+      finishedAt:new Date(Date.parse(now)+i+1).toISOString(), ...(i ? {} : {state:'failed' as const,exitCode:1})}]}))
+    render(<WorkflowTiming run={current} runs={[...series,{...current,results:[]}]}/>)
+    expect(screen.getByText(/首项失败 1 次，待确认或缺少记录 1 次/u)).toBeTruthy()
+    expect(screen.getByText('P50 10 ms · P95 19 ms')).toBeTruthy()
   })
 
   it('preserves failed runs and creates a new run when reusing configuration', async () => {
@@ -298,5 +333,37 @@ describe('workflow conversation integration', () => {
     await act(async () => EventSourceStub.sources[0]!.emit('room.changed', { identity, change: { id: room.id, revision: 2, busy: true, workflows: [active], roleSessions: {}, refresh: true } }))
     await waitFor(() => expect(screen.getByTestId('state').textContent).toBe('running'))
     await waitFor(() => expect(screen.getByTestId('asks').textContent).toBe('task-approval'))
+  })
+})
+
+describe('mapped repository workflow controls', () => {
+  it('uses approved repository IDs and preserves the explicit per-repo commands', async () => {
+    const action = vi.fn(async (_body: Record<string, unknown>) => true)
+    const repositoryOptions = {hostId: 'workspace-a', revision: 4, ids: ['api', 'docs']}
+    render(<ProjectWorkflowPanel room={{...room, repositoryOptions}} initialGoal="update" action={action} busy={false} stop={vi.fn()} inspect={vi.fn()} />)
+    fireEvent.click(screen.getByRole('checkbox', {name: 'api'}))
+    fireEvent.change(screen.getByLabelText('项目验收命令'), {target: {value: '["npm","test"]\n{"repositoryId":"api","argv":["go","test","./..."]}'}})
+    fireEvent.click(screen.getByRole('button', {name: '创建计划'}))
+    await waitFor(() => expect(action).toHaveBeenCalledOnce())
+    expect(action.mock.calls[0]![0]).toMatchObject({
+      repositories: { ...repositoryOptions, ids: ['api'] },
+      checks: [{command: 'npm', args: ['test']}, {repositoryId: 'api', command: 'go', args: ['test','./...']}],
+    })
+  })
+  it('keeps the merged repository read-only and pins the entire candidate on the remaining action', async () => {
+    const action = vi.fn(async (_body: Record<string, unknown>) => true)
+    const workflow: ProjectWorkflow = { ...run, state:'ready', commit:'f'.repeat(40), group:{
+      hostId:'workspace-a', revision:4, merged:['main'], peers:[{
+        id:'api', repository:{...run.repository, branch:'dev'}, rules:run.rules, commit:'1'.repeat(40),
+      }],
+    }}
+    render(<ProjectWorkflowPanel room={{...room, workflows:[workflow]}} action={action} busy={false} stop={vi.fn()} inspect={vi.fn()} />)
+    expect(screen.queryByRole('button', {name:'合入 main · main'})).toBeNull()
+    fireEvent.click(screen.getByRole('button', {name:'合入 api · dev'}))
+    await waitFor(() => expect(action).toHaveBeenCalledOnce())
+    const body = action.mock.calls[0]![0]
+    expect(body).toMatchObject({action:'merge', repositoryId:'api'})
+    expect(body.candidate).toContain(workflow.commit)
+    expect(body.candidate).toContain('1'.repeat(40))
   })
 })

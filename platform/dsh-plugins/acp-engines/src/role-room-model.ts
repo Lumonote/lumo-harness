@@ -23,7 +23,7 @@ export interface RoomTurn extends PromptContext { attachments?: ChatAttachment[]
 export interface RoomAppearance { logo: string; color: string }
 export interface RoomHandoff { roomId: string; summary: string; createdAt: string }
 export interface RoleRoom extends SessionScope { brief?: RoomBrief; appearance?: RoomAppearance; id: string; name: string; cwd: string; coordinatorId: string; roles: RoomRole[]; turns: RoomTurn[]; createdAt: string; archived?: boolean; pinned?: boolean; revision?: number; updatedAt?: string; handoff?: RoomHandoff; workflows?: ProjectWorkflow[] }
-export interface RoomView extends RoleRoom { sessionStates: Record<string, string>; sessionModels?: Record<string, SessionModels>; busy: boolean; error?: string }
+export interface RoomView extends RoleRoom { repositoryOptions?: import('./project-workflow-model.ts').RepositorySelection; sessionStates: Record<string, string>; sessionModels?: Record<string, SessionModels>; busy: boolean; error?: string }
 export type RoomSummary = Pick<RoomView, 'id' | 'name' | 'cwd' | 'busy' | 'appearance' | 'archived' | 'pinned' | 'revision' | 'handoff'> & { preview?: string; updatedAt?: string; engineIds?: string[] }
 export type RoomConfig = Pick<RoleRoom, 'id' | 'name' | 'cwd' | 'coordinatorId' | 'roles' | 'appearance' | 'brief'>
 export type TurnInput = Pick<RoomTurn, 'id' | 'text' | 'mode' | 'targetRoleId' | 'attachments' | 'skills' | 'files'>

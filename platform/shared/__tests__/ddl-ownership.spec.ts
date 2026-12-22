@@ -290,6 +290,8 @@ const governanceStore = 'control-plane/governance/internal/store'
 const governanceBase = { files: [`${governanceStore}/store.go`], constName: 'DDL' }
 const governanceProgress = { files: [`${governanceStore}/task_progress.go`], constName: 'taskProgressDDL' }
 const projectEmbeds = [
+  { go: 'task_questions.go', sql: 'task_questions.sql' },
+  { go: 'runtime_questions.go', sql: 'runtime_questions.sql' },
   { go: 'project_plans.go', sql: 'project_plans.sql' },
   { go: 'project_manager.go', sql: 'project_operations.sql' },
   { go: 'manager_notices.go', sql: 'manager_notices.sql' },
@@ -350,12 +352,14 @@ const SHAPE_CHECKS: Array<{ label: string; a: DdlSource; b: DdlSource; prerequis
     prerequisites: governanceBase,
   },
   {
-    label: '项目计划、巡检与通知（Go governance ↔ 迁移 063/064/067/069）',
+    label: '项目计划、巡检、通知与人工和运行时问答（Go governance ↔ 迁移 063/064/067/069/072/073）',
     a: { files: [
       `${MIGRATION_DIR}/063_project_plans.sql`,
       `${MIGRATION_DIR}/064_project_operations.sql`,
       `${MIGRATION_DIR}/067_manager_notices.sql`,
       `${MIGRATION_DIR}/069_progress_facts.sql`,
+      `${MIGRATION_DIR}/072_task_questions.sql`,
+      `${MIGRATION_DIR}/073_runtime_questions.sql`,
     ] },
     b: governanceProjects,
     prerequisites: [governanceBase, governanceProgress],
@@ -437,8 +441,13 @@ const SHAPE_CHECKS: Array<{ label: string; a: DdlSource; b: DdlSource; prerequis
     prerequisites: { files: ['control-plane/governance/internal/store/store.go'], constName: 'DDL' },
   },
   {
-    label: 'Thread 异步命令（Go collaborator ↔ 迁移 016/053）',
-    a: {files: [`${MIGRATION_DIR}/016_collaborator_thread_commands.sql`, `${MIGRATION_DIR}/053_thread_round_cleanup_delegation.sql`]},
+    label: '单仓和组合交付候选检查策略（Go governance ↔ 迁移 071/075）',
+    a: { files: [`${MIGRATION_DIR}/071_candidate_checks.sql`, `${MIGRATION_DIR}/075_candidate_combinations.sql`] },
+    b: { files: [`${governanceStore}/candidate_checks.go`], constName: ['candidateChecksDDL', 'candidateCombinationsDDL'] },
+  },
+  {
+    label: 'Thread 异步命令（Go collaborator ↔ 迁移 016/053/070）',
+    a: {files: [`${MIGRATION_DIR}/016_collaborator_thread_commands.sql`, `${MIGRATION_DIR}/053_thread_round_cleanup_delegation.sql`, `${MIGRATION_DIR}/070_thread_command_audit.sql`]},
     b: {files: ['control-plane/collaborator/internal/store/thread_commands.go'], constName: 'threadCommandsDDL'},
     prerequisites: {files: ['control-plane/collaborator/internal/store/store.go'], constName: 'DDL'},
   },

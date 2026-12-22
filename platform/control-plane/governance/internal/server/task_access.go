@@ -85,10 +85,10 @@ func (s *Server) transitionTask(w http.ResponseWriter, r *http.Request) {
 	} else if _, ok = s.taskParticipant(w, r, c); !ok {
 		return
 	}
-	// 闸门事实随请求进来，而不是在 store 里回查：本切片不新增 PG 表，批级的验证结论
-	// 没有落脚点可存，只能由发起验收的协调者当场给出（缺省即打回，见请求结构体注释）。
-	task, err := s.store.TransitionBusinessTask(r.Context(), c.realm, r.PathValue("taskID"), strings.TrimSpace(req.Event), c.userID,
-		domain.IntegrationGateFacts{ContractTestsPass: req.ContractTestsPass, SmokePass: req.SmokePass})
+	// The existing integration verdict and independently fetched CI evidence
+	// are evaluated separately. A caller cannot submit the latter.
+	task, err := s.store.TransitionWithCandidate(r.Context(), c.realm, r.PathValue("taskID"), strings.TrimSpace(req.Event), c.userID,
+		domain.IntegrationGateFacts{ContractTestsPass: req.ContractTestsPass, SmokePass: req.SmokePass}, s.candidateApprovalReader(c, task.ID))
 	if err != nil {
 		if errors.Is(err, store.ErrLegacyTask) {
 			writeError(w, http.StatusConflict, "legacy_task", err.Error())

@@ -16,7 +16,7 @@ it('uses opaque claim capability instead of a serialized parent id; teardown rev
  let pending=true;let executing=false
  const f=createThreadDispatch({baseUrl:'http://collab',token:'t',realm:'r',userId:'u',nodeId:'target',registry:{get:async()=>thread} as ThreadRegistryLike,authorize:vi.fn(),pollMs:10,
  local:{start:async i=>{expect(f.authorizeClaim(i)).toBe(true);expect(f.authorizeClaim({...i,parent:{id:'captain'}})).toBe(false);executing=true;return {runId:command.id,summary:'done'}}},
- fetch:vi.fn(async(url,init)=>{if(String(url).endsWith('/claim')){const c=pending?{...command,state:'claimed',claim_token:'a'.repeat(64)}:null;pending=false;return Response.json({command:c})}expect(executing).toBe(true);expect(JSON.parse(String(init?.body))).toMatchObject({node_id:'target',state:'completed',claim_token:'a'.repeat(64)});return Response.json({...command,state:'completed'})}) as typeof fetch})
+ fetch:vi.fn(async(url,init)=>{if(String(url).endsWith('/claim')){const c=pending?{...command,state:'claimed',claim_token:'a'.repeat(64)}:null;pending=false;return Response.json({command:c})}expect(executing).toBe(true);expect(JSON.parse(String(init?.body))).toMatchObject({node_id:'target',state:'completed',claim_token:'a'.repeat(64)});return Response.json({...command,state:'completed',run_id:command.id,summary:'done'})}) as typeof fetch})
  await f.tick();expect(executing).toBe(true);await f.tick();await f.close()
 })
 it('persists waiting input and emits idempotent wake events without directly invoking a model',async()=>{
@@ -122,7 +122,7 @@ it('transports an opaque grant and adopts its real root budget before the target
  expect(saved).toMatchObject({metering_delegation:'grant',meter_session_ref:`thread-authority-${command.id}`})
  expect(JSON.stringify(saved)).not.toContain('root-budget')
  const target=createThreadDispatch({...common,nodeId:'target',meterScope:{bind:vi.fn(),resolve:vi.fn(),adopt,capture:()=>({attribution:{context:{userId:'u',projectId:'p',agentId:'a',componentId:'c',feature:'f'},traceId:'run',budgetScopeRef:'root-budget'},assertCurrent})},
- local:{start:async received=>{expect(await target.budgetScope(received)).toBe('root-budget');return{runId:command.id,summary:'done'}}},fetch:vi.fn(async(url)=>Response.json(String(url).endsWith('/claim')?{command:{...saved,state:'claimed',claim_token:'a'.repeat(64)}}:{...saved,state:'completed'})) as typeof fetch})
+ local:{start:async received=>{expect(await target.budgetScope(received)).toBe('root-budget');return{runId:command.id,summary:'done'}}},fetch:vi.fn(async(url)=>Response.json(String(url).endsWith('/claim')?{command:{...saved,state:'claimed',claim_token:'a'.repeat(64)}}:{...saved,state:'completed',run_id:command.id,summary:'done'})) as typeof fetch})
  await target.tick()
  expect(adopt).toHaveBeenCalledExactlyOnceWith({id:'grant'},'r','captain',`thread-authority-${command.id}`)
  expect(release).toHaveBeenCalledOnce();expect(assertCurrent).toHaveBeenCalledOnce()

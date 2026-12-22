@@ -28,6 +28,7 @@ def check(path, release):
     services = {doc['metadata']['name']: doc for doc in documents if doc['kind'] == 'Service'}
     assert workloads, 'chart rendered no workloads'
     pods = []
+    capacity = {}
     for doc in workloads:
         name, spec = doc['metadata']['name'], doc['spec']
         labels = spec['template']['metadata']['labels']
@@ -63,15 +64,30 @@ def check(path, release):
                     assert mount.get('readOnly') and mount.get('subPath') == 'cordis.patch.yml', f'{name}: patch mount must be read-only'
                     config = next(v for v in pod['volumes'] if v['name'] == 'harness-config')['configMap']
                     assert config['items'][0]['path'] == 'cordis.patch.yml', f'{name}: ConfigMap key mapping mismatch'
-            if container['name'] == 'flows':
-                prefix = name.removesuffix('flows')
-                for variable, target in {
-                    'LUMO_LLM_GATEWAY_URL': 'llm-gateway',
-                    'LUMO_CONNECTOR_GATEWAY_URL': 'connector-gateway',
-                    'LUMO_PROJECTS_URL': 'projects',
-                    'LUMO_GOVERNANCE_URL': 'governance',
-                    'LUMO_KNOWLEDGE_SEAM_URL': 'dsh-node',
-                }.items():
+            worker = container['name']
+            signing_key = 'LUMO_LLM_CAPACITY_SECRET'
+            if worker in ('flows', 'llm-gateway'):
+                mode = env.get('LUMO_LLM_CAPACITY_MODE', {}).get('value')
+                assert mode in ('off', 'shadow', 'auto'), f'{name}: invalid capacity mode'
+                if mode == 'off':
+                    assert signing_key not in env, f'{name}: capacity key present when disabled'
+                else:
+                    ref = env.get(signing_key, {}).get('valueFrom', {}).get('secretKeyRef', {})
+                    assert ref.get('name') and ref.get('key') == signing_key and not ref.get('optional'), f'{name}: invalid capacity key'
+                    capacity[worker] = (mode, ref['name'])
+            else:
+                assert signing_key not in env, f'{name}: unexpected capacity key'
+            if worker in ('flows', 'governance'):
+                prefix = name.removesuffix(worker)
+                targets = {'LUMO_CONNECTOR_GATEWAY_URL': 'connector-gateway'}
+                if worker == 'flows':
+                    targets.update({
+                        'LUMO_LLM_GATEWAY_URL': 'llm-gateway',
+                        'LUMO_PROJECTS_URL': 'projects',
+                        'LUMO_GOVERNANCE_URL': 'governance',
+                        'LUMO_KNOWLEDGE_SEAM_URL': 'dsh-node',
+                    })
+                for variable, target in targets.items():
                     service = services.get(prefix + target)
                     if service:
                         port = next(p['port'] for p in service['spec']['ports'] if p['name'] == ('seam' if target == 'dsh-node' else 'http'))
@@ -83,6 +99,8 @@ def check(path, release):
                 assert doc['kind'] == 'StatefulSet' and 'session-spool' in claims, f'{name}: spool lacks per-pod PVC'
                 assert any(m['name'] == 'session-spool' for m in container['volumeMounts']), f'{name}: spool not mounted'
         pods.append(labels)
+    if capacity:
+        assert len(capacity) == 2 and len(set(capacity.values())) == 1, 'capacity requires a matching gateway and flow service'
     for doc in documents:
         kind, spec = doc['kind'], doc.get('spec', {})
         if kind == 'Service':

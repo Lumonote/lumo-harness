@@ -18,6 +18,8 @@
 
 ### 最新续开发记录
 
+- [2026-12-22 升级换机验收 Checklist](./upgrade-checklist-2026-12-22.md) 按源码交接、Docker 本地回归、平台专项和 11 项发布证据分层。本轮续开发结果待验证。
+- [2026-12-22 Lumo 升级开发与验证记录](./orca-upgrade-implementation-2026-12-22.md) 对照[原升级方案](./orca-upgrade-plan-2026-12-22.md)逐项列出交付范围、使用入口、部署顺序、测试与未验证项。另见[回执故障修复前后对照](./review-evidence/2026-12-22-thread-dispatch.md)、[多仓任务与工作树](./project-repositories-2026-12-22.md)和[升级验收门禁](../platform/deploy/upgrade-acceptance.md)。
 - [2026-12-19 工作台、项目交付与运行恢复](./workbench-and-recovery-2026-12-19.md) 包含功能入口、费用口径、分包与升级顺序。
 - [2026-12-18 项目工作台与运行升级说明](./project-operations-2026-12-18.md) 涵盖排期、交付、站内报告、恢复审批、迁移和上线前验证。
 

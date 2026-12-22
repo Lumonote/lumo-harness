@@ -356,7 +356,7 @@ func (g *Gateway) invoke(ctx context.Context, caller domain.Caller, inv domain.I
 		if op.Write {
 			effect = "write"
 		}
-		result.OperationContract = &domain.OperationContract{ConnectorID: conn.ID, Operation: inv.Operation, ConnectorVersion: conn.Version, Effect: effect}
+		result.OperationContract = &domain.OperationContract{ConnectorID: conn.ID, Operation: inv.Operation, ConnectorVersion: conn.Version, Effect: effect, Adapter: op.Adapter}
 	}
 	if execution != nil {
 		state := effects.RecordCompleted
@@ -412,9 +412,6 @@ func (g *Gateway) call(
 	rec *audit.Record,
 ) (domain.Result, error) {
 	if op.Adapter != "" {
-		if op.Adapter != "github-ci-context" {
-			return domain.Result{}, domain.ErrOperation
-		}
 		return g.callGitHubCI(ctx, caller, conn, op, inv, rec)
 	}
 	timeout := time.Duration(conn.Limits.TimeoutMS) * time.Millisecond

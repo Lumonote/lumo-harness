@@ -116,9 +116,28 @@ const events = [
   { key: 'a:accepted', task: 'api', kind: 'complete', state: 'DONE', actor: 'reviewer', at: updated },
   { key: 'v:1', kind: 'revision', revision: 1, reason: '创建计划', actor: 'lead', at: '2026-12-15T09:00:00Z' },
 ]
+let reconciled = false
 async function fixture<T>(path: string, init?: RequestInit): Promise<T> {
   const url = new URL(path, 'https://offline.invalid'), params = url.searchParams
   const current = projects.find(p => url.pathname.startsWith(`/lumo/api/projects/${p.id}/`)) ?? project
+  if (url.pathname === '/lumo/api/projects/release/thread-commands') {
+    const scope = { realm: actor.realm, userId: actor.userId, projectId: current.id }
+    const id = 'thread-' + 'a'.repeat(64)
+    if (init?.method === 'POST') {
+      const body = JSON.parse(String(init.body))
+      if (body.action !== 'reconcile' || body.id !== id || body.taskId !== 'ui' ||
+          body.expectedRealm !== scope.realm || body.expectedUser !== scope.userId || reconciled) {
+        throw new ApiError(409, {}, '命令已经变化')
+      }
+      reconciled = true
+      return { ...scope, id, action: 'reconcile' } as T
+    }
+    return { ...scope, items: reconciled ? [] : [{
+      id, project_id: current.id, thread_id: 'front-end', task_id: 'ui', node_id: 'node-02', attempt: 2,
+      state: 'claimed', round_state: 'completed', reason: 'projection_pending', editable: true,
+      created_at: updated, last_progress_at: updated, reconcile_available: true,
+    }] } as T
+  }
   if (path.endsWith('/plans?defaults=1')) return { project: current.id, user: actor.userId, realm: actor.realm,
     defaults: { worker: 'engineer', reviewer: 'reviewer', revision: 1, reminder_hours: 24 } } as T
   if (init?.method === 'POST' && path.endsWith('/plans') && JSON.parse(String(init.body)).action === 'preview') {

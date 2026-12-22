@@ -2,6 +2,7 @@ import type { RoomTool } from '../../../acp-engines/src/room-tools.ts'
 import { formatDuration } from './room-labels.ts'
 import { summarizeToolTitle } from './tool-title.ts'
 import { toolStateCounts, toolStateLabel } from './tool-status.ts'
+import { useListWindow } from './list-window.tsx'
 
 const stateIcon = (status: string) => (status === 'completed' ? '✓' : status === 'failed' ? '✕' : status === 'cancelled' ? '⊘' : '◌')
 const relative = (path: string, cwd: string) => (cwd && path.startsWith(`${cwd}/`) ? path.slice(cwd.length + 1) : path)
@@ -10,7 +11,10 @@ const relative = (path: string, cwd: string) => (cwd && path.startsWith(`${cwd}/
 export const toolAction = (tool: RoomTool): string => summarizeToolTitle(tool.title, tool.kind).action
 
 /** 一行一条工具调用：状态 · 动作 · 路径 · 增删行数 · 结果或耗时。 */
-export const RoomToolRows = ({ tools, cwd, inspect, activityId }: { tools: readonly RoomTool[]; cwd: string; inspect?: ((toolId: string) => void) | undefined; activityId?(toolId: string): string }) => {
+export const RoomToolRows = ({ tools, cwd, inspect, activityId, jump }: { tools: readonly RoomTool[]; cwd: string; inspect?: ((toolId: string) => void) | undefined; activityId?(toolId: string): string; jump?: string }) => {
+  const page = useListWindow(tools.length, '成员工具调用', {
+    request: jump, index: jump && activityId ? tools.findIndex(tool => activityId(tool.id) === jump) : -1,
+  })
   if (!tools.length) return null
   const { completed, failed, running, pending, cancelled, unknown } = toolStateCounts(tools)
   return <details className="lumo-room-tool-group" aria-label="工具调用概览" open={tools.length <= 3 || failed + running + pending + unknown > 0}>
@@ -19,8 +23,9 @@ export const RoomToolRows = ({ tools, cwd, inspect, activityId }: { tools: reado
     {failed ? <span data-status="failed">{failed} 失败</span> : null}{cancelled ? <span>{cancelled} 已停止</span> : null}
     {pending ? <span>{pending} 等待中</span> : null}{unknown ? <span>{unknown} 状态待确认</span> : null}
   </span></summary>
+  {page.controls}
   <ul className="lumo-room-tools" aria-label="工具调用">
-  {tools.map(tool => {
+  {tools.slice(page.start, page.end).map(tool => {
     const duration = formatDuration(tool.startedAt, tool.endedAt)
     const meta = tool.result ?? (tool.exitCode !== undefined && tool.exitCode !== 0 ? `退出码 ${tool.exitCode}` : duration)
     const { action, target } = summarizeToolTitle(tool.title, tool.kind)

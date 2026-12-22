@@ -149,6 +149,20 @@ func (s *Store) AdmitThreadRound(ctx context.Context, realm, threadID, nodeID, c
 	if thread.State != domain.ThreadStateIdle {
 		return ThreadRoundReceipt{}, false, fmt.Errorf("%w: a new round requires an idle thread", ErrThreadRoundConflict)
 	}
+	// A scheduled/held command reserves its round. Even if a delayed host
+	// bypasses the mailbox, admission must not race an authorization hold.
+	var blocked bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(
+	 SELECT 1 FROM thread_commands WHERE realm=$1 AND thread_id=$2
+	   AND (attempt=$3 OR state IN ('waiting','pending','claimed'))
+	   AND NOT (state='claimed' AND attempt=$3 AND id=$4 AND owner_user_id=$5
+	     AND node_id=$6 AND coordinator_session_ref=$7 AND task_id=$8 AND NOT authorization_blocked)
+	)`, realm, threadID, attempt, runID, identity.OwnerUserID, nodeID, coordinatorSessionRef, taskID).Scan(&blocked); err != nil {
+		return ThreadRoundReceipt{}, false, err
+	}
+	if blocked {
+		return ThreadRoundReceipt{}, false, ErrThreadRoundConflict
+	}
 	sessionMode := "create"
 	previous, err := scanThreadRound(tx.QueryRow(ctx, `SELECT `+threadRoundColumns+` FROM thread_rounds WHERE realm=$1 AND thread_id=$2 ORDER BY attempt DESC LIMIT 1`, realm, threadID))
 	if err == nil {

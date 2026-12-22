@@ -4,6 +4,7 @@ import { AutomationInboxPanel } from './automation-inbox-panel.tsx'
 import { deliveryLabel } from './project-plan.ts'
 import './inbox-focus.css'
 import { InboxReports } from './inbox-notices.tsx'
+import { TaskQuestionsPanel } from './task-questions-panel.tsx'
 import { focusInbox, isInboxPage, type InboxEntry, type InboxPage } from './personal-inbox.ts'
 import { watchAskUpdates, type AskConnectionState } from './ask-refresh.ts'
 
@@ -36,7 +37,7 @@ export function PersonalInboxPanel({ request, actor, onOpen }: { request: Reques
     try {
       const result = await request<unknown>(`/lumo/api/workforce/inbox?${new URLSearchParams({ category: filter, limit: '50', cursor })}`)
       if (generation !== sequence.current) return
-      if (!isInboxPage(result) || result.actions && (result.realm!==actor.realm || result.user!==actor.userId)) throw new Error('待办列表响应无效。')
+      if (!isInboxPage(result) || (result.actions || result.questions) && (result.realm!==actor.realm || result.user!==actor.userId)) throw new Error('待办列表响应无效。')
       setPage(result); setNow(new Date()); setError('')
     } catch (reason) {
       if (generation === sequence.current) { setPage(emptyPage); setError(reason instanceof Error ? reason.message : String(reason)) }
@@ -109,6 +110,8 @@ export function PersonalInboxPanel({ request, actor, onOpen }: { request: Reques
     {error ? <p role="alert">{error}</p> : null}
     {connection === 'paused' ? <p role="status">网络离线或页面暂停，恢复后自动补齐待办。</p> : null}
     {page.notices?.length ? <InboxReports key={identity} notices={page.notices} actor={actor} request={request} onOpen={onOpen}/> : null}
+    {page.questions && page.realm === actor.realm && page.user === actor.userId
+      ? <TaskQuestionsPanel request={request} actor={actor} onOpen={onOpen} refreshKey={flowRevision}/> : null}
     {page.actions && page.items.length ? <>
       <nav className="lumo-inbox-focus" aria-label="本页待办筛选">
         {([['all','当前待办'],['focus','风险与到期'],['reviews','待我验收'],['later','稍后提醒']] as const).map(([id,name])=>

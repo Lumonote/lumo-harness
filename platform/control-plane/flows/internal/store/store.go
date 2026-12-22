@@ -290,7 +290,7 @@ func (s *Store) Init(ctx context.Context) error {
 	if _, err := s.pool.Exec(ctx, manualDDL); err != nil {
 		return fmt.Errorf("initialize manual flow runs: %w", err)
 	}
-	if _, err := s.pool.Exec(ctx, durableDDL); err != nil {
+	if _, err := s.pool.Exec(ctx, durableDDL+answerWaitDDL); err != nil {
 		return fmt.Errorf("initialize durable flow runs: %w", err)
 	}
 	if _, err := s.pool.Exec(ctx, managementDDL); err != nil {

@@ -18,6 +18,7 @@ import (
 )
 
 type RuntimeConfig struct {
+	Capacity            observability.CapacityPolicy
 	AgentTeamsURL       string
 	AgentTriggerTimeout time.Duration
 	LLMURL              string
@@ -144,6 +145,17 @@ func (config RuntimeConfig) invoke(ctx context.Context, kind, endpoint string, i
 	method := http.MethodPost
 	switch kind {
 	case "llm":
+		if target := recoveredAnswerNode(ctx); target != "" && target == node.ID && (!config.answerCapacityEligible(ctx, node) || config.Capacity.Mode != "auto") {
+			return nil, fmt.Errorf("scheduled answer recovery no longer enabled")
+		}
+		if config.answerCapacityEligible(ctx, node) {
+			args, err = answerCapacityArgs(node, input)
+			if err != nil {
+				return nil, err
+			}
+			path, body = observability.FlowAnswerPath, args
+			break
+		}
 		// With a configured writing instruction, mapped source data is content,
 		// never model options. Only reviewed configuration sets gateway fields.
 		if instruction, ok := node.Config["instruction"].(string); ok && strings.TrimSpace(instruction) != "" {
@@ -172,6 +184,7 @@ func (config RuntimeConfig) invoke(ctx context.Context, kind, endpoint string, i
 		}
 		// Instruction belongs to the reviewed flow configuration, not the gateway API.
 		delete(args, "instruction")
+		delete(args, "waitForCapacity")
 		args["stream"] = false
 		path, body = "/v1/chat/completions", args
 	case "connector":
@@ -292,7 +305,12 @@ func (config RuntimeConfig) invoke(ctx context.Context, kind, endpoint string, i
 		}
 		req.Header.Set("X-Lumo-Seam-Token", config.ControlToken)
 	}
-	res, err := config.Client.Do(req)
+	var res *http.Response
+	if path == observability.FlowAnswerPath {
+		res, err = config.invokeAnswer(ctx, req, payload, identity, node)
+	} else {
+		res, err = config.Client.Do(req)
+	}
 	if err != nil {
 		if kind == "connector" {
 			return nil, fmt.Errorf("%w: %v", ErrUnknown, err)

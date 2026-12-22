@@ -189,6 +189,23 @@ describe('project worktrees use real Git evidence and preserve the user checkout
     expect(readFileSync(join(task.path, 'change.txt'), 'utf8')).toBe('change\n')
   })
 
+  it('does not resume an interrupted clone as a completed checkout even with cloning disabled', async () => {
+    const { manager, path } = fixture(), repo = await manager.inspect(path)
+    const task = await manager.create(repo, 'trial', 'incomplete')
+    const receipt = join(repo.commonDir, 'lumo-workflows', 'trial', '.metadata', 'incomplete.incomplete')
+    writeFileSync(receipt, repo.baseCommit)
+    writeFileSync(join(task.path, 'progress.txt'), 'keep my work')
+    const previous = process.env.LUMO_WORKTREE_COW
+    try {
+      delete process.env.LUMO_WORKTREE_COW
+      await expect(new ProjectWorktrees().create(repo, 'trial', 'incomplete')).rejects.toThrow('克隆未完成')
+      await expect(manager.collect(repo, task)).rejects.toThrow('克隆未完成')
+      expect(readFileSync(join(task.path, 'progress.txt'), 'utf8')).toBe('keep my work')
+    } finally {
+      if (previous !== undefined) process.env.LUMO_WORKTREE_COW = previous
+    }
+  })
+
   it('reports untracked symlinks as links without reading files outside the worktree', async () => {
     const { path, manager } = fixture(), repo = await manager.inspect(path), task = await manager.create(repo, 'links', 'task')
     const external = join(path, '.git', 'outside.txt'); writeFileSync(external, 'must not expose external content\n')
@@ -208,3 +225,37 @@ describe('project worktrees use real Git evidence and preserve the user checkout
     expect(evidence.files).toEqual(['large.txt'])
   })
 })
+
+it('compares normal checkout and opt-in cloning on real Git, preserves ignored files and hook behavior', async () => {
+  const { path, manager } = fixture()
+  writeFileSync(join(path, 'payload'), Buffer.alloc(8 * 1024 * 1024, 'z'))
+  writeFileSync(join(path, 'private.build'), 'do not copy')
+  command(path, ['add', 'payload']); command(path, ['commit', '-m', 'test large checkout'])
+  const repo = await manager.inspect(path)
+  const before = process.env.LUMO_WORKTREE_COW
+  const timings: import('../src/project-worktrees.ts').WorkspaceTiming[] = []
+  try {
+    delete process.env.LUMO_WORKTREE_COW
+    const ordinary = await manager.create(repo, 'comparison', 'ordinary', repo.baseCommit, t => timings.push(t))
+    process.env.LUMO_WORKTREE_COW = '1'
+    const trial = await manager.create(repo, 'comparison', 'trial', repo.baseCommit, t => timings.push(t))
+    expect(timings[0]?.method).toBe('checkout')
+    if (process.env.LUMO_REQUIRE_DARWIN_COW === '1') expect(timings[1]?.method).toBe('clone')
+    else expect(['clone', 'fallback']).toContain(timings[1]?.method)
+    expect(command(trial.path, ['status', '--porcelain'])).toBe('')
+    expect(command(trial.path, ['rev-parse','HEAD'])).toBe(repo.baseCommit)
+    expect(() => readFileSync(join(trial.path, 'private.build'))).toThrow()
+    writeFileSync(join(trial.path, 'README.md'), 'trial changed')
+    for (const root of [ordinary.path, path]) expect(readFileSync(join(root,'README.md'),'utf8')).toBe('original\n')
+    const hook = join(repo.commonDir, 'hooks', 'post-checkout')
+    writeFileSync(hook, '#!/bin/sh\nprintf ran > hook.build\n')
+    chmodSync(hook, 0o755)
+    const fallback = await manager.create(repo, 'comparison', 'hook', repo.baseCommit, t => timings.push(t))
+    expect(readFileSync(join(fallback.path, 'hook.build'),'utf8')).toBe('ran')
+    expect(timings[2]?.method).toBe('fallback')
+    console.info('worktree-preparation', timings)
+  } finally {
+    if (before === undefined) delete process.env.LUMO_WORKTREE_COW
+    else process.env.LUMO_WORKTREE_COW = before
+  }
+}, 60_000)

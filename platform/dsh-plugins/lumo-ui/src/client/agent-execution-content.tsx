@@ -1,5 +1,6 @@
 import { CodeBlock, DiffBlock, PathLabel } from '@deepseek-ai/dsh-client-ui-primitives'
 import { memo, useEffect, useRef, useState } from 'react'
+import { useListWindow } from './list-window.tsx'
 import { diffCounts, resultSummary } from '../../../acp-engines/src/room-tools.ts'
 import { formatDuration } from './room-labels.ts'
 import { summarizeToolTitle } from './tool-title.ts'
@@ -54,6 +55,7 @@ export const AgentToolGroup = ({ items, indices, focus }: { items: ToolItem[]; i
   const [open, setOpen] = useState(true)
   const group = useRef<HTMLElement>(null)
   const target = focus && indices.includes(focus.index) ? focus : undefined
+  const window = useListWindow(items.length, '工具调用', { request: target?.request, index: target ? indices.indexOf(target.index) : -1 })
   useEffect(() => { if (target) setOpen(true) }, [target])
   useEffect(() => {
     if (!open || !target) return
@@ -74,7 +76,10 @@ export const AgentToolGroup = ({ items, indices, focus }: { items: ToolItem[]; i
         {counts.unknown ? <span>{counts.unknown} 项状态待确认</span> : null}
       </span>
     </button>
-    {open ? <div className="lumo-tool-group-body">{items.map((item, position) => <div key={item.toolCallId || indices[position]} data-activity-index={indices[position]} tabIndex={-1} className="lumo-chat-jump-target"><AgentToolResult item={item} reveal={target?.index === indices[position] ? target : undefined} /></div>)}</div> : null}
+    {open ? <div className="lumo-tool-group-body">{window.controls}{items.slice(window.start, window.end).map((item, position) => {
+      const index = indices[window.start + position]
+      return <div key={item.toolCallId || index} data-activity-index={index} tabIndex={-1} className="lumo-chat-jump-target"><AgentToolResult item={item} reveal={target?.index === index ? target : undefined} /></div>
+    })}</div> : null}
   </section>
 }
 

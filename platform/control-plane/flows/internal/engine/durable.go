@@ -25,6 +25,11 @@ func (m DurableRecorder) Snapshot(ctx context.Context) (map[string]NodeSnapshot,
 	}
 	out := map[string]NodeSnapshot{}
 	for _, row := range rows {
+		if wait, ok := ctx.Value(recoveredAnswerKey{}).(store.AnswerWait); ok && row.NodeID == wait.NodeID && row.Status == "running" && row.Operator == "llm.answer" {
+			// Keep the ledger running, and only lift the exact checkpoint
+			// into the engine's ready set for this recovery generation.
+			row.Status = "ready"
+		}
 		if row.Attempt >= out[row.NodeID].Attempt {
 			out[row.NodeID] = NodeSnapshot{Status: row.Status, Output: row.Output, Attempt: row.Attempt}
 		}
@@ -36,6 +41,12 @@ func (m DurableRecorder) Started(ctx context.Context, node domain.FlowNode) erro
 	defer cancel()
 	if err := m.Store.CheckRunAuthority(c, m.RunID); err != nil {
 		return err
+	}
+	if wait, ok := ctx.Value(recoveredAnswerKey{}).(store.AnswerWait); ok && wait.NodeID == node.ID {
+		if node.Operator != "llm.answer" || node.Config["waitForCapacity"] != true {
+			return store.ErrRunFinalized
+		}
+		return nil
 	}
 	return m.Store.StartNode(c, m.RunID, m.Generation, node.ID, node.Operator)
 }
@@ -95,6 +106,10 @@ func (m DurableRecorder) NodeContext(ctx context.Context, node domain.FlowNode) 
 	}
 	if identity.UserID != executor {
 		return ctx, store.ErrManagementForbidden
+	}
+	if node.Operator == "llm.answer" {
+		ctx = context.WithValue(ctx, answerAuthorityKey{}, m.answerAuthority(node, identity, flow))
+		ctx = context.WithValue(ctx, answerRecorderKey{}, m)
 	}
 	return WithIdentity(ctx, identity), nil
 }

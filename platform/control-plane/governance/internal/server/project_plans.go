@@ -193,7 +193,7 @@ func (s *Server) projectPlans(w http.ResponseWriter, r *http.Request) {
 		}
 		// Re-apply visibility and policy even if a caller already has a plan
 		// snapshot. A review or a withdrawal can change independently of it.
-		items, err := s.store.ReadPlanDelivery(ctx, plans[0], c.userID, isRealmAdmin(c))
+		items, err := s.checkedPlanDelivery(ctx, c, plans[0])
 		if err != nil {
 			s.respondStoreError(w, err)
 			return

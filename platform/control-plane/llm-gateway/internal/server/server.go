@@ -22,13 +22,15 @@ import (
 	"github.com/lumo-harness/platform/llm-gateway/internal/domain"
 	"github.com/lumo-harness/platform/llm-gateway/internal/gateway"
 	"github.com/lumo-harness/platform/llm-gateway/internal/store"
+	"github.com/lumo-harness/platform/observability"
 )
 
 // Emitter 计量事件发出方标识（§6.4：发出方命名显式化）。
 const Emitter = "llm-gateway"
 
 type Server struct {
-	store *store.Store
+	capacity observability.CapacityPolicy
+	store    *store.Store
 	// providers 管理面的注册表读写。生产上就是 store（同一个 *store.Store 同时满足
 	// 两个角色），收成接口只为让 handler 契约能脱离数据库被测。
 	providers providerRegistry
@@ -75,6 +77,12 @@ func New(st *store.Store, gw *gateway.Gateway, log *slog.Logger, opts ...Option)
 
 func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/chat/completions", s.chat)
+	if s.capacity.Mode != "" {
+		mux.HandleFunc("POST "+observability.FlowAnswerPath, s.flowAnswer)
+		if s.capacity.Mode == "auto" {
+			mux.HandleFunc("POST "+observability.FlowAnswerResumePath, s.flowAnswer)
+		}
+	}
 	mux.HandleFunc("GET /v1/metering/pending", s.pendingIntents)
 	mux.HandleFunc("POST /v1/metering/{id}/reconcile", s.reconcileIntent)
 	mux.HandleFunc("PUT /v1/deployments/{id}", s.putDeployment)
@@ -141,6 +149,9 @@ func writeErr(w http.ResponseWriter, status int, code, msg string) {
 }
 
 func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
+	s.serveChat(w, r, nil)
+}
+func (s *Server) serveChat(w http.ResponseWriter, r *http.Request, job *gateway.FlowWake) {
 	if r.Header.Get("X-Lumo-Realm") == "" {
 		writeErr(w, http.StatusUnauthorized, "missing_realm", "X-Lumo-Realm required")
 		return
@@ -251,6 +262,18 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Err() != nil {
 			return
 		}
+		up := gateway.Upstream{BaseURL: p.UpstreamBaseURL, APIKey: p.APIKey}
+		flow, ok := s.flowAdmission(w, r, p, job)
+		if !ok {
+			return
+		}
+		if flow != nil {
+			defer func() {
+				if flow != nil {
+					s.gw.AbortFlow(r.Context(), *flow)
+				}
+			}()
+		}
 		admission, id, err := s.store.BeginIntent(r.Context(), store.IntentInput{Realm: r.Header.Get("X-Lumo-Realm"), Context: a, TraceID: trace, LogicalModel: req.Model, ActualModel: p.ActualModel, DeploymentID: p.ID, RateIn: p.PriceInPerMtok, RateOut: p.PriceOutPerMtok, Strict: s.strictMaxTokens > 0, MaxTokens: s.strictMaxTokens})
 		if err != nil {
 			s.log.Error("计量意图写入失败", "err", err)
@@ -285,13 +308,30 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "invalid_body", "invalid routed body")
 			return
 		}
+		if flow != nil {
+			current, err := s.store.Deployments(r.Context(), req.Model, job.Realm, capabilities)
+			if err != nil || len(current) == 0 || current[0].UpstreamBaseURL != up.BaseURL || current[0].APIKey != up.APIKey ||
+				flowRouteFingerprint("", current[0]) != flowRouteFingerprint("", p) || !s.gw.ConfirmFlow(r.Context(), *flow, *job) {
+				release()
+				writeErr(w, 409, "capacity_conflict", "authority, provider capacity or route changed before dispatch")
+				return
+			}
+		}
 		if err = s.store.DispatchIntent(r.Context(), id); err != nil {
 			release()
 			writeErr(w, 503, "metering_not_ready", "dispatch intent unavailable")
 			return
 		}
 		startedAt := time.Now()
-		result, upErr := s.gw.Exchange(r.Context(), gateway.Upstream{BaseURL: p.UpstreamBaseURL, APIKey: p.APIKey}, routedBody, req.Stream, w)
+		var result gateway.Result
+		var upErr error
+		if flow != nil {
+			ticket := *flow
+			flow = nil
+			result, upErr = s.gw.ExchangeAdmitted(r.Context(), up, routedBody, false, w, ticket)
+		} else {
+			result, upErr = s.gw.Exchange(r.Context(), up, routedBody, req.Stream, w)
+		}
 		meterCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 		observation := store.Observation{State: "unknown", ActualModel: result.Model, UpstreamRequestID: result.RequestID}
 		if result.Usage != nil {
@@ -311,7 +351,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 			s.log.Warn("部署健康更新失败", "err", err)
 		}
 		cancel()
-		if result.Retryable && !result.Started && r.Context().Err() == nil {
+		if result.Retryable && !result.Started && r.Context().Err() == nil && (job == nil || s.capacity.Mode == "shadow") {
 			continue
 		}
 		if upErr != nil {

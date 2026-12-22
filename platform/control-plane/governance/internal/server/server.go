@@ -29,8 +29,7 @@ import (
 
 type Config struct {
 	DeploymentMode domain.DeploymentMode
-	// ClusterStatus is the operator's declaration (LUMO_CLUSTER_STATUS), not the
-	// effective status. The gate is resolved per request from this plus Health.
+	// ClusterStatus is the declared status. Per-request gates also require Health.
 	ClusterStatus string
 	// Health supplies the derived readiness. It is required whenever the
 	// declaration says ready, because a declared-but-unverified cluster is
@@ -42,6 +41,7 @@ type Config struct {
 	ControlPlaneToken   string
 	BotTeamsURL         string
 	CollaboratorURL     string
+	ConnectorGatewayURL string
 	PermissionPolicyURL string
 	RecoveryProvider    bg.ProviderConfig
 	AuthMaxAttempts     int

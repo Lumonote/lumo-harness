@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { WorktreeResult } from '../../../../shared/seam-contracts/worktree-lease.ts'
 import { diffHunks } from './diff-hunks.ts'
+import { leaseSnapshot, WorktreeEvidence } from './worktree-evidence.tsx'
 import './diff-review.css'
 type Request = <T>(path: string, init?: RequestInit) => Promise<T>
 export function WorktreeReviewPanel({ request, session, taskID, runID, archived }: { request: Request; session: string; taskID?: string; runID?: string; archived?(): void }) {
@@ -39,6 +40,7 @@ export function WorktreeReviewPanel({ request, session, taskID, runID, archived 
     {results.map(result => <details key={result.digest} className="lumo-diff-entry" open={results.length === 1}><summary><b>{result.lease.branch}</b><span>{result.files.length} 个文件 · {result.dirty ? '含未提交改动' : '已提交 / 无未提交改动'}</span></summary>
       <p className="lumo-diff-source">任务 {result.lease.taskId} · {result.lease.origin?.engine ?? '未知引擎'}{result.lease.origin?.adapterId ? ` / ${result.lease.origin.adapterId}` : ''} · 基线 {result.lease.revision.slice(0, 12)} → 提交 {result.head.slice(0, 12)} · 版本 {result.digest.slice(0, 12)}</p>
       <p>成果归因范围：整次执行。{result.lease.origin?.modelId === 'adapter-managed' ? '模型由外部引擎管理，此处不推断具体模型。' : `请求模型：${result.lease.origin?.modelId ?? '未记录'}。`}</p>
+      <WorktreeEvidence snapshot={leaseSnapshot(result)}/>
       {result.omitted.length ? <p role="status">以下文件未纳入快照，请另行审阅：{result.omitted.map(row => `${row.file}（${row.reason}）`).join('、')}</p> : null}
       {result.files.map(file => <details key={file.file}><summary>{file.file}</summary><div className="lumo-diff-scroll"><pre>{diffHunks(file.before, file.after).map(hunk => `@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@\n` + hunk.lines.map(row => `${row.kind === 'added' ? '+' : row.kind === 'removed' ? '−' : ' '}${row.text}`).join('\n')).join('\n')}</pre></div></details>)}
       {taskID && runID ? <button type="button" className="lumo-button lumo-secondary" disabled={!!busy} onClick={() => void archive(result)}>{busy === result.digest ? '归档中…' : '归档当前版本为任务提案'}</button> : null}

@@ -6,6 +6,7 @@ import type { RoomView, RoomSummary } from '../../../acp-engines/src/role-room-m
 import type { RoomChange } from '../../../acp-engines/src/role-room-events.ts'
 import type { EngineProbeView } from './acp-session-panel.tsx'
 import { workflowSessions } from '../../../acp-engines/src/project-workflow-model.ts'
+import { visiblePoll } from './visible-poll.ts'
 
 const ROOT = '/lumo/api/acp'
 type Snapshot = { identity: SessionIdentity; room: RoomView }
@@ -79,10 +80,12 @@ export const useRoleRooms = () => {
   useEffect(() => {
     alive.current = true
     void refreshEngines()
-    void refresh()
-    const timer = setInterval(() => { if (!document.hidden && Date.now() - lastRead.current >= (streamConnected.current ? 30_000 : live.current ? 3000 : 30_000)) void refresh() }, 1500)
-    const focus = () => { void refresh(); void refreshEngines() }; window.addEventListener('focus', focus)
-    return () => { alive.current = false; ++epoch.current; engineRequest.current?.abort(); clearInterval(timer); window.removeEventListener('focus', focus) }
+    const stop = visiblePoll(async () => {
+      if (!lastRead.current || Date.now() - lastRead.current >= (streamConnected.current ? 30_000 : live.current ? 3000 : 30_000)) await refresh()
+    }, 1500)
+    const focus = () => { if (!document.hidden) { void refresh(); void refreshEngines() } }
+    window.addEventListener('focus', focus)
+    return () => { alive.current = false; ++epoch.current; engineRequest.current?.abort(); stop(); window.removeEventListener('focus', focus) }
   }, [refresh, refreshEngines])
   useEffect(() => {
     const id = room?.id
@@ -116,17 +119,18 @@ export const useRoleRooms = () => {
   }, [room?.id, identity, refresh])
   useEffect(() => {
     if (!room?.id || !room.busy) return
-    const id = room.id, current = epoch.current
-    const timer = setInterval(() => {
-      if (document.hidden) return
-      void acpCall<{asks: AskView[]; warnings?: string[]}>(`${ROOT}/asks?status=pending`).then(result => {
-        if (selected.current !== id || !alive.current || epoch.current !== current) return
-        const sessions = new Set([...(roomRef.current?.roles.map(role => role.sessionId) ?? []), ...(roomRef.current?.workflows ?? []).flatMap(workflowSessions)])
-        setAsks(result.asks.filter(ask => sessions.has(ask.source.session_ref))); setApprovalError(result.warnings?.join('；') ?? '')
-      }).catch(() => undefined)
+    const id = room.id
+    const controller = new AbortController()
+    const stop = visiblePoll(async () => {
+      if (reading.current) return // The full snapshot already includes asks.
+      const current = epoch.current
+      const result = await acpCall<{asks: AskView[]; warnings?: string[]}>(`${ROOT}/asks?status=pending`, {signal: controller.signal})
+      if (controller.signal.aborted || selected.current !== id || !alive.current || epoch.current !== current) return
+      const sessions = new Set([...(roomRef.current?.roles.map(role => role.sessionId) ?? []), ...(roomRef.current?.workflows ?? []).flatMap(workflowSessions)])
+      setAsks(result.asks.filter(ask => sessions.has(ask.source.session_ref))); setApprovalError(result.warnings?.join('；') ?? '')
     }, 5000)
-    return () => clearInterval(timer)
-  }, [room?.id, room?.busy])
+    return () => { controller.abort(); stop() }
+  }, [room?.id, room?.busy, identity])
   const select = useCallback((id: string) => {
     if (selected.current === id && roomRef.current?.id === id) return
     ++epoch.current; selected.current = id; writeDraft(scope.current, 'selectedRoom', id); live.current = true

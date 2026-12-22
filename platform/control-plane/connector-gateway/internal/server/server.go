@@ -202,7 +202,7 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 		ops := make([]map[string]any, 0, len(c.Operations))
 		for name, op := range c.Operations {
 			ops = append(ops, map[string]any{
-				"name": name, "method": op.Method,
+				"name": name, "method": op.Method, "adapter": op.Adapter,
 				"write": op.Write, "sensitivity": op.Sensitivity,
 				"pathParams": placeholders(op.Path), "allowedQuery": op.AllowedQuery,
 				"inputSchema": op.InputSchema, "outputSchema": op.OutputSchema, "compensates": op.Compensates, "idempotency": op.Idempotency, "resultQuery": op.ResultQuery,

@@ -330,6 +330,7 @@ export function apply(ctx: Context, config: AgentTeamsConfig): void {
           userId: config.actingUserId!, binding, registry, resolveBudgetScope, ...(ownerClient ? { owner: ownerClient } : {}), verifyParent: liveParent})
         dispatch = createThreadDispatch({baseUrl: config.collaboratorUrl!, token: config.controlPlaneToken!, realm,
           userId: config.actingUserId!, nodeId: config.nodeId!, registry, local: runner, meterScope,
+          projectId: binding.projectId, liveParent: session => runtimeCtx.agents.get(SessionId(session)),
           authorize: source.authorize, warn: error => ctx.logger.warn('Thread mailbox: %s', describe(error))})
         threadRunner = dispatch.runner
         threads.setDispatch(dispatch)

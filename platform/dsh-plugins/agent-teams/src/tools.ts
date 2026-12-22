@@ -768,12 +768,12 @@ export function defineAgentThreadTools(
     },
   }
   const schedule: ToolDefinition = {
-    name: 'agent_threads_schedule', output: {schema: {type:'object'}, render: renderJson}, description: '登记下一轮文本任务并等待事件；事件到达后登记节点自动执行。等待项持久化，过期拒绝。',
+    name: 'agent_threads_schedule', output: {schema: {type:'object'}, render: renderJson}, description: '登记持久等待任务。等待截止与执行授权有效期分别返回，领取前授权失效需负责人重新授权。',
     parameters: {type: 'object', properties: {threadId: {type:'string'}, attempt:{type:'number'}, prompt:{type:'string'}, wakeKey:{type:'string'}, deadline:{type:'string'}}, required:['threadId','attempt','prompt','wakeKey','deadline'], additionalProperties:false},
     async execute(args: unknown, exec: ToolRunContext) {const a = args as Record<string, unknown>;return threads.scheduleRound({threadId:requireString(a.threadId,'threadId','schedule'), attempt:requireAttempt(a.attempt,'schedule'), prompt:requireString(a.prompt,'prompt','schedule'), wakeKey:requireString(a.wakeKey,'wakeKey','schedule'), deadline:requireString(a.deadline,'deadline','schedule'),parent:exec.agent,signal:exec.signal})},
   }
   const wake: ToolDefinition = {
-    name: 'agent_threads_signal', output: {schema: {type:'object'}, render: renderJson}, description: '向持久等待项发送唯一事件，重复事件幂等；承载节点自动执行已冻结输入。',
+    name: 'agent_threads_signal', output: {schema: {type:'object'}, render: renderJson}, description: '向持久等待项发送唯一事件，重复事件幂等。事件回执仅确认唤醒，节点仍需获得有效授权后才能执行。',
     parameters:{type:'object',properties:{commandId:{type:'string'},wakeKey:{type:'string'},eventId:{type:'string'}},required:['commandId','wakeKey','eventId'],additionalProperties:false},
     async execute(args:unknown){const a=args as Record<string,unknown>;return threads.wakeScheduled(requireString(a.commandId,'commandId','signal'),requireString(a.wakeKey,'wakeKey','signal'),requireString(a.eventId,'eventId','signal'))},
   }

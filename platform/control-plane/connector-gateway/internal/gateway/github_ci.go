@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -35,13 +36,11 @@ func allowedCILogURL(raw string) (*url.URL, error) {
 }
 
 func (g *Gateway) callGitHubCI(ctx context.Context, caller domain.Caller, conn domain.Connector, op domain.Operation, inv domain.Invocation, rec *audit.Record) (domain.Result, error) {
-	if conn.BaseURL != "https://api.github.com" || conn.Egress.AllowPrivateNetwork || op.Method != "GET" || op.Write || op.Path != "/repos/{owner}/{repo}/actions/runs/{run_id}" {
+	if !conn.ValidAdapter(op) || op.Adapter == "" {
 		return domain.Result{}, domain.ErrOperation
 	}
-	owner, repo, run := inv.PathParams["owner"], inv.PathParams["repo"], inv.PathParams["run_id"]
-	head := inv.Query["head_sha"]
-	runNumber, err := strconv.ParseInt(run, 10, 64)
-	if err != nil || runNumber < 1 || !ciSegment.MatchString(owner) || !ciSegment.MatchString(repo) || owner == "." || owner == ".." || repo == "." || repo == ".." || !ciCommit.MatchString(head) {
+	owner, repo := inv.PathParams["owner"], inv.PathParams["repo"]
+	if !ciSegment.MatchString(owner) || !ciSegment.MatchString(repo) || owner == "." || owner == ".." || repo == "." || repo == ".." {
 		return domain.Result{}, domain.ErrOperation
 	}
 	timeout := time.Duration(conn.Limits.TimeoutMS) * time.Millisecond
@@ -52,39 +51,63 @@ func (g *Gateway) callGitHubCI(ctx context.Context, caller domain.Caller, conn d
 	defer cancel()
 	started := time.Now()
 	requests := 0
+	maxRequests := 24
+	if op.Adapter == domain.GitHubCIChecks {
+		maxRequests = 40 // pull + immutable trees and blobs + latest attempt + rechecks
+	}
 	remaining := int64(2 << 20)
 	if conn.Limits.MaxResponseBytes > 0 && conn.Limits.MaxResponseBytes < remaining {
 		remaining = conn.Limits.MaxResponseBytes
 	}
-	authorize := func(target *url.URL) error {
-		if requests >= 24 {
-			return fmt.Errorf("%w: CI request bound", domain.ErrTooLarge)
+	authorize := func(host string) error {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		requests++
 		current, e := g.lookupCurrent(ctx, caller.Realm, conn.ID)
-		if e != nil || current.Version != conn.Version {
+		registered, ok := current.Operations[inv.Operation]
+		if e != nil || !current.Enabled || current.Version != conn.Version ||
+			!ok || registered.Adapter != op.Adapter || !current.ValidAdapter(registered) {
 			return domain.ErrForbidden
 		}
-		decision, e := g.pol.Evaluate(ctx, policy.Request{Caller: caller, Connector: current, Operation: op, Host: target.Host})
+		decision, e := g.pol.Evaluate(ctx, policy.Request{Caller: caller, Connector: current, Operation: registered, Host: host})
 		if e != nil || !decision.Allow || decision.RequireApproval {
 			return domain.ErrForbidden
-		}
-		verdict, e := g.limiter.Allow(ctx, ratelimit.Key(string(caller.Realm), conn.ID, caller.UserID), conn.Limits.RequestsPerMinute, conn.Limits.Burst)
-		if e != nil || !verdict.Allowed {
-			return domain.ErrRateLimited
 		}
 		return nil
 	}
 	read := func(target *url.URL, authenticated bool) (int, http.Header, []byte, error) {
-		if remaining <= 0 {
+		if remaining <= 0 || requests >= maxRequests {
 			return 0, nil, nil, domain.ErrTooLarge
 		}
-		if e := authorize(target); e != nil {
+		requests++
+		if e := authorize(target.Host); e != nil {
 			return 0, nil, nil, e
 		}
-		request, e := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+		verdict, e := g.limiter.Allow(ctx, ratelimit.Key(string(caller.Realm), conn.ID, caller.UserID), conn.Limits.RequestsPerMinute, conn.Limits.Burst)
+		if e != nil || !verdict.Allowed {
+			return 0, nil, nil, domain.ErrRateLimited
+		}
+		method := http.MethodGet
+		var input io.Reader
+		// GitHub serves its read-only GraphQL queries via POST. The only
+		// allowed document is a constant, and the caller cannot provide it.
+		if target.Path == "/graphql" {
+			if !authenticated || target.RawQuery != "" || op.Adapter != domain.GitHubCIChecks ||
+				inv.Query["candidate_kind"] != "merge_group" || len(op.AllowedQuery) != 2 {
+				return 0, nil, nil, domain.ErrOperation
+			}
+			data, err := ciQueueQuery(owner, repo, inv.PathParams["pull_number"])
+			if err != nil {
+				return 0, nil, nil, err
+			}
+			method, input = http.MethodPost, bytes.NewReader(data)
+		}
+		request, e := http.NewRequestWithContext(ctx, method, target.String(), input)
 		if e != nil {
 			return 0, nil, nil, e
+		}
+		if method == http.MethodPost {
+			request.Header.Set("Content-Type", "application/json")
 		}
 		request.Header.Set("User-Agent", "lumo-connector-gateway/1.0")
 		if authenticated {
@@ -92,7 +115,9 @@ func (g *Gateway) callGitHubCI(ctx context.Context, caller domain.Caller, conn d
 				return 0, nil, nil, domain.ErrEgressBlocked
 			}
 			request.Header.Set("Accept", "application/vnd.github+json")
-			request.Header.Set("X-GitHub-Api-Version", "2026-03-10")
+			if method == http.MethodGet {
+				request.Header.Set("X-GitHub-Api-Version", "2026-03-10")
+			}
 			if conn.Auth.OAuth != nil && conn.Auth.OAuth.Managed {
 				if g.oauth == nil {
 					return 0, nil, nil, domain.ErrCredential
@@ -125,7 +150,10 @@ func (g *Gateway) callGitHubCI(ctx context.Context, caller domain.Caller, conn d
 		return response.StatusCode, response.Header, content, nil
 	}
 	api := func(path string, out any) error {
-		target, _ := url.Parse("https://api.github.com" + path)
+		target, err := url.Parse("https://api.github.com" + path)
+		if err != nil {
+			return domain.ErrOperation
+		}
 		status, _, body, e := read(target, true)
 		if e != nil {
 			return e
@@ -136,6 +164,21 @@ func (g *Gateway) callGitHubCI(ctx context.Context, caller domain.Caller, conn d
 		return json.Unmarshal(body, out)
 	}
 	base := "/repos/" + owner + "/" + repo
+	if op.Adapter == domain.GitHubCIChecks {
+		result, err := readGitHubChecks(api, inv, owner+"/"+repo, started)
+		if err != nil {
+			return domain.Result{}, err
+		}
+		if err = authorize("api.github.com"); err != nil {
+			return domain.Result{}, err
+		}
+		return result, nil
+	}
+	run, head := inv.PathParams["run_id"], inv.Query["head_sha"]
+	runNumber, err := strconv.ParseInt(run, 10, 64)
+	if err != nil || runNumber < 1 || !ciCommit.MatchString(head) {
+		return domain.Result{}, domain.ErrOperation
+	}
 	var workflow struct {
 		ID         int64  `json:"id"`
 		HeadSHA    string `json:"head_sha"`

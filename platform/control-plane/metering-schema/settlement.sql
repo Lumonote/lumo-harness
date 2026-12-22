@@ -46,6 +46,9 @@ CREATE TABLE IF NOT EXISTS llm_meter_delegations (
 );
 ALTER TABLE llm_meter_delegations ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMPTZ;
 ALTER TABLE llm_meter_delegations ADD COLUMN IF NOT EXISTS parent_id TEXT REFERENCES llm_meter_delegations(id);
+-- Kept separate from the parent budget chain. Recovery retries use the same
+-- successor after a coordinator crash between issuance and mailbox update.
+ALTER TABLE llm_meter_delegations ADD COLUMN IF NOT EXISTS replacement_id TEXT REFERENCES llm_meter_delegations(id);
 CREATE UNIQUE INDEX IF NOT EXISTS llm_meter_child_session_idx ON llm_meter_delegations(child_session);
 ALTER TABLE llm_native_circuits ADD COLUMN IF NOT EXISTS latency_ms DOUBLE PRECISION;
 

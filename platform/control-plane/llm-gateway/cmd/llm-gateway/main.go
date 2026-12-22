@@ -74,6 +74,11 @@ func main() {
 	flag.Parse()
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	capacity, err := observability.NewCapacityPolicy(os.Getenv("LUMO_LLM_CAPACITY_MODE"), os.Getenv("LUMO_LLM_CAPACITY_SECRET"), os.Getenv("LUMO_CONTROL_PLANE_TOKEN"))
+	if err != nil {
+		log.Error("invalid scheduled answer policy", "err", err)
+		os.Exit(2)
+	}
 	if *strictMaxTokens < 0 || *strictMaxTokens > 1_000_000_000 {
 		log.Error("strict-max-tokens must be between 0 and 1000000000")
 		os.Exit(2)
@@ -137,7 +142,7 @@ func main() {
 	}
 	defer sharedUsage.Close()
 	gw.SetProviderUsageStore(sharedUsage)
-	srv := server.New(st, gw, log, server.WithCoalescer(coalescer), server.WithStrictReservation(*strictMaxTokens))
+	srv := server.New(st, gw, log, server.WithCoalescer(coalescer), server.WithStrictReservation(*strictMaxTokens), server.WithFlowCapacity(capacity))
 	log.Info("批处理汇聚", "enabled", coalescer.Config().Enabled(),
 		"window_ms", *batchWindowMs, "max_batch", *batchMax)
 

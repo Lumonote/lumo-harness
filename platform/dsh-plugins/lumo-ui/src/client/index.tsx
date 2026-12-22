@@ -60,7 +60,7 @@ import {
 import './workbench-styles.ts'
 // 侧边栏登录态的映射规则（纯函数，见该文件头）：三条分支的区别就是它的全部内容。
 import { resolveSidebarIdentity, type SidebarIdentity } from './sidebar-identity.ts'
-import { ClusterNodesPanel, SchedulerClustersPanel, SkillAccessPanel, ConnectorManifestPanel, ConnectorAccountPanel, AgentPresetEditor, FlowManagementPanel, TaskIntentContractPanel, TaskCollaboratorsPanel, TaskCollaborationPanel, TaskEvidencePanel, SessionControlPanel, type AgentPreset, type TaskIntentFacts, type TaskIntentContract, type TaskScoreBreakdown, type TaskResultFacts, type TaskCollaborationFacts } from './cluster-panels.tsx'
+import { ClusterNodesPanel, SchedulerClustersPanel, SkillAccessPanel, ConnectorManifestPanel, ConnectorAccountPanel, AgentPresetEditor, FlowManagementPanel, TaskIntentContractPanel, TaskCollaborationPanel, TaskEvidencePanel, SessionControlPanel, type AgentPreset, type TaskIntentFacts, type TaskIntentContract, type TaskScoreBreakdown, type TaskResultFacts, type TaskCollaborationFacts } from './cluster-panels.tsx'
 import { downloadFile } from './download-file.ts'
 import { AgentOutputProfileField, TEXT_OUTPUT_PROFILE, agentOutputProfileError, agentOutputProfileLabel, useClusterCapabilities } from './cluster-panels.tsx'
 import { ModelOperationsPanel } from './model-operations-panel.tsx'
@@ -71,7 +71,8 @@ import { ProjectDirectoryPanel } from './project-directory-panel.tsx'
 import { ProjectPortfolio } from './project-portfolio.tsx'
 import { DashboardSheet, type Dashboard } from './project-dashboard.tsx'
 export { DashboardSheet }
-import { WorkforceProgressPanel, TaskProgressPanel } from './workforce-progress-panel.tsx'
+import { WorkforceProgressPanel } from './workforce-progress-panel.tsx'
+import { TaskWorkPanel } from './task-work-panel.tsx'
 import { AutomationManagementPanel } from './automation-management-panel.tsx'
 import { DailyBrief } from './daily-brief.tsx'
 import { PersonalInboxPanel } from './personal-inbox-panel.tsx'
@@ -1495,8 +1496,7 @@ function OperationsSurface({ area, setArea }: { area: OperationsArea; setArea: (
     {runTreeEnabled() ? <Section title="运行树" meta="任务 → 运行 → 子 Agent · 实时"><RunTreePanel tasks={delegations} showRuns={showTaskRuns} /></Section> : <Section title="任务执行视图" meta="Task → 当前 Run 投影 · 非子 Agent 运行树"><OrchestrationTopology tasks={delegations} busy={busy} cancel={cancelTask} retry={retryTask} reassign={reassignTask} showRuns={showTaskRuns} /></Section>}
     {runsTask ? <Section title={`执行详情 · ${runsTask.title}`} meta={`${taskRuns.length} 次不可变 Run · ${taskCollaboration?.summary.total ?? 0} 个子任务`} actions={<BusyButton className="lumo-secondary lumo-small" onClick={closeTaskRuns}>关闭</BusyButton>}>
       <TaskIntentContractPanel task={taskCollaboration?.task ?? runsTask} />
-      <TaskProgressPanel key={runsTask.id} request={api} taskID={runsTask.id} />
-      <TaskCollaboratorsPanel request={api} taskID={runsTask.id} />
+      <TaskWorkPanel request={api} taskID={runsTask.id} actor={data.deployment.clusterReady ? reviewActor : null} />
       <TaskCollaborationPanel progress={taskCollaboration} error={collaborationError} label={localizedTaskState} open={openChildTask} />
       <div className="lumo-compact-list">{taskRuns.length ? taskRuns.map(run => <div key={run.id}><span><b>尝试 {run.attempt} · {localizedTaskState(run.state)}</b><small>{run.worker_id} · {run.assigned_node_id ?? '等待节点'}{run.last_error ? ` · ${run.last_error}` : ''}</small></span><em>{run.ended_at ? `结束 ${formatSync(run.ended_at)}` : run.started_at ? `开始 ${formatSync(run.started_at)}` : formatSync(run.created_at)}</em>{run.session_ref ? <BusyButton className="lumo-secondary lumo-small" onClick={() => setControlSession(current => current === run.session_ref ? '' : (run.session_ref ?? ''))}>会话控制</BusyButton> : null}<BusyButton className="lumo-secondary lumo-small" busy={evidenceBusy === run.id} onClick={() => void loadRunEvidence(runsTask, run.id)}>查看证据</BusyButton></div>) : <Empty>该任务尚未生成 Run；创建新尝试时会保留旧调度记录。</Empty>}</div>
       {taskRuns.filter(run => run.state === 'COMPLETED' && !taskRuns.some(other => other.attempt > run.attempt)).map(run => <RunReviewPanel<DelegatedTask> key={`${reviewActor?.realm}:${reviewActor?.userId}:${runsTask.id}:${run.id}`} request={api} actor={reviewActor} taskID={runsTask.id} projectID={runsTask.project_id} run={run} workers={agentWorkers} workersError={agentRuntimeError} onOpen={task => void showTaskRuns(task)} />)}

@@ -129,6 +129,17 @@ func (s *Server) observeRunDelivery(ctx context.Context) {
 		} else if ctx.Err() == nil {
 			s.log.Warn("read run delivery backlog", "err", err)
 		}
+		query, cancel = context.WithTimeout(ctx, 5*time.Second)
+		answers, err := s.store.PendingQuestionAnswers(query)
+		cancel()
+		if err == nil {
+			observability.SetGauge("lumo_governance_answers_pending", float64(answers.Pending))
+			observability.SetGauge("lumo_governance_answers_overdue", float64(answers.Overdue))
+			observability.SetGauge("lumo_governance_answers_oldest_seconds", answers.OldestSeconds)
+			observability.SetGauge("lumo_governance_answers_sample_timestamp_seconds", float64(time.Now().Unix()))
+		} else if ctx.Err() == nil {
+			s.log.Warn("read pending question answers", "err", err)
+		}
 		select {
 		case <-ctx.Done():
 			return

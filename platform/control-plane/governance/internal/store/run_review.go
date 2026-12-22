@@ -362,6 +362,9 @@ func sealRunOutputTx(ctx context.Context, tx pgx.Tx, realm string, result domain
 	if result.State != "COMPLETED" {
 		return nil
 	}
+	if snapshot.OutputProfile == domain.ClarifiedTextProfile {
+		return validateClarifiedResult(ctx, tx, realm, result)
+	}
 	if !domain.ProvenOutputProfile(snapshot.OutputProfile) {
 		if len(result.Files) > 0 || len(result.ReviewFileReceipts) > 0 || len(result.RepositoryFiles) > 0 {
 			return fmt.Errorf("%w: unknown execution cannot register controlled file evidence", ErrConflict)

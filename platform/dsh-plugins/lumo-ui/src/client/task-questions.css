@@ -1,0 +1,28 @@
+.lumo-task-questions {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-block: 14px;
+  border-block: 1px solid var(--ui-panel-edge); padding-block: 14px;
+  min-width: 0; overflow-wrap: anywhere;
+}
+.lumo-task-questions > button { justify-self: start }
+.lumo-task-questions :is(p, blockquote) { margin: 0; white-space: pre-wrap; line-height: 1.65 }
+.lumo-task-questions blockquote { padding-inline-start: 12px; border-inline-start: 2px solid var(--ui-focus) }
+.lumo-task-questions .lumo-inbox-focus { margin: 0 }
+.lumo-task-questions article {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 14px;
+  border: 1px solid var(--ui-panel-edge); border-radius: 10px; background: var(--ui-paper);
+}
+.lumo-task-questions article[data-reminder=true] { border-inline-start: 3px solid var(--lumo-danger) }
+.lumo-task-questions article strong, .lumo-task-questions [role=alert] { color: var(--lumo-danger) }
+.lumo-task-questions .lumo-surface-actions { flex-wrap: wrap; gap: 6px }
+.lumo-task-questions .lumo-surface-actions:empty { display: none }
+.lumo-question-line { display: flex; gap: 6px 12px; align-items: center; flex-wrap: wrap; justify-content: space-between }
+.lumo-question-line span { font-size: .92em; color: var(--ui-focus) }
+.lumo-question-editor, .lumo-question-editor label { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr) }
+.lumo-question-editor { background: var(--ui-canvas); padding: 12px; border-radius: 8px }
+.lumo-question-editor :is(input, textarea) {
+  box-sizing: border-box; width: 100%; min-width: 0; padding: 8px; border-radius: 6px;
+  border: 1px solid var(--ui-key-edge); color: inherit; font: inherit; background: var(--ui-paper);
+}
+.lumo-question-editor textarea { resize: vertical; min-height: 5em }
+.lumo-question-editor .lumo-question-consent { grid-template-columns: auto 1fr; align-items: start }
+.lumo-question-consent input[type=checkbox] { width: 1em; height: 1em; margin-block-start: .25em; padding: 0 }

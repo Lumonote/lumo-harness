@@ -241,6 +241,7 @@ func main() {
 		ControlPlaneToken:   os.Getenv("LUMO_CONTROL_PLANE_TOKEN"),
 		BotTeamsURL:         os.Getenv("LUMO_BOT_TEAMS_URL"),
 		CollaboratorURL:     os.Getenv("LUMO_COLLABORATOR_URL"),
+		ConnectorGatewayURL: os.Getenv("LUMO_CONNECTOR_GATEWAY_URL"),
 		PermissionPolicyURL: os.Getenv("LUMO_GOVERNANCE_POLICY_URL"),
 		RecoveryProvider:    recoveryProvider,
 		AuthMaxAttempts:     envInt("LUMO_AUTH_MAX_ATTEMPTS", 5),

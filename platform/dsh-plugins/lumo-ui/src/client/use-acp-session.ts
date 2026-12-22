@@ -1,4 +1,5 @@
 import { refreshConversationCatalog } from './conversation-events.ts'
+import { visiblePoll } from './visible-poll.ts'
 import { removeConversationDraft, readDraft, useConversationDraft, writeDraft } from './conversation-drafts.ts'
 import type { PromptContext } from '../../../acp-engines/src/prompt-context.ts'
 import type { ChatAttachment } from '../../../acp-engines/src/chat-attachments.ts'
@@ -57,6 +58,7 @@ export function useAcpSession(identityKey: string, onIdentity?: (key: string) =>
     } catch (e) { if (alive.current && listVersion.current === version) {
       if ([401, 403].includes((e as { status?: number }).status ?? 0)) { clear(); setSessions([]); setReady(false) }
       setError(errorText(e))
+      return false
     } }
   }, [clear])
   const refreshAsks = useCallback(async (epoch: number, id: string) => {
@@ -68,13 +70,11 @@ export function useAcpSession(identityKey: string, onIdentity?: (key: string) =>
 
   useEffect(() => {
     alive.current = true; identity.current = undefined; clear(); setSessions([]); setReady(false)
-    void refresh()
-    const timer = setInterval(() => { if (!document.hidden) void refresh() }, 30_000)
-    const focus = () => { void refresh() }; window.addEventListener('focus', focus)
+    const stop = visiblePoll(refresh, 30_000, ['focus'])
     return () => {
       alive.current = false; ++generation.current; ++listVersion.current
       operation.current?.abort(); operation.current = undefined; pendingPrompt.current = undefined; pendingSessionId.current = undefined; source.current?.close(); source.current = undefined
-      clearInterval(timer); window.removeEventListener('focus', focus)
+      stop()
     }
   }, [identityKey, clear, refresh])
 

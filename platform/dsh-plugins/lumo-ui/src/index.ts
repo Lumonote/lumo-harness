@@ -28,7 +28,8 @@ import { assertIdentityConfiguration, IdentityAssertionError, resolveRequestIden
 import { connectedServerRoute } from './connected-server-api.ts'
 import type { AuthenticatedKnowledgeQuery } from '../../../shared/seam-contracts/knowledge.ts'
 import { installWorkbenchRuntime, type ConnectedServers, type ConnectedProjects, type ConnectedRunners } from './workbench-runtime.ts'
-import { collaborationThreads, type AgentThreadReader, type FleetControl } from './collaboration-threads.ts'
+import { threadReadRoute } from './thread-attention-routes.ts'
+import type { AgentThreadReader } from './collaboration-threads.ts'
 import { lumoBootThemeInjection } from './boot-theme.ts'
 import { registerDesktopHandoff } from './desktop-handoff.ts'
 import { registerHostFeatureRoutes } from './host-feature-routes.ts'
@@ -1321,37 +1322,7 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
     return
   }
 
-  // 线程聚合先取得当前用户可见任务，再关联同租户注册表和控制态。
-  // 浏览器不提供待查会话集合；团队名册另按已验证的 realm/owner 过滤。
-  if (req.method === 'GET' && pathname === '/lumo/api/collaboration/threads') {
-    if (!requireClusterReady(config, res)) return
-    const page = new URL(req.url ?? '/', 'http://lumo.local').searchParams
-    const cursor = page.get('task_cursor') ?? ''
-    const threadAfter = page.get('thread_after') ?? ''
-    if (cursor.length > 4096 || threadAfter.length > 200 || /[\u0000-\u001f]/u.test(threadAfter)) {
-      writeJson(res, 400, { error: 'invalid fleet cursor' }); return
-    }
-    const query = new URLSearchParams({ limit: '200', cursor })
-    const tasks = await upstream(config, identity, 'governance', `/v1/delegations?${query}`, req)
-    if (!tasks.ok) { writeUpstream(res, tasks); return }
-    try {
-      const result = await collaborationThreads({
-        realm: identity.realm, tasks: tasks.data, threadAfter,
-        ...agentThreads === undefined ? {} : { registry: agentThreads },
-        ...!config.sessionControlUrl ? {} : { controls: async (refs: string[]) => {
-          const query = new URLSearchParams()
-          for (const ref of refs) query.append('session_ref', ref)
-          const response = await upstream(config, identity, 'session-control', `/v1/session-controls?${query}`, req)
-          if (!response.ok) throw new Error('会话控制态读取失败')
-          return response.data as { realm: string; controls: FleetControl[] }
-        } },
-      })
-      writeJson(res, 200, result)
-    } catch (error) {
-      writeJson(res, 502, { error: 'thread_fleet_read_failed', detail: error instanceof Error ? error.message : '线程读取失败' })
-    }
-    return
-  }
+  if (await threadReadRoute(req, res, pathname, { config, identity, agentThreads, upstream, writeJson, writeUpstream, requireClusterReady, readBody })) return
 
   if (req.method === 'GET' && pathname === '/lumo/api/collaboration/teams') {
     if (agentTeams === undefined) {
@@ -1816,7 +1787,13 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
     const taskID = safeID(taskTransition[1])
     if (taskID === undefined) { writeJson(res, 400, { error: 'invalid task id' }); return }
     const body = await readBody(req)
-    writeUpstream(res, await upstream(config, identity, 'governance', `/v1/tasks/${encodeURIComponent(taskID)}/transition`, req, 'POST', body))
+    let transport = config
+    try {
+      // Completion can require live CI revalidation. Keep the original body for Governance.
+      const event = JSON.parse(body.toString('utf8'))?.event
+      if (typeof event === 'string' && event.trim() === 'complete' && config.timeoutMs < 18_000) transport = { ...config, timeoutMs: 18_000 }
+    } catch { writeJson(res, 400, { error: 'invalid transition body' }); return }
+    writeUpstream(res, await upstream(transport, identity, 'governance', `/v1/tasks/${encodeURIComponent(taskID)}/transition`, req, 'POST', body))
     return
   }
 

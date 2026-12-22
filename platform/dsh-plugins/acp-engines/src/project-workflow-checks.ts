@@ -5,13 +5,14 @@ import { parseProjectChecks, type ProjectCheck, type ProjectCheckResult } from '
 export const PROJECT_CHECK_LIMITS = { outputBytes: 16 * 1024, defaultTimeoutMs: 5 * 60_000, killGraceMs: 500, reapTimeoutMs: 5000 } as const
 
 /** Execute an explicitly configured check; only process evidence determines its result. */
-export async function runProjectCheck(check: ProjectCheck, cwd: string, commit: string, signal: AbortSignal): Promise<ProjectCheckResult> {
+export async function runProjectCheck(check: ProjectCheck, cwd: string, commit: string, signal: AbortSignal, candidates?: Record<string, { path: string; base: string; commit: string }>): Promise<ProjectCheckResult> {
   const configuration = parseProjectChecks([check])[0]!, startedAt = new Date().toISOString()
   const result = (state: ProjectCheckResult['state'], exitCode: number | null, output: string, truncated = false): ProjectCheckResult => ({
     ...configuration, state, exitCode, output, truncated, commit, startedAt, finishedAt: new Date().toISOString(),
   })
   if (signal.aborted) return result('cancelled', null, '[验收] 已取消，命令未启动。')
   const env = engineEnv({ id: 'project-check', label: '项目验收', protocol: 'acp', provider: 'project-check', commands: [] })
+  if (candidates) env.LUMO_PROJECT_CANDIDATES = JSON.stringify(candidates)
   return new Promise<ProjectCheckResult>((resolve, reject) => {
     const unix = process.platform !== 'win32'
     let child: ChildProcess, closed = false, settled = false, exitCode: number | null = null

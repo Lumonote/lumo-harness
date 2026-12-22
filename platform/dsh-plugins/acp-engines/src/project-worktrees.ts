@@ -1,9 +1,11 @@
 import { execFile } from 'node:child_process'
 import { lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { cloneWorktree, incompleteClone } from './worktree-clone.ts'
 import { promisify } from 'node:util'
 
 /** The original checkout is only changed by an explicit integrate call. */
+export interface WorkspaceTiming { method: 'checkout' | 'clone' | 'fallback' | 'reused'; elapsedMs: number }
 export interface ProjectRepository { root: string; commonDir: string; branch: string; baseCommit: string }
 export interface ProjectWorktree { runId: string; taskId: string; path: string; branch: string; baseCommit: string }
 export interface ProjectChanges { head: string; status: string; stat: string; diff: string; files: string[]; commit?: string; truncated: boolean }
@@ -19,6 +21,9 @@ const lines = (text: string) => text.split('\0').filter(Boolean)
 
 function environment(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' }
+  delete env.LUMO_PROJECT_REPOSITORIES
+  delete env.LUMO_PROJECT_CANDIDATES
+  delete env.LUMO_LLM_CAPACITY_SECRET
   // The host may itself run inside another Git command. Never inherit its target or index.
   for (const key of Object.keys(env)) if (/^GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|CONFIG|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM)(?:_|$)/u.test(key)) delete env[key]
   return env
@@ -72,9 +77,17 @@ function identity(repo: ProjectRepository, runId: string, taskId: string) {
   return { path: join(repo.commonDir, 'lumo-workflows', runId, taskId), branch: `codex/lumo-${runId}-${taskId}` }
 }
 const receiptPath = (repo: ProjectRepository, workspace: ProjectWorktree) => join(repo.commonDir, 'lumo-workflows', workspace.runId, '.metadata', `${workspace.taskId}.json`)
+async function assertCloneFinished(workspace: ProjectWorktree): Promise<void> {
+  try { await lstat(incompleteClone(workspace)) } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw error
+  }
+  throw new Error('工作树克隆未完成，已保留现场，请核对后新建流程')
+}
 async function verifyReceipt(repo: ProjectRepository, workspace: ProjectWorktree): Promise<void> {
   const file = receiptPath(repo, workspace)
   await noSymlinkParents(repo.commonDir, file)
+  await assertCloneFinished(workspace)
   const value = JSON.parse(await readFile(file, 'utf8')) as { repository?: ProjectRepository; workspace?: ProjectWorktree }
   const sameRepo = value.repository && (['root', 'commonDir', 'branch', 'baseCommit'] as const).every(key => value.repository![key] === repo[key])
   const sameWorkspace = value.workspace && (['runId', 'taskId', 'path', 'branch', 'baseCommit'] as const).every(key => value.workspace![key] === workspace[key])
@@ -125,7 +138,9 @@ export class ProjectWorktrees {
     if (ancestor.code) throw new Error('协作工作区历史已被改写，无法核对基线')
   }
 
-  async create(repo: ProjectRepository, runId: string, taskId: string, baseCommit = repo.baseCommit): Promise<ProjectWorktree> {
+  async create(repo: ProjectRepository, runId: string, taskId: string, baseCommit = repo.baseCommit, observe?: (measurement: WorkspaceTiming) => void): Promise<ProjectWorktree> {
+    const start = performance.now()
+    const ready = (method: WorkspaceTiming['method']) => observe?.({method, elapsedMs: Math.max(0, Math.round(performance.now() - start))})
     return serial(`${repo.commonDir}:create:${runId}:${taskId}`, async () => {
       await checkRepository(repo)
       if (!SHA.test(baseCommit)) throw new Error('任务基线提交无效')
@@ -138,6 +153,7 @@ export class ProjectWorktrees {
       })
       if (exists) {
         await this.verify(repo, workspace)
+        ready('reused')
         return workspace
       }
       await mkdir(join(repo.commonDir, 'lumo-workflows', runId), { recursive: true, mode: 0o700 })
@@ -145,14 +161,18 @@ export class ProjectWorktrees {
       const metadata = join(repo.commonDir, 'lumo-workflows', runId, '.metadata')
       await noSymlinkParents(repo.commonDir, metadata)
       await mkdir(metadata, { recursive: true, mode: 0o700 })
+      await assertCloneFinished(workspace)
       const receipt = receiptPath(repo, workspace)
       try { await writeFile(receipt, JSON.stringify({ repository: repo, workspace }), { flag: 'wx', mode: 0o600 }) }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
         await verifyReceipt(repo, workspace)
       }
-      await git(repo.root, ['worktree', 'add', '-b', target.branch, '--', target.path, baseCommit])
+      const enabled = process.env.LUMO_WORKTREE_COW === '1'
+      const cloned = enabled && await cloneWorktree(repo, workspace, git)
+      if (!cloned) await git(repo.root, ['worktree', 'add', '-b', target.branch, '--', target.path, baseCommit])
       await this.verify(repo, workspace)
+      ready(cloned ? 'clone' : enabled ? 'fallback' : 'checkout')
       return workspace
     })
   }

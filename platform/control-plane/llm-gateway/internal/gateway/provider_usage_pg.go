@@ -61,7 +61,7 @@ func NewPgProviderUsage(ctx context.Context, pool *pgxpool.Pool) (*PgProviderUsa
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(1668244582,1886547814)`); err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, providerUsageDDL); err != nil {
+	if _, err := tx.Exec(ctx, providerUsageDDL+flowCapacityDDL); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -170,6 +170,10 @@ func recoverProviderRequests(ctx context.Context, tx pgx.Tx, key string) error {
 	return err
 }
 func (s *PgProviderUsage) Admit(ctx context.Context, key [32]byte) (ProviderAdmission, error) {
+	return s.admit(ctx, key, nil)
+}
+
+func (s *PgProviderUsage) admit(ctx context.Context, key [32]byte, job *FlowWake) (ProviderAdmission, error) {
 	owner, err := s.ensureOwner(ctx)
 	if err != nil {
 		return ProviderAdmission{}, err
@@ -194,6 +198,18 @@ func (s *PgProviderUsage) Admit(ctx context.Context, key [32]byte) (ProviderAdmi
 	}
 	if err := recoverProviderRequests(ctx, tx, digest); err != nil {
 		return ProviderAdmission{}, ErrProviderStateUnavailable
+	}
+	if job != nil {
+		if err := takeFlowTurn(ctx, tx, digest, ticket.id, *job); err != nil {
+			var wait *FlowWait
+			if errors.Is(err, ErrFlowConsumed) {
+				return ProviderAdmission{}, err
+			}
+			if errors.As(err, &wait) && tx.Commit(ctx) == nil {
+				return ProviderAdmission{}, wait
+			}
+			return ProviderAdmission{}, ErrProviderStateUnavailable
+		}
 	}
 	tag, err := tx.Exec(ctx, `UPDATE llm_provider_usage SET requests=requests+1,updated_at=clock_timestamp() WHERE account_key=$1 AND retry_at<=clock_timestamp()`, digest)
 	if err != nil {

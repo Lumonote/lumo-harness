@@ -542,9 +542,7 @@ func (s *Store) Init(ctx context.Context) error {
 		return fmt.Errorf("begin governance schema initialization: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// Multiple control-plane replicas may start together. The transaction lock
-	// serializes CREATE/ALTER visibility so one replica never observes a half
-	// upgraded §23 schema while another is still applying it.
+	// Serialize all startup DDL across replicas to avoid partial visibility.
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(823023)`); err != nil {
 		return fmt.Errorf("lock governance schema initialization: %w", err)
 	}
@@ -560,7 +558,7 @@ func (s *Store) Init(ctx context.Context) error {
 	if _, err := tx.Exec(ctx, runFilesDDL); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, runRepositoryDDL); err != nil {
+	if _, err := tx.Exec(ctx, runRepositoryDDL+"\n"+candidateChecksDDL+candidateCombinationsDDL); err != nil {
 		return err
 	}
 	if err := initTaskCollaborationSchema(ctx, tx); err != nil {

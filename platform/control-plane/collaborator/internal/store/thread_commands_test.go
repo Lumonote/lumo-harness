@@ -80,13 +80,26 @@ func TestThreadCommandFixedNodeDurableWakeAndSingleClaim(t *testing.T) {
 	if _, err := st.WakeThreadCommand(ctx, thread.Realm, c.ID, "owner", "ready", "event-2"); !errors.Is(err, store.ErrThreadRoundConflict) {
 		t.Fatal("new event accepted", err)
 	}
-	if _, err := st.FinishThreadCommand(ctx, thread.Realm, c.ID, thread.NodeID, "owner", strings.Repeat("0", 64), "completed", "run", "done"); !errors.Is(err, store.ErrThreadRoundConflict) {
-		t.Fatal("wrong token", err)
+	if _, err := st.FinishThreadCommand(ctx, thread.Realm, c.ID, thread.NodeID, "owner", winner.ClaimToken, "completed", c.ID, "done"); !errors.Is(err, store.ErrThreadRoundConflict) {
+		t.Fatal("claim alone was treated as proof of execution", err)
 	}
-	if _, err := st.FinishThreadCommand(ctx, thread.Realm, c.ID, thread.NodeID, "owner", winner.ClaimToken, "completed", "run", "done"); err != nil {
+	receipt, admitted, err := admitRound(st, thread, 1, c.ID, roundIdentity())
+	if err != nil || !admitted {
 		t.Fatal(err)
 	}
-	if _, err := st.FinishThreadCommand(ctx, thread.Realm, c.ID, thread.NodeID, "owner", winner.ClaimToken, "completed", "run", "done"); err != nil {
+	if _, err := st.FinishThreadRound(ctx, thread.Realm, c.ThreadID, c.ID, receipt.Token, "completed", "done"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.FinishThreadCommand(ctx, thread.Realm, c.ID, thread.NodeID, "owner", strings.Repeat("0", 64), "completed", c.ID, "done"); !errors.Is(err, store.ErrThreadRoundConflict) {
+		t.Fatal("wrong token", err)
+	}
+	if _, err := st.FinishThreadCommand(ctx, thread.Realm, c.ID, thread.NodeID, "owner", winner.ClaimToken, "completed", "wrong-run", "done"); !errors.Is(err, store.ErrThreadRoundConflict) {
+		t.Fatal("wrong run", err)
+	}
+	if _, err := st.FinishThreadCommand(ctx, thread.Realm, c.ID, thread.NodeID, "owner", winner.ClaimToken, "completed", c.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.FinishThreadCommand(ctx, thread.Realm, c.ID, thread.NodeID, "owner", winner.ClaimToken, "completed", c.ID, "done"); err != nil {
 		t.Fatal("finish replay", err)
 	}
 	if got, err := st.GetThreadCommand(ctx, thread.Realm, c.ID, "owner"); err != nil || got.ClaimToken != "" || got.State != "completed" {

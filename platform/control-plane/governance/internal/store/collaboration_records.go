@@ -53,6 +53,8 @@ func initTaskCollaborationSchema(ctx context.Context, tx pgx.Tx) error {
 		{"task results", taskResultsDDL},
 		{"collaboration records", collaborationRecordsDDL},
 		{"task progress", taskProgressDDL},
+		{"task questions", taskQuestionsDDL},
+		{"runtime questions", runtimeQuestionsDDL},
 		{"task scheduling", taskSchedulingDDL},
 		{"run delivery leases", runDeliveryDDL},
 		{"delivery turns", deliveryTurnsDDL},

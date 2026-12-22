@@ -13,6 +13,9 @@ func (s *Server) registerWorkforceProgressRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/workforce/portfolio", s.portfolio)
 	mux.HandleFunc("GET /v1/workforce/progress", s.workforceProgress)
 	mux.HandleFunc("GET /v1/workforce/inbox", s.personalInbox)
+	mux.HandleFunc("GET /v1/workforce/questions", s.taskQuestions)
+	mux.HandleFunc("GET /v1/tasks/{taskID}/questions", s.taskQuestions)
+	mux.HandleFunc("POST /v1/tasks/{taskID}/questions", s.taskQuestions)
 	mux.HandleFunc("PUT /v1/workforce/inbox", s.personalInbox)
 	mux.HandleFunc("PUT /v1/workforce/inbox/{taskID}/read", s.personalInbox)
 }
@@ -149,11 +152,12 @@ func (s *Server) personalInbox(w http.ResponseWriter, r *http.Request) {
 		User       string               `json:"user"`
 		Notices    []store.ReportNotice `json:"notices,omitempty"`
 		Actions    bool                 `json:"actions"`
+		Questions  bool                 `json:"questions,omitempty"`
 		Items      []store.InboxEntry   `json:"items"`
 		Total      int                  `json:"total"`
 		Unread     int                  `json:"unread"`
 		NextCursor string               `json:"next_cursor"`
-	}{Items: []store.InboxEntry{}, Realm: c.realm, User: c.userID, Actions: true}
+	}{Items: []store.InboxEntry{}, Realm: c.realm, User: c.userID, Actions: true, Questions: !summary}
 	if !summary && category == "all" && r.URL.Query().Get("cursor") == "" {
 		notices, err := s.store.ReportNotices(r.Context(), c.realm, c.userID)
 		if err != nil {
