@@ -16,11 +16,13 @@ on:
     paths:
       - 'platform/**'
       - '.github/workflows/**'
+      - '.github/actions/**'
       - '.githooks/**'
   pull_request:
     paths:
       - 'platform/**'
       - '.github/workflows/**'
+      - '.github/actions/**'
       - '.githooks/**'
 
 concurrency:
@@ -46,11 +48,155 @@ jobs:
       - name: Desktop Rust unit tests without packaged runtime
         run: node platform/desktop/test.mjs
 
+  build-client:
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.bundle.outputs.sha }}
+      artifact: ${{ steps.bundle.outputs.artifact }}
+    defaults:
+      run:
+        working-directory: platform
+    steps:
+      - uses: actions/checkout@v5
+      - name: Validate upstream checkout identity
+        id: upstream
+        env:
+          # 空 = 使用 platform/dsh-pin.json 钉住的 SHA（见 docs/dsh-compat.md）
+          LUMO_UPSTREAM_REF: ${{ inputs.upstream_ref || '' }}
+        run: node tools/resolve-upstream-ref.mjs --select "$LUMO_UPSTREAM_REF"
+
+      - name: Checkout upstream dsh
+        uses: actions/checkout@v5
+        with:
+          repository: deepseek-ai/deepseek-harness
+          ref: ${{ steps.upstream.outputs.ref }}
+          fetch-depth: 0
+          path: deepseek-harness
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v5
+        with:
+          version: 11.7.0
+
+      - name: Setup Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24.22.3'
+          cache: 'pnpm'
+          cache-dependency-path: |
+            platform/pnpm-lock.yaml
+            deepseek-harness/pnpm-lock.yaml
+
+      # 自定义工程守卫（tools/guards，纯 Node 静态检查）：体积棘轮、DSH 边界、备份文件、
+      # --lumo-* 变量、迁移只追加、写死颜色（仅警告）。放在装依赖之前，几秒内失败。
+      - name: Engineering guards
+        run: |
+          node --test tools/guards/__tests__/*.test.mjs
+          pnpm run guard
+          pnpm run check:plugin-baseline
+          pnpm run check:skillhub-seed
+
+      - name: Check all DSH overlay anchors
+        run: node dsh-overrides/check-compatibility.mjs ../deepseek-harness
+
+      - name: Install upstream dsh dependencies
+        run: pnpm --dir ../deepseek-harness install --frozen-lockfile
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # 只装依赖不构建上游 dsh 时，@deepseek-ai/* 的 package.json types 指向的
+      # lib/types 不存在，平台 typecheck 会全线 TS2307。上游 master 重构期
+      # `pnpm run build` 的 tsdown 主机面是坏的（见 dsh-overrides/prepare-runtime.mjs），
+      # 与桌面构建复用同一入口：先生成 typert remote 类型，再以 8 GiB 堆编 host，
+      # 最后合成 lib 入口，并编译当前宿主/libc 的原生 flock addon。
+      # 不能直接 tsc：全新克隆尚无 gitignored 的 */remote 投影和 system.node。
+      - name: Build upstream dsh host outputs
+        run: node dsh-overrides/build-host.mjs ../deepseek-harness
+
+      - name: Build client artifacts
+        run: |
+          node dsh-overrides/build-client.mjs ../deepseek-harness
+          # Compile CSS modules with the upstream package's own preset. A tsc
+          # re-export alone points at styles absent from lib/types on clean CI.
+          pnpm --dir ../deepseek-harness/packages/client/ui-primitives exec tsdown
+          pnpm --dir ../deepseek-harness/packages/client/ui-theme exec tsdown
+          # The renderer loads the slot registry through its own client factory.
+          pnpm --dir ../deepseek-harness/packages/client/ui-slots exec tsdown
+          pnpm --dir ../deepseek-harness --filter @deepseek-ai/dsh-client-ui-renderer run bundle
+
+      - name: Stage generated DSH outputs only
+        id: bundle
+        working-directory: deepseek-harness
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "artifact=dsh-runtime-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
+          # Preserve executable bits. Never upload node_modules or the checkout.
+          test -f packages/client/ui-primitives/lib/client.js
+          test -f packages/api/workspace-files/lib/typert.remote-client.d.ts
+          test -f vendor/cordis/lib/index.js
+          # Host exports include the vendored Cordis loader, CLI, and native
+          # wrapper declarations outside the packages/ tree.
+          shopt -s nullglob
+          outputs=(packages/*/*/lib apps/*/lib vendor/*/lib vendor/im/*/lib native/*/packages/*/lib native/system/packages/*/bin)
+          tar --exclude=node_modules --exclude='*.tsbuildinfo' -czf "$RUNNER_TEMP/dsh-runtime.tar.gz" "${outputs[@]}"
+          cd "$RUNNER_TEMP"
+          sha256sum dsh-runtime.tar.gz > dsh-runtime.sha256
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.bundle.outputs.artifact }}
+          path: |
+            ${{ runner.temp }}/dsh-runtime.tar.gz
+            ${{ runner.temp }}/dsh-runtime.sha256
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Verify upstream dsh tree is pristine (第一铁律)
+        if: always()
+        run: |
+          describe="$(git -C ../deepseek-harness describe --always --tags --dirty)"
+          echo "$describe"
+          test "${describe%-dirty}" = "$describe"
+          test -z "$(git -C ../deepseek-harness status --porcelain -uno)"
+
+  static-checks:
+    needs: build-client
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: platform
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/platform-runtime
+        with:
+          sha: ${{ needs.build-client.outputs.sha }}
+          artifact: ${{ needs.build-client.outputs.artifact }}
+
+      - name: Verify CI evidence tools and release contracts
+        env:
+          LUMO_REMOTE_HEALTH_TEST: '1'
+        run: node --test --test-concurrency=2 tools/__tests__/*.test.mjs desktop/__tests__/linux-runtime.test.mjs
+
+      # 与本地门禁复用同一入口；测试保持独立步骤以保存 JSON 验收证据。
+      - name: Shared local and CI TypeScript gate (host, browser and evaluations)
+        run: pnpm run check:changed --scope=ts --all --static
+
+      - name: Verify upstream dsh tree is pristine (第一铁律)
+        if: always()
+        run: |
+          describe="$(git -C ../deepseek-harness describe --always --tags --dirty)"
+          echo "$describe"
+          test "${describe%-dirty}" = "$describe"
+          test -z "$(git -C ../deepseek-harness status --porcelain -uno)"
+
   platform:
-    # Playwright 1.58.2 supports Ubuntu 24.04; ubuntu-latest has moved to
-    # 26.04, which its browser/dependency installer rejects.
+    needs: build-client
     runs-on: ubuntu-24.04
     env:
+      LUMO_UPSTREAM_REF: ${{ needs.build-client.outputs.sha }}
       # 全平台一次发现并执行；所有现有活依赖门控统一开启，报告再拒绝任何 skip。
       LUMO_TEST_PG_DSN: postgres://lumo_test:lumo_test@127.0.0.1:5432/lumo_test?sslmode=disable
       SESSION_LOG_TEST_REDIS: redis://127.0.0.1:6379
@@ -82,52 +228,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Validate upstream checkout identity
-        id: upstream
-        env:
-          # 空 = 使用 platform/dsh-pin.json 钉住的 SHA（见 docs/dsh-compat.md）
-          LUMO_UPSTREAM_REF: ${{ inputs.upstream_ref || '' }}
-        run: node tools/resolve-upstream-ref.mjs --select "$LUMO_UPSTREAM_REF"
-
-      - name: Checkout upstream dsh
-        uses: actions/checkout@v5
+      - uses: ./.github/actions/platform-runtime
         with:
-          repository: deepseek-ai/deepseek-harness
-          ref: ${{ steps.upstream.outputs.ref }}
-          fetch-depth: 0
-          path: deepseek-harness
-
-      - name: Install pnpm
-        uses: pnpm/action-setup@v5
-        with:
-          version: 11.7.0
-
-      - name: Setup Node
-        uses: actions/setup-node@v5
-        with:
-          node-version: '24'
-          cache: 'pnpm'
-          cache-dependency-path: |
-            platform/pnpm-lock.yaml
-            deepseek-harness/pnpm-lock.yaml
-
-      # 自定义工程守卫（tools/guards，纯 Node 静态检查）：体积棘轮、DSH 边界、备份文件、
-      # --lumo-* 变量、迁移只追加、写死颜色（仅警告）。放在装依赖之前，几秒内失败。
-      - name: Engineering guards
-        run: |
-          node --test tools/guards/__tests__/*.test.mjs
-          pnpm run guard
-          pnpm run check:plugin-baseline
-          pnpm run check:skillhub-seed
-
-      - name: Check all DSH overlay anchors
-        run: node dsh-overrides/check-compatibility.mjs ../deepseek-harness
-
-      - name: Install upstream dsh dependencies
-        run: pnpm --dir ../deepseek-harness install --frozen-lockfile
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+          sha: ${{ needs.build-client.outputs.sha }}
+          artifact: ${{ needs.build-client.outputs.artifact }}
 
       - name: Setup Python
         uses: actions/setup-python@v6
@@ -160,33 +264,6 @@ jobs:
           curl --noproxy '*' --fail --silent --show-error --retry 30 --retry-all-errors --retry-connrefused --retry-delay 2 --retry-max-time 120 \
             --max-time 5 http://127.0.0.1:19000/minio/health/ready
 
-      # 只装依赖不构建上游 dsh 时，@deepseek-ai/* 的 package.json types 指向的
-      # lib/types 不存在，平台 typecheck 会全线 TS2307。上游 master 重构期
-      # `pnpm run build` 的 tsdown 主机面是坏的（见 dsh-overrides/prepare-runtime.mjs），
-      # 与桌面构建复用同一入口：先生成 typert remote 类型，再以 8 GiB 堆编 host，
-      # 最后合成 lib 入口，并编译当前宿主/libc 的原生 flock addon。
-      # 不能直接 tsc：全新克隆尚无 gitignored 的 */remote 投影和 system.node。
-      - name: Build upstream dsh host outputs
-        run: node dsh-overrides/build-host.mjs ../deepseek-harness
-
-      - name: Build client artifacts
-        run: |
-          node dsh-overrides/build-client.mjs ../deepseek-harness
-          # Compile CSS modules with the upstream package's own preset. A tsc
-          # re-export alone points at styles absent from lib/types on clean CI.
-          pnpm --dir ../deepseek-harness/packages/client/ui-primitives exec tsdown
-          pnpm --dir ../deepseek-harness/packages/client/ui-theme exec tsdown
-          # The renderer loads the slot registry through its own client factory.
-          pnpm --dir ../deepseek-harness/packages/client/ui-slots exec tsdown
-          pnpm --dir ../deepseek-harness --filter @deepseek-ai/dsh-client-ui-renderer run bundle
-
-      - name: Verify CI evidence tools and release contracts
-        run: node --test tools/__tests__/*.test.mjs
-
-      # 与本地门禁复用同一入口；测试保持独立步骤以保存 JSON 验收证据。
-      - name: Shared local and CI TypeScript gate (host, browser and evaluations)
-        run: pnpm run check:changed --scope=ts --all --static
-
       - name: Full platform tests with live dependencies
         id: platform-tests
         run: |
@@ -201,43 +278,9 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: platform-vitest-${{ github.run_id }}
+          name: platform-vitest-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/platform-vitest.json
           if-no-files-found: warn
-
-      - name: Install fixed browser acceptance runtime
-        run: |
-          npm install --prefix "$RUNNER_TEMP/lumo-ui-browser" --no-save --package-lock=false playwright@1.58.2 esbuild@0.28.2
-          node "$RUNNER_TEMP/lumo-ui-browser/node_modules/playwright/cli.js" install --with-deps chromium
-
-      - name: Source UI browser, viewport, keyboard and error recovery acceptance
-        env:
-          LUMO_PLAYWRIGHT_MODULE: ${{ runner.temp }}/lumo-ui-browser/node_modules/playwright/index.mjs
-        run: node tools/ui-acceptance-fixture.mjs --output "$RUNNER_TEMP/lumo-ui-acceptance" --headless
-
-      - name: Project recovery, delivery and group collaboration across viewports
-        env:
-          LUMO_PLAYWRIGHT_MODULE: ${{ runner.temp }}/lumo-ui-browser/node_modules/playwright/index.js
-          NODE_PATH: ${{ runner.temp }}/lumo-ui-browser/node_modules
-        run: |
-          node tools/project-ui-acceptance.mjs "$RUNNER_TEMP/lumo-ui-acceptance/projects"
-          LUMO_PLAYWRIGHT_MODULE="$RUNNER_TEMP/lumo-ui-browser/node_modules/playwright/index.mjs" node tools/group-ui-acceptance.mjs --output "$RUNNER_TEMP/lumo-ui-acceptance/groups"
-
-      - name: Preserve browser acceptance evidence
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: ui-source-acceptance-${{ github.run_id }}
-          path: ${{ runner.temp }}/lumo-ui-acceptance/
-          if-no-files-found: warn
-
-      - name: Readonly archive and recovery drill contracts
-        env:
-          LUMO_TEST_PG_DSN: postgres://lumo_test:lumo_test@127.0.0.1:5432/lumo_test?sslmode=disable
-        run: |
-          set -euo pipefail
-          node --test tools/archive-governance-results.test.mjs tools/archive-governance-results.pg.test.mjs
-          python3 -m unittest discover -s deploy/tests -p test_recovery_drill.py
 
       - name: Verify upstream dsh tree is pristine (第一铁律)
         if: always()
@@ -253,6 +296,97 @@ jobs:
           if docker container inspect lumo-ci-minio >/dev/null 2>&1; then
             docker rm --force lumo-ci-minio
           fi
+
+  browser-acceptance:
+    # Playwright 1.58.2 ships browser dependencies for Ubuntu 24.04.
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [source, projects, groups]
+    needs: build-client
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: platform
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/platform-runtime
+        with:
+          sha: ${{ needs.build-client.outputs.sha }}
+          artifact: ${{ needs.build-client.outputs.artifact }}
+
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-1.58.2
+      - name: Install fixed browser acceptance runtime
+        run: |
+          npm install --prefix "$RUNNER_TEMP/lumo-ui-browser" --no-save --package-lock=false playwright@1.58.2 esbuild@0.28.2
+          node "$RUNNER_TEMP/lumo-ui-browser/node_modules/playwright/cli.js" install --with-deps chromium
+
+      - name: Run isolated browser suite
+        env:
+          SUITE: ${{ matrix.suite }}
+          NODE_PATH: ${{ runner.temp }}/lumo-ui-browser/node_modules
+          LUMO_PLAYWRIGHT_MODULE: ${{ runner.temp }}/lumo-ui-browser/node_modules/playwright/index.mjs
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/lumo-ui-acceptance"
+          case "$SUITE" in
+            source) node tools/ui-acceptance-fixture.mjs --output "$out" --headless ;;
+            projects) LUMO_PLAYWRIGHT_MODULE="$NODE_PATH/playwright/index.js" node tools/project-ui-acceptance.mjs "$out" ;;
+            groups) node tools/group-ui-acceptance.mjs --output "$out" ;;
+            *) exit 2 ;;
+          esac
+
+      - name: Preserve browser acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ui-${{ matrix.suite }}-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/lumo-ui-acceptance/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Verify upstream dsh tree is pristine (第一铁律)
+        if: always()
+        run: |
+          describe="$(git -C ../deepseek-harness describe --always --tags --dirty)"
+          echo "$describe"
+          test "${describe%-dirty}" = "$describe"
+          test -z "$(git -C ../deepseek-harness status --porcelain -uno)"
+
+  archive-recovery:
+    needs: build-client
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: lumo_test
+          POSTGRES_PASSWORD: lumo_test
+          POSTGRES_DB: lumo_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U lumo_test -d lumo_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    defaults:
+      run:
+        working-directory: platform
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/platform-runtime
+        with:
+          sha: ${{ needs.build-client.outputs.sha }}
+          artifact: ${{ needs.build-client.outputs.artifact }}
+
+      - name: Readonly archive and recovery drill contracts
+        env:
+          LUMO_TEST_PG_DSN: postgres://lumo_test:lumo_test@127.0.0.1:5432/lumo_test?sslmode=disable
+        run: |
+          set -euo pipefail
+          node --test tools/archive-governance-results.test.mjs tools/archive-governance-results.pg.test.mjs
+          python3 -m unittest discover -s deploy/tests -p test_recovery_drill.py
 
   control-plane-go:
     runs-on: ubuntu-latest
@@ -605,3 +739,22 @@ jobs:
           python3 platform/deploy/shell-portability-check.py --root .
           test "$(sed -n 's/^  tag: *\"\?\([^\" ]*\).*/\1/p' platform/deploy/helm/lumo-platform/values.yaml | head -1)" != "latest"
           platform/build.sh --dry-run --targets images --registry ghcr.io/lumonote --version "$(sed -n 's/^  \"version\": \"\([^\"]*\)\".*/\1/p' platform/package.json)" >/dev/null
+
+  acceptance-summary:
+    needs: [build-client, static-checks, platform, browser-acceptance, archive-recovery, desktop-unit, control-plane-go, alert-rules-gate, production-gates]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Summarize all gates and reject failed or skipped jobs
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          node <<'NODE'
+          const rows = Object.entries(JSON.parse(process.env.RESULTS))
+          const summary = ['### Platform CI', '', '| Job | Result |', '| --- | --- |']
+          for (const [job, { result }] of rows) {
+            summary.push('| ' + job + ' | ' + result + ' |')
+            if (result !== 'success') process.exitCode = 1
+          }
+          require('node:fs').appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary.join('\n') + '\n')
+          NODE

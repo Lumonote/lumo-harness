@@ -97,6 +97,12 @@ export class MinioObjectStore implements ObjectStoreSeam {
     }):undefined
   }
 
+  /** A diagnostic read must never enter init(), even when a bucket is absent. */
+  async probeBucket(signal: AbortSignal): Promise<boolean> {
+    signal.throwIfAborted()
+    return this.streamScope.run(signal, () => boundedObjectOperation(this.client.bucketExists(this.bucket), signal))
+  }
+
   /** 幂等建桶（dev 拓扑允许服务先于运维建桶）。 */
   init(): Promise<void> {
     this.ensured ??= (async () => {

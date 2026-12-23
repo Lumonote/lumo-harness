@@ -87,6 +87,19 @@ export function fixtureResponse(url, mode = 'cluster') {
   const runtime = { ...overview, deployment: { ...overview.deployment, mode, storage: mode === 'local' ? 'sqlite' : 'postgres', distributed: mode === 'cluster', desktop: mode === 'local', clusterReady: mode === 'cluster', clusterOnly: mode === 'cluster', label: `隔离验收 ${mode}` } }
   const ok = body => ({ status: 200, body })
   if (path === '/lumo/api/overview') return ok(runtime)
+  if (path === '/lumo/api/ops/diagnostics') {
+    if (mode === 'local') return { status: 501, body: { error: '本机模式未连接服务器' } }
+    return ok({
+      schema: 1, sampledAt: runtime.generatedAt, mode, clusterReady: runtime.deployment.clusterReady,
+      platformVersion: platformPackage.version, dshVersion: upstreamPin.tag.replace(/^dsh-v/u, ''),
+      targetVersion: upstreamPin.tag.replace(/^dsh-v/u, ''), targetSha: upstreamPin.sha, reportedSha: upstreamPin.sha,
+      process: { node: '24.22.3', uptimeSeconds: 3720, rssBytes: 536870912, heapUsedBytes: 67108864, heapTotalBytes: 134217728 },
+      services: { projects: 'ok', scheduler: 'ok', governance: 'ok', connector: 'failed' },
+      storage: 'postgres', database: 'ok', objectStore: 'disabled', knowledgeInstalled: true,
+      agents: { state: mode === 'cluster' ? 'ok' : 'disabled', total: 2, online: 1, activeTasks: 1 },
+      tasks: { state: mode === 'cluster' ? 'ok' : 'disabled', sampled: 3, queued: 1, running: 1, agentsQueued: 0, agentsRunning: 1, assigned: 0, failed: 1, blocked: 0, lastFailureAt: runtime.generatedAt },
+    })
+  }
   if (path === '/lumo/api/capabilities' || path === '/lumo/api/cluster-capabilities') return ok({ organization: mode === 'cluster', clusterReady: mode === 'cluster', sharedRuntimeInstall: true })
   if (mode !== 'cluster' && clusterOnlyReads.has(path)) return { status: 403, body: { error: 'CLUSTER_ONLY', message: '该功能仅在就绪的集群模式可用' } }
   if (mode === 'local' && path in localUnavailableReads) return { status: 501, body: { error: localUnavailableReads[path] } }

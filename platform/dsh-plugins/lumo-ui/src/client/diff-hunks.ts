@@ -16,7 +16,10 @@ export function diffLines(before: string, after: string): DiffLine[] {
     let tail = 0
     while (hi - tail > lo && end - tail > start && a[hi - tail - 1] === b[end - tail - 1]) tail++
     const ae = hi - tail, be = end - tail, n = ae - lo, m = be - start
-    if (n * m <= budget) {
+    if (!n || !m) {
+      for (let i = lo; i < ae; i++) removed(i)
+      for (let j = start; j < be; j++) added(j)
+    } else if (n * m <= budget) {
       budget -= n * m
       const table = new Uint32Array((n + 1) * (m + 1))
       for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) table[i * (m + 1) + j] = a[lo + i] === b[start + j]
@@ -30,9 +33,12 @@ export function diffLines(before: string, after: string): DiffLine[] {
     } else {
       const left = new Map<string, number>(), right = new Map<string, number>()
       for (let i = lo; i < ae; i++) left.set(a[i]!, left.has(a[i]!) ? -1 : i)
-      for (let j = start; j < be; j++) right.set(b[j]!, right.has(b[j]!) ? -1 : j)
+      for (let j = start; j < be; j++) {
+        const line = b[j]!
+        if ((left.get(line) ?? -1) >= 0) right.set(line, right.has(line) ? -1 : j)
+      }
       const pairs: [number, number][] = []
-      for (const [line, i] of left) { const j = right.get(line); if (i >= 0 && j !== undefined && j >= 0) pairs.push([i, j]) }
+      if (right.size) for (const [line, i] of left) { const j = right.get(line); if (j !== undefined && j >= 0) pairs.push([i, j]) }
       const tails: number[] = [], prior = new Int32Array(pairs.length).fill(-1)
       for (let k = 0; k < pairs.length; k++) {
         let low = 0, high = tails.length
@@ -61,8 +67,12 @@ export function diffHunks(before: string, after: string, context = 3): DiffHunk[
     else intervals.push([start, end])
   }
   return intervals.map(([start, end]) => {
-    const lines = rows.slice(start, end)
-    return { oldStart: lines.find(line => line.oldLine !== undefined)?.oldLine ?? 0, newStart: lines.find(line => line.newLine !== undefined)?.newLine ?? 0,
-      oldCount: lines.filter(line => line.oldLine !== undefined).length, newCount: lines.filter(line => line.newLine !== undefined).length, lines }
+    const lines = start === 0 && end === rows.length ? rows : rows.slice(start, end)
+    let oldStart = 0, newStart = 0, oldCount = 0, newCount = 0
+    for (const line of lines) {
+      if (line.oldLine !== undefined) { oldStart ||= line.oldLine; oldCount++ }
+      if (line.newLine !== undefined) { newStart ||= line.newLine; newCount++ }
+    }
+    return { oldStart, newStart, oldCount, newCount, lines }
   })
 }

@@ -1,0 +1,52 @@
+name: Restore platform build
+description: Install frozen dependencies and restore the exact generated outputs from this run.
+inputs:
+  sha:
+    description: Immutable upstream commit checked out by the build job
+    required: true
+  artifact:
+    description: Artifact name from the completed producer, including its attempt number
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v5
+      with:
+        repository: deepseek-ai/deepseek-harness
+        ref: ${{ inputs.sha }}
+        fetch-depth: 0
+        persist-credentials: false
+        path: deepseek-harness
+    - uses: pnpm/action-setup@v5
+      with:
+        version: 11.7.0
+    - uses: actions/setup-node@v5
+      with:
+        node-version: '24.22.3'
+        cache: pnpm
+        cache-dependency-path: |
+          platform/pnpm-lock.yaml
+          deepseek-harness/pnpm-lock.yaml
+    - shell: bash
+      env:
+        SHA: ${{ inputs.sha }}
+      run: |
+        set -euo pipefail
+        test "$(git -C deepseek-harness rev-parse HEAD)" = "$SHA"
+        pnpm --dir deepseek-harness install --frozen-lockfile
+        pnpm --dir platform install --frozen-lockfile
+    - uses: actions/download-artifact@v7
+      with:
+        name: ${{ inputs.artifact }}
+        path: ${{ runner.temp }}/dsh-runtime
+    - shell: bash
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP/dsh-runtime"
+        sha256sum -c dsh-runtime.sha256
+        tar --no-same-owner -xzf dsh-runtime.tar.gz -C "$GITHUB_WORKSPACE/deepseek-harness"
+        cd "$GITHUB_WORKSPACE/deepseek-harness"
+        test -f packages/client/ui-primitives/lib/client.js
+        test -f packages/api/workspace-files/lib/typert.remote-client.d.ts
+        test -f vendor/cordis/lib/index.js
+        test -z "$(git status --porcelain -uno)"

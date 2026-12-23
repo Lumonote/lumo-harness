@@ -1,0 +1,98 @@
+name: desktop-recovery
+
+on:
+  workflow_dispatch:
+    inputs:
+      previous_tag:
+        type: string
+        required: true
+        description: 'Earlier published stable tag with native installers and .release.json receipts (vX.Y.Z)'
+
+permissions:
+  contents: read
+
+jobs:
+  cold-upgrade:
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: darwin-arm64
+          - runner: macos-15-intel
+            target: darwin-x64
+          - runner: windows-latest
+            target: win-x64
+    runs-on: ${{ matrix.runner }}
+    env:
+      LUMO_PREVIOUS_TAG: ${{ inputs.previous_tag }}
+      LUMO_RECOVERY_TARGET: ${{ matrix.target }}
+      LUMO_RELEASE_SIGNING_MODE: unsigned
+      LUMO_RELEASE_SIGNING_REQUIRED: '0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - name: Verify published baseline and download only this platform
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node platform/tools/desktop-recovery.mjs fetch
+      - name: Resolve immutable candidate
+        id: upstream
+        run: node platform/tools/resolve-upstream-ref.mjs
+      - uses: actions/checkout@v5
+        with:
+          repository: deepseek-ai/deepseek-harness
+          ref: ${{ steps.upstream.outputs.sha }}
+          fetch-depth: 0
+          path: deepseek-harness
+          persist-credentials: false
+      - name: Require a fresh desktop workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C deepseek-harness rev-parse HEAD)" = '${{ steps.upstream.outputs.sha }}'
+          for directory in platform/.build platform/desktop/target platform/desktop/lumo-runtime platform/node_modules deepseek-harness/node_modules; do
+            test ! -e "$directory"
+          done
+          node platform/dsh-overrides/check-compatibility.mjs deepseek-harness
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 11.7.0
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.12.13'
+          enable-cache: false
+      - name: Native build without restored dependencies or a signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv python install 3.13
+          export LUMO_PPT_BOOTSTRAP_PYTHON="$(uv python find 3.13)"
+          cargo install tauri-cli --version '=2.11.2' --locked
+          pnpm --dir deepseek-harness install --frozen-lockfile
+          pnpm --dir platform install --frozen-lockfile
+          node platform/tools/prepare-source-plugins.mjs
+          ./platform/build.sh --targets '${{ matrix.target }}'
+      - name: Install baseline, upgrade, roll back and verify retained app data
+        run: node platform/tools/desktop-recovery.mjs rehearse
+      - name: Preserve native recovery evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: desktop-recovery-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/desktop-recovery.json
+            platform/desktop/target/release/bundle/**/*.release.json
+          retention-days: 14
+          if-no-files-found: warn

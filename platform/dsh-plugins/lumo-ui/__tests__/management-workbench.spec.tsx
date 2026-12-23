@@ -53,6 +53,9 @@ describe('settings-owned management workbench', () => {
   it('keeps management categories together and loads registry only when selected', async () => {
     const request = fixture()
     await render(<MarketSurface {...props} />)
+    const header = container.querySelector('.lumo-management-header')!
+    expect(header.querySelector('.lumo-management-breadcrumb h1')?.textContent).toBe('设置 / 管理工作台')
+    expect(header.textContent?.match(/管理工作台/gu)).toHaveLength(1)
     await act(async () => {
       const input = container.querySelector<HTMLInputElement>('input[type="search"]')!
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '灰度')
@@ -67,6 +70,7 @@ describe('settings-owned management workbench', () => {
     expect(container.textContent).toContain('正在管理 projects')
     await click('协作执行')
     expect(container.textContent).toContain('正在管理 delivery')
+    expect(header.querySelector('.lumo-management-heading p')?.textContent).toBe('项目与任务 · 协作执行')
     await click('团队质量评测')
     expect(container.textContent).toContain('正在管理 team-quality')
     await click('能力配置')

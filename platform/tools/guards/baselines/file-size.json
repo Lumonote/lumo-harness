@@ -4,10 +4,7 @@
     "control-plane/governance/internal/server/server.go": 81039,
     "control-plane/governance/internal/store/store.go": 97809,
     "desktop/build-runtime.mjs": 68354,
-    "dsh-plugins/lumo-ui/__tests__/client.spec.tsx": 89631,
     "dsh-plugins/lumo-ui/src/client/cluster-panels.tsx": 114179,
-    "dsh-plugins/lumo-ui/src/client/index.tsx": 173583,
-    "dsh-plugins/lumo-ui/src/client/lumo.css": 196602,
-    "dsh-plugins/lumo-ui/src/index.ts": 159328
+    "dsh-plugins/lumo-ui/src/client/lumo.css": 196602
   }
 }

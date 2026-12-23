@@ -32,6 +32,7 @@ export interface ManagedContentUploadService {
   abandon(reference: ManagedContentReference): Promise<boolean>
 }
 export interface ObjectStoreService {
+  probeBucket?(signal: AbortSignal): Promise<boolean>
   readonly managedContent?: ManagedContentUploadService
   putContent(realm: string, body: Buffer | string, contentType?: string): Promise<string>
   get(realm: string, key: string): Promise<{ body: Buffer; contentType?: string } | undefined>

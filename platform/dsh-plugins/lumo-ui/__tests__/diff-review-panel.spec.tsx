@@ -16,7 +16,7 @@ describe('diff review UI', () => {
     expect(table.querySelector('tr.lumo-diff-removed')?.getAttribute('title')).toBe('Agent agent1 · model1 · s1')
     expect(table.querySelector('tr.lumo-diff-context')?.getAttribute('title')).toBeNull()
     expect(screen.getByText(/agent1 · provider\/model1/u)).toBeTruthy()
-    expect(request).toHaveBeenCalledWith('/lumo/api/diff-review?session=s1')
+    expect(request).toHaveBeenCalledWith('/lumo/api/diff-review?session=s1', { signal: expect.any(AbortSignal) })
   })
   it('does not show another session in a mismatched response', async () => {
     render(<DiffReviewPanel request={vi.fn().mockResolvedValue({ session_ref: 'other', entries: [row] })} />); submit()
@@ -49,7 +49,7 @@ describe('diff review UI', () => {
   })
   it('saves comments with the selected immutable version and clears them on session change', async () => {
     const digest = 'a'.repeat(64), comment = { session_id: 's1', entry_seq: 1, call_id: 'call1', file: 'code.ts', version_digest: digest, author_id: 'user', text: '请补充边界检查' }
-    const request = vi.fn().mockImplementation(async (_path, init) => init ? { comment: { ...comment, id: JSON.parse(init.body).id } } : { session_ref: 's1', entries: [{ ...row, version_digest: digest }], comments_enabled: true })
+    const request = vi.fn().mockImplementation(async (_path, init) => init?.method === 'POST' ? { comment: { ...comment, id: JSON.parse(init.body).id } } : { session_ref: 's1', entries: [{ ...row, version_digest: digest }], comments_enabled: true })
     render(<DiffReviewPanel request={request} initialSession="s1" />)
     fireEvent.change(await screen.findByRole('textbox', { name: 'code.ts 评论' }), { target: { value: comment.text } })
     fireEvent.click(screen.getByRole('button', { name: '保存评论' }))

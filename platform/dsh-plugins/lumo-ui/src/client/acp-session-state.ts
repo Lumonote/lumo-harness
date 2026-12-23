@@ -22,30 +22,74 @@ export async function acpCall<T>(path: string, init?: RequestInit): Promise<T> {
 const toolFields = (event: Record<string, unknown>) => Object.fromEntries(['input', 'output', 'locations', 'diffs', 'exitCode'].filter(key => event[key] !== undefined).map(key => [key, event[key]]))
 const eventAt = (event: Record<string, unknown>) => (typeof event.at === 'string' && event.at ? event.at : undefined)
 const terminal = new Set(['completed', 'failed', 'cancelled'])
-export function reduceTranscript(items: TranscriptItem[], event: Record<string, unknown>): TranscriptItem[] {
+type Tool = Extract<TranscriptItem, { kind: 'tool' }>
+export type HistoryEvent = { seq: number; event: Record<string, unknown> }
+
+/** Pages may overlap the live tail after a reconnect. Prefer the live copy. */
+export function mergeHistory(page: readonly HistoryEvent[], tail: readonly HistoryEvent[]): HistoryEvent[] {
+  const events = new Map<number, HistoryEvent>()
+  for (const entry of page) events.set(entry.seq, entry)
+  for (const entry of tail) events.set(entry.seq, entry)
+  return [...events.values()].sort((a, b) => a.seq - b.seq)
+}
+
+function updateTool(item: Tool, event: Record<string, unknown>): Tool {
+  const at = eventAt(event), status = String(event.status ?? '')
+  return { ...item, ...toolFields(event), status: String(event.status ?? item.status), ...(event.title ? { title: String(event.title) } : {}),
+    ...(typeof event.kind === 'string' && event.kind ? { toolKind: event.kind } : {}), ...(at && terminal.has(status) ? { endedAt: at } : {}) }
+}
+
+function newItem(event: Record<string, unknown>): TranscriptItem | undefined {
+  const at = eventAt(event)
   switch (event.type) {
-    case 'session.notice': return [...items, { kind: 'notice', text: String(event.text ?? '') }]
-    case 'message.chunk': {
-      const role = event.role as 'agent' | 'user' | 'thought'; const text = String(event.text ?? ''); const last = items.at(-1); const at = eventAt(event)
-      if (last?.kind === 'text' && last.role === role && role !== 'user') return [...items.slice(0, -1), { ...last, text: last.text + text }]
-      return [...items, { kind: 'text', role, text, ...promptContext(event), ...(event.attachments ? { attachments: attachmentRefs(event.attachments) } : {}), ...(at ? { at } : {}) }]
-    }
+    case 'session.notice': return { kind: 'notice', text: String(event.text ?? '') }
+    case 'message.chunk': return { kind: 'text', role: event.role as 'agent' | 'user' | 'thought', text: String(event.text ?? ''),
+      ...promptContext(event), ...(event.attachments ? { attachments: attachmentRefs(event.attachments) } : {}), ...(at ? { at } : {}) }
     case 'plan.updated':
-    case 'plan': return [...items.filter(item => item.kind !== 'plan'), { kind: 'plan', entries: Array.isArray(event.entries) ? event.entries as Array<{content: string; status: string; priority?: string}> : [] }]
-    case 'tool.call': {
-      const at = eventAt(event)
-      return [...items, { ...toolFields(event), kind: 'tool', toolCallId: String(event.toolCallId), title: String(event.title ?? event.kind ?? '工具调用'), status: String(event.status ?? 'pending'),
-        ...(typeof event.kind === 'string' && event.kind ? { toolKind: event.kind } : {}), ...(at ? { startedAt: at } : {}) }]
-    }
-    case 'tool.update': {
-      const at = eventAt(event), status = String(event.status ?? '')
-      return items.map(i => i.kind === 'tool' && i.toolCallId === event.toolCallId
-        ? { ...i, ...toolFields(event), status: String(event.status ?? i.status), ...(event.title ? { title: String(event.title) } : {}),
-          ...(typeof event.kind === 'string' && event.kind ? { toolKind: event.kind } : {}), ...(at && terminal.has(status) ? { endedAt: at } : {}) }
-        : i)
-    }
-    case 'turn.ended': return event.stopReason === 'end_turn' ? items : [...items, { kind: 'notice', text: `回合结束：${String(event.stopReason)}${event.error ? `（${String(event.error)}）` : ''}` }]
-    case 'session.closed': return [...items, { kind: 'notice', text: '会话已关闭' }]
-    default: return items
+    case 'plan': return { kind: 'plan', entries: Array.isArray(event.entries) ? event.entries as Array<{content: string; status: string; priority?: string}> : [] }
+    case 'tool.call': return { ...toolFields(event), kind: 'tool', toolCallId: String(event.toolCallId), title: String(event.title ?? event.kind ?? '工具调用'), status: String(event.status ?? 'pending'),
+      ...(typeof event.kind === 'string' && event.kind ? { toolKind: event.kind } : {}), ...(at ? { startedAt: at } : {}) }
+    case 'turn.ended': return event.stopReason === 'end_turn' ? undefined : { kind: 'notice', text: `回合结束：${String(event.stopReason)}${event.error ? `（${String(event.error)}）` : ''}` }
+    case 'session.closed': return { kind: 'notice', text: '会话已关闭' }
+    default: return undefined
   }
+}
+
+/** The replay buffer and tool index belong to a single restore. Streaming
+ * updates still return immutable state for React and memoized message rows. */
+function applyEvent(items: TranscriptItem[], event: Record<string, unknown>, tools?: Map<string, Tool[]>): TranscriptItem[] {
+  if (event.type === 'tool.update') {
+    if (!tools) return items.map(i => i.kind === 'tool' && i.toolCallId === event.toolCallId ? updateTool(i, event) : i)
+    if (typeof event.toolCallId === 'string') {
+      for (const item of tools.get(event.toolCallId) ?? []) Object.assign(item, updateTool(item, event))
+    }
+    return items
+  }
+  const last = items.at(-1)
+  if (event.type === 'message.chunk' && last?.kind === 'text' && last.role === event.role && last.role !== 'user') {
+    const next = tools ? items : items.slice()
+    next[next.length - 1] = { ...last, text: last.text + String(event.text ?? '') }
+    return next
+  }
+  const item = newItem(event)
+  if (!item) return items
+  if (item.kind === 'tool' && tools) {
+    const calls = tools.get(item.toolCallId) ?? []
+    calls.push(item)
+    tools.set(item.toolCallId, calls)
+  }
+  const next = item.kind === 'plan' ? items.filter(i => i.kind !== 'plan') : tools ? items : items.slice()
+  next.push(item)
+  return next
+}
+
+export function reduceTranscript(items: TranscriptItem[], event: Record<string, unknown>): TranscriptItem[] {
+  return applyEvent(items, event)
+}
+
+export function replayTranscript(history: readonly HistoryEvent[], incomplete = false): TranscriptItem[] {
+  const tools = new Map<string, Tool[]>()
+  let items: TranscriptItem[] = incomplete ? [{ kind: 'notice', text: historyNotice }] : []
+  for (const { event } of history) items = applyEvent(items, event, tools)
+  return items
 }

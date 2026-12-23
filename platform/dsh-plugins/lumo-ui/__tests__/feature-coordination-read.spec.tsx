@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '../../../../deepseek-harness/node_modules/@testing-library/react/dist/index.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LumoOverlay } from '../src/client/index.tsx'
+import { settleWorkbenchImports } from './fixtures/workbench.ts'
 import { takeOperationsTarget } from '../src/client/operations-navigation.ts'
 
 const project = { id: 'a', name: '项目 a', realm: 'realm-a', status: 'active' }
@@ -37,6 +38,7 @@ async function mount(custom: (path: string, init?: RequestInit) => Response | Pr
   })
   vi.stubGlobal('fetch', fetch)
   render(<LumoOverlay {...{} as never} />)
+  await settleWorkbenchImports()
   await waitFor(() => expect((screen.getByRole('button', { name: '重新读取' }) as HTMLButtonElement).disabled).toBe(false))
   return fetch
 }

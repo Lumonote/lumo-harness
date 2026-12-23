@@ -246,7 +246,9 @@ Windows 安装包同样未做代码签名，SmartScreen 会提示「Windows 已�
 
 ### 2. 从源码运行（本地单机）
 
-环境要求：Node `^22.19 || >=24`、pnpm `11.7.0`、Rust stable 与 Tauri 系统依赖，以及一份可用的上游 dsh checkout（版本请切到 [`platform/dsh-pin.json`](./platform/dsh-pin.json) 钉住的 commit，兼容情况见 [`docs/dsh-compat.md`](./docs/dsh-compat.md)）。
+当前固定的 [DSH 版本](./platform/dsh-pin.json) 使用 Node `24.22.3` 和 pnpm `11.28.5`。平台工作区使用 pnpm `11.7.0`。桌面构建还需要 Rust stable 和 Tauri 对应平台的系统依赖。完整构建请使用同时满足两个工作区的 Node 版本，详见[兼容矩阵](./docs/dsh-compat.md)。
+
+先在仓库根目录运行 `node platform/tools/doctor.mjs`，检查版本、上游提交、端口、磁盘与依赖服务。运行 `node platform/tools/doctor.mjs --cache` 查看本地缓存占用。[诊断与清理说明](./docs/doctor.md)列出了可以选择清理的范围。
 
 ```sh
 cd platform/upstream && ./install-components.sh   # 安装固定上游技能快照（缺失时按 pin 提交拉取）
@@ -353,6 +355,13 @@ go build ./... && go vet ./... && go test ./...
 涉及 seam 的改动，必须同时补充 `platform/shared/seam-contracts/` 的契约测试，并保证 Local 与 Standalone Provider 双向通过。提交 PR 前请自行跑通受影响模块的测试与类型检查。
 
 ## 文档
+
+| 场景 | 使用说明 |
+| --- | --- |
+| 排查服务、Agent 运行与浏览器验收问题 | [工作台诊断与验收](./docs/workbench-verification.md) |
+| 检查候选上游版本 | [检测、验收和回退补丁](./docs/upstream-candidate.md) |
+| 处理大文件、长对话和大型代码变更 | [编辑器与草稿恢复](./docs/editor-performance.md) · [历史记录基准](./docs/scale-performance.md) |
+| 验证安装、升级和恢复 | [集群与桌面演练](./docs/recovery-acceptance.md) · [Linux 桌面包](./docs/linux-desktop.md) · [发布与回滚](./docs/release-rollback.md) |
 
 | 文档 | 内容 |
 | --- | --- |

@@ -1,0 +1,8 @@
+.lumo-execution-overview{display:grid;gap:6px;min-width:0;overflow-wrap:anywhere;line-height:1.55;padding-bottom:12px;margin-bottom:12px;border-bottom:1px solid var(--lumo-line);font-variant-numeric:tabular-nums}
+.lumo-execution-overview small,.lumo-session-filters small{color:var(--lumo-muted)}
+.lumo-execution-overview label,.lumo-execution-overview meter{display:block;width:100%}
+.lumo-execution-overview button,.lumo-execution-overview summary{padding:4px 0;text-align:left;border:none;color:var(--lumo-cyan);background:none;cursor:pointer;overflow-wrap:anywhere}
+.lumo-execution-overview details button{display:block;width:100%}
+.lumo-session-filters{display:flex;flex-wrap:wrap;min-width:0;gap:6px;margin:6px 0}
+.lumo-session-filters select{min-width:0;max-width:100%;flex:1 1 95px;border:1px solid var(--lumo-line);background:var(--lumo-panel);color:var(--lumo-ink);border-radius:var(--lumo-radius-sm);font-size:var(--lumo-fs-xxs-12);padding:5px}
+.lumo-session-filters select:first-child{flex-basis:100%}

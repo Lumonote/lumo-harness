@@ -1,0 +1,112 @@
+name: upstream-candidate
+
+on:
+  schedule:
+    - cron: '15 4 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Official dsh-v tag to verify. Leave empty to detect a newer tag.'
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-candidate-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  detect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      sha: ${{ steps.resolve.outputs.sha }}
+      run: ${{ steps.resolve.outputs.run }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - name: Resolve an official release tag once
+        id: resolve
+        env:
+          REQUESTED_TAG: ${{ inputs.tag || '' }}
+        run: node platform/tools/upstream-candidate.mjs detect "$REQUESTED_TAG"
+      - if: steps.resolve.outputs.run == 'false'
+        run: echo 'The release pin already matches the latest official DSH tag.' >> "$GITHUB_STEP_SUMMARY"
+
+  source:
+    needs: detect
+    if: needs.detect.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - uses: actions/checkout@v5
+        with:
+          repository: deepseek-ai/deepseek-harness
+          ref: ${{ needs.detect.outputs.sha }}
+          path: deepseek-harness
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check linked exports, dependency changes and overlay anchors
+        env:
+          CANDIDATE_TAG: ${{ needs.detect.outputs.tag }}
+          CANDIDATE_SHA: ${{ needs.detect.outputs.sha }}
+          LUMO_CANDIDATE_DIR: ${{ runner.temp }}/candidate-source
+        run: node platform/tools/upstream-candidate.mjs check deepseek-harness "$CANDIDATE_TAG" "$CANDIDATE_SHA"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: upstream-changes-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate-source/changes.json
+          if-no-files-found: error
+
+  validation:
+    needs: [detect, source]
+    uses: ./.github/workflows/ci.yml
+    with:
+      upstream_ref: ${{ needs.detect.outputs.sha }}
+
+  cluster:
+    needs: [detect, source]
+    uses: ./.github/workflows/cluster-acceptance.yml
+    with:
+      upstream_ref: ${{ needs.detect.outputs.sha }}
+
+  evidence:
+    needs: [detect, source, validation, cluster]
+    if: always() && needs.detect.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - name: Record actual job results and propose a reversible pin change on success
+        env:
+          CANDIDATE_TAG: ${{ needs.detect.outputs.tag }}
+          CANDIDATE_SHA: ${{ needs.detect.outputs.sha }}
+          SOURCE_RESULT: ${{ needs.source.result }}
+          CI_RESULT: ${{ needs.validation.result }}
+          CLUSTER_RESULT: ${{ needs.cluster.result }}
+        run: node platform/tools/upstream-candidate-report.mjs
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: upstream-matrix-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate-report/
+          if-no-files-found: error

@@ -1,0 +1,16 @@
+.lumo-diagnostics { min-width: 0; overflow-wrap: anywhere; }
+.lumo-diagnostics-header, .lumo-diagnostics-actions {
+  display: flex; gap: 10px; flex-wrap: wrap; align-items: center; justify-content: space-between;
+}
+.lumo-diagnostics h2 { margin: 0; font-size: 18px; }
+.lumo-diagnostics p { margin: 8px 0 12px; line-height: 1.6; color: var(--lumo-muted); }
+.lumo-diagnostics .lumo-section-title { flex-wrap: wrap; }
+.lumo-diagnostics-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 12px 20px; margin: 0 0 12px;
+}
+.lumo-diagnostics-grid > div { border-top: 1px solid var(--lumo-line); padding-top: 10px; }
+.lumo-diagnostics-grid dt { color: var(--lumo-muted); font-size: 12px; }
+.lumo-diagnostics-grid dd { margin: 5px 0 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.lumo-diagnostics-grid [data-state="ok"] { color: var(--lumo-mint); }
+.lumo-diagnostics-grid [data-state="failed"] { color: var(--lumo-danger, #bd4e45); }

@@ -49,6 +49,9 @@ const mockApi = () => {
 }
 const renderRoom = (value = room, props: Partial<Parameters<typeof RoleRoomConversation>[0]> = {}) => act(async () => root.render(<RoleRoomConversation room={value} asks={[]} busy={false} send={vi.fn(async () => true)} action={vi.fn()} answer={vi.fn()} {...props} />))
 beforeEach(() => {
+  // DSH tooltips open after a delay on keyboard focus. jsdom has no layout
+  // observer, even when slow CI lets the tooltip become visible.
+  if (typeof ResizeObserver === 'undefined') vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); vi.stubGlobal('EventSource', Source)
   localStorage.clear(); sessionStorage.clear(); container = document.createElement('div'); document.body.append(container); root = createRoot(container)
 })
@@ -120,8 +123,11 @@ describe('conversation right-side tools', () => {
     expect(JSON.parse(request.mock.calls.find(([path]) => path.endsWith('/prompt'))![1]!.body as string)).toMatchObject({ text: '检查文件', files: ['README.md'] })
     await act(async () => Source.current.emit({ type: 'tool.call', toolCallId: 'tool-1', title: '读取 README', status: 'in_progress' }, '1'))
     await click('执行记录'); expect(container.querySelector('aside')!.textContent).toContain('执行中')
+    expect(container.querySelector('[aria-label="会话执行概览"]')!.textContent).toContain('工具调用 1 次')
     await act(async () => Source.current.emit({ type: 'tool.update', toolCallId: 'tool-1', status: 'completed' }, '2'))
     expect(container.querySelector('aside')!.textContent).toContain('已完成')
+    await act(async () => Source.current.emit({ type: 'session.usage', usage: { used: 300, size: 8000 } }, '3'))
+    expect(container.querySelector('[aria-label="会话执行概览"]')!.textContent).toContain('300 / 8,000 tokens')
     await act(async () => container.querySelector<HTMLButtonElement>('.lumo-dock-timeline button')!.click())
     expect(document.activeElement?.textContent).toContain('读取 README'); expect(container.querySelector('aside[aria-label="执行记录"]')).toBeNull()
     expect(request.mock.calls.filter(([path, init]) => path.endsWith('/sessions') && init?.method === 'POST')).toHaveLength(0)

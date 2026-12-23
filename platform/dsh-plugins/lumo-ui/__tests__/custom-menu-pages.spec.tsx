@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LumoOverlay } from '../src/client/index.tsx'
+import { settleWorkbenchImports } from './fixtures/workbench.ts'
 import { availableSurfaces, surfaceMeta } from '../src/client/surface-navigation.ts'
 import { managementEntries } from '../src/client/management-catalog.ts'
 import { acceptanceSurfaces, customSurfaces } from '../../../tools/ui-acceptance-plan.mjs'
@@ -26,9 +27,10 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); history.replaceState({}, '', '/') })
 
-const open = (surface: Surface) => {
+const open = async (surface: Surface) => {
   history.replaceState({}, '', `/?lumo=${surface}`)
-  return render(<LumoOverlay {...({} as Parameters<typeof LumoOverlay>[0])} />)
+  render(<LumoOverlay {...({} as Parameters<typeof LumoOverlay>[0])} />)
+  await settleWorkbenchImports()
 }
 
 describe('complete custom menu route coverage', () => {
@@ -40,7 +42,7 @@ describe('complete custom menu route coverage', () => {
   it.each(customSurfaces)('renders the %s route and returns to the conversation', async name => {
     const surface = name as Surface
     mode = surface === 'agents' || surface === 'computer' ? 'local' : 'cluster'
-    open(surface)
+    await open(surface)
     const dialog = await screen.findByRole('dialog', { name: `${surfaceMeta[surface].label}工作台` })
     await waitFor(() => expect(dialog.querySelector('[aria-busy="true"]')).toBeNull())
     await act(async () => {})
@@ -55,7 +57,7 @@ describe('complete custom menu route coverage', () => {
   it.each(customSurfaces)('keeps %s usable when its service reads fail', async name => {
     failReads = true
     const surface = name as Surface
-    open(surface)
+    await open(surface)
     const dialog = await screen.findByRole('dialog', { name: `${surfaceMeta[surface].label}工作台` })
     await waitFor(() => expect(dialog.querySelector('[aria-busy="true"]')).toBeNull())
     expect(dialog.querySelector('.lumo-workbench-main > main')?.textContent?.trim()).toBeTruthy()
@@ -65,7 +67,7 @@ describe('complete custom menu route coverage', () => {
 
   it('visits Agent contacts, development tools, independent sessions and the group editor', async () => {
     mode = 'local'
-    open('agents')
+    await open('agents')
     await screen.findByText('你的 Agent 对话空间')
     const menu = within(screen.getByRole('navigation', { name: 'Agent 工作台', exact: true }))
     fireEvent.click(menu.getByRole('button', { name: 'Agent 通讯录' }))
@@ -88,10 +90,16 @@ for (const deploymentMode of ['local', 'standalone', 'cluster'] as const) {
   describe(`${deploymentMode} management menu pages`, () => {
     it.each(entries)('opens $title without issuing a write', async entry => {
       mode = deploymentMode
-      open('market')
+      await open('market')
       const select = await screen.findByRole('combobox', { name: '选择管理功能' })
       fireEvent.change(select, { target: { value: entry.id } })
-      const content = await screen.findByRole('region', { name: entry.title, exact: true })
+      await settleWorkbenchImports()
+      // Some pages contain a second, equally named region inside the route.
+      // Keep the assertion anchored to the outer management panel after loading.
+      const regions = await screen.findAllByRole('region', { name: entry.title, exact: true })
+      const panels = regions.filter(region => region.classList.contains('lumo-management-content'))
+      expect(panels).toHaveLength(1)
+      const content = panels[0]!
       await waitFor(() => expect(content.textContent?.trim()).toBeTruthy())
       await waitFor(() => expect(content.querySelector('[aria-busy="true"]')).toBeNull())
       await act(async () => {})

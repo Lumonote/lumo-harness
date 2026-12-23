@@ -2,6 +2,7 @@ import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, wr
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { desktopTargets } from '../runtime-target.mjs'
 import { enforceRuntimeBudget, measureRuntime, writeRuntimeSizeReport } from '../runtime-size.mjs'
 const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
@@ -13,6 +14,20 @@ function fixture() {
 }
 const budgets = { schemaVersion: 1, growth: { contentBytes: 1.1, fileCount: 1.1 }, targets: { 'darwin-arm64': { total: { contentBytes: 100, fileCount: 10 }, components: { python: 50 } } } }
 describe('runtime size evidence and limits', () => {
+  it('keeps all desktop build targets budgeted and enforces the initial Linux caps independently of macOS and Windows evidence', () => {
+    const policy = JSON.parse(readFileSync(new URL('../runtime-size-budgets.json', import.meta.url), 'utf8'))
+    expect(Object.keys(policy.targets).sort()).toEqual([...desktopTargets].sort())
+    expect(policy.targets['linux-x64'].total).toEqual({ contentBytes: 2147483648, fileCount: 100000 })
+    const f = fixture()
+    f.write('python/bin/python3', 'ELF')
+    const report = measureRuntime(f.runtime, { target: 'linux-x64', version: '1' })
+    expect(() => enforceRuntimeBudget(report, policy)).not.toThrow()
+    report.total.fileCount = 100001
+    expect(() => enforceRuntimeBudget(report, policy)).toThrow(/linux-x64.*fileCount 100001 > 100000/)
+    report.total.fileCount = 1
+    report.components.python.contentBytes = 536870913
+    expect(() => enforceRuntimeBudget(report, policy)).toThrow(/python 536870913 > 536870912/)
+  })
   it('counts files and hardlinks separately from unique bytes and does not recurse through links', () => {
     const f = fixture(); const path = f.write('python/bin/python', '1234567890'); linkSync(path, join(f.runtime, 'hardlink')); f.write('skills/a.svg', 'abc')
     if (process.platform !== 'win32') symlinkSync('python', join(f.runtime, 'cycle'))

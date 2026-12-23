@@ -13,7 +13,7 @@ export type ManagementEntry = {
   id: string; title: string; description: string
   group: typeof managementGroups[number]['id']
   surface?: Surface; area?: OperationsArea
-  mode?: 'local' | 'server'; cluster?: boolean; admin?: boolean; usage?: boolean
+  mode?: 'local' | 'server'; cluster?: boolean; admin?: boolean; usage?: boolean; platformOnly?: boolean
 }
 
 const entries: ManagementEntry[] = [
@@ -28,6 +28,7 @@ const entries: ManagementEntry[] = [
   { id: 'engines', area: 'engines', group: 'runtime', mode: 'local', title: '引擎会话', description: 'Claude Code、Codex 等引擎的会话管理' },
   { id: 'hosts', area: 'hosts', group: 'runtime', mode: 'local', title: '远端机器', description: 'SSH 接入、安装升级与隧道' },
   { id: 'operations', area: 'operations', group: 'runtime', mode: 'server', title: '集群与服务', description: '节点、调度与服务健康' },
+  { id: 'diagnostics', group: 'runtime', mode: 'server', platformOnly: true, title: '运行诊断', description: '版本、服务、存储、Agent 队列与脱敏报告' },
   { id: 'recovery', area: 'recovery', group: 'runtime', mode: 'server', cluster: true, admin: true, title: '恢复审批', description: '审批、执行与回执核对' },
   { id: 'storage', area: 'storage', group: 'runtime', mode: 'server', cluster: true, admin: true, title: '存储配额', description: '租户与项目的容量上限' },
   { id: 'token-usage', area: 'token-usage', group: 'runtime', mode: 'server', usage: true, title: 'Token 用量', description: '用量、费用与待结算核对' },
@@ -48,6 +49,7 @@ export function managementUnavailable(id: string, access: ManagementAccess): str
   if (entry.mode === 'server' && access.local) return '此功能需要连接服务器。请在「服务器连接」中登录后再试。'
   if (entry.mode === 'local' && !access.local) return '此功能仅在本机可用，请返回本地工作区。'
   if (entry.cluster && !access.clusterReady) return '此功能需要已就绪的集群，请检查当前连接。'
+  if (entry.platformOnly && !access.platformAdmin) return '此功能仅对平台管理员开放。'
   if (entry.usage && !access.platformAdmin && !access.organization) return '用量报表仅对租户或平台管理员开放。'
   if (entry.admin && !access.organization) return '此功能需要组织管理权限。'
   return undefined

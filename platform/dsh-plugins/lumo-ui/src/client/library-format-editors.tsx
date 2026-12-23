@@ -3,11 +3,11 @@ import { lazySurface } from './lazy-surface.tsx'
 import { marked } from 'marked'
 import { cleanDocumentHtml, type EditableFormat } from './library-document-formats.ts'
 
-export interface DocumentEditorHandle { bytes(): Promise<Uint8Array<ArrayBuffer>> }
-export interface DocumentEditorProps { bytes: Uint8Array<ArrayBuffer>; format: EditableFormat; filename: string; disabled: boolean; onChange(): void; onReady(handle: DocumentEditorHandle): void; onSave(): void; onError(message: string): void }
+export interface DocumentEditorHandle { bytes(): Promise<Uint8Array<ArrayBuffer>>; backupBytes?(): Promise<Uint8Array<ArrayBuffer>> }
+export interface DocumentEditorProps { bytes: Uint8Array<ArrayBuffer>; format: EditableFormat; filename: string; disabled: boolean; onChange(): void; onReady(handle: DocumentEditorHandle): void; onSave(): void; onError(message: string): void; onUnavailable(): void }
 
-const WordEditor = lazySurface(() => import('./library-word-editor.tsx').then(m => m.WordEditor))
-const SheetEditor = lazySurface(() => import('./library-sheet-editor.tsx').then(m => m.SheetEditor))
+const WordEditor = lazySurface<DocumentEditorProps>(() => import('./library-word-editor.tsx').then(m => m.WordEditor), { label: 'Word 编辑器', failed: props => props.onUnavailable() })
+const SheetEditor = lazySurface<DocumentEditorProps>(() => import('./library-sheet-editor.tsx').then(m => m.SheetEditor), { label: 'Excel 编辑器', failed: props => props.onUnavailable() })
 export function LibraryFormatEditor(props: DocumentEditorProps) {
   return props.format === 'docx' ? <WordEditor {...props} /> : props.format === 'xlsx' ? <SheetEditor {...props} /> : <TextEditor {...props} />
 }
