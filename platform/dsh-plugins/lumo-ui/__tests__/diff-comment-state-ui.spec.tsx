@@ -13,7 +13,7 @@ it('resolves, filters and reopens a comment using the current revision and re-re
   let saved = { ...comment }
   const history: DiffCommentResolution[] = []
   const request = vi.fn().mockImplementation(async (path, init) => {
-    if (!init) return path.includes('&comment=') ? { session_ref: 's1', comment_id: comment.id, history } : response([saved])
+    if (init?.method !== 'POST') return path.includes('&comment=') ? { session_ref: 's1', comment_id: comment.id, history } : response([saved])
     const body = JSON.parse(init.body)
     const resolution = { id: body.id, revision: body.expected_revision + 1, status: body.status, author_id: 'user', created_at: 2 }
     saved = { ...saved, resolution }; history.push(resolution)
@@ -40,7 +40,7 @@ it('resolves, filters and reopens a comment using the current revision and re-re
 it('reuses the same operation id after a lost response and does not replace newer state with an old receipt', async () => {
   let writes = 0, reads = 0
   const request = vi.fn().mockImplementation(async (_path, init) => {
-    if (!init) return response([reads++ ? { ...comment, resolution: state(2) } : comment])
+    if (init?.method !== 'POST') return response([reads++ ? { ...comment, resolution: state(2) } : comment])
     if (++writes === 1) throw new Error('连接中断')
     const body = JSON.parse(init.body)
     return { session_ref: 's1', comment_id: comment.id, resolution: { ...state(), id: body.id } }
@@ -51,12 +51,12 @@ it('reuses the same operation id after a lost response and does not replace newe
   fireEvent.click(screen.getByRole('button', { name: '标记已处理' }))
   await screen.findByText('user · 修订 2')
   expect(screen.getByRole('button', { name: '标记已处理' })).toBeTruthy()
-  const bodies = request.mock.calls.filter(call => call[1]).map(call => call[1].body)
+  const bodies = request.mock.calls.filter(call => call[1]?.method === 'POST').map(call => call[1].body)
   expect(bodies[0]).toBe(bodies[1])
 })
 
 it('keeps conflicting state unchanged and offers a reload before another decision', async () => {
-  const request = vi.fn().mockImplementation(async (_path, init) => { if (init) throw new Error('评论状态已变化'); return response() })
+  const request = vi.fn().mockImplementation(async (_path, init) => { if (init?.method === 'POST') throw new Error('评论状态已变化'); return response() })
   render(<DiffReviewPanel request={request} initialSession="s1" />)
   fireEvent.click(await screen.findByRole('button', { name: '标记已处理' }))
   expect((await screen.findByRole('alert')).textContent).toContain('评论状态已变化')
@@ -80,7 +80,7 @@ it('shows stale version comments once, keeps audit history available and prevent
 
 it('ignores a late state response after switching sessions', async () => {
   let resolve!: (value: unknown) => void
-  const request = vi.fn().mockImplementation(async (_path, init) => init ? new Promise(done => { resolve = done }) : response())
+  const request = vi.fn().mockImplementation(async (_path, init) => init?.method === 'POST' ? new Promise(done => { resolve = done }) : response())
   render(<DiffReviewPanel request={request} initialSession="s1" />)
   fireEvent.click(await screen.findByRole('button', { name: '标记已处理' }))
   const body = JSON.parse(request.mock.calls[1]![1].body)
@@ -91,7 +91,7 @@ it('ignores a late state response after switching sessions', async () => {
 })
 
 it('rejects a mismatched state receipt without refreshing or marking the comment resolved', async () => {
-  const request = vi.fn().mockImplementation(async (_path, init) => init ? { session_ref: 'other', comment_id: comment.id, resolution: state() } : response())
+  const request = vi.fn().mockImplementation(async (_path, init) => init?.method === 'POST' ? { session_ref: 'other', comment_id: comment.id, resolution: state() } : response())
   render(<DiffReviewPanel request={request} initialSession="s1" />)
   fireEvent.click(await screen.findByRole('button', { name: '标记已处理' }))
   expect((await screen.findByRole('alert')).textContent).toContain('回执不一致')

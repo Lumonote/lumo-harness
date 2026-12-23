@@ -10,6 +10,9 @@ export const timingLabels = {
   activity: '执行记录列表挂载',
   search: '输入关键词至执行记录更新',
   summary: '本机摘要准备',
+  wordReady: '打开 Word 至就绪',
+  sheetReady: '打开 Excel 至就绪',
+  textReady: '打开文本至就绪',
 }
 type Stage = keyof typeof timingLabels
 const history = new Map<Stage, number[]>()

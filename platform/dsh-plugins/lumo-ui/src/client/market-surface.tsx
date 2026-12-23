@@ -5,6 +5,7 @@ import { BusyButton, Empty, Notice } from './surface-shell.tsx'
 import { ManagementHeader } from './management-navigation.tsx'
 import { managementEntries, managementGroups, managementUnavailable, type ManagementAccess, type ManagementEntry } from './management-catalog.ts'
 import { RegistryPanel } from './registry-panel.tsx'
+import { RuntimeDiagnosticsPanel } from './runtime-diagnostics-panel.tsx'
 import { OPERATIONS_TARGET_EVENT, peekOperationsTarget, takeOperationsTarget, type OperationsArea } from './operations-navigation.ts'
 import { EnvironmentPanel } from './environment-panel.tsx'
 import type { AuthAccount, DeploymentState, Overview, Surface } from './surface-types.ts'
@@ -87,7 +88,8 @@ export function MarketSurface({ onClose, initialArea, renderOperations, renderSu
     {blocked ? <Notice error>{blocked}<BusyButton busy={loading} onClick={() => void load()}>重新检查</BusyButton></Notice> : null}
     {current ? <>
       <section className="lumo-management-content" aria-label={current.title} key={current.area ? 'operations' : current.id}>
-        {current.id === 'connections' && deployment ? <EnvironmentPanel deployment={deployment} navigate={setSelected} refresh={() => void load()} loading={loading} /> : current.area ? renderOperations(current.area, setSelected) : current.id === 'registry' ? <RegistryPanel /> : current.surface ? renderSurface(current.surface) : null}
+        {current.id === 'diagnostics' ? <RuntimeDiagnosticsPanel request={api} onTasks={() => setSelected('delivery')} />
+          : current.id === 'connections' && deployment ? <EnvironmentPanel deployment={deployment} navigate={setSelected} refresh={() => void load()} loading={loading} /> : current.area ? renderOperations(current.area, setSelected) : current.id === 'registry' ? <RegistryPanel /> : current.surface ? renderSurface(current.surface) : null}
       </section>
     </> : <>
       <div className="lumo-workspace-directory">

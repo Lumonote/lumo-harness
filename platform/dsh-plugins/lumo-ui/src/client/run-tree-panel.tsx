@@ -12,6 +12,10 @@ import { buildRunTree, emptyRunTree, runNodeId, statusFromTaskState, taskNodeId,
 import type { Ask } from '../../../../shared/seam-contracts/asks.ts'
 import { effectiveStatus } from '../../../../shared/seam-contracts/asks.ts'
 import { api } from './api.ts'
+import { DiffReviewPanel } from './diff-review-panel.tsx'
+import { useListWindow } from './list-window.tsx'
+import { emptyFilter, ExecutionTime, HistoryFilters, historyLabels, historyRows, selectedBranch, TaskControls, type RunTreeTask, type TaskActions } from './run-history.tsx'
+export type { RunTreeTask } from './run-history.tsx'
 import { RunTreeStream } from './run-tree-stream.ts'
 import { onRuntimeStatus, runtimeStatus, type RuntimeStatus } from './runtime-status.ts'
 import { HANDOFF_DIAGNOSTICS, RunTreeHandoffs } from './run-tree-handoffs.tsx'
@@ -29,12 +33,9 @@ export function runTreeEnabled(): boolean {
   return true
 }
 
-export interface RunTreeTask { id: string; title: string; state: string; assignee_name?: string; assignee_worker_id?: string; assignee_user_id: string; created_at: string; updated_at: string }
 interface TaskRunLite { id: string; attempt: number; worker_id: string; session_ref?: string; state: string; started_at?: string; ended_at?: string; created_at: string; last_error?: string }
 
-export const RUN_TREE_STATUS_LABEL: Record<RunTreeStatus, string> = {
-  pending: '等待中', running: '运行中', awaiting_ask: '等待人工', succeeded: '已完成', failed: '失败', cancelled: '已取消',
-}
+export const RUN_TREE_STATUS_LABEL = historyLabels
 /** 状态色走 CSS 变量，主题缺省时给出可读的回退色 */
 export const RUN_TREE_STATUS_COLOR: Record<RunTreeStatus, string> = {
   pending: 'var(--lumo-muted)', running: 'var(--lumo-cyan)', awaiting_ask: 'var(--lumo-warn)',
@@ -42,7 +43,7 @@ export const RUN_TREE_STATUS_COLOR: Record<RunTreeStatus, string> = {
 }
 const KIND_LABEL: Record<RunTreeNode['kind'], string> = { task: '任务', run: '运行', subagent: '子 Agent' }
 
-export function RunTreePanel<T extends RunTreeTask>({ tasks, showRuns, limit = 8 }: { tasks: T[]; showRuns?: (task: T) => Promise<void>; limit?: number }) {
+export function RunTreePanel<T extends RunTreeTask>({ tasks, limit = 8, ...actions }: { tasks: T[]; limit?: number } & TaskActions<T>) {
   const [tree, setTree] = useState<RunTreeState>(emptyRunTree)
   const [asks, setAsks] = useState<Ask[]>([])
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
@@ -51,7 +52,22 @@ export function RunTreePanel<T extends RunTreeTask>({ tasks, showRuns, limit = 8
   const [notice, setNotice] = useState('')
   const streamRef = useRef<RunTreeStream | null>(null)
   const syncGeneration = useRef(0)
-  const visible = useMemo(() => tasks.slice(0, limit), [tasks, limit])
+  const [filter, setFilter] = useState(emptyFilter)
+  const [review, setReview] = useState('')
+  const [partial, setPartial] = useState(false)
+  const { rows, models } = useMemo(() => historyRows(tasks, buildRunTree(Object.values(tree.nodes)), filter), [tasks, tree, filter])
+  const page = useListWindow(rows.length, '任务历史', { size: limit, scope: JSON.stringify(filter) })
+  const displayed = rows.slice(page.start, page.end)
+  const forest = displayed.map(row => row.item)
+  // Avoid re-posting links on every SSE update. Only a changed page or
+  // freshly read task catalog requires synchronization with the control plane.
+  const pageIDs = JSON.stringify(displayed.flatMap(row => row.task ? [row.task.id] : []))
+  const visible = useMemo(() => {
+    const ids = new Set<string>(JSON.parse(pageIDs))
+    return tasks.filter(task => ids.has(task.id))
+  }, [tasks, pageIDs])
+  const select = (id: string) => { setSelected(id); setReview('') }
+  useEffect(() => { setSelected(''); setReview('') }, [page.start, filter])
 
   const loadSnapshot = useCallback(() => streamRef.current?.refresh() ?? Promise.resolve(), [])
   useEffect(() => {
@@ -93,21 +109,24 @@ export function RunTreePanel<T extends RunTreeTask>({ tasks, showRuns, limit = 8
     if (!streamRef.current) return
     const generation = ++syncGeneration.current
     const current = () => generation === syncGeneration.current
-    setLoading(true); setNotice('')
+    setLoading(true); setNotice(''); setPartial(false)
     try {
       const links: Array<Record<string, unknown>> = []
-      const runsByTask = await Promise.all(visible.map(task => api<{ runs?: TaskRunLite[] }>(`/lumo/api/tasks/${encodeURIComponent(task.id)}/runs`).then(r => r.runs ?? []).catch(() => [] as TaskRunLite[])))
+      const runsByTask = await Promise.all(visible.map(task => api<{ runs?: TaskRunLite[] }>(`/lumo/api/tasks/${encodeURIComponent(task.id)}/runs`).then(r => r.runs ?? []).catch(() => undefined)))
       if (!current()) return
+      setPartial(runsByTask.some(runs => !runs))
       visible.forEach((task, index) => {
         links.push({ id: taskNodeId(task.id), kind: 'task', title: task.title, status: statusFromTaskState(task.state), agent: task.assignee_name ?? task.assignee_worker_id ?? task.assignee_user_id, startedAt: task.created_at })
-        for (const run of runsByTask[index]!) {
+        for (const run of runsByTask[index] ?? []) {
           links.push({
             id: runNodeId(run.id), kind: 'run', parentId: taskNodeId(task.id), title: `第 ${run.attempt} 次运行`, status: statusFromTaskState(run.state), agent: run.worker_id,
-            ...(run.session_ref ? { sessionId: run.session_ref } : {}), startedAt: run.started_at ?? run.created_at, ...(run.ended_at ? { endedAt: run.ended_at } : {}), ...(run.last_error ? { detail: run.last_error } : {}),
+            ...(run.session_ref ? { sessionId: run.session_ref } : {}), ...(run.started_at ? { startedAt: run.started_at } : {}), ...(run.ended_at ? { endedAt: run.ended_at } : {}), ...(run.last_error ? { detail: run.last_error } : {}),
           })
         }
       })
-      if (links.length) await api('/lumo/api/run-tree/links', { method: 'POST', body: JSON.stringify({ nodes: links }) })
+      for (let start = 0; start < links.length && current(); start += 200) {
+        await api('/lumo/api/run-tree/links', { method: 'POST', body: JSON.stringify({ nodes: links.slice(start, start + 200) }) })
+      }
       if (!current()) return
       const askList = await api<{ asks: Ask[] }>('/lumo/api/asks').then(r => r.asks ?? []).catch(() => [] as Ask[])
       if (!current()) return
@@ -124,33 +143,45 @@ export function RunTreePanel<T extends RunTreeTask>({ tasks, showRuns, limit = 8
 
   useEffect(() => { void sync(); return () => { syncGeneration.current++ } }, [sync])
 
-  const forest = useMemo(() => {
-    const ids = new Set(visible.map(task => taskNodeId(task.id)))
-    return buildRunTree(Object.values(tree.nodes)).filter(item => ids.has(item.node.id) || item.node.kind === 'subagent')
-  }, [tree, visible])
-  const node = selected ? tree.nodes[selected] : undefined
+  const branch = selected ? selectedBranch(forest, selected) : []
+  const node = branch.at(-1)
+  const parent = branch.at(-2)
   const nodeAsks = node ? asks.filter(ask => node.askIds.includes(ask.id) || (ask.source.session_ref && tree.sessions[ask.source.session_ref] === node.id)) : []
-  const task = node?.rootTaskId ? visible.find(t => taskNodeId(t.id) === node.rootTaskId) : undefined
+  const task = visible.find(t => taskNodeId(t.id) === branch[0]?.id)
+  const filtering = Object.values(filter).some(Boolean)
+  const reviewKey = node?.sessionId && JSON.stringify([node.id, node.sessionId])
 
   return <div className="lumo-run-tree" data-run-tree="v1">
     <header><div><span className="lumo-inspector-label">任务 → 运行 → 子 Agent</span><b>运行树</b><small>子 Agent 来自 dsh 生命周期事件；等待人工的节点会关联到待处理 Ask。</small></div><BusyButton busy={loading} className="lumo-small" onClick={() => void sync()}>刷新</BusyButton></header>
+    {tasks.length || rows.length || filtering ? <>
+      <HistoryFilters tasks={tasks} filter={filter} models={models} apply={setFilter} />
+      <p className="lumo-run-history-summary">{rows.length} 条任务或独立协作记录 · 运行和子 Agent 按已上报信息筛选，保留所属任务。</p>
+      {page.controls}
+    </> : null}
+    {partial ? <p className="lumo-run-history-summary" role="status">部分任务运行记录读取失败，可能显示上次同步结果。请刷新重试。</p> : null}
     {notice ? <Notice error close={() => setNotice('')}>{notice}</Notice> : null}
-    {forest.length ? <ul role="tree" className="lumo-run-tree-list">{forest.map(item => <RunTreeRow key={item.node.id} item={item} depth={0} collapsed={collapsed} toggle={id => setCollapsed(c => ({ ...c, [id]: !c[id] }))} selected={selected} select={setSelected} />)}</ul> : visible.length && showRuns ? <ul>{visible.map(t => <li key={t.id}>{t.title} <BusyButton className="lumo-small" onClick={() => void showRuns(t)}>执行详情</BusyButton></li>)}</ul> : <Empty>还没有可展示的任务；创建委派后会出现任务、运行和子 Agent。</Empty>}
+    {forest.length ? <ul role="tree" className="lumo-run-tree-list">{forest.map(item => <RunTreeRow key={item.node.id} item={item} depth={0} collapsed={collapsed} toggle={id => setCollapsed(c => ({ ...c, [id]: !c[id] }))} selected={selected} select={select} />)}</ul> : <Empty>{filtering ? '没有匹配的任务或运行记录。' : '还没有可展示的任务；创建委派后会出现任务、运行和子 Agent。'}</Empty>}
     {node ? <aside className="lumo-run-tree-detail" aria-label="节点详情">
       <b>{KIND_LABEL[node.kind]} · {node.title}</b>
       <small>{node.id}</small>
       <dl>
         <dt>状态</dt><dd style={{ color: RUN_TREE_STATUS_COLOR[node.status] }}>{RUN_TREE_STATUS_LABEL[node.status]}</dd>
+        {parent ? <><dt>上级</dt><dd><button type="button" className="lumo-run-parent" onClick={() => select(parent.id)}>{parent.title}</button></dd></> : null}
+        {task?.project_id ? <><dt>项目</dt><dd>{task.project_id}</dd></> : null}
         {node.agent ? <><dt>执行者</dt><dd>{node.agent}</dd></> : null}
         {node.model ? <><dt>模型</dt><dd>{node.model}</dd></> : null}
-        {node.startedAt ? <><dt>开始</dt><dd>{node.startedAt}</dd></> : null}
+        {node.startedAt ? <><dt>{node.kind === 'task' ? '创建' : '开始'}</dt><dd>{node.startedAt}</dd></> : null}
+        {node.kind !== 'task' ? <><dt>耗时</dt><dd><ExecutionTime start={node.startedAt} end={node.endedAt} running={node.status === 'running' || node.status === 'awaiting_ask'} /></dd></> : null}
         {node.endedAt ? <><dt>结束</dt><dd>{node.endedAt}</dd></> : null}
         {node.detail ? <><dt>说明</dt><dd>{node.detail}</dd></> : null}
       </dl>
       {node.handoffs?.length ? <RunTreeHandoffs steps={node.handoffs} /> : null}
       {nodeAsks.length ? <div><span className="lumo-inspector-label">待处理 Ask</span>{nodeAsks.map(ask => <p key={ask.id} data-ask-id={ask.id}><b>{ask.title}</b> <small>{effectiveStatus(ask)} · 到“待处理审批与提问”中处理</small></p>)}</div> : null}
-      {task && showRuns ? <BusyButton className="lumo-small" onClick={() => void showRuns(task)}>执行详情</BusyButton> : null}
+      {node.sessionId && reviewKey ? <BusyButton className="lumo-small" aria-expanded={review === reviewKey}
+        onClick={() => setReview(review === reviewKey ? '' : reviewKey)}>{review === reviewKey ? '收起文件变更' : '查看工具与文件变更'}</BusyButton> : null}
+      {task ? <TaskControls key={JSON.stringify([node.id, task.id, task.scheduler_task_id, task.state, task.business_state])} task={task} actions={actions} allowChanges={node.kind === 'task'} /> : null}
     </aside> : null}
+    {reviewKey && review === reviewKey && node?.sessionId ? <DiffReviewPanel key={reviewKey} request={api} initialSession={node.sessionId} /> : null}
   </div>
 }
 

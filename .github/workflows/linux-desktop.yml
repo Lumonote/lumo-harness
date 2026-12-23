@@ -1,0 +1,95 @@
+name: Linux desktop cold build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop-deb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      # Avoid inheriting tool caches from a previous job or runner image.
+      CARGO_HOME: ${{ github.workspace }}/.linux-cold/cargo
+      COREPACK_HOME: ${{ github.workspace }}/.linux-cold/corepack
+      XDG_CACHE_HOME: ${{ github.workspace }}/.linux-cold/cache
+      GOMODCACHE: ${{ github.workspace }}/.linux-cold/gomod
+      PNPM_HOME: ${{ github.workspace }}/.linux-cold/pnpm
+      PIP_NO_CACHE_DIR: '1'
+      ONNXRUNTIME_NODE_INSTALL: skip
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - id: pin
+        run: node platform/tools/resolve-upstream-ref.mjs
+      - uses: actions/checkout@v5
+        with:
+          repository: deepseek-ai/deepseek-harness
+          path: deepseek-harness
+          fetch-depth: 0
+          ref: ${{ steps.pin.outputs.sha }}
+          persist-credentials: false
+      - name: Reject stale workspace or generated libraries
+        run: |
+          test "$(git -C deepseek-harness rev-parse HEAD)" = '${{ steps.pin.outputs.sha }}'
+          for path in platform/.build platform/desktop/target platform/desktop/lumo-runtime platform/desktop/lumo-upstream-plugins platform/node_modules deepseek-harness/node_modules; do
+            test ! -e "$path"
+          done
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: platform/control-plane/registry/go.mod
+          cache: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.12.13'
+          enable-cache: false
+      - name: Install Tauri and native desktop toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf libxdo-dev libssl-dev libdbus-1-dev \
+            libx11-dev libxcb1-dev libxkbcommon-dev xdg-utils xvfb xauth dbus-x11 iproute2
+          rustup default stable
+          cargo install tauri-cli --version '=2.11.2' --locked
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          df -h .
+      - name: Verify target guards and build the native shell and runtime
+        run: |
+          node --test platform/desktop/__tests__/linux-runtime.test.mjs
+          bash platform/desktop/build-linux.sh prepare
+      - name: Bundle and exercise the extracted desktop without external networking
+        run: |
+          # Only namespace setup runs as root. Build and test as the original runner user.
+          sudo unshare --net --pid --fork --kill-child --mount-proc bash -ec '
+            ip link set lo up
+            exec setpriv --reuid="$1" --regid="$2" --init-groups env -i \
+              HOME="$3" PATH="$4" CARGO_HOME="$5" LANG=C.UTF-8 \
+              bash -ec "bash platform/desktop/build-linux.sh package && bash platform/desktop/build-linux.sh verify"
+          ' namespace "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$CARGO_HOME"
+          test -z "$(git -C deepseek-harness status --porcelain --untracked-files=no)"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: lumo-linux-desktop-amd64-${{ github.run_id }}
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            platform/desktop/target/release/bundle/deb/*.deb
+            platform/desktop/target/release/bundle/deb/*.deb.sha256
+            platform/desktop/target/linux-desktop/verification.json
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: linux-desktop-build-evidence-${{ github.run_id }}
+          if-no-files-found: warn
+          path: |
+            platform/desktop/target/linux-desktop/*.sha256
+            platform/desktop/target/runtime-size/linux-x64.json

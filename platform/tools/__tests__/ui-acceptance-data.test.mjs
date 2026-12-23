@@ -5,8 +5,21 @@ import { isInboxPage } from '../../dsh-plugins/lumo-ui/src/client/personal-inbox
 import { assertFixtureHealth } from '../ui-acceptance.mjs'
 import { ASK_SOURCES, loadAllAsks } from '../../dsh-plugins/lumo-ui/src/client/ask-sources.ts'
 import { parseAttributedDiff } from '../../shared/seam-contracts/diff-attribution.ts'
+import { diagnosticsReport } from '../../dsh-plugins/lumo-ui/src/runtime-diagnostics-report.ts'
 
 const read = (path, mode) => fixtureResponse(new URL(path, 'http://fixture.invalid'), mode)
+
+test('the runtime diagnostics fixture includes partial outages without exposing a local endpoint', () => {
+  const path = '/lumo/api/ops/diagnostics'
+  assert.equal(read(path, 'local').status, 501)
+  for (const mode of ['standalone', 'cluster']) {
+    const report = diagnosticsReport(read(path, mode).body)
+    assert.equal(report.mode, mode)
+    assert.equal(report.services.connector, 'failed')
+    assert.equal(report.tasks.state, mode === 'cluster' ? 'ok' : 'disabled')
+    assert.equal(report.targetVersion, report.dshVersion)
+  }
+})
 
 test('diff review fixture preserves session identity and validated attribution', () => {
   for (const mode of ['local', 'standalone', 'cluster']) {

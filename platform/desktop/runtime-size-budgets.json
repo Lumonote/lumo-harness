@@ -2,6 +2,10 @@
   "schemaVersion": 1,
   "growth": { "contentBytes": 1.1, "fileCount": 1.1 },
   "targets": {
+    "linux-x64": {
+      "total": { "contentBytes": 2147483648, "fileCount": 100000 },
+      "components": { "node_modules": 1717986918, "python": 536870912, "skills": 268435456 }
+    },
     "darwin-arm64": {
       "total": { "contentBytes": 2147483648, "fileCount": 98626 },
       "components": { "node_modules": 1717986918, "python": 536870912, "skills": 268435456 },

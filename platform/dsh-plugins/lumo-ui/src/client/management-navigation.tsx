@@ -7,9 +7,10 @@ export function ManagementHeader({ title, description, onClose, loading, refresh
   return <header className="lumo-management-header">
     <div className="lumo-management-breadcrumb">
       <button type="button" className="lumo-workspace-back" onClick={onClose}>返回对话</button>
-      <span>设置 / 管理工作台</span>
+      <h1><span aria-hidden="true">设置 / </span>{title}</h1>
     </div>
-    <div className="lumo-management-heading"><div><h1>{title}</h1><p>{description}</p></div>
+    <div className="lumo-management-heading">
+      <p>{description}</p>
       {refresh ? <BusyButton className="lumo-secondary" busy={Boolean(loading)} onClick={refresh}>刷新状态</BusyButton> : null}
     </div>
   </header>

@@ -4,7 +4,7 @@ import { AgentPermissionRequest } from './agent-permission-request.tsx'
 import { ChatRemoteExecution } from './chat-remote-execution.tsx'
 import { useConversationDraft } from './conversation-drafts.ts'
 import { ConversationManagement, AttachmentStorage, ConversationSettingsSection } from './conversation-management.tsx'
-import { AgentToolGroup, AgentPlan, type ToolItem } from './agent-execution-content.tsx'
+import { AgentToolGroup, AgentPlan } from './agent-execution-content.tsx'
 import { clockTime } from './room-labels.ts'
 import { summarizeToolTitle } from './tool-title.ts'
 import { usePromptContext } from './agent-composer-input.tsx'
@@ -21,12 +21,13 @@ import { useChatAttachments } from './chat-attachments.tsx'
  * 开关：localStorage `lumo.acpEngines = 'off'`（或 URL `?acp=off`）隐藏本面板；服务端 LUMO_ACP_ENGINES=off 时接口回 501，面板显示说明。
  */
 import { createPortal } from 'react-dom'
-import { AgentMarkdown, AgentThought, UserChatMessage, useChatScroll } from './agent-chat-message.tsx'
+import { AgentMarkdown, AgentThought, UserChatMessage } from './agent-chat-message.tsx'
+import { useTranscriptWindow } from './acp-transcript-window.tsx'
 import { AgentModelSelect } from './agent-model-select.tsx'
 import { EngineModelPicker } from './engine-model-picker.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { LocalHandoffPreview } from './local-handoff-preview.tsx'
-import { useListWindow } from './list-window.tsx'
+import { AgentExecutionSummary, useSessionFilters } from './agent-execution-summary.tsx'
 import { Section } from './surface-shell.tsx'
 import { useAcpSession } from './use-acp-session.ts'
 import { acpCall, scopeKey, type TranscriptItem } from './acp-session-state.ts'
@@ -81,7 +82,7 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
   const [cwd, setCwd] = useState(defaultCwd)
   const [modelId, setModelId] = useState(initialModelId)
   const [unavailable, setUnavailable] = useState<string>()
-  const { sessions, session, draftKey, draftError, hasMore, loadEarlier, metadata, continueSession, items, asks, text, setText, running, busy, ready, resolvedIdentity, error, setError, connection, refresh, start: create, attach, clear, action, answer, setModel } = useAcpSession(identityKey, onIdentity)
+  const { historyEvents, sessions, session, draftKey, draftError, hasMore, loadEarlier, metadata, continueSession, items, asks, text, setText, running, busy, ready, resolvedIdentity, error, setError, connection, refresh, start: create, attach, clear, action, answer, setModel } = useAcpSession(identityKey, onIdentity)
   useEffect(() => { if (session) setCwd(session.cwd) }, [session?.id, session?.cwd])
   const [panel, setPanel] = useConversationDraft<ChatPanel>(draftKey, 'panel', null)
   const [continuing, setContinuing] = useState(false)
@@ -142,37 +143,20 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
   const cancel = () => action('cancel')
   const close = () => action('release')
 
-  const scroll = useChatScroll(items, draftKey), permissions = useRef<HTMLDivElement>(null)
-  const [toolFocus, setToolFocus] = useState<{ index: number; request: number; session: string }>()
+  const permissions = useRef<HTMLDivElement>(null)
+  const { blocks, scroll, focus, locate: jump, controls, start: firstBlock, showFirst } = useTranscriptWindow(items, draftKey)
   const initialToolIndex = session?.id === initialSessionId && initialToolCallId ? items.findIndex(item => item.kind === 'tool' && item.toolCallId === initialToolCallId) : -1
   useEffect(() => {
-    if (initialToolIndex >= 0 && session) setToolFocus(previous => ({ index: initialToolIndex, request: (previous?.request ?? 0) + 1, session: session.id }))
+    if (initialToolIndex >= 0 && session) jump(initialToolIndex)
   }, [initialToolIndex, initialToolCallId, session?.id])
-  const locate = useCallback((index: number) => {
-    setPanel(null)
-    if (items[index]?.kind === 'tool' && session) {
-      setToolFocus(previous => ({ index, request: (previous?.request ?? 0) + 1, session: session.id })); return
-    }
-    const element = scroll.ref.current?.querySelector<HTMLElement>(`[data-activity-index="${index}"]`)
-    element?.scrollIntoView?.({ block: 'start' }); element?.focus({ preventScroll: true })
-  }, [items, session, scroll.ref, setPanel])
-  /** 连续的工具调用收成一组；每项仍保留原始下标，侧栏「定位到对话」才能准确跳过去。 */
-  const blocks = useMemo(() => items.reduce<Array<{ kind: 'tools'; items: ToolItem[]; indices: number[] } | { kind: 'item'; item: TranscriptItem; index: number }>>((all, item, index) => {
-    const last = all.at(-1)
-    if (item.kind === 'tool') {
-      if (last?.kind === 'tools') { last.items.push(item); last.indices.push(index) } else all.push({ kind: 'tools', items: [item], indices: [index] })
-    } else all.push({ kind: 'item', item, index })
-    return all
-  }, []), [items])
+  const locate = useCallback((index: number) => { setPanel(null); jump(index) }, [jump, setPanel])
   const activity = useMemo(() => panel !== 'activity' ? [] : items.flatMap((item, index) => item.kind === 'plan' || item.kind === 'text' && item.role !== 'user' ? [] : [{
           id: String(index), title: item.kind === 'tool' ? item.title : item.kind === 'notice' ? '会话事件' : '用户消息',
           ...(item.kind === 'tool' ? summarizeToolTitle(item.title, item.toolKind) : {}),
           detail: item.kind === 'tool' ? '' : item.text || '附件 / 上下文消息',
           state: item.kind === 'tool' ? item.status : item.kind === 'notice' ? '事件' : '已发送', jump: () => locate(index),
         }]).reverse(), [panel, items, locate])
-  const sessionWindow = useListWindow(sessions.length, '引擎会话', {
-    scope: identityKey, request: session?.id, index: sessions.findIndex(entry => entry.id === session?.id),
-  })
+  const sessionWindow = useSessionFilters(sessions, identityKey, session?.id)
   if (unavailable) return <div className="lumo-workspace-note" role="status">ACP 引擎会话不可用：{unavailable}</div>
   const current = engines.find(e => e.id === engineId)
   const locked = readOnly || !!session?.room
@@ -188,7 +172,7 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
     <div className="lumo-chat-history-actions"><button type="button" className="lumo-chat-icon-button" aria-label="刷新会话" title="刷新会话" onClick={() => void refresh()}><RefreshIcon size={16} /></button>{session ? <button type="button" onClick={clear}>断开查看</button> : null}</div>
     {!sessions.length ? <p className="lumo-muted">暂无独立会话</p> : null}
     {sessionWindow.controls}
-    {sessions.slice(sessionWindow.start, sessionWindow.end).map(entry => <div key={entry.id} className="lumo-chat-session-entry" aria-current={entry.id === session?.id ? 'page' : undefined}>
+    {sessionWindow.entries.map(entry => <div key={entry.id} className="lumo-chat-session-entry" aria-current={entry.id === session?.id ? 'page' : undefined}>
       <EngineLogo engineId={entry.engineId} small /><div><strong>{entry.title ?? entry.engineId}</strong><small>{modelText(entry.modelId, entry.engineId)}{entry.modelId && toolModelDrifted(toolConfig(entry.engineId), entry.modelId) ? `（工具当前 ${toolDefaultModelId(toolConfig(entry.engineId))}）` : ''} · {entry.state === 'detached' ? '可恢复' : entry.state === 'running' ? '运行中' : entry.state === 'starting' ? '连接中' : '空闲'}</small>
       {entry.room ? <button type="button" onClick={() => openAgentRoom(entry.room!.id, scopeKey(entry))}>进入群组 · {entry.room.name}</button> : <button type="button" disabled={entry.id === session?.id || entry.state === 'starting'} onClick={() => { setPanel(null); void attach(entry) }}>{entry.state === 'detached' ? '恢复会话' : '连接会话'}</button>}
       {!entry.room ? <details><summary>管理会话</summary><small>{entry.cwd}</small>{entry.state === 'running' ? <button type="button" onClick={() => void action('cancel', entry)}>停止回合</button> : null}<button type="button" onClick={() => void action('release', entry)}>释放运行资源</button></details> : null}</div>
@@ -233,12 +217,13 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
     {draftError || context.error || session?.storageError ? <div role="alert">{draftError || context.error || session?.storageError}</div> : null}
     {error ? <div role="alert" className="lumo-acp-error">{error}</div> : null}
     <div className="lumo-chat-body"><div className="lumo-chat-thread">
+    {controls}
     <div className="lumo-acp-transcript" role="log" aria-live="polite" {...scroll}>
       {session?.handoff ? <details className="lumo-conversation-handoff" open><summary>承接的话题摘要</summary><AgentMarkdown text={session.handoff.summary} /></details> : null}
-      {hasMore ? <button type="button" onClick={() => void loadEarlier()}>加载更早消息</button> : null}
+      {hasMore && !firstBlock ? <button type="button" onClick={async () => { if (await loadEarlier()) showFirst() }}>加载更早消息</button> : null}
       {!items.length ? <div className="lumo-chat-empty"><EngineLogo engineId={session?.engineId ?? engineId} /><h3>{session ? '开始对话' : '和 AI 一起完成工作'}</h3><p>{session ? '在下方输入消息。' : '连接已有会话，或选择工具和工作区开始。'}</p></div> : null}
       {blocks.map(block => block.kind === 'tools'
-        ? <AgentToolGroup key={`tools:${block.indices[0]}`} items={block.items} indices={block.indices} focus={toolFocus?.session === session?.id ? toolFocus : undefined} />
+        ? <AgentToolGroup key={`tools:${block.indices[0]}`} items={block.items} indices={block.indices} focus={focus} />
         : <div key={block.index} data-activity-index={block.index} tabIndex={-1} className="lumo-chat-jump-target">{block.item.kind === 'text'
           ? block.item.role === 'user' ? <UserChatMessage text={block.item.text} attachments={block.item.attachments} skills={block.item.skills} files={block.item.files} /> : block.item.role === 'thought' ? <AgentThought text={block.item.text} /> : <article className="lumo-role-reply"><header><strong className="lumo-engine-heading"><EngineLogo engineId={session?.engineId ?? engineId} small /><span>{engines.find(e => e.id === (session?.engineId ?? engineId))?.label ?? session?.engineId ?? engineId}</span></strong><small>{[modelText(sessionModelId, session?.engineId), clockTime(block.item.at)].filter(Boolean).join(' · ')}</small></header><AgentMarkdown text={block.item.text} streaming={running && block.index === items.length - 1} /></article>
           : block.item.kind === 'plan' ? <AgentPlan entries={block.item.entries} /> : block.item.kind === 'notice' ? <div className="lumo-acp-notice">{block.item.text}</div> : null}</div>)}
@@ -257,8 +242,9 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
       scopePath={`/lumo/api/acp/sessions/${session.id}`} cwd={session.cwd} context={context.value} setContext={context.set}
       disabled={locked || running || busy || attachments.sending} pending={asks.length} running={running} settingsLabel="会话设置" settings={settings}
       remote={<ChatRemoteExecution scope={{kind: 'session', id: session.id, realm: session.realm, userId: session.userId, ...(session.projectId ? {projectId: session.projectId} : {})}} scopePath={`/lumo/api/acp/sessions/${session.id}`} initialTask={text || (panel === 'remote' ? lastUserRequest(items) : '')} disabled={locked || busy} />}
-      activity={<AgentChatActivity running={running} pending={asks.length} onPermissions={() => { setPanel(null); permissions.current?.focus(); permissions.current?.scrollIntoView?.({ block: 'nearest' }) }}
-        entries={activity} />} /> : null}
+      activity={<><AgentExecutionSummary session={session} events={historyEvents} items={items} partial={hasMore || !!session.historyIncomplete} running={running} locate={locate} />
+        <AgentChatActivity running={running} pending={asks.length} onPermissions={() => { setPanel(null); permissions.current?.focus(); permissions.current?.scrollIntoView?.({ block: 'nearest' }) }}
+        entries={activity} /></>} /> : null}
     </div>
   </div>
 }

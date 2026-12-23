@@ -1,10 +1,10 @@
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
-import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { runInNewContext } from 'node:vm'
+import { fixtureBootstrapEntries, fixtureHostResources, primitiveId } from './fixtures/ui-host-resources.mjs'
 import { parseAcceptanceOptions, runUIAcceptance } from './ui-acceptance.mjs'
 import { fixtureResponse } from './fixtures/ui-acceptance-data.mjs'
 import uiBuildConfigs from '../dsh-plugins/lumo-ui/tsdown.config.ts'
@@ -15,51 +15,9 @@ const upstream = createRequire(resolve(here, '../../deepseek-harness/package.jso
 const reactRequire = createRequire(resolve(here, '../../deepseek-harness/packages/client/ui-primitives/package.json'))
 const buildRequire = createRequire(upstream.resolve('tsdown'))
 const browserBuild = uiBuildConfigs.find(config => config.platform === 'browser')
-const primitiveId = '@deepseek-ai/dsh-client-ui-primitives'
 const primitiveBridge = '\0lumo-fixture-primitives.cjs'
-const compatibilityMessage = '隔离 UI 验收缺少兼容的原生导出或样式 manifest；请按 platform/dsh-pin.json 准备兼容上游构建'
 
-// dsh now ships primitives as a client factory. Its package root only exports
-// the Host plugin. Read the stylesheet manifest without executing the factory.
-async function nativeClient(name, assets) {
-  const id = '@deepseek-ai/dsh-client-' + name
-  const directory = resolve(here, '../../deepseek-harness/packages/client', name, 'lib')
-  const script = await readFile(join(directory, 'client.js'), 'utf8').catch(() => { throw Error(compatibilityMessage) })
-  const records = []
-  try { runInNewContext(script, { window: { __ModuleLoader__: { load(record) { records.push(record) } } } }, { timeout: 1000 }) }
-  catch (cause) { throw Error(compatibilityMessage, { cause }) }
-  const entry = records.find(record => record.id === id && !record.chunk)
-  const stylesheets = Object.values(entry?.meta?.().stylesheets ?? {})
-  if (!stylesheets.length || !entry.factory) throw Error(compatibilityMessage)
-  const fonts = new Set()
-  const styles = stylesheets.map(stylesheet => stylesheet.text({ asset(reference) {
-    const prefix = 'plugins/' + id + '/assets/'
-    if (!reference.startsWith(prefix) || !/^vendor\/katex\/dist\/fonts\/KaTeX_[\w-]+-[a-f0-9]{12}\.woff2$/u.test(reference.slice(prefix.length))) throw Error(compatibilityMessage)
-    fonts.add(reference.slice(prefix.length))
-    return reference
-  } })).join('\n')
-  // Build the entire allowlist from compiled references, never request paths.
-  async function add(file, type) {
-    const path = join(directory, file)
-    if (await realpath(path) !== path) throw Error(compatibilityMessage)
-    assets.set('/plugins/' + id + '/' + file, { type, body: await readFile(path) })
-  }
-  for (const font of fonts) await add('assets/' + font, 'font/woff2')
-  if (id === primitiveId) {
-    assets.set('/plugins/' + id + '/client.js', { type: 'text/javascript', body: script })
-    const inline = new Set(records.map(record => record.chunk))
-    const chunks = new Set(Array.from(entry.factory.toString().matchAll(/["'`]\.\/(client\.[\w.-]+\.js)["'`]/gu), match => match[1]))
-    for (const chunk of chunks) if (!inline.has(chunk)) await add(chunk, 'text/javascript')
-  }
-  return styles
-}
-
-export async function fixtureHostResources() {
-  const assets = new Map()
-  const theme = await nativeClient('ui-theme', assets)
-  const primitives = await nativeClient('ui-primitives', assets)
-  return { theme, primitives, assets }
-}
+export { fixtureHostResources }
 
 export async function buildUIAcceptanceFixtureClient({ onwarn } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'lumo-ui-fixture-'))
@@ -68,8 +26,7 @@ export async function buildUIAcceptanceFixtureClient({ onwarn } = {}) {
     // Use the public entries emitted by build-client before the shell wraps
     // them in module factories. The loader must bootstrap itself.
     const boundaries = new Map([
-      ['@deepseek-ai/dsh-client-modules/client', resolve(here, '../../deepseek-harness/packages/client/modules/lib/types/client/index.js')],
-      ['@deepseek-ai/dsh-client-store', resolve(here, '../../deepseek-harness/packages/client/store/lib/types/index.js')],
+      ...await fixtureBootstrapEntries(),
       ['@deepseek-ai/dsh-client-ui-sidebar-documentpreview/client', resolve(here, '../dsh-plugins/lumo-ui/__tests__/fixtures/document-preview.ts')],
       [primitiveId, primitiveBridge],
       [primitiveId + '/client', primitiveBridge],
@@ -158,7 +115,7 @@ export async function startUIAcceptanceFixture({ mode = 'cluster', responseFor =
 /** Run and close the isolated source fixture in one process, including failures. */
 export async function runUIAcceptanceFixture(options, dependencies) {
   const fixture = await startUIAcceptanceFixture({ mode: options.fixtureMode })
-  try { return await runUIAcceptance({ ...options, baseURL: fixture.baseURL }, dependencies) }
+  try { return await runUIAcceptance({ ...options, baseURL: fixture.baseURL, sourceFixture: true }, dependencies) }
   finally { await fixture.close() }
 }
 

@@ -47,6 +47,7 @@ describe('desktop runtime dependency layout', () => {
     { platform: 'darwin', arch: 'arm64' },
     { platform: 'darwin', arch: 'x64' },
     { platform: 'win32', arch: 'x64' },
+    { platform: 'linux', arch: 'x64' },
   ])('rejects leftover native binaries for other architectures on $platform-$arch', target => {
     const { modulesRoot } = fixture()
     const onnxRoot = join(modulesRoot, 'onnxruntime-node/bin/napi-v6', target.platform)

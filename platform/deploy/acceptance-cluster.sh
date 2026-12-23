@@ -40,6 +40,8 @@ else
   vitest_cmd=(pnpm exec vitest)
 fi
 require_value LUMO_TEST_PG_DSN
+require_value OBJECT_STORE_TEST_ENDPOINT
+require_value OBJECT_STORE_TEST_CREDS
 require_value LUMO_TEST_RMQ_ENDPOINT
 require_value LUMO_TEST_REDIS_ADDR
 require_value LUMO_TEST_REDIS_DSN
@@ -165,6 +167,8 @@ run_go_integration llm-gateway ./internal/server
 run_go_integration usage-ledger ./internal/integration
 
 run_vitest session-log-resume dsh-plugins/session-log/__tests__/pg-log.spec.ts
+run_vitest session-data-takeover dsh-plugins/session-log/__tests__/restore.spec.ts
+run_vitest session-cold-archive dsh-plugins/session-log/__tests__/cold-archive.spec.ts
 run_vitest durable-start-guard dsh-plugins/subagent-host/__tests__/durable-start-guard.pg.spec.ts
 run_vitest placement-recovery dsh-plugins/subagent-remote/__tests__/placement-recovery.pg.spec.ts
 run_vitest boot-recovery dsh-plugins/subagent-host/__tests__/boot-recovery.pg.spec.ts

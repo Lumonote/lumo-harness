@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readdir, unlink } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import { WORKBENCH_ENTRY_LIMIT, checkWorkbenchModule } from './workbench-budgets.mjs'
 import { WORKBENCH_ASSET_PREFIX } from './src/workbench-assets.ts'
 
 // The desktop host calls a synchronous CommonJS factory. A single Rolldown
@@ -8,7 +9,7 @@ import { WORKBENCH_ASSET_PREFIX } from './src/workbench-assets.ts'
 // Keep the synchronous closure resident. Each lazy UI entry is a native ESM
 // file of factories, with all its private dependencies (including codecs).
 const ENTRY = 'client.js'
-export const WORKBENCH_ENTRY_LIMIT = 4_000_000
+export { WORKBENCH_ENTRY_LIMIT }
 
 function clientRuntime(requireHost, factories, urls) {
   const cache = new Map()
@@ -100,6 +101,7 @@ export function workbenchChunks(id) {
         const digest = createHash('sha256').update(result.code).digest('hex').slice(0, 24)
         const name = group.find(item => item.fileName === entry).name
         if (!/^[a-z0-9-]{1,90}$/u.test(name)) throw Error('Invalid UI entry name: ' + name)
+        checkWorkbenchModule(name, Buffer.byteLength(result.code))
         const file = name + '-' + digest + '.mjs'
         urls[entry] = WORKBENCH_ASSET_PREFIX + file
         emit('ui-assets/' + file, result.code)

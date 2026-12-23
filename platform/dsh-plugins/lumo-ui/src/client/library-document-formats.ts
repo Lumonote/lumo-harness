@@ -12,7 +12,11 @@ export function cleanDocumentHtml(value: string): string {
   })
 }
 export function decodeDocumentContent(content: string): Uint8Array<ArrayBuffer> {
-  return Uint8Array.from(atob(content), c => c.charCodeAt(0))
+  // Uint8Array.from(string, ...) first materializes one element per byte.
+  const binary = atob(content)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  return bytes
 }
 export function downloadDocument(bytes: Uint8Array<ArrayBuffer>, filename: string): void {
   const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' })), link = document.createElement('a')

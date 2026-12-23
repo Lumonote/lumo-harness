@@ -4,7 +4,7 @@ import { removeConversationDraft, readDraft, useConversationDraft, writeDraft } 
 import type { PromptContext } from '../../../acp-engines/src/prompt-context.ts'
 import type { ChatAttachment } from '../../../acp-engines/src/chat-attachments.ts'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { acpCall, historyNotice, reduceTranscript, scopeKey, type AskView, type SessionIdentity, type SessionView, type TranscriptItem } from './acp-session-state.ts'
+import { acpCall, historyNotice, mergeHistory, reduceTranscript, replayTranscript, scopeKey, type HistoryEvent, type AskView, type SessionIdentity, type SessionView, type TranscriptItem } from './acp-session-state.ts'
 
 const errorText = (e: unknown) => e instanceof Error ? e.message : String(e)
 const post = (body: unknown = {}, signal?: AbortSignal): RequestInit => ({ method: 'POST', body: JSON.stringify(body), ...(signal ? { signal } : {}) })
@@ -20,7 +20,9 @@ export function useAcpSession(identityKey: string, onIdentity?: (key: string) =>
   const [text, setText, draftError] = useConversationDraft(draftKey, 'text', '')
   const [hasMore, setHasMore] = useState(false)
   const oldest = useRef<number | undefined>(undefined)
-  const historyEvents = useRef<Array<{seq: number; event: Record<string, unknown>}>>([])
+  const historyEvents = useRef<HistoryEvent[]>([])
+  const historyRead = useRef<AbortController | undefined>(undefined)
+  const [, refreshUsage] = useState(0)
   const [running, setRunning] = useState(false)
   const [busy, setBusy] = useState(false)
   const [ready, setReady] = useState(false)
@@ -42,6 +44,7 @@ export function useAcpSession(identityKey: string, onIdentity?: (key: string) =>
     ++generation.current; ++listVersion.current
     operation.current?.abort(); operation.current = undefined; pendingPrompt.current = undefined; pendingSessionId.current = undefined
     source.current?.close(); source.current = undefined
+    historyRead.current?.abort(); historyRead.current = undefined; oldest.current = undefined
     selected.current = undefined; seq.current = 0
     setStreamEpoch(value => value + 1)
     setSession(undefined); setItems([]); setAsks([]); setApprovalError(''); historyEvents.current = []; setHasMore(false); setRunning(false); setBusy(false); setError(undefined); setConnection('')
@@ -74,6 +77,7 @@ export function useAcpSession(identityKey: string, onIdentity?: (key: string) =>
     return () => {
       alive.current = false; ++generation.current; ++listVersion.current
       operation.current?.abort(); operation.current = undefined; pendingPrompt.current = undefined; pendingSessionId.current = undefined; source.current?.close(); source.current = undefined
+      historyRead.current?.abort(); historyRead.current = undefined
       stop()
     }
   }, [identityKey, clear, refresh])
@@ -92,6 +96,7 @@ export function useAcpSession(identityKey: string, onIdentity?: (key: string) =>
         const event = JSON.parse(raw.data) as Record<string, unknown>
         if (event.sessionId !== id) return
         seq.current = next; historyEvents.current.push({ seq: next, event }); setItems(prev => reduceTranscript(prev, event))
+        if (event.type === 'session.usage' || event.type === 'turn.ended') refreshUsage(value => value + 1)
         if (event.type === 'session.models' && event.models && selected.current) {
           const models = event.models as NonNullable<SessionView['models']>
           const next = { ...selected.current, models }
@@ -110,15 +115,18 @@ export function useAcpSession(identityKey: string, onIdentity?: (key: string) =>
       try {
         const info = JSON.parse(raw.data) as { session?: SessionView; resetAfter?: number }
         if (info.session?.id !== id || !Number.isSafeInteger(info.resetAfter) || info.resetAfter! < 0) return
-        seq.current = info.resetAfter!; historyEvents.current = []
+        historyRead.current?.abort()
+        const controller = new AbortController()
+        historyRead.current = controller
+        seq.current = info.resetAfter!; historyEvents.current = []; oldest.current = undefined; setHasMore(false)
         setItems([{ kind: 'notice', text: '正在从持久化记录补齐断线期间的消息…' }]); setAsks([])
-        void acpCall<{events: Array<{seq: number; event: Record<string, unknown>}>; hasMore: boolean; before?: number; seq: number}>(`/lumo/api/acp/sessions/${id}/history?limit=200`).then(history => {
-          if (!current() || !Array.isArray(history.events)) return
-          const merged = new Map([...history.events, ...historyEvents.current].map(entry => [entry.seq, entry]))
-          historyEvents.current = [...merged.values()].sort((a, b) => a.seq - b.seq)
+        void acpCall<{events: Array<{seq: number; event: Record<string, unknown>}>; hasMore: boolean; before?: number; seq: number}>(`/lumo/api/acp/sessions/${id}/history?limit=200`, { signal: controller.signal }).then(history => {
+          if (!current() || controller.signal.aborted || !Array.isArray(history.events)) return
+          historyEvents.current = mergeHistory(history.events, historyEvents.current)
           seq.current = Math.max(seq.current, history.seq); oldest.current = history.before; setHasMore(history.hasMore)
-          setItems(historyEvents.current.reduce((all, entry) => reduceTranscript(all, entry.event), [] as TranscriptItem[]))
-        }).catch(e => { if (current()) setError(`补齐历史失败：${errorText(e)}。可重新连接后重试。`) })
+          setItems(replayTranscript(historyEvents.current, selected.current?.historyIncomplete))
+        }).catch(e => { if (current() && !controller.signal.aborted) setError(`补齐历史失败：${errorText(e)}。可重新连接后重试。`) })
+          .finally(() => { if (historyRead.current === controller) historyRead.current = undefined })
       } catch { setError('会话恢复信息无法解析') }
     })
     events.addEventListener('hello', (raw: MessageEvent) => {
@@ -150,7 +158,7 @@ export function useAcpSession(identityKey: string, onIdentity?: (key: string) =>
       try {
         const history = await acpCall<{events: Array<{seq: number; event: Record<string, unknown>}>; hasMore: boolean; before?: number; seq: number}>(`/lumo/api/acp/sessions/${result.session.id}/history?limit=200`, { signal: controller.signal })
         if (!alive.current || generation.current !== epoch) return
-        if (Array.isArray(history.events)) { historyEvents.current = history.events; seq.current = history.seq; oldest.current = history.before; setHasMore(history.hasMore); setItems(history.events.reduce((all, entry) => reduceTranscript(all, entry.event), result.session.historyIncomplete ? [{ kind: 'notice', text: historyNotice }] as TranscriptItem[] : [] as TranscriptItem[])) }
+        if (Array.isArray(history.events)) { historyEvents.current = history.events; seq.current = history.seq; oldest.current = history.before; setHasMore(history.hasMore); setItems(replayTranscript(history.events, result.session.historyIncomplete)) }
       } catch (e) { if ((e as {status?: number}).status !== 404 && alive.current && generation.current === epoch) setError(errorText(e)) }
       if (alive.current && generation.current === epoch) setSession(result.session)
       refreshConversationCatalog(); void refresh()
@@ -217,13 +225,20 @@ export function useAcpSession(identityKey: string, onIdentity?: (key: string) =>
   }
   const loadEarlier = async () => {
     const entry = selected.current, epoch = generation.current
-    if (!entry || !hasMore || oldest.current === undefined) return
+    if (!entry || !hasMore || oldest.current === undefined || historyRead.current) return false
+    const controller = new AbortController()
+    historyRead.current = controller
     try {
-      const history = await acpCall<{events: Array<{seq: number; event: Record<string, unknown>}>; hasMore: boolean; before?: number}>(`/lumo/api/acp/sessions/${entry.id}/history?before=${oldest.current}&limit=200`)
-      if (!alive.current || generation.current !== epoch) return
-      historyEvents.current = [...history.events, ...historyEvents.current].filter((entry, index, entries) => entries.findIndex(candidate => candidate.seq === entry.seq) === index)
-      oldest.current = history.before; setHasMore(history.hasMore); setItems(historyEvents.current.reduce((all, entry) => reduceTranscript(all, entry.event), [] as TranscriptItem[]))
-    } catch (e) { if (generation.current === epoch) setError(errorText(e)) }
+      const history = await acpCall<{events: Array<{seq: number; event: Record<string, unknown>}>; hasMore: boolean; before?: number}>(`/lumo/api/acp/sessions/${entry.id}/history?before=${oldest.current}&limit=200`, { signal: controller.signal })
+      if (!alive.current || generation.current !== epoch || controller.signal.aborted) return false
+      historyEvents.current = mergeHistory(history.events, historyEvents.current)
+      oldest.current = history.before; setHasMore(history.hasMore)
+      setItems(replayTranscript(historyEvents.current, entry.historyIncomplete))
+      return true
+    } catch (e) {
+      if (generation.current === epoch && !controller.signal.aborted) setError(errorText(e))
+      return false
+    } finally { if (historyRead.current === controller) historyRead.current = undefined }
   }
   const continueSession = async (summary: string, engineId: string) => {
     const entry = selected.current; if (!entry || operation.current || running) return
@@ -236,5 +251,5 @@ export function useAcpSession(identityKey: string, onIdentity?: (key: string) =>
     const entry = selected.current; if (!entry) return
     try { const result = await acpCall<{session: SessionView}>(`/lumo/api/acp/sessions/${entry.id}/metadata`, post(value)); if (selected.current?.id === entry.id) { selected.current = result.session; setSession(result.session) }; refreshConversationCatalog(); void refresh() } catch (e) { setError(errorText(e)) }
   }
-  return { sessions, session, draftKey, draftError, hasMore, loadEarlier, metadata, continueSession, items, asks, text, setText, running, busy, ready, resolvedIdentity: identity.current, error: error || approvalError, setError, connection, refresh, start, attach, clear, action, answer, setModel }
+  return { historyEvents: historyEvents.current, sessions, session, draftKey, draftError, hasMore, loadEarlier, metadata, continueSession, items, asks, text, setText, running, busy, ready, resolvedIdentity: identity.current, error: error || approvalError, setError, connection, refresh, start, attach, clear, action, answer, setModel }
 }

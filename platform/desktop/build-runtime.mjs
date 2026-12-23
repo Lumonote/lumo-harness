@@ -19,6 +19,7 @@ import { createRequire } from 'node:module'
 import { arch as hostArch, platform as hostPlatform } from 'node:os'
 import { createHash } from 'node:crypto'
 import { overriddenPackageDirectories } from '../dsh-overrides/apply.mjs'
+import { ensureNativeAddonsBuilt } from '../dsh-overrides/prepare-runtime.mjs'
 import { buildUpstreamArtifacts } from './build-upstream.mjs'
 import { resolveWorkspaceNodeTool } from './node-tools.mjs'
 import { prepareSkillHubArchive, stageSkillHub } from './skillhub-tooling.mjs'
@@ -36,6 +37,7 @@ import { verifyWorkbenchClient } from './verify-workbench-client.mjs'
 import { stageDeviceAgent } from './build-device-agent.mjs'
 import { curl } from './runtime-download.mjs'
 import { ensureSqliteRuntime } from './sqlite-runtime.mjs'
+import { assertLinuxX64, checkLinuxLinks, resolveRuntimeTarget } from './runtime-target.mjs'
 import { assertWebRuntimeEntryPoints } from './runtime-entrypoints.mjs'
 
 const desktopRoot = dirname(fileURLToPath(import.meta.url))
@@ -81,12 +83,11 @@ const bundledSkillSources = resolve(repoRoot, 'platform', 'upstream', 'skill-sou
 // 桌面包按 target 选二进制（Node、Python），而不是「构建机上恰好有什么」。target 由
 // build.sh 经 LUMO_DESKTOP_TARGET 传入（tauri 的 beforeBuildCommand 不接受参数），
 // 也可直接 `node build-runtime.mjs --target win-x64`。默认宿主平台与架构。
-const SUPPORTED_TARGETS = ['darwin-arm64', 'darwin-x64', 'win-x64']
-const buildTarget = resolveBuildTarget()
-const targetPlatform = buildTarget.startsWith('win-') ? 'win32' : 'darwin'
-const targetArch = buildTarget.slice(targetPlatform === 'win32' ? 'win-'.length : 'darwin-'.length)
-const targetNativePty = targetPlatform === 'win32' ? `win32-${targetArch}` : `darwin-${targetArch}`
-const targetNativeRipgrep = targetPlatform === 'win32' ? `${targetArch}-win32` : `${targetArch}-darwin`
+const target = resolveRuntimeTarget(process.argv.slice(2), process.env.LUMO_DESKTOP_TARGET)
+const { platform: targetPlatform, arch: targetArch } = target
+const buildTarget = `${targetPlatform === 'win32' ? 'win' : targetPlatform}-${targetArch}`
+const targetNativePty = `${targetPlatform}-${targetArch}`
+const targetNativeRipgrep = `${targetArch}-${targetPlatform}`
 // lipo -archs 报 x86_64 而非 x64；Windows 目标只有官方 x64 Node。
 const targetLipoArch = targetArch === 'x64' ? 'x86_64' : 'arm64'
 // 与 nodejs.org 发布文件名一致；LUMO_RUNTIME_NODE 钉死本地文件时不下载。
@@ -279,6 +280,7 @@ ensureDshHostDependencies()
 // Delegate the complete dependency graph to upstream once; reuse its verified
 // outputs for subsequent packages and previews. Lumo bundles are built below.
 buildUpstreamArtifacts(sourceDshRoot, dshRoot)
+if (targetPlatform === 'linux') ensureNativeAddonsBuilt(dshRoot)
 
 // lumo-ui is bundled JavaScript (unlike the two small local server plugins
 // compiled below). Build it before copying the package closure so a desktop
@@ -394,6 +396,7 @@ function queuePackage(packageRoot) {
 // bundles explicitly, plus the SQLite backend and Lumo's local UI/skills.
 for (const root of [
   cliRoot,
+  ...(targetPlatform === 'linux' ? [resolve(dshRoot, 'native/system/packages/linux-x64')] : []),
   packagePath('@deepseek-ai/dsh-base'),
   packagePath('@deepseek-ai/dsh-web-app'),
   ...overriddenPackageRoots,
@@ -480,7 +483,7 @@ for (let index = 0; index < packageQueue.length; index += 1) {
         const repaired = packagePath(name, current.root)
         if (repaired !== undefined) {
           const repairedManifest = readManifest(repaired)
-          if (shouldStageRuntimeDependency(repairedManifest, { platform: targetPlatform, arch: targetArch }, { optional: targetOptional, importer: current.manifest.name })) {
+          if (shouldStageRuntimeDependency(repairedManifest, target, { optional: targetOptional, importer: current.manifest.name })) {
             current.dependencies.set(name, queuePackage(repaired))
           }
           continue
@@ -491,14 +494,14 @@ for (let index = 0; index < packageQueue.length; index += 1) {
     const dependencyManifest = readManifest(root)
     // Missing-package fallbacks do not authorize removing a present required
     // dependency. Only the manifest's explicit optional edges may be skipped.
-    if (!shouldStageRuntimeDependency(dependencyManifest, { platform: targetPlatform, arch: targetArch }, { optional: targetOptional, importer: current.manifest.name })) continue
+    if (!shouldStageRuntimeDependency(dependencyManifest, target, { optional: targetOptional, importer: current.manifest.name })) continue
     current.dependencies.set(name, queuePackage(root))
   }
 }
 
 assertDshPackagesCameFromSnapshot()
 let runtimePackages = planRuntimePackages(modulesRoot, packageSources)
-assertRuntimePackageTargets(runtimePackages, { platform: targetPlatform, arch: targetArch })
+assertRuntimePackageTargets(runtimePackages, target)
 for (const { root, destination, manifest } of runtimePackages) {
   copyRuntimePackage(root, destination, {
     exclude: cuaProviderPackages.includes(manifest.name) ? [join('native', '.build'), join('native', 'bin')]
@@ -552,6 +555,10 @@ assertBinaryArchitecture(runtimeNode, '打包 Node')
 // 把随 Node 发行的 corepack/npm 与 pnpm shim 塞进 runtime，并落到 PATH——否则打包后插件市场
 // 更新插件时会报“未找到 pnpm/corepack/npx”（见 stageNodeTooling 与 lumo-runtime.sh）。
 stageNodeTooling(nodeSource, resolve(stagingRoot, 'bin'), resolve(stagingRoot, 'lib', 'node_modules'))
+if (targetPlatform === 'linux') {
+  const packed = spawnSync(resolve(stagingRoot, 'bin/corepack'), ['pack', upstreamPluginPackageManager, '-o', resolve(stagingRoot, 'pnpm.tgz')], { stdio: 'inherit' })
+  if (packed.status !== 0) throw Error('Linux 桌面离线 pnpm 归档失败', { cause: packed.error })
+}
 stageDeviceAgent(resolve(stagingRoot, 'bin'), buildTarget)
 // Both launchers export bin/skillhub.mjs. Ship the actual CLI and check it using
 // the final, pruned Python runtime before Tauri is allowed to bundle resources.
@@ -608,7 +615,7 @@ function bundlePptPython() {
     ? resolve(pptVenvRoot, 'Scripts', 'python.exe')
     : resolve(pptVenvRoot, 'bin', 'python')
   if (!existsSync(venvPython)) {
-    throw new Error(`无法构建桌面 runtime：PPT Master Python 环境不存在（${pptVenvRoot}）。请先执行 platform/upstream/install-components.sh --target ${buildTarget}`)
+    throw new Error(`无法构建桌面 runtime：PPT Master Python 环境不存在（${pptVenvRoot}）。请先执行 ${targetPlatform === 'linux' ? 'bash platform/desktop/build-linux.sh prepare' : 'platform/upstream/install-components.sh --target ' + buildTarget}`)
   }
   const probe = spawnSync(venvPython, ['-c', [
     'import json, pathlib, site, sys',
@@ -624,6 +631,9 @@ function bundlePptPython() {
   }
   const inspected = JSON.parse(probe.stdout.trim())
   const baseRoot = realpathSync(inspected.base)
+  if (targetPlatform === 'linux' && (['/', '/usr', '/usr/local'].includes(baseRoot) || !baseRoot.includes('/cpython-'))) {
+    throw Error('Linux 桌面包需要 uv 管理的独立 CPython，拒绝复制系统 Python')
+  }
   const sitePackages = realpathSync(inspected.site)
   const versionDirectory = `python${inspected.version}`
   const baseSitePackages = windows
@@ -637,7 +647,7 @@ function bundlePptPython() {
   assertBinaryArchitecture(portableExecutable, 'PPT Master Python')
 
   const baseCopy = copyPortablePythonTree(baseRoot, destination, {
-    preserveLinks: !windows,
+    preserveLinks: targetPlatform === 'darwin',
     filter(source) {
       const rel = relative(baseRoot, source)
       if (rel === '') return true
@@ -650,7 +660,7 @@ function bundlePptPython() {
     ? resolve(destination, 'Lib', 'site-packages')
     : resolve(destination, 'lib', versionDirectory, 'site-packages')
   const siteCopy = copyPortablePythonTree(sitePackages, runtimeSitePackages, {
-    preserveLinks: !windows,
+    preserveLinks: targetPlatform === 'darwin',
     filter(source) {
       if (isDanglingSymlink(source)) return false
       return !relative(sitePackages, source).split(sep).some((part) => part === '__pycache__')
@@ -1060,29 +1070,6 @@ function nodeVersion(binary) {
   return result.stdout.trim()
 }
 
-function resolveBuildTarget() {
-  const flagIndex = process.argv.indexOf('--target')
-  const fromFlag = flagIndex === -1 ? undefined : process.argv[flagIndex + 1]
-  const fromArg = process.argv.find((value) => value.startsWith('--target='))?.slice('--target='.length)
-  const requested = fromFlag ?? fromArg ?? process.env['LUMO_DESKTOP_TARGET']
-  if (requested === undefined) {
-    if (hostPlatform() !== 'darwin' && hostPlatform() !== 'win32') {
-      throw new Error(`桌面 runtime 只能在 macOS 或 Windows 上构建（当前宿主 ${hostPlatform()}）`)
-    }
-    return hostPlatform() === 'win32'
-      ? 'win-x64'
-      : `darwin-${hostArch() === 'arm64' ? 'arm64' : 'x64'}`
-  }
-  if (!SUPPORTED_TARGETS.includes(requested)) {
-    throw new Error(`不支持的桌面构建目标：${requested}（可用：${SUPPORTED_TARGETS.join(', ')}）`)
-  }
-  const expectedHost = requested.startsWith('win-') ? 'win32' : 'darwin'
-  if (hostPlatform() !== expectedHost) {
-    throw new Error(`${requested} 必须在 ${expectedHost === 'win32' ? 'Windows' : 'macOS'} 上构建（当前宿主 ${hostPlatform()}）`)
-  }
-  return requested
-}
-
 function findPortableNode() {
   const pinned = process.env['LUMO_RUNTIME_NODE']
   if (pinned !== undefined) {
@@ -1218,6 +1205,7 @@ function isPortableRuntimeBinary(candidate) {
     const inspect = spawnExecutable(candidate, ['--version'], { encoding: 'utf8' })
     return inspect.error === undefined && inspect.status === 0
   }
+  if (targetPlatform === 'linux') return checkLinuxLinks(candidate, dirname(dirname(candidate)))
   const inspect = spawnExecutable('/usr/bin/otool', ['-L', candidate], { encoding: 'utf8' })
   if (inspect.status !== 0 || inspect.error !== undefined) return false
   return !hasNonSystemDarwinDependency(inspect.stdout)
@@ -1227,6 +1215,7 @@ function isPortableRuntimeBinary(candidate) {
 // 「x64 包」——打包成功、能分发、在 Intel 上直接起不来，且错误信息不指向架构。
 function assertBinaryArchitecture(binary, label) {
   if (targetPlatform === 'win32') return
+  if (targetPlatform === 'linux') return assertLinuxX64(binary, label)
   const inspect = spawnSync('/usr/bin/lipo', ['-archs', binary], { encoding: 'utf8' })
   if (inspect.error !== undefined || inspect.status !== 0) {
     throw new Error(`无法读取 ${label} 的架构（lipo -archs）：${binary}\n${inspect.stderr ?? ''}`.trim())

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, configure, fireEvent, getConfig, render, screen, waitFor, within } from '../../../../deepseek-harness/node_modules/@testing-library/react/dist/index.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { settleWorkbenchImports } from './fixtures/workbench.ts'
 import { LumoOverlay } from '../src/client/index.tsx'
 
 const project = { id: 'project-a', name: '团队项目', realm: 'realm-a', status: 'active' }
@@ -59,6 +60,7 @@ async function mount(status = 'active', options: {
   // The first test deliberately holds the response while checking the
   // loading state. Start the UI readiness timeout only after it releases it.
   if (options.overviewReady) await options.overviewReady
+  await settleWorkbenchImports()
   // waitFor's async wrapper drains pending updates before resolving. The
   // directory can disappear during that gap, so check and click in one callback.
   // Mark the action first: observer callbacks must never replay the click.
