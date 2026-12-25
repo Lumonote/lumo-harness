@@ -5,11 +5,13 @@ import type { AgentSeed } from './development-tools.tsx'
 import { acpCall, scopeKey, type SessionIdentity } from './acp-session-state.ts'
 import { EngineModelPicker } from './engine-model-picker.tsx'
 import { ChatButton } from './chat-button.tsx'
+import { AddIcon, RefreshIcon } from './chat-icons.tsx'
 import type { RoomView } from '../../../acp-engines/src/role-room-model.ts'
 import { resolveToolModelId, toolDefaultModelId } from '../../../acp-engines/src/tool-model-view.ts'
 import { EngineLogo } from './engine-logo.tsx'
 import { capabilityLabel } from '../../../acp-engines/src/role-capabilities.ts'
 import { RoleResponsibilitiesEditor } from './role-responsibilities.tsx'
+import './agent-directory.css'
 
 type Draft = Pick<AgentProfile, 'id' | 'name' | 'engineId' | 'instruction' | 'modelId' | 'capabilities' | 'skills' | 'visibility'>
 export const AgentDirectory = ({ identity, engines, seed, group, tools, room }: {
@@ -21,7 +23,8 @@ export const AgentDirectory = ({ identity, engines, seed, group, tools, room }: 
   const [modelCwd, setModelCwd] = useState(''), [owner, setOwner] = useState('')
   const [query, setQuery] = useState('')
   const needle = query.trim().toLowerCase()
-  const matches = (item: Draft) => [item.name, item.engineId, item.modelId, item.instruction, ...item.skills ?? []].join(' ').toLowerCase().includes(needle)
+  const toolName = (id: string) => engines.find(engine => engine.id === id)?.label ?? id
+  const matches = (item: Draft) => [item.name, item.engineId, toolName(item.engineId), item.modelId, item.instruction, ...item.skills ?? []].join(' ').toLowerCase().includes(needle)
   const shown = agents.filter(matches)
   const members = room?.roles.map(role => {
     const config = engines.find(engine => engine.id === role.engineId)?.configModel
@@ -52,13 +55,14 @@ export const AgentDirectory = ({ identity, engines, seed, group, tools, room }: 
     } catch (e) { if (alive.current) setError(e instanceof Error ? e.message : String(e)) }
     finally { writing.current = false; if (alive.current) setBusy(false) }
   }
-  return <section className="lumo-directory" aria-label="Agent 通讯录"><header><h2>Agent 通讯录</h2><p>选择 2–6 位已保存的 Agent 组建群组。修改通讯录不会改变已有群组。</p></header>
+  return <section className="lumo-directory" aria-label="Agent 通讯录"><header>
+      <h2>Agent 通讯录</h2>
+      <ChatButton type="button" variant="primary" disabled={busy || !loaded || !!draft} onClick={() => setDraft({ id: crypto.randomUUID(), name: '', engineId: engines.find(e => e.available)?.id ?? 'codex', instruction: '' })}><AddIcon size={15} />创建 Agent</ChatButton>
+    </header>
     <div className="lumo-role-toolbar">
       <input type="search" aria-label="搜索 Agent" placeholder="搜索名称、工具、职责或技能" value={query} onChange={e => setQuery(e.target.value)} />
-      <ChatButton type="button" variant="primary" disabled={busy || !loaded || !!draft} onClick={() => setDraft({ id: crypto.randomUUID(), name: '', engineId: engines.find(e => e.available)?.id ?? 'codex', instruction: '' })}>创建 Agent</ChatButton>
-      <ChatButton type="button" disabled={busy || !loaded || selected.length < 2 || selected.length > 6} onClick={() => group(selected.flatMap(id => agents.find(a => a.id === id) ?? []))}>组建群组（{selected.length}/6）</ChatButton>
       <ChatButton type="button" variant="ghost" onClick={tools}>管理开发工具与模型</ChatButton>
-      <ChatButton type="button" variant="ghost" disabled={busy} onClick={() => { setError(''); setRevision(value => value + 1) }}>刷新通讯录</ChatButton>
+      <ChatButton type="button" variant="ghost" disabled={busy} onClick={() => { setError(''); setRevision(value => value + 1) }}><RefreshIcon size={14} />刷新通讯录</ChatButton>
     </div>
     {!loaded && !error ? <p role="status">正在读取通讯录…</p> : null}
     {error ? <p role="alert">{error}</p> : null}
@@ -70,11 +74,12 @@ export const AgentDirectory = ({ identity, engines, seed, group, tools, room }: 
       <RoleResponsibilitiesEditor key={draft.id} label="Agent" value={draft} options={agents.flatMap(agent => agent.capabilities ?? [])} disabled={busy} onChange={patch => setDraft({ ...draft, ...patch })} />
       <div className="lumo-role-toolbar"><button type="submit" disabled={!loaded}>保存 Agent</button><button type="button" onClick={() => setDraft(undefined)}>取消编辑</button></div>
     </fieldset></form> : null}
-    {room ? <section aria-label="当前群组成员"><h3>{room.name} · 群组成员 <small>{members.length} 位</small></h3>
+    {room ? <section aria-label="当前群组成员"><h3>{room.name}<small>群组成员 · {members.length} 位</small></h3>
       {!members.length ? <p role="status">没有匹配的群组成员。</p> : null}
       {members.map(({ role, modelId }) => <div className="lumo-directory-member" key={role.id}>
-        <EngineLogo engineId={role.engineId} /><div><strong>{role.name}</strong>{role.id === room.coordinatorId ? ' · 协调助理' : ''}
-          <small>{role.engineId} · {modelId ?? '工具默认模型'}</small>
+        <EngineLogo engineId={role.engineId} /><div className="lumo-member-info">
+          <div><strong>{role.name}</strong>{role.id === room.coordinatorId ? <span>协调助理</span> : null}</div>
+          <small>{toolName(role.engineId)} · {modelId ?? '工具默认模型'}</small>
           <details><summary>成员职责</summary><p>{role.instruction}</p>{role.skills?.length ? <p>技能 · {role.skills.join('、')}</p> : null}</details></div>
         <ChatButton type="button" disabled={busy || !loaded || !!draft} onClick={() => {
           setModelCwd(room.cwd)
@@ -83,13 +88,18 @@ export const AgentDirectory = ({ identity, engines, seed, group, tools, room }: 
         }}>另存为 Agent</ChatButton>
       </div>)}
     </section> : null}
-    <h3>已保存的 Agent · {shown.length}</h3>
+    <section aria-label="已保存的 Agent">
+    <header><h3>已保存的 Agent <small>{shown.length} 位</small></h3>
+      {agents.length > 0 ? <ChatButton type="button" disabled={busy || !loaded || selected.length < 2 || selected.length > 6} onClick={() => group(selected.flatMap(id => agents.find(a => a.id === id) ?? []))}>组建群组（{selected.length}/6）</ChatButton> : null}
+    </header>
+    {agents.length > 0 ? <p className="lumo-muted">选择 2–6 位 Agent 组建群组。修改通讯录不会改变已有群组。</p> : null}
     <div className="lumo-role-roster">{shown.map(agent => <article key={agent.id} data-selected={selected.includes(agent.id)}><label className="lumo-agent-check"><input type="checkbox" checked={selected.includes(agent.id)} disabled={!selected.includes(agent.id) && selected.length >= 6} onChange={e => setSelected(ids => e.target.checked ? [...ids, agent.id] : ids.filter(id => id !== agent.id))} /><EngineLogo engineId={agent.engineId} small />{agent.name}</label>
       <span>{engines.find(e => e.id === agent.engineId)?.label ?? agent.engineId} · {agent.modelId ?? '工具默认模型'}</span><details className="lumo-role-definition-preview"><summary>查看职责与专家定义</summary><p>{agent.instruction}</p></details>
       {agent.capabilities?.length ? <small>{agent.capabilities.map(capabilityLabel).join(' · ')}</small> : null}
       <small>{agent.visibility === 'shared' ? '通用角色' : '个人角色'}{agent.skills?.length ? ` · Skill：${agent.skills.join('、')}` : ''}</small>
       <div className="lumo-role-toolbar"><button type="button" disabled={busy || !!draft} onClick={() => setDraft(agent.userId === owner ? agent : { ...agent, id: crypto.randomUUID(), visibility: 'personal' })}>{agent.userId === owner ? '编辑' : '复制为个人角色'}</button>{agent.userId === owner ? <button type="button" disabled={busy || !!draft} onClick={() => setDeleting(agent.id)}>移除</button> : null}
         {deleting === agent.id ? <><button type="button" disabled={busy} onClick={() => void save(agent.id)}>确认移出通讯录</button><button type="button" disabled={busy} onClick={() => setDeleting('')}>取消</button></> : null}</div>
-    </article>)}</div>{loaded && !shown.length ? <p className="lumo-muted">{query ? '没有匹配的已保存 Agent。' : room ? '可以把上方群组成员另存为个人 Agent，也可以创建新 Agent。' : '创建第一个 Agent，再选择两位或更多成员建立协作群组。'}</p> : null}
+    </article>)}</div>{loaded && !shown.length ? <p className="lumo-directory-empty">{query ? '没有匹配的已保存 Agent。' : room ? '可以把上方群组成员另存为个人 Agent，也可以创建新 Agent。' : '创建第一个 Agent，再选择两位或更多成员建立协作群组。'}</p> : null}
+    </section>
   </section>
 }

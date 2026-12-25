@@ -1,11 +1,11 @@
 import type { NativeHistoryEntry } from './conversation-host.ts'
 import { ConversationHistoryMenu } from './conversation-history-menu.tsx'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useListWindow } from './list-window.tsx'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { historyBlocks } from './history-blocks.tsx'
 import { relativeTime } from '@deepseek-ai/dsh-client-ui-primitives'
 import { visiblePoll } from './visible-poll.ts'
 import { acpCall, scopeKey, type SessionIdentity, type SessionView } from './acp-session-state.ts'
-import { ArchiveIcon, FolderIcon } from './chat-icons.tsx'
+import { AddIcon, ArchiveIcon, FolderIcon, NextIcon, PinnedIcon, UnarchiveIcon } from './chat-icons.tsx'
 import { ChatButton } from './chat-button.tsx'
 import './agent-chat-history.css'
 import { EngineLogo } from './engine-logo.tsx'
@@ -62,6 +62,7 @@ export function AgentChatHistory({ rooms, sessions, query, selected, disabled, s
   projects?: readonly { workspaceId: string; path: string; title?: string }[]; openProject?(workspaceId: string): void
 }) {
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
+  const [searchFolds, setSearchFolds] = useState<{ query: string; paths: Set<string> }>()
   const [archived, showArchived] = useState(false)
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
@@ -77,6 +78,7 @@ export function AgentChatHistory({ rooms, sessions, query, selected, disabled, s
     ...sessions.filter(session => !session.room && session.state !== 'starting').map(session => ({ id: session.id, kind: 'session' as const, name: session.title || session.engineId, cwd: session.cwd, updatedAt: session.updatedAt ?? session.createdAt ?? '', detail: session.state === 'running' ? '正在回复…' : session.state === 'detached' ? '可恢复' : session.engineId, session })),
   ].sort((a: HistoryEntry, b: HistoryEntry) => Number(!!(b.room?.pinned ?? b.session?.pinned ?? b.native?.pinned)) - Number(!!(a.room?.pinned ?? a.session?.pinned ?? a.native?.pinned)) || b.updatedAt.localeCompare(a.updatedAt) || a.name.localeCompare(b.name)), [native, rooms, sessions])
   const needle = query.trim().toLowerCase()
+  const folded = !needle ? collapsed : searchFolds?.query === needle ? searchFolds.paths : undefined
   const visible = entries.filter(entry => !!(entry.room?.archived ?? entry.session?.archived ?? entry.native?.archived) === archived && (entry.kind === 'native' || searched || `${entry.name} ${entry.cwd} ${entry.detail}`.toLowerCase().includes(needle)))
   const projects = new Map<string, HistoryEntry[]>()
   const directories = new Map(knownProjects.map(item => [directoryKey(item.path), item]))
@@ -85,32 +87,67 @@ export function AgentChatHistory({ rooms, sessions, query, selected, disabled, s
     const key = directoryKey(entry.cwd), list = projects.get(key) ?? []
     list.push(entry); projects.set(key, list)
   }
-  // Count collapsed and empty projects as one slot. A page may cross a project boundary.
-  let total = 0, current = -1
-  const groups = [...projects].map(([cwd, project]) => {
-    const offset = total, expanded = !!needle || !collapsed.has(cwd)
-    const found = selected && expanded ? project.findIndex(item => selected === `${item.kind}:${item.id}`) : -1
-    if (found >= 0) current = offset + found
-    total += expanded ? Math.max(1, project.length) : 1
-    return { cwd, project, offset, end: total, expanded }
+  const groups = Array.from(projects, ([cwd, project]) => {
+    const current = selected ? project.findIndex(item => selected === `${item.kind}:${item.id}`) : -1
+    return { cwd, project, current, expanded: !folded?.has(cwd) }
   })
-  const page = useListWindow(total, '项目对话', { scope: JSON.stringify([needle, archived]), request: selected, index: current })
+  const virtual = visible.length + groups.length > 240
+  const activeIndex = groups.findIndex(group => group.current >= 0)
+  const active = groups[activeIndex]
+  const sections = useRef<HTMLDivElement>(null)
+  const selectedRow = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => {
+    const scroller = sections.current?.closest('.lumo-conversation-catalog') ?? sections.current
+    if (scroller) scroller.scrollTop = 0
+  }, [needle, archived])
+  useLayoutEffect(() => {
+    if (!needle && active?.expanded) selectedRow.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [selected, needle, active?.expanded])
   const row = (entry: HistoryEntry, recent: boolean) => <div className="lumo-history-row" key={`${entry.kind}:${entry.id}`}><button type="button" key={`${entry.kind}:${entry.id}`} className="lumo-chat-history-entry"
+    ref={!recent && selected === `${entry.kind}:${entry.id}` ? selectedRow : undefined}
     aria-label={`打开${entry.kind === 'room' ? '群组' : '对话'} ${entry.name}`} aria-current={selected === `${entry.kind}:${entry.id}` ? 'page' : undefined}
     disabled={disabled || entry.session?.state === 'starting'} title={recent ? entry.name : `${entry.name}\n${entry.cwd}\n${entry.detail}`}
     onClick={() => entry.kind === 'room' ? openRoom(entry.id) : entry.kind === 'native' ? openNative?.(entry.id) : openSession(entry.id)}>
     {entry.room ? <RoomLogo appearance={entry.room.appearance} engines={entry.room.engineIds ?? []} /> : <EngineLogo engineId={entry.session?.engineId ?? 'deepseek'} small />}
-    <span className="lumo-history-copy"><b>{entry.name}</b>{recent ? <RecentTime at={entry.updatedAt} now={now} /> : <small>{entry.detail}</small>}</span>
+    <span className="lumo-history-copy"><b>{entry.name}</b>{recent ? <RecentTime at={entry.updatedAt} now={now} /> :
+      entry.native?.running || entry.session?.state === 'running' || entry.room?.busy || entry.session?.state === 'detached' ? <small>{entry.detail}</small> : null}</span>
+    {(entry.room ?? entry.session ?? entry.native)?.pinned ? <PinnedIcon size={12} /> : null}
   </button>{manage ? <ConversationHistoryMenu entry={entry} disabled={disabled || !!entry.native?.running || entry.session?.state === 'running' || !!entry.room?.busy} manage={manage} /> : null}</div>
-  return <div className="lumo-chat-history-sections"><ChatButton className="lumo-history-archive" variant="ghost" type="button" aria-pressed={archived} onClick={() => showArchived(!archived)}><ArchiveIcon size={13} />{archived ? '返回活跃对话' : '已归档对话'}</ChatButton>
-    <section aria-label="项目"><div className="lumo-chat-history-heading"><small>项目</small></div>
-      {page.controls}
-      {groups.filter(group => group.end > page.start && group.offset < page.end).map(({cwd, project, offset, expanded}) => <div className="lumo-chat-project-group" key={cwd}>
-        <button type="button" className="lumo-chat-project-heading" aria-label={`项目 ${cwd}`} title={cwd} aria-expanded={!!needle || !collapsed.has(cwd)} onClick={() => setCollapsed(previous => { const next = new Set(previous); if (next.has(cwd)) next.delete(cwd); else next.add(cwd); return next })}>
-          <FolderIcon size={15} /><span>{directories.get(cwd)?.title || projectName(cwd) || '未分配项目'}</span><small>{project.length}</small><span aria-hidden="true">{expanded ? '⌄' : '›'}</span>
+  const projectRow = ({ cwd, project, current, expanded }: typeof groups[number]) => {
+    const directory = directories.get(cwd)
+    const name = directory?.title || projectName(cwd) || '未分配项目'
+    const start = directory && openProject && !archived ? () => openProject(directory.workspaceId) : undefined
+    const toggle = () => {
+      const next = new Set(folded)
+      if (next.has(cwd)) next.delete(cwd)
+      else next.add(cwd)
+      if (needle) setSearchFolds({ query: needle, paths: next })
+      else setCollapsed(next)
+    }
+    const createLabel = `在 ${name} 开始对话`
+    return <div className="lumo-chat-project-group" key={cwd} data-current={current >= 0}>
+      <div className="lumo-project-line">
+        <button type="button" className="lumo-chat-project-heading" aria-label={`项目 ${cwd}`} title={project.length ? cwd : createLabel}
+          disabled={!project.length && !start} aria-expanded={project.length ? expanded : undefined} onClick={project.length ? toggle : start}>
+          <FolderIcon size={15} /><span>{name}</span>
+          {project.length ? <><small>{project.length}</small><NextIcon size={12} /></> : start ? <AddIcon size={15} /> : null}
         </button>
-        {expanded ? <nav className="lumo-chat-history" aria-label={`${cwd} 的对话`}>{project.slice(Math.max(0, page.start - offset), page.end - offset).map(entry => row(entry, false))}{!project.length && openProject ? <ChatButton type="button" variant="ghost" onClick={() => { const item = directories.get(cwd); if (item) openProject(item.workspaceId) }}>开始对话</ChatButton> : null}</nav> : null}
-      </div>)}
+        {start && project.length ? <ChatButton className="lumo-project-start" variant="ghost" type="button" title={createLabel}
+          aria-label={createLabel} onClick={start}><AddIcon size={15} /></ChatButton> : null}
+      </div>
+      {expanded && project.length ? <nav className="lumo-chat-history" aria-label={`${cwd} 的对话`}>
+        {historyBlocks(project, entry => row(entry, false), { virtual, selected: current, first: cwd === groups[0]?.cwd })}
+      </nav> : null}
+    </div>
+  }
+  return <div className="lumo-chat-history-sections" ref={sections}>
+    <section aria-label="项目"><div className="lumo-chat-history-heading"><small>项目</small>
+      <ChatButton className="lumo-history-archive" variant="ghost" type="button" aria-pressed={archived} onClick={() => showArchived(!archived)}>
+        {archived ? <UnarchiveIcon size={13} /> : <ArchiveIcon size={13} />}{archived ? '返回活跃对话' : '已归档对话'}
+      </ChatButton>
+    </div>
+      {historyBlocks(groups, projectRow, { virtual, selected: activeIndex, first: true,
+        children: group => group.expanded ? group.project.length : 0 })}
       {!projects.size ? <p className="lumo-muted">{needle ? '没有匹配的项目' : '开始对话后，项目会显示在这里'}</p> : null}
     </section>
     <section aria-label="最近对话"><div className="lumo-chat-history-heading"><small>最近对话</small></div>

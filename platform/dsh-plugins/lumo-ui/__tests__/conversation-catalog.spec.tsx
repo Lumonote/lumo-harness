@@ -41,7 +41,8 @@ describe('unified source-owned conversation directory', () => {
     fireEvent.click(recent.getByRole('button', { name: '打开对话 原生任务' })); expect(source.uiWorkspace.openSession).toHaveBeenCalledWith('same-id')
     expect(screen.getAllByRole('button', { name: '项目 /work/app' })).toHaveLength(1)
     expect(screen.getByRole('button', { name: '项目 /work/empty' }).textContent).toContain('空项目')
-    fireEvent.click(screen.getByRole('button', { name: '开始对话' })); expect(source.uiWorkspace.startSession).toHaveBeenCalledWith('empty')
+    expect(screen.queryByRole('navigation', { name: '/work/empty 的对话' })).toBeNull()
+    fireEvent.click(screen.getByTitle('在 空项目 开始对话')); expect(source.uiWorkspace.startSession).toHaveBeenCalledWith('empty')
   })
   it('routes metadata changes to native services and releases the temporary session reference', async () => {
     const fixture = host(); install(fixture.source)

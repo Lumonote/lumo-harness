@@ -21,7 +21,7 @@ function SessionTasks({ services, onClose }: { services: DesktopPetServices; onC
   const [limit, setLimit] = useState(30)
   const [error, setError] = useState('')
   const { options, bySession } = useMemo(() => {
-    const options = workspaces.items.map(ws => ({ value: `ws:${ws.workspaceId}`, label: ws.title || ws.path || ws.workspaceId, path: ws.path, id: ws.workspaceId, sessionIds: ws.sessionIds }))
+    const options = workspaces.items.map(ws => ({ value: `ws:${ws.workspaceId}`, label: ws.title || ws.path || ws.workspaceId, name: ws.title || ws.path || ws.workspaceId, path: ws.path, id: ws.workspaceId, sessionIds: ws.sessionIds }))
     const counts = new Map<string, number>()
     for (const { label } of options) counts.set(label, (counts.get(label) ?? 0) + 1)
     const bySession = new Map<string, typeof options>()
@@ -60,22 +60,27 @@ function SessionTasks({ services, onClose }: { services: DesktopPetServices; onC
   }
   const state = (row: DesktopSessionSummary) => row.running === true ? '进行中' : row.running === false ? '未在运行' : '状态未知'
   return <>
-    <div className="lumo-pet-task-summary"><span><b>{runningCount}</b> 个对话正在运行</span><span>来自本机对话状态</span></div>
     <div className="lumo-pet-task-toolbar">
       <label><span className="lumo-pet-task-sr">搜索对话</span><input value={query} onChange={event => { setQuery(event.target.value); setLimit(30) }} placeholder="搜索对话、工作区或目录…" /></label>
-      <select aria-label="筛选工作区" value={workspaceFilter} onChange={event => { setWorkspaceFilter(event.target.value); setLimit(30) }}>
+      <span className="lumo-pet-task-select"><select aria-label="筛选工作区" value={workspaceFilter} onChange={event => { setWorkspaceFilter(event.target.value); setLimit(30) }}>
         <option value="">全部工作区</option>
         {options.map(ws => <option key={ws.value} value={ws.value}>{ws.label}</option>)}
         <option value="unassigned">未归属工作区</option>
-      </select>
-      <label className="lumo-pet-task-filter"><input type="checkbox" checked={onlyRunning} onChange={event => { setOnlyRunning(event.target.checked); setLimit(30) }} />只看进行中</label>
+      </select></span>
+      <label className="lumo-pet-task-filter"><input type="checkbox" checked={onlyRunning} onChange={event => { setOnlyRunning(event.target.checked); setLimit(30) }} />只看进行中 <span aria-hidden="true">{runningCount}</span></label>
     </div>
     {error ? <p className="lumo-pet-task-error" role="alert">{error}</p> : null}
-    {sessions.phase !== 'ready' || workspaces.phase !== 'ready' ? <p className="lumo-pet-task-empty" role="status">正在同步本机对话…</p> : visible.length === 0 ? <p className="lumo-pet-task-empty" role="status">{query || onlyRunning || workspaceFilter ? '没有符合条件的对话。' : '还没有对话任务，从桌宠写下第一个想法吧。'}</p> : <ul className="lumo-pet-task-list">{visible.slice(0, limit).map(row => <li key={row.id}><button type="button" onClick={() => open(row.id)}>
-      <span className="lumo-pet-task-row-head"><strong>{row.displayTitle ?? row.id}</strong><span data-running={row.running === true}>{state(row)}</span></span>
-      <span className="lumo-pet-task-directory">{row.memberships.map(ws => ws.label).join('、') || '未归属工作区'} · {row.cwd ?? '未提供工作目录'}</span>
-      <span className="lumo-pet-task-row-footer"><time>{updatedLabel(row.updatedAt)}</time><span>打开对话 ↗</span></span>
-    </button></li>)}</ul>}
+    {sessions.phase !== 'ready' || workspaces.phase !== 'ready' ? <p className="lumo-pet-task-empty" role="status">正在同步本机对话…</p> : visible.length === 0 ? <p className="lumo-pet-task-empty" role="status">{query || onlyRunning || workspaceFilter ? '没有符合条件的对话。' : '还没有对话任务，从桌宠写下第一个想法吧。'}</p> : <ul className="lumo-pet-task-list">{visible.slice(0, limit).map(row => {
+      const workspaces = row.memberships.map(ws => ws.path === row.cwd ? ws.name : ws.label)
+      const directory = [...new Set([workspaces.join('、') || '未归属工作区', row.cwd].filter(Boolean))].join(' · ')
+      return <li key={row.id}><button type="button" onClick={() => open(row.id)}>
+        <strong title={row.displayTitle ?? row.id}>{row.displayTitle ?? row.id}</strong>
+        <time>{updatedLabel(row.updatedAt)}</time>
+        <span className="lumo-pet-task-directory" title={directory}>{directory}</span>
+        <span className="lumo-pet-task-state" data-running={row.running === true}>{state(row)}</span>
+        <span className="lumo-pet-task-sr">打开对话</span>
+      </button></li>
+    })}</ul>}
     {visible.length > limit ? <button type="button" className="lumo-pet-task-more" onClick={() => setLimit(value => value + 30)}>显示更多（还有 {visible.length - limit} 个）</button> : null}
   </>
 }
@@ -92,5 +97,9 @@ export function DesktopPetTasks({ onClose }: { onClose(): void }) {
     const first = focusable?.[0]; const last = focusable?.[focusable.length - 1]
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
-  }}><header><div><span>桌面伙伴</span><h1>本机对话任务</h1><p>查看运行中的工作，随时回到对话继续。</p></div><button type="button" autoFocus onClick={close} aria-label="关闭本机对话任务">×</button></header><main>{services === undefined ? <p className="lumo-pet-task-empty" role="status">本地工作台尚未就绪，请稍后重试。</p> : <SessionTasks services={services} onClose={close} />}</main><footer>“未在运行”仅表示当前没有模型执行，不代表任务已完成。<button type="button" onClick={close}>返回对话</button></footer></section></div>
+  }}>
+    <header><h1>本机对话任务</h1><button type="button" autoFocus onClick={close} aria-label="关闭本机对话任务">×</button></header>
+    <main>{services === undefined ? <p className="lumo-pet-task-empty" role="status">本地工作台尚未就绪，请稍后重试。</p> : <SessionTasks services={services} onClose={close} />}</main>
+    <footer>“未在运行”不代表任务已完成。<button type="button" onClick={close}>返回对话</button></footer>
+  </section></div>
 }

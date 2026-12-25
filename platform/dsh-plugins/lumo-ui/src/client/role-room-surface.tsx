@@ -72,7 +72,7 @@ const AgentWorkbench = ({ state, onClose, initialArea, embedded }: { embedded: b
   const openSession = (id: string) => { if (area === 'sessions' && selectedSession === id) return; setSessionOpenVersion(n => n + 1); setRequestedSession(id); setSelectedSession(id); go('sessions') }
   return <div className="lumo-role-page lumo-chat-workspace" data-history-open={historyOpen}>
     {embedded ? <nav className="lumo-native-agent-toolbar" aria-label="对话与群组">
-      <ChatButton type="button" variant="ghost" onClick={() => { setRequestedSession(undefined); setSessionSeed(undefined); setSelectedSession(''); setSessionOpenVersion(n => n + 1); go('sessions') }}><AddIcon size={15} />新建对话</ChatButton>
+      <ChatButton type="button" variant="ghost" aria-current={area === 'sessions' && !selectedSession ? 'page' : undefined} onClick={() => { setRequestedSession(undefined); setSessionSeed(undefined); setSelectedSession(''); setSessionOpenVersion(n => n + 1); go('sessions') }}><AddIcon size={15} />新建对话</ChatButton>
       <ChatButton type="button" variant="ghost" aria-current={area === 'directory' || (area === 'groups' && !creating) ? 'page' : undefined} onClick={() => go('directory')}><MembersIcon size={15} />群组</ChatButton>
       <ChatButton type="button" variant="ghost" aria-current={creating && area === 'groups' ? 'page' : undefined} onClick={newGroup}>新建群组</ChatButton>
       <ChatButton type="button" variant="ghost" aria-current={area === 'contacts' ? 'page' : undefined} onClick={() => go('contacts')}>Agent 通讯录</ChatButton>

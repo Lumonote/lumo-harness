@@ -107,7 +107,13 @@ it('bounds 1,500 messages and 1,000 tools, jumps across both windows and stays o
   expect(screen.getByText('2499')).toBeTruthy()
 })
 
-it.each([100, 1000, 10000])('pages, searches and restores the selected conversation among %d sessions', count => {
+it.each([130, 1000, 10000])('scrolls, searches and restores the selected conversation among %d sessions without paging', count => {
+  const blocks = new Map<Element, (visible: boolean) => void>()
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private notify: (entries: {isIntersecting: boolean}[]) => void) {}
+    observe(element: Element) { blocks.set(element, visible => this.notify([{isIntersecting: visible}])) }
+    disconnect() {}
+  })
   const title = (index: number) => '对话 ' + String(index).padStart(5, '0')
   const sessions = Array.from({ length: count }, (_, i) => ({
     id: String(i), realm: 'local', userId: 'owner', state: 'idle', engineId: 'codex',
@@ -119,10 +125,22 @@ it.each([100, 1000, 10000])('pages, searches and restores the selected conversat
   const { rerender } = render(view(0))
   const project = within(screen.getByLabelText('项目'))
   const active = () => project.getByRole('button', { current: 'page' })
-  expect(project.getAllByLabelText(/^打开对话 /)).toHaveLength(48)
-  fireEvent.click(project.getByLabelText('项目对话下一页'))
-  expect(project.getAllByLabelText(/^打开对话 /)[0]!.textContent).toContain(title(48))
-  expect(project.queryByLabelText('打开对话 ' + title(last))).toBeNull()
+  expect(project.queryByLabelText('项目对话翻页')).toBeNull()
+  if (count === 130) {
+    expect(blocks.size).toBe(0)
+    expect(project.getAllByLabelText(/^打开对话 /)).toHaveLength(count)
+  } else {
+    expect(project.getAllByLabelText(/^打开对话 /).length).toBeLessThanOrEqual(48)
+    expect(project.queryByLabelText('打开对话 ' + title(last))).toBeNull()
+    const showLast = Array.from(blocks.values()).at(-1)!
+    act(() => showLast(true))
+    expect(project.getByLabelText('打开对话 ' + title(last))).toBeTruthy()
+    act(() => showLast(false))
+    expect(project.queryByLabelText('打开对话 ' + title(last))).toBeNull()
+    const next = Array.from(blocks.keys()).find(block => block.getAttribute('tabindex') === '0') as HTMLElement
+    act(() => next.focus())
+    expect(document.activeElement).toBe(next.querySelector('button'))
+  }
   rerender(view(0, title(last)))
   fireEvent.click(project.getByLabelText('打开对话 ' + title(last)))
   expect(open).toHaveBeenCalledWith(String(last))

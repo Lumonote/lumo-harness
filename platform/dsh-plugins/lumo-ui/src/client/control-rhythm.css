@@ -43,7 +43,7 @@ body.lumo-native-agent-panel[data-ds-dark-theme] {
     .lumo-remote-form, .lumo-project-directory, .lumo-user-security, .lumo-automation-management,
     .lumo-room-results,.lumo-personal-inbox)
     :is(input:not([type=checkbox],[type=radio],[type=file],[type=range],[type=color],[type=hidden],[type=button],[type=submit]),
-        select:not([multiple]):is(:not([size]),[size='1']), textarea, button.lumo-model-load):not(:where(.lumo-native-content *, .lumo-chat-composer *, .lumo-agent-model-compact *, .lumo-theme-picker *, .lumo-command-search *, .lumo-native-button *)),
+        select:not([multiple]):is(:not([size]),[size='1']), textarea, button.lumo-model-load):not(:where(.lumo-native-content *, .lumo-chat-composer *, .lumo-agent-model-compact *, .lumo-theme-picker *, .lumo-command-search *, .lumo-skillhub-search *, .lumo-native-button *)),
 :is(.lumo-chat-remote, .lumo-connected-panel).lumo-native-content :is(select:not([multiple]),textarea,.lumo-agent-project-picker input,span:has(> input:not([type=checkbox],[type=radio]))) {
     box-sizing: border-box;
     min-width: 0;

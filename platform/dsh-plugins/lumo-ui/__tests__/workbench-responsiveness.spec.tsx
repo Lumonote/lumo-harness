@@ -68,7 +68,8 @@ describe('bounded workbench rendering', () => {
     await act(async () => host.querySelector<HTMLButtonElement>('.lumo-activity-filters button:last-child')!.click())
     expect(host.querySelector('li')!.dataset.state).toBe('failed')
   })
-  it('preserves active history, project grouping and global search beyond the first page', async () => {
+  it('preserves active history, project grouping and global search beyond the viewport', async () => {
+    vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
     const sessions = Array.from({ length: 1000 }, (_, index) => ({
       id: String(index), realm: 'local', userId: 'owner', state: 'idle', title: 'item' + String(index).padStart(4, '0'),
       engineId: 'codex', cwd: '/p' + Math.floor(index / 200),

@@ -86,8 +86,25 @@ export function AttachmentComposer({ draft, disabled }: { draft: ReturnType<type
 export function AttachmentCards({ draft }: { draft: ReturnType<typeof useChatAttachments> }) {
   return <><div className="lumo-chat-file-list">{draft.files.map(f => <div className="lumo-chat-file" key={f.key}>{f.preview ? <img src={f.preview} alt="" /> : <FileTypeIcon path={f.file.name} size={22} />}<span title={f.file.name}><b>{f.file.name}</b><small>{size(f.file.size)}</small></span><button type="button" disabled={draft.sending} aria-label={`移除附件 ${f.file.name}`} onClick={() => draft.remove(f.key)}><CloseIcon size={14} /></button></div>)}</div>{draft.error ? <small role="alert">{draft.error}</small> : null}</>
 }
+const attachmentUrl = (file: ChatAttachment) => `/lumo/api/acp/attachments/${file.id}`
 export function MessageAttachments({ files }: { files?: ChatAttachment[] | undefined }) {
-  return files?.length ? <div className="lumo-chat-file-list lumo-chat-sent-files">{files.map(f => <a className="lumo-chat-file" key={f.id} href={`/lumo/api/acp/attachments/${f.id}`} target="_blank" rel="noreferrer" download={f.name}>
-    {imageType(f.mimeType) ? <img src={`/lumo/api/acp/attachments/${f.id}`} alt={f.name} /> : <FileTypeIcon path={f.name} size={22} />}<span title={f.name}><b>{f.name}</b><small>{size(f.size)}</small></span>
-  </a>)}</div> : null
+  const [preview, setPreview] = useState<ChatAttachment>()
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => { if (preview) dialog.current?.showModal() }, [preview])
+  if (!files?.length) return null
+  return <div className="lumo-chat-file-list lumo-chat-sent-files">
+    {files.map(f => imageType(f.mimeType)
+      ? <button type="button" key={f.id} className="lumo-chat-thumbnail" title={f.name} aria-label={`预览图片 ${f.name}`} onClick={() => setPreview(f)}>
+        <img loading="lazy" src={attachmentUrl(f)} alt={f.name} />
+      </button>
+      : <a className="lumo-chat-file" key={f.id} href={attachmentUrl(f)} target="_blank" rel="noreferrer" download={f.name}>
+        <FileTypeIcon path={f.name} size={22} /><span title={f.name}><b>{f.name}</b><small>{size(f.size)}</small></span>
+      </a>)}
+    {preview ? <dialog className="lumo-chat-image-preview" aria-label={preview.name} ref={dialog} onClose={() => setPreview(undefined)}
+      onClick={event => { if (event.target === event.currentTarget) dialog.current?.close() }}>
+      <header><span>{preview.name}</span><a download={preview.name} href={attachmentUrl(preview)}>下载</a>
+        <button type="button" aria-label="关闭预览" onClick={() => dialog.current?.close()}><CloseIcon size={16} /></button></header>
+      <img src={attachmentUrl(preview)} alt={preview.name} />
+    </dialog> : null}
+  </div>
 }

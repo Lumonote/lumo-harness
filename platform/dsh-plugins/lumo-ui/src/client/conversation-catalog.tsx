@@ -6,7 +6,7 @@ import { conversationHost, manageNativeConversation, useNativeHistory, type Conv
 import { openAgentRoom, openAgentSession } from './agent-navigation.ts'
 import { useConversationSearch } from './use-conversation-search.ts'
 import { ChatButton } from './chat-button.tsx'
-import { FolderIcon, RefreshIcon } from './chat-icons.tsx'
+import { FolderIcon, RefreshIcon, SearchIcon } from './chat-icons.tsx'
 import { CLOSE_EVENT } from './surface-navigation.ts'
 import { visiblePoll } from './visible-poll.ts'
 import { recordTiming, timingNow } from './workbench-timing.ts'
@@ -94,7 +94,8 @@ export function ConversationCatalog({ wide, expandSidebar, useSectionScroller }:
   }
   if (!wide) return <div className="lumo-catalog-rail"><ChatButton variant="ghost" type="button" aria-label="展开对话记录" title="对话记录" onClick={expandSidebar}><FolderIcon size={18} /></ChatButton></div>
   return <section className="lumo-conversation-catalog" aria-label="全部对话" ref={scroller?.bindScrollerRef}>
-    <div className="lumo-catalog-controls"><input type="search" aria-label="搜索全部对话" placeholder="搜索对话" value={query} onChange={event => setQuery(event.target.value)} />
+    <div className="lumo-catalog-controls">
+      <label><SearchIcon size={14} /><input type="search" aria-label="搜索全部对话" placeholder="搜索项目或对话" value={query} onChange={event => setQuery(event.target.value)} /></label>
       <ChatButton variant="ghost" type="button" className="lumo-chat-icon-button" aria-label="添加项目" title="添加项目" onClick={() => void addProject()}><FolderIcon size={16} /></ChatButton>
       <ChatButton variant="ghost" type="button" className="lumo-chat-icon-button" aria-label="刷新全部对话" title="刷新" onClick={() => { void refresh(); void source?.sessions.refresh().catch(reason => setError(String(reason))) }}><RefreshIcon size={16} /></ChatButton>
     </div>

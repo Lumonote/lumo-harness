@@ -126,9 +126,8 @@ export function AccountSurface({ onClose }: { onClose: () => void }) {
     try { await api(`/auth/account/passkeys/${encodeURIComponent(passkey.id)}`, { method: 'DELETE', headers: authHeaders }); setNotice('Passkey 已移除。'); await load() } catch (reason) { setNotice(reason instanceof Error ? reason.message : String(reason)) } finally { setBusy(false) }
   }
   return <div className="lumo-surface lumo-workspace-page lumo-account-surface">
-    <WorkspaceHero surface="account" onClose={onClose} statement="当前身份、安全方式与设备，一处看清。" description="检查正在使用的账户，管理登录保护和已授权会话。账户操作会影响当前或其他设备的登录状态。">
-      <div className="lumo-account-profile">
-        <span className="lumo-account-profile-label">当前登录身份</span>
+    <WorkspaceHero surface="account" onClose={onClose}>
+      <div className="lumo-account-profile" aria-label="当前登录身份">
         <div className="lumo-account-profile-person"><div className="lumo-avatar"><Glyph surface="account" /></div><div><strong>{account?.displayName ?? (loading ? '正在读取身份' : '身份暂不可用')}</strong><small>{account?.username ?? '—'}</small></div></div>
         <div className="lumo-account-profile-facts"><span><small>工作域</small><b>{account?.realm ?? '—'}</b></span><span><small>部门</small><b>{account?.department || '未分配'}</b></span></div>
         <div className="lumo-account-profile-footer"><span><i className="lumo-live-dot" />{account ? '会话受保护' : loading ? '正在检查会话' : '会话状态未知'}</span><BusyButton busy={busy} className="lumo-danger" onClick={() => void logout()}>退出登录</BusyButton></div>

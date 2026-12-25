@@ -257,8 +257,8 @@ export function OpenDesignSurface({ onConversationStart, bridge, takeCreativeSee
   }
   const visibleCollections = category === '全部' ? collections : collections.filter(item => item.category === category)
   return <div className="lumo-studio-page lumo-creative-studio lumo-design-studio lumo-workspace-page">
-    <WorkspaceHero surface="design" onClose={onConversationStart} statement="从一句想法开始，生成可继续编辑的设计方案。" description="选择产物类型和参考样例，再把创作意图发送到当前会话。">
-      <div className={'lumo-workspace-status' + (bridge === null || runtime === null || designExamples.length === 0 ? ' degraded' : '')}><span>创作状态</span><b><i aria-hidden="true" />{bridge === null ? '等待会话' : runtime === null ? '同步技能目录' : designExamples.length ? '设计技能已就绪' : '暂无设计技能'}</b><dl><div><dt>技能</dt><dd>{designExamples.length}</dd></div><div><dt>官方示例</dt><dd>{collections.length}</dd></div><div><dt>当前类型</dt><dd>{active.label}</dd></div></dl><small>原生技能 /open-design</small></div>
+    <WorkspaceHero surface="design" onClose={onConversationStart}>
+      <div className={'lumo-workspace-status' + (bridge === null || runtime === null || designExamples.length === 0 ? ' degraded' : '')}><b title="创作状态"><i aria-hidden="true" />{bridge === null ? '等待会话' : runtime === null ? '同步技能目录' : designExamples.length ? '设计技能已就绪' : '暂无设计技能'}</b><dl><div><dt>技能</dt><dd>{designExamples.length}</dd></div><div><dt>官方示例</dt><dd>{collections.length}</dd></div><div><dt>当前类型</dt><dd>{active.label}</dd></div></dl><small>原生技能 /open-design</small></div>
     </WorkspaceHero>
     <section className="lumo-creation-section" aria-label="开放设计创作">
     <div className="lumo-studio-tabs" role="tablist" aria-label="开放设计产物类型">{designFormats.map(item => <button type="button" role="tab" aria-selected={item.id === format} aria-label={`选择开放设计类型：${item.label}`} key={item.id} className={item.id === format ? 'active' : ''} onClick={() => { setFormat(item.id); setNotice('') }}><i>{item.icon}</i>{item.label}</button>)}</div>
@@ -363,8 +363,8 @@ export function PresentationSurface({ onConversationStart, bridge, takeCreativeS
     else if (!popup && event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit() }
   }
   return <div className="lumo-studio-page lumo-creative-studio lumo-presentation-studio lumo-workspace-page">
-    <WorkspaceHero surface="presentation" onClose={onConversationStart} statement="先选故事结构，再和 AI 一起完成整套演示。" description="选一个样例，补充听众和时长，再发送到当前会话。">
-      <div className={'lumo-workspace-status' + (bridge === null ? ' degraded' : '')}><span>创作状态</span><b><i aria-hidden="true" />{bridge === null ? '等待会话' : '会话已就绪'}</b><dl><div><dt>技能样例</dt><dd>{presentationExamples.length}</dd></div><div><dt>官方示例</dt><dd>{collections.length}</dd></div><div><dt>已选择</dt><dd>{selected ? '1' : '0'}</dd></div></dl><small>原生技能 /ppt-master</small></div>
+    <WorkspaceHero surface="presentation" onClose={onConversationStart}>
+      <div className={'lumo-workspace-status' + (bridge === null ? ' degraded' : '')}><b title="创作状态"><i aria-hidden="true" />{bridge === null ? '等待会话' : '会话已就绪'}</b><dl><div><dt>技能样例</dt><dd>{presentationExamples.length}</dd></div><div><dt>官方示例</dt><dd>{collections.length}</dd></div><div><dt>已选择</dt><dd>{selected ? '1' : '0'}</dd></div></dl><small>原生技能 /ppt-master</small></div>
     </WorkspaceHero>
     <ol className="lumo-presentation-steps"><li className="active"><i>1</i>选择样例</li><li><i>2</i>对话完善</li><li><i>3</i>生成文稿</li></ol>
     <div className="lumo-presentation-layout"><main><section className="lumo-creation-section" aria-label="演示文稿创作"><div className="lumo-assistant-prompt"><Glyph surface="skills" /><p>告诉我这次演示的主题、听众和预计时长。你也可以输入 <b>#</b> 从样例开始。</p></div><div className={`lumo-presentation-composer-wrap ${popup ? 'popup-open' : ''}`}>

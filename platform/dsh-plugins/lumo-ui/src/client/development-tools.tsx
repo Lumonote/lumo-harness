@@ -25,18 +25,19 @@ export const DevelopmentTools = ({ engines, engineNotice, identity, refresh, cre
       const matches = engines.filter(engine => `${engine.label} ${engine.id}`.toLowerCase().includes(next.trim().toLowerCase()))
       if (!matches.some(engine => engine.id === selected)) choose(matches[0]?.id ?? '')
     }} /><ChatButton type="button" disabled={checking} onClick={() => void inspect()}>{checking ? '正在检测…' : '重新检测工具'}</ChatButton></div>
-    <div className="lumo-dev-layout"><div className="lumo-dev-catalog" aria-label="开发工具目录">{shown.map(engine => <button type="button" key={engine.id} aria-pressed={engine.id === current?.id} onClick={() => { if (engine.id !== selected) choose(engine.id) }}>
-      <span className="lumo-engine-heading"><EngineLogo engineId={engine.id} /><b>{engine.label}</b></span><span>{engine.available ? engine.launchKind === 'on-demand' ? '适配器按需启动' : '已检测到入口' : '未就绪'}</span><small>{engine.available ? '登录与模型需连接确认' : engine.reason}</small>
+    <div className="lumo-dev-layout"><div className="lumo-dev-catalog" aria-label="开发工具目录">{shown.map(engine => <button type="button" key={engine.id} aria-pressed={engine.id === current?.id} title={engine.available ? engine.label : engine.reason} onClick={() => { if (engine.id !== selected) choose(engine.id) }}>
+      <EngineLogo engineId={engine.id} small /><b>{engine.label}</b>
+      <small data-available={engine.available}>{engine.available ? engine.launchKind === 'on-demand' ? '适配器按需启动' : '已检测到入口' : '未就绪'}</small>
     </button>)}{engines.length && !shown.length ? <p>没有匹配的开发工具。</p> : null}</div>
     {current ? <section className="lumo-dev-detail" aria-label={`${current.label} 配置`}><h3 className="lumo-engine-heading"><EngineLogo engineId={current.id} /><span>{current.label}</span></h3>
       {current.integration ? <p className="lumo-muted">{current.integration === 'community-adapter' ? '社区 ACP 适配器' : '原生 ACP 接入'}</p> : null}
       {current.homepage ? <p><a href={current.homepage} target="_blank" rel="noreferrer">安装与接入说明</a></p> : null}
-      <CliInstallationPanel key={`${identity}:${current.id}`} engineId={current.id} available={current.available} onChanged={() => { setInstallationRevision(n => n + 1); setModelId(''); refresh() }} />
-      <p>{current.authHint || '沿用此工具的本机登录与配置。请先在终端完成该工具的首次登录。'}</p>
+      <p className="lumo-muted">{current.id === 'workbuddy' && current.available ? '新会话跟随 WorkBuddy 桌面端的新任务模型。也可以在下方固定模型。' : current.authHint || '沿用此工具的本机登录与配置。请先在终端完成该工具的首次登录。'}</p>
       {!current.available ? <p role="status">{current.reason}</p> : null}
       <EngineModelPicker key={`${current.id}:${installationRevision}`} engineId={current.id} identity={identity} available={current.available} configModel={current.configModel} cwd={cwd} setCwd={value => { setCwd(value); setModelId('') }} modelId={modelId} setModelId={setModelId} />
       <div className="lumo-role-toolbar"><ChatButton type="button" variant="primary" disabled={!current.available} onClick={() => createAgent({ engineId: current.id, ...(modelId ? { modelId } : {}) })}>用此工具创建 Agent</ChatButton>
         <ChatButton type="button" disabled={!current.available || !cwd.trim()} onClick={() => openSession(current.id, cwd.trim(), modelId || undefined)}>打开独立会话</ChatButton></div>
+      <CliInstallationPanel key={`${identity}:${current.id}`} engineId={current.id} available={current.available} onChanged={() => { setInstallationRevision(n => n + 1); setModelId(''); refresh() }} />
     </section> : null}</div>
   </section>
 }

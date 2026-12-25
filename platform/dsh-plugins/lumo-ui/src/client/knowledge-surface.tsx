@@ -463,8 +463,8 @@ export function KnowledgeSurface({ onClose }: { onClose: () => void }) {
   })()
   return <div className="lumo-surface lumo-knowledge-surface">
     {contentEditing ? <LibraryContentEditor key={contentEditing} docId={contentEditing} onClose={() => setContentEditing(null)} onSaved={async () => { clearKnowledgeQuery(); closeLibraryPreview(); await Promise.all([loadLibrary(), loadSources()]) }} /> : null}
-    <WorkspaceHero surface="knowledge" onClose={onClose} statement="按领域查找、维护和核对资料。" description="从已发布内容开始检索；来源版本与索引维护在各自的工作区处理。">
-      <div className="lumo-workspace-status"><span>当前检索范围</span><b><i aria-hidden="true" />{activeSpace || '全部空间'}</b><dl><div><dt>来源</dt><dd>{sources?.length ?? '—'}</dd></div><div><dt>检索方式</dt><dd className="lumo-knowledge-mode">{vaultStatus?.mode === 'keyword' ? '关键词' : vaultStatus ? '本地嵌入' : sources === null ? '待确认' : '语义'}</dd></div></dl><small>查询只读，结果保留来源 ID 与版本。</small></div>
+    <WorkspaceHero surface="knowledge" onClose={onClose}>
+      <div className="lumo-workspace-status"><b title="当前检索范围"><i aria-hidden="true" />{activeSpace || '全部空间'}</b><dl><div><dt>来源</dt><dd>{sources?.length ?? '—'}</dd></div><div><dt>检索方式</dt><dd className="lumo-knowledge-mode">{vaultStatus?.mode === 'keyword' ? '关键词' : vaultStatus ? '本地嵌入' : sources === null ? '待确认' : '语义'}</dd></div></dl><small>查询只读，结果保留来源 ID 与版本。</small></div>
     </WorkspaceHero>
     <KnowledgeCreationBar selected={creativeChoices} clear={() => setCreativeChoices([])} remove={key => setCreativeChoices(rows => rows.filter(row => knowledgeChoiceKey(row) !== key))} />
     {creativeError ? <Notice error>{creativeError}</Notice> : null}

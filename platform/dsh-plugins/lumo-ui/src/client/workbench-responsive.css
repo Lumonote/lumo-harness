@@ -18,7 +18,7 @@
 .lumo-sidebar-navigation { box-sizing: border-box; width: 100%; min-width: 0; padding: 12px; }
 .lumo-sidebar-navigation > button { flex-shrink: 0; }
 .lumo-workbench :is(.lumo-workspace-page, .lumo-section, .lumo-workspace-hero-copy, .lumo-workspace-hero-panel) { min-width: 0; }
-.lumo-workbench :is(.lumo-section-title, .lumo-workspace-hero-topline) { flex-wrap: wrap; }
+.lumo-workbench .lumo-section-title { flex-wrap: wrap; }
 .lumo-workbench :is(.lumo-alert > span, .lumo-header-location, .lumo-workspace-status, .lumo-section-title > div) { min-width: 0; overflow-wrap: anywhere; }
 .lumo-workbench :is(.lumo-workspace-page input, .lumo-workspace-page select, .lumo-workspace-page textarea) { box-sizing: border-box; max-width: 100%; }
 .lumo-workbench :is(.lumo-expert-create-grid label, .lumo-skillhub-search, .lumo-skillhub-modebar, .lumo-skillhub-facet, .lumo-skillhub-tabs) { min-width: 0; }
@@ -35,7 +35,6 @@
 .lumo-management-content { container: lumo-management / inline-size; min-width: 0; }
 
 @container lumo-page (max-width: 960px) {
-  .lumo-workspace-hero { grid-template-columns: minmax(0, 1fr); }
   .lumo-skillhub-modebar { align-items: stretch; flex-direction: column; gap: 8px; }
   .lumo-skillhub-mode-actions { justify-content: flex-start; }
   .lumo-skillhub-browser { grid-template-columns: minmax(0, 1fr); gap: 20px; }
@@ -60,7 +59,6 @@
   .lumo-delegation-layout, .lumo-profile-layout, .lumo-agent-preset-layout, .lumo-organization-grid, .lumo-sheet-grid { grid-template-columns: minmax(0, 1fr); }
   .lumo-skill-grid, .lumo-connector-grid { grid-template-columns: minmax(0, 1fr); }
   .lumo-surface { padding-inline: 16px; }
-  .lumo-workspace-hero { gap: 20px; padding-inline: 0; }
   .lumo-chat-workspace { display: flex; flex-direction: column; min-height: 0; }
   .lumo-chat-mobile-bar { display: flex; align-items: center; justify-content: space-between; padding: 8px; border-bottom: 1px solid var(--lumo-line); flex: none; font-size: 12px; }
   .lumo-chat-mobile-bar button { border: 0; background: transparent; }

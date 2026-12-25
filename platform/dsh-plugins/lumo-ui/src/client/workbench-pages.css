@@ -33,36 +33,16 @@
 .lumo-workspace-toolbar { display: flex; justify-content: flex-end; gap: 8px; margin: 0 0 16px; }
 .lumo-workspace-note { margin: 0 0 16px; padding: 13px 16px; border: 1px solid var(--lumo-line); border-radius: 12px; color: var(--lumo-muted); background: var(--lumo-accent-4); font-size: var(--lumo-fs-xxs-12); line-height: var(--lumo-lh-body); }
 
+.lumo-workspace-hero, .lumo-workspace-hero-copy, .lumo-workspace-status, .lumo-workspace-status dl, .lumo-account-profile {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; min-width: 0;
+}
 .lumo-workspace-hero {
-  position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(260px, 320px);
-  gap: 24px;
-  align-items: center;
-  min-height: 0;
-  margin-bottom: 20px;
-  padding: 0 0 24px;
-  overflow: hidden;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
- border-bottom: 1px solid var(--lumo-line); }
-.lumo-workspace-hero.market { background: transparent; }
-.lumo-workspace-hero.skillhub { background: transparent; }
-.lumo-workspace-hero.account { min-height: 0; background: transparent; }
-.lumo-workspace-status .lumo-knowledge-mode { font: var(--lumo-fw-medium) var(--lumo-fs-s-14) var(--lumo-heading); letter-spacing: 0; }
-.lumo-workspace-hero::after {
-  position: absolute;
-  inset: 0;
-  content: "";
-  pointer-events: none;
-  opacity: .26;
-  background-image: linear-gradient(90deg, transparent 49.8%, var(--lumo-accent-8) 50%, transparent 50.2%);
-  background-size: 92px 100%;
-  mask-image: linear-gradient(90deg, transparent, #000 55%, #000);
- display: none; }
-.lumo-workspace-hero > * { position: relative; z-index: 1; }
+  justify-content: space-between;
+  margin: 0 0 14px; padding-bottom: 12px;
+  border-bottom: 1px solid var(--lumo-line);
+}
+.lumo-workspace-hero h1 { margin: 0; color: var(--lumo-ink); font: var(--lumo-fw-semibold) 19px/1.35 var(--lumo-heading); }
+.lumo-workspace-hero-panel { min-width: 0; max-width: 100%; }
 .lumo-workspace-back {
   display: inline-flex;
   align-items: center;
@@ -80,40 +60,25 @@
 .lumo-workspace-back svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; }
 .lumo-workspace-back:hover { color: var(--lumo-ink); background: var(--lumo-accent-8); transform: none; }
 .lumo-workspace-back:active { transform: none; }
-.lumo-workspace-hero-copy { align-self: center; max-width: 760px; }
-.lumo-workspace-hero-topline { display: flex; align-items: center; gap: 11px; }
-.lumo-workspace-kicker { display: inline-flex; align-items: center; gap: 9px; color: var(--lumo-muted); font: var(--lumo-fw-semibold) var(--lumo-fs-xxxs-11) var(--lumo-mono); letter-spacing: .02em; text-transform: uppercase;  font-family: var(--lumo-body);  font-size: var(--lumo-fs-xxs-12); }
-.lumo-workspace-kicker i { width: 7px; height: 7px; border: 1px solid var(--lumo-mint); border-radius: 50%; box-shadow: none;  corner-shape: round; }
-.lumo-workspace-hero h1 { margin: 14px 0 8px; color: var(--lumo-ink); font: var(--lumo-fw-semibold) 28px/1.3 var(--lumo-heading); letter-spacing: -.03em; }
-.lumo-workspace-hero-copy > strong { display: block; max-width: 650px; margin-top: 6px; color: var(--lumo-ink); font: var(--lumo-fw-medium) var(--lumo-fs-s-14)/1.6 var(--lumo-heading); letter-spacing: 0; text-wrap: balance; }
-.lumo-workspace-hero-copy > p { max-width: 610px; margin: 4px 0 0; color: var(--lumo-muted); font-size: var(--lumo-fs-xs-13); line-height: 1.7; text-wrap: pretty; }
-.lumo-workspace-hero-panel { align-self: stretch; display: flex; align-items: stretch; }
-.lumo-workspace-status { display: grid; grid-template-rows: auto auto auto auto; gap: 10px; width: 100%; padding: 16px; border: 1px solid var(--lumo-line); border-radius: 10px; background: var(--lumo-panel); box-shadow: none; backdrop-filter: none; }
-.lumo-workspace-status > span { color: var(--lumo-faint); font: var(--lumo-fs-xxs-12) var(--lumo-body); letter-spacing: .04em; text-transform: uppercase; }
+.lumo-workspace-status { color: var(--lumo-muted); font-size: 12px; overflow-wrap: anywhere; }
+.lumo-workspace-status small { font-size: 12px; }
 .lumo-workspace-status > b { display: flex; align-items: center; gap: 8px; color: var(--lumo-mint); font-size: var(--lumo-fs-xs-13); }
 .lumo-workspace-status > b i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: none;  corner-shape: round; }
 .lumo-workspace-status.degraded > b { color: var(--lumo-warn); }
-.lumo-workspace-status dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-self: end; margin: 0; }
-.lumo-workspace-status dl > div { display: grid; gap: 7px; padding: 2px 10px; border-left: 1px solid var(--lumo-line); }
-.lumo-workspace-status dl > div:first-child { padding-left: 0; border-left: 0; }
-.lumo-workspace-status dt { color: var(--lumo-faint); font-size: var(--lumo-fs-xxs-12); }
-.lumo-workspace-status dd { margin: 0; color: var(--lumo-ink); font: var(--lumo-fw-medium) var(--lumo-fs-s-14) var(--lumo-mono); font-variant-numeric: tabular-nums; }
-.lumo-workspace-status .lumo-button { justify-self: start; min-height: 38px; }
+.lumo-workspace-status dl { margin: 0; }
+.lumo-workspace-status dl > div { display: flex; align-items: baseline; gap: 5px; }
+.lumo-workspace-status dd { margin: 0; color: var(--lumo-ink); font-weight: 550; font-variant-numeric: tabular-nums; }
 
-/* User center uses the same workspace shell but keeps identity, protection and
-   audit in separate reading layers. Actions and auth data remain unchanged. */
-.lumo-account-profile { display: grid; grid-template-rows: auto auto auto auto; gap: 8px; width: 100%; min-width: 0; padding: 16px; border: 1px solid var(--lumo-line); border-radius: 10px; background: var(--lumo-panel); box-shadow: none; }
-.lumo-account-profile-label { color: var(--lumo-faint); font: var(--lumo-fs-xxs-12) var(--lumo-mono); letter-spacing: .14em; }
 .lumo-account-profile-person { display: flex; align-items: center; gap: 14px; min-width: 0; }
-.lumo-account-profile-person .lumo-avatar { flex: 0 0 44px; width: 44px; height: 44px; border-radius: 12px; }
+.lumo-account-profile-person .lumo-avatar { flex: 0 0 32px; width: 32px; height: 32px; border-radius: 8px; }
 .lumo-account-profile-person > div:last-child { display: grid; gap: 5px; min-width: 0; }
-.lumo-account-profile-person strong { overflow: hidden; color: var(--lumo-ink); font: var(--lumo-fw-semibold) clamp(18px, 2vw, 24px)/var(--lumo-lh-tight) var(--lumo-heading); text-overflow: ellipsis; white-space: nowrap; }
+.lumo-account-profile-person strong { overflow: hidden; color: var(--lumo-ink); font: var(--lumo-fw-semibold) 15px/var(--lumo-lh-tight) var(--lumo-heading); text-overflow: ellipsis; white-space: nowrap; }
 .lumo-account-profile-person small { color: var(--lumo-muted); font: var(--lumo-fs-xxs-12) var(--lumo-mono); overflow-wrap: anywhere; }
 .lumo-account-profile-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-self: end; gap: 12px; }
 .lumo-account-profile-facts span { display: grid; gap: 5px; min-width: 0; padding-left: 12px; border-left: 1px solid var(--lumo-line-strong); }
 .lumo-account-profile-facts small { color: var(--lumo-faint); font-size: var(--lumo-fs-xxs-12); }
 .lumo-account-profile-facts b { overflow: hidden; color: var(--lumo-ink); font-size: var(--lumo-fs-xs-13); font-weight: var(--lumo-fw-medium); text-overflow: ellipsis; white-space: nowrap; }
-.lumo-account-profile-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 8px; border-top: 1px solid var(--lumo-line); }
+.lumo-account-profile-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 .lumo-account-profile-footer > span { display: inline-flex; align-items: center; gap: 8px; color: var(--lumo-mint); font-size: var(--lumo-fs-xxs-12); }
 .lumo-account-profile-footer .lumo-button { min-height: 29px; padding-block: 5px; }
 .lumo-account-nav { position: sticky; top: 0; z-index: 6; display: flex; gap: 5px; max-width: 1400px; margin: 0 auto 15px; padding: 4px; border: 1px solid var(--lumo-line-strong); border-radius: 10px; background: var(--lumo-bg); backdrop-filter: none;  overflow-x: auto; }
@@ -272,13 +237,8 @@
   .lumo-account-surface,
   .lumo-skills-surface,
   .lumo-connectors-surface { padding: 16px 14px 42px; }
-  .lumo-workspace-hero { grid-template-columns: minmax(0, 1fr); min-height: 0; gap: 10px; padding: 11px 13px; border-radius: 13px; }
-  .lumo-workspace-hero.account { gap: 10px; }
-  .lumo-account-profile { gap: 7px; padding: 10px; }
   .lumo-account-group { margin-bottom: 30px; }
   .lumo-account-grid, .lumo-account-method-grid { grid-template-columns: minmax(0, 1fr); }
-  .lumo-workspace-hero h1 { font-size: clamp(29px, 8vw, 36px); }
-  .lumo-workspace-hero-copy > strong { font-size: 15px; }
   .lumo-project-surface > .lumo-deployment-banner,
   .lumo-truth-rail { margin-inline: 8px; }
   .lumo-project-surface > .lumo-metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -293,40 +253,14 @@
   .lumo-directory-domain > div { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 520px) {
-  .lumo-workspace-hero { gap: 9px; padding: 10px 11px; }
-  .lumo-workspace-hero-topline { gap: 8px; }
   .lumo-workspace-back { min-height: 26px; padding: 3px 6px; }
   .lumo-workspace-back svg { width: 15px; height: 15px; }
-  .lumo-workspace-kicker { gap: 6px; font-size: 10px; letter-spacing: .1em; }
-  .lumo-workspace-hero h1 { font-size: 30px; }
-  .lumo-workspace-hero-copy > strong { font-size: 14px; }
-  .lumo-workspace-hero-copy > p { margin-top: 4px; font-size: 11px; line-height: 1.45; }
-  .lumo-workspace-status { gap: 5px; padding: 9px 10px; }
-  .lumo-workspace-status > span, .lumo-workspace-status > small { font-size: 10px; }
-  .lumo-workspace-status > b { font-size: 12px; }
-  .lumo-workspace-status dl { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .lumo-workspace-status dl > div { grid-template-columns: minmax(0, 1fr); gap: 3px; padding: 0 6px; border-top: 0; border-left: 1px solid var(--lumo-line); }
-  .lumo-workspace-status dl > div:first-child { padding-left: 0; border-left: 0; }
-  .lumo-workspace-status dt { font-size: 10px; }
-  .lumo-workspace-status dd { font-size: 12px; }
-  .lumo-account-profile { gap: 6px; padding: 9px; }
-  .lumo-account-profile-person .lumo-avatar { width: 38px; height: 38px; flex-basis: 38px; }
-  .lumo-account-profile-person strong { font-size: 15px; }
-  .lumo-account-profile-person small { font-size: 10px; }
-  .lumo-account-profile-facts { gap: 7px; }
-  .lumo-account-profile-facts span { gap: 3px; padding-left: 8px; }
-  .lumo-account-profile-facts small { font-size: 10px; }
-  .lumo-account-profile-facts b { font-size: 11px; }
-  .lumo-account-profile-footer { gap: 6px; padding-top: 6px; }
-  .lumo-account-profile-footer > span { font-size: 10px; }
-  .lumo-account-profile-footer .lumo-button { min-height: 26px; padding: 4px 7px; font-size: 10px; }
   .lumo-account-nav { gap: 0; margin-bottom: 18px; padding: 4px; }
   .lumo-account-nav button { flex: 1; justify-content: center; gap: 5px; padding: 9px 5px; font-size: var(--lumo-fs-xxs-12); white-space: nowrap; }
   .lumo-account-group .lumo-section { padding: 17px; }
   .lumo-account-group .lumo-session-list > div { grid-template-columns: minmax(0, 1fr) auto; }
   .lumo-account-group .lumo-session-list > div > i { grid-column: 1; grid-row: 2; }
   .lumo-account-group .lumo-session-list > div > .lumo-button { grid-column: 2; grid-row: 1 / span 2; }
-  .lumo-workspace-hero.skillhub .lumo-workspace-hero-copy > p { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: var(--lumo-fs-xs-13); }
   .lumo-project-surface > .lumo-metric-grid { grid-template-columns: minmax(0, 1fr); }
   .lumo-project-surface > .lumo-metric-grid .lumo-metric { border-top: 1px solid var(--lumo-line); border-left: 0; }
   .lumo-project-surface > .lumo-metric-grid .lumo-metric:first-child { border-top: 0; }
@@ -339,7 +273,6 @@
 .lumo-workspace-page {
   max-width: 1456px;
 }
-.lumo-workspace-page > .lumo-workspace-hero { margin-bottom: 18px; }
 .lumo-workspace-page .lumo-section,
 .lumo-workspace-page .lumo-creation-section,
 .lumo-workspace-page .lumo-inspiration,
@@ -451,16 +384,23 @@
 .lumo-workspace-page .lumo-studio-tabs button.active { background: var(--lumo-panel-raised); }
 .lumo-workspace-page .lumo-studio-tabs button::after { right: 14px; left: 14px; }
 .lumo-workspace-page .lumo-skillhub-modebar {
-  align-items: center;
-  max-width: 1400px;
-  padding: 5px;
-  border: 1px solid var(--lumo-page-edge);
-  border-radius: 13px;
-  background: var(--lumo-bg-deep);
+  flex-flow: row wrap; align-items: center; justify-content: flex-start; gap: 8px;
+  margin: 0 auto 12px; padding: 0; border: 0;
 }
-.lumo-workspace-page .lumo-skillhub-tabs button { border-radius: 9px; }
-.lumo-workspace-page .lumo-skillhub-tabs button.active { border-bottom-color: transparent; background: var(--lumo-panel-raised); }
-.lumo-workspace-page .lumo-skillhub-mode-actions { padding: 0 9px 0 0; }
+.lumo-workspace-page .lumo-skillhub-tabs { display: flex; flex-wrap: wrap; width: auto; margin-right: auto; gap: 4px; }
+.lumo-workspace-page .lumo-skillhub-tabs button { padding: 8px 12px; border: 0; border-radius: 8px; }
+.lumo-workspace-page .lumo-skillhub-tabs button b { align-items: center; gap: 7px; font-size: 14px; }
+.lumo-workspace-page .lumo-skillhub-tabs button.active { background: var(--lumo-panel-raised); }
+.lumo-workspace-page .lumo-skillhub-mode-actions { padding: 0; justify-content: flex-start; }
+.lumo-workspace-page .lumo-skillhub-modebar .lumo-button:not(.lumo-small) { min-height: 32px; padding: 6px 10px; }
+.lumo-workspace-page .lumo-skillhub-card p { min-height: 3lh; }
+.lumo-skillhub-versions { display: contents; }
+.lumo-skillhub-version-list { flex: 1 1 100%; order: 1; min-width: 0; overflow-wrap: anywhere; }
+.lumo-skillhub-surface > .lumo-alert { padding: 8px 12px; margin-bottom: 12px; }
+.lumo-skillhub-surface .lumo-alert summary { cursor: pointer; }
+.lumo-skillhub-surface.lumo-workspace-page .lumo-skillhub-search input:not([type=checkbox]) {
+  min-height: 0; padding: 0; border: 0; background: transparent; box-shadow: none; outline: 0;
+}
 .lumo-workspace-page .lumo-presentation-steps {
   gap: 14px;
   padding: 13px 18px;
@@ -504,9 +444,6 @@
   .lumo-workspace-page .lumo-skillhub-facet,
   .lumo-workspace-page .lumo-skillhub-results,
   .lumo-workspace-page .lumo-expert-create { padding: 16px; border-radius: 13px; }
-  .lumo-workspace-page .lumo-skillhub-modebar { align-items: stretch; flex-direction: column; gap: 8px; }
-  .lumo-workspace-page .lumo-skillhub-tabs { width: 100%; }
-  .lumo-workspace-page .lumo-skillhub-mode-actions { justify-content: flex-start; padding: 0 6px 5px; }
   .lumo-workspace-page .lumo-skillhub-facet { border-right: 1px solid var(--lumo-page-edge); }
   .lumo-workspace-page .lumo-presentation-steps { gap: 8px; padding: 10px 12px; }
   .lumo-workspace-page .lumo-presentation-steps li { min-width: 0; }
@@ -520,17 +457,10 @@
 .lumo-workspace-page :is(.lumo-table-list, .lumo-compact-list) { min-width: 0; }
 .lumo-workspace-page :is(.lumo-table-list, .lumo-compact-list) > div { gap: 12px; }
 .lumo-workspace-page :is(.lumo-table-list, .lumo-compact-list) :is(b, small, code) { overflow-wrap: anywhere; }
-@media (max-width: 1000px) {
-  .lumo-workspace-hero { grid-template-columns: minmax(0, 1fr); }
-  .lumo-workspace-hero-panel { max-width: none; }
-}
 @media (max-width: 620px) {
   .lumo-workbench-rail { padding-bottom: max(8px, env(safe-area-inset-bottom)); }
   .lumo-nav-group button { flex-direction: column; gap: 4px; min-height: 52px; }
   .lumo-nav-group button > span { display: block; flex: none; font-size: 11px; }
-  .lumo-workspace-hero { padding: 0 0 18px; gap: 16px; }
-  .lumo-workspace-hero h1 { font-size: 24px; }
-  .lumo-workspace-hero-copy > p { font-size: 13px; line-height: 1.7; }
   .lumo-workbench .lumo-section.lumo-cluster-panel { padding: 16px; }
   .lumo-workspace-page .lumo-table-list > div { display: flex; align-items: flex-start; flex-wrap: wrap; }
   .lumo-workspace-page .lumo-table-list > div > span:first-child { flex: 1 1 100%; }

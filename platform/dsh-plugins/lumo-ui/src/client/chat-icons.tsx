@@ -6,6 +6,7 @@ export {
   IconSettingsOutlineRegular as SettingsIcon,
   IconFolderOpenOutlineRegular as FolderIcon,
   IconRefreshOutlineRegular as RefreshIcon,
+  IconSearchOutlineRegular as SearchIcon,
   IconCloseOutlineRegular as CloseIcon,
   IconSkillOutlineRegular as SkillIcon,
   IconUsersOutlineRegular as MembersIcon,

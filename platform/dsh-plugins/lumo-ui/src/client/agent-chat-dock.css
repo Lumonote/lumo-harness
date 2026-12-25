@@ -50,7 +50,6 @@
 .lumo-chat-dock-panel .lumo-room-colors { margin: 0; }
 .lumo-chat-dock-panel [role="alert"] { overflow-wrap: anywhere; }
 .lumo-chat-dock-panel [role="alert"] > button { margin: 8px; }
-.lumo-acp-toolbar > .lumo-dock-settings { display: flex; flex: 1; flex-wrap: wrap; align-items: end; }
 .lumo-chat-jump-target:focus { outline: 1px solid var(--lumo-line); outline-offset: 4px; border-radius: 4px; }
 @container (max-width: 760px) {
   .lumo-chat-dock-panel { position: absolute; inset: 0 44px 0 auto; width: min(300px,calc(100% - 44px)); box-shadow: -8px 0 24px #0002; }

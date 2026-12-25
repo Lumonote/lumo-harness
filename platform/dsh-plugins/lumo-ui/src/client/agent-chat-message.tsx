@@ -14,7 +14,7 @@ export const AgentThought = ({ text }: { text: string }) => {
   return <div className="lumo-native-content"><DisclosureRow icon={null} title="思考过程" open={open} expandable onToggle={() => setOpen(!open)}><AgentMarkdown text={text} /></DisclosureRow></div>
 }
 /** Keep readers in place when they scroll up; follow new output only near the end. */
-export const useChatScroll = (revision: unknown, key = '') => {
+export const useChatScroll = (revision: unknown, key = '', onFollow?: (value: boolean) => void) => {
   const ref = useRef<HTMLDivElement>(null), following = useRef(true), restored = useRef('')
   useLayoutEffect(() => {
     const element = ref.current
@@ -22,12 +22,22 @@ export const useChatScroll = (revision: unknown, key = '') => {
     if (restored.current !== key) {
       const saved = readDraft<{top: number; following: boolean} | null>(key, 'scroll', null)
       restored.current = key; following.current = saved?.following ?? true
+      onFollow?.(following.current)
       element.scrollTop = following.current ? element.scrollHeight : saved?.top ?? 0
     } else if (following.current) element.scrollTop = element.scrollHeight
   }, [revision, key])
+  useLayoutEffect(() => {
+    const element = ref.current
+    if (!element || !onFollow || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (following.current && element.clientHeight) element.scrollTop = element.scrollHeight
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [onFollow, key])
   const onScroll = () => {
     const el = ref.current
-    if (el) { following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; if (key) writeDraft(key, 'scroll', { top: el.scrollTop, following: following.current }) }
+    if (el) { following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; onFollow?.(following.current); if (key) writeDraft(key, 'scroll', { top: el.scrollTop, following: following.current }) }
   }
   return { ref, onScroll }
 }

@@ -1,0 +1,64 @@
+.lumo-chat-main.is-settings:has(> .lumo-creation-page:not([hidden]) .lumo-room-advanced[open]) { scroll-padding-block-end:90px; }
+.lumo-role-create {
+  container:room-create / inline-size;
+  display:grid; grid-template-columns:minmax(0,1fr); gap:14px; width:100%; max-width:1000px;
+  margin-inline:auto; color:var(--lumo-ink); overflow-wrap:anywhere;
+}
+.lumo-role-create > header h2 { margin:0; font-size:18px; line-height:1.4; font-weight:600; }
+.lumo-role-create > header p { margin:4px 0 0; color:var(--lumo-muted); font-size:13px; line-height:1.6; }
+.lumo-role-create > .lumo-role-fields, .lumo-role-create .lumo-scenario-choice {
+  display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.6fr); gap:16px; align-items:start;
+}
+.lumo-role-create > .lumo-room-scenario { grid-template-columns:repeat(2,minmax(0,1fr)); margin:0; gap:14px 16px; }
+.lumo-role-create .lumo-scenario-choice, .lumo-role-create .lumo-scenario-goal { grid-column:1 / -1; }
+.lumo-role-create .lumo-scenario-choice p { align-self:center; padding-block-start:24px; font-size:12px; }
+form.lumo-role-create > :is(.lumo-room-scenario,.lumo-role-fields) { border-color:var(--lumo-line); box-shadow:none; }
+.lumo-role-create .lumo-create-members { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; }
+.lumo-role-create .lumo-create-members > .lumo-role-toolbar { margin:0; gap:6px; align-items:center; }
+.lumo-create-members h3 { margin:0 6px 0 0; font-size:14px; font-weight:600; }
+.lumo-create-members small, .lumo-create-members p, .lumo-role-create .lumo-create-footer small {
+  margin:0; color:var(--lumo-muted); font-size:12px; line-height:1.5; font-variant-numeric:tabular-nums;
+}
+.lumo-create-actions { display:flex; flex-wrap:wrap; align-items:center; gap:4px; margin-inline-start:auto; }
+.lumo-role-create .lumo-create-actions button {
+  display:inline-flex; align-items:center; gap:6px; padding-inline:9px; min-height:var(--lumo-control-size);
+  height:auto; font-size:12px; white-space:normal;
+}
+.lumo-create-actions svg { flex:none; }
+.lumo-new-members {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(30%,1fr)); gap:10px;
+  margin:0; padding:0; list-style:none;
+}
+.lumo-new-members li {
+  display:flex; align-items:center; gap:11px; padding:12px 14px; border:1px solid var(--lumo-line);
+  border-radius:10px; background:var(--ui-paper,var(--lumo-panel));
+}
+.lumo-new-members .lumo-engine-logo { width:34px; height:34px; padding:6px; }
+.lumo-new-members li > div { min-width:0; display:grid; gap:2px; }
+.lumo-new-members strong { display:flex; align-items:center; flex-wrap:wrap; gap:6px; font-size:13px; font-weight:600; }
+.lumo-new-members em { color:var(--ui-focus); font-size:11px; font-style:normal; font-weight:500; }
+.lumo-role-create .lumo-room-advanced { margin:0; min-width:0; border-top:1px solid var(--lumo-line); }
+.lumo-role-create > .lumo-room-advanced > summary { padding:14px 0 0; font-size:13px; }
+.lumo-role-create .lumo-room-advanced[open] > summary { margin-bottom:16px; }
+.lumo-role-create > footer.lumo-create-footer {
+  display:flex; align-items:center; flex-wrap:wrap; gap:8px 16px;
+  border:1px solid var(--lumo-line); border-radius:12px; padding:12px 16px; box-shadow:none;
+}
+.lumo-create-footer > small { flex:1 1 160px; min-width:0; }
+@container room-create (min-width:361px) {
+  .lumo-role-create > .lumo-room-advanced[open] + .lumo-create-footer {
+    position:sticky; bottom:0; z-index:1; box-shadow:0 -4px 13px -7px var(--ui-depth);
+  }
+}
+@container room-create (max-width:620px) {
+  .lumo-role-create > .lumo-role-fields, .lumo-role-create > .lumo-room-scenario, .lumo-role-create .lumo-scenario-choice {
+    grid-template-columns:minmax(0,1fr); gap:12px;
+  }
+  .lumo-role-create .lumo-scenario-choice p { padding-block-start:0; }
+  .lumo-create-members .lumo-create-actions { flex-basis:100%; margin:0; }
+  .lumo-new-members { grid-template-columns:minmax(0,1fr); gap:6px; }
+  .lumo-new-members li { padding:9px 12px; }
+}
+@container room-create (max-width:360px) {
+  .lumo-role-create > .lumo-create-footer > button { width:100%; }
+}

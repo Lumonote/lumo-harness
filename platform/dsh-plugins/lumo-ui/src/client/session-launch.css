@@ -1,0 +1,41 @@
+.lumo-session-launch {
+  container: session-launch / inline-size;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  padding: clamp(14px, 4%, 40px);
+  overflow: auto;
+}
+.lumo-session-launch .lumo-acp-toolbar {
+  width: min(100%, 600px);
+  margin: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  overflow-wrap: anywhere;
+}
+.lumo-session-launch .lumo-acp-toolbar > header,
+.lumo-session-launch .lumo-acp-toolbar > footer { display: flex; align-items: center; gap: 12px; }
+.lumo-session-launch h2 { margin: 0; font-size: 19px; font-weight: 600; }
+.lumo-launch-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  align-items: start;
+  gap: 18px 14px;
+}
+.lumo-launch-fields > * { min-width: 0; }
+.lumo-launch-fields > label { display: grid; gap: 6px; }
+.lumo-launch-fields > label .lumo-engine-logo { display: none; }
+.lumo-launch-fields select { min-width: 0; width: 100%; text-overflow: ellipsis; }
+.lumo-launch-fields .lumo-engine-model-picker { grid-column: 1 / -1; }
+.lumo-session-launch .lumo-acp-toolbar > footer {
+  justify-content: space-between;
+  border-top: 1px solid var(--lumo-line);
+  padding-top: 16px;
+}
+.lumo-session-launch small { color: var(--lumo-muted); font-size: 12px; }
+.lumo-session-launch footer button { flex: none; }
+@container session-launch (max-width: 480px) {
+  .lumo-launch-fields { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+}
