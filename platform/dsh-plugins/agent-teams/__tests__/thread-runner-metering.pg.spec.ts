@@ -31,7 +31,7 @@ pgTest('真实 Thread 稳定 session 跨运行时恢复双轮，真实 usage 按
   closers.push(() => meter.close())
   await meter.init()
   await meter.raw(`CREATE TABLE llm_providers(model TEXT PRIMARY KEY, price_in_per_mtok NUMERIC,
-    price_out_per_mtok NUMERIC); INSERT INTO llm_providers VALUES('mock',100,200)`)
+    price_out_per_mtok NUMERIC, enabled BOOLEAN DEFAULT true); INSERT INTO llm_providers VALUES('mock',100,200,true)`)
   const owner = { userId: 'thread-owner', projectId: 'thread-project', agentId: 'thread-agent',
     presetRevision: 3, provider: 'mock', model: 'mock', maxConcurrency: 1 }
   await meter.setBudget('user', owner.userId, 1_000_000)

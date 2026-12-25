@@ -111,17 +111,24 @@ type DeadLetterRecord struct {
 //
 // 台账与状态在同一事务内落库：分开写会出现「任务已 FAILED 但没人知道为什么」
 // 的窗口，而死信的全部价值就在于解释那个 FAILED。
-func (s *Store) DeadLetter(ctx context.Context, rec DeadLetterRecord) (bool, error) {
+func (s *Store) DeadLetter(ctx context.Context, lease *domain.Lease, rec DeadLetterRecord) (bool, error) {
 	tx, err := s.beginWork(ctx)
 	if err != nil {
 		return false, fmt.Errorf("scheduler: 开启事务失败: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	// 只有全局任期能作出跨集群、不可逆的裁决。必须校验采集证据前的那一代。
+	if lease == nil || lease.Scope != "" {
+		return false, &domain.FencedOutError{}
+	}
+	if err := checkFencing(ctx, tx, lease); err != nil {
+		return false, err
+	}
 
 	tag, err := tx.Exec(ctx, `
 		UPDATE scheduler_tasks SET state = $3, updated_at = `+nowMS+`
-		WHERE task_id = $1 AND attempt = $2 AND state = ANY($4)`,
-		rec.TaskID, rec.Attempt, string(domain.StateFailed), ActiveStates())
+		WHERE task_id = $1 AND attempt = $2 AND state = ANY($4) AND realm=$5 AND node_id=$6`,
+		rec.TaskID, rec.Attempt, string(domain.StateFailed), ActiveStates(), rec.Realm, rec.NodeID)
 	if err != nil {
 		return false, fmt.Errorf("scheduler: 写死信状态失败: %w", err)
 	}

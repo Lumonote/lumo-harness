@@ -1,3 +1,5 @@
+import { trustedWrite } from './write-origin.ts'
+import { NATIVE_COOKIE, nativeBridgeCookie, handleNativeAuth, handleSCIM, completeNativeBridge } from './native-auth.ts'
 import { SESSION_ATTACHMENT_PATH, SESSION_ATTACHMENT_RUNTIME_PATH, SESSION_ATTACHMENT_MAX_BYTES } from '../../../shared/seam-contracts/session-attachments.ts'
 import { attachmentName, attachmentMediaType } from './session-attachments.ts'
 import { SessionRequestError } from './session-request-errors.ts'
@@ -15,6 +17,7 @@ import type { ExecutionNode } from '../../../shared/session-execution.ts'
 import { AUTHENTICATED_APP_HOME } from './app-home.ts'
 import { loginPage, loginScript, resolveLoginTheme, type LoginPageOptions } from './html.ts'
 import { CONNECTOR_OAUTH_CALLBACK, CONNECTOR_OAUTH_COOKIE, ConnectorOAuthClient, ConnectorOAuthError, connectorIDPattern, openConnectorBridge, sealConnectorBridge, type ConnectorOAuthStart } from './connector-oauth.ts'
+import { PUBLIC_HEALTH_PATH, proxyPublicHealth } from './public-health.ts'
 
 const SESSION_COOKIE = 'lumo_auth_session'
 export { AUTHENTICATED_APP_HOME } from './app-home.ts'
@@ -78,7 +81,7 @@ function stripAuthCookies(value: string | undefined): string | undefined {
   const kept = value.split(';').map(item => item.trim()).filter(item => {
     const at = item.indexOf('=')
     const name = at < 0 ? item : item.slice(0, at)
-    return name !== SESSION_COOKIE && name !== CAPTCHA_COOKIE && name !== OIDC_COOKIE && name !== CONNECTOR_OAUTH_COOKIE
+    return name !== SESSION_COOKIE && name !== CAPTCHA_COOKIE && name !== OIDC_COOKIE && name !== NATIVE_COOKIE && name !== CONNECTOR_OAUTH_COOKIE
   })
   return kept.length === 0 ? undefined : kept.join('; ')
 }
@@ -313,7 +316,11 @@ async function proxyUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, 
     socket.once('close', () => upstreamSocket.destroy())
     upstreamSocket.pipe(socket).pipe(upstreamSocket)
   })
-  upstream.on('response', response => { response.resume(); rejectUpgrade(socket, response.statusCode ?? 502, 'Bad Gateway') })
+  upstream.on('response', response => {
+    response.resume()
+    if (response.statusCode === 401 && carrierCookie) options.carrierRejected?.()
+    rejectUpgrade(socket, response.statusCode ?? 502, 'Bad Gateway')
+  })
   upstream.on('error', () => rejectUpgrade(socket, 502, 'Bad Gateway'))
   upstream.end()
 }
@@ -446,6 +453,15 @@ export function createAuthProxy(options: AuthProxyOptions): Server {
   const server = createServer((req, res) => {
     void (async () => {
       const url = new URL(req.url ?? '/', 'http://lumo-auth.local')
+      if (url.pathname === PUBLIC_HEALTH_PATH) {
+        if (url.search) { writeJson(res, 400, { error: 'invalid_health_request' }); return }
+        proxyPublicHealth(req, res, options.upstreamPort); return
+      }
+      if ((url.pathname === '/auth/logout' || url.pathname === '/lumo/api' || url.pathname.startsWith('/lumo/api/')) &&
+          !trustedWrite(req, url.pathname, options.publicBaseUrl, options.secureCookie)) {
+        writeJson(res, 403, { error: 'same_origin_write_required' })
+        return
+      }
       const requestCookies = parseCookies(req)
       const sessionToken = requestCookies.get(SESSION_COOKIE)
       if(url.pathname.startsWith(SESSION_ATTACHMENT_RUNTIME_PATH)){
@@ -504,7 +520,15 @@ export function createAuthProxy(options: AuthProxyOptions): Server {
         upstream.end()
         return
       }
+      if (req.method === 'GET' && url.pathname === '/auth/native/landing') {
+        // Reuse the configured app entry after verifying the native cookie.
+        // Returning 401 avoids reopening /auth/login and its native refresh hook.
+        if (await sessions.get(sessionToken) === undefined) { writeJson(res, 401, { error: 'authentication_required' }); return }
+        redirect(res, appHome)
+        return
+      }
 
+      if (await handleNativeAuth(req, res, url, options) || await handleSCIM(req, res, url, options)) return
 
       if (req.method === 'GET' && url.pathname === '/auth/connector-oauth/complete.js') {
         res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' })
@@ -582,18 +606,23 @@ export function createAuthProxy(options: AuthProxyOptions): Server {
             issuer: url.searchParams.get('iss') ?? '', error: url.searchParams.get('error') ?? '',
           }, sourceIp(req))
           if (result.principal.realm !== options.realm) throw new Error('OIDC realm mismatch')
+          const native = await completeNativeBridge(options, requestCookies.get(NATIVE_COOKIE), result)
+          if (native) {
+            redirect(res, native, { 'Set-Cookie': [clearOIDC, nativeBridgeCookie('', '', options.secureCookie, true)], 'Referrer-Policy': 'no-referrer' })
+            return
+          }
           sessions.set(result.token, result.principal)
           res.setHeader('Set-Cookie', [sessionCookie(result, options), clearOIDC])
           // Commit a same-origin document before navigating with the Strict session cookie.
           writeHtml(res, 200, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>登录中</title><script src="/auth/oidc/complete.js" defer></script></head><body><a href="${appHome}">进入 Lumo</a></body></html>`)
         } catch (error) {
           const state = error instanceof GovernanceApiError && error.status >= 500 ? 'unavailable' : 'oidc-failed'
-          redirect(res, `/auth/login?state=${state}`, { 'Set-Cookie': clearOIDC })
+          redirect(res, `/auth/login?state=${state}`, { 'Set-Cookie': [clearOIDC, nativeBridgeCookie('', '', options.secureCookie, true)] })
         }
         return
       }
       if (req.method === 'GET' && url.pathname === '/auth/captcha') {
-        const challenge = await options.client.captcha()
+        const challenge = await options.client.captcha(url.searchParams.get('kind') === 'puzzle')
         writeJson(res, 200, {
           id: challenge.id,
           prompt: challenge.prompt,

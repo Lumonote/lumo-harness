@@ -23,6 +23,22 @@ func TestSessionOwnerReserveActivateAndIsolation(t *testing.T) {
 	if err != nil || active.State != "active" {
 		t.Fatalf("activate %+v %v", active, err)
 	}
+	if _, err = s.pool.Exec(ctx, `INSERT INTO session_controllers(session_ref,user_id,commands) VALUES($1,'u2',ARRAY['pause'])`, o.SessionRef); err != nil {
+		t.Fatal(err)
+	}
+	actors, err := s.ControlActors(ctx, o.SessionRef, "r", "pause")
+	if err != nil || len(actors) != 2 || actors[0] != "u" || actors[1] != "u2" {
+		t.Fatalf("pause actors=%v err=%v", actors, err)
+	}
+	actors, err = s.ControlActors(ctx, o.SessionRef, "r", "abort")
+	if err != nil || len(actors) != 1 || actors[0] != "u" {
+		t.Fatalf("abort actors=%v err=%v", actors, err)
+	}
+	actors, err = s.ControlActors(ctx, o.SessionRef, "other", "pause")
+	if err != nil || len(actors) != 0 {
+		t.Fatalf("foreign actors=%v err=%v", actors, err)
+	}
+
 	replay, err := s.ActivateSessionOwner(ctx, "r", o.SessionRef, token)
 	if err != nil || !replay.ActivatedAt.Equal(*active.ActivatedAt) {
 		t.Fatalf("replay %+v %v", replay, err)

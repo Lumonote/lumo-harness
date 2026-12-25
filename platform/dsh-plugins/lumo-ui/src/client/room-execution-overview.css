@@ -1,0 +1,19 @@
+.lumo-room-execution { min-width: 0; display: flex; align-items: baseline; gap: 8px; padding: 6px 18px; font-size: 12px; border-bottom: 1px solid var(--lumo-line); }
+.lumo-room-execution details { min-width: 0; flex: 1; }
+.lumo-room-execution summary { width: fit-content; cursor: pointer; color: var(--lumo-muted); line-height: 1.65; }
+.lumo-room-execution summary strong { margin-right: 10px; font-weight: 500; }
+.lumo-room-execution details[open] summary { margin-bottom: 6px; }
+.lumo-room-execution button { font: inherit; color: inherit; cursor: pointer; }
+.lumo-room-execution > button { margin-left: auto; border: 1px solid var(--lumo-line); border-radius: 6px; background: var(--lumo-panel); padding: 3px 8px; }
+.lumo-room-execution-members { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(180px, 1fr); overflow-x: auto; gap: 8px; padding: 2px; }
+.lumo-room-execution-member { min-width: 0; display: grid; gap: 5px; padding: 9px 10px; border: 1px solid var(--lumo-line); border-radius: 8px; background: var(--lumo-panel); text-align: left; }
+.lumo-room-execution-member:hover { border-color: var(--lumo-muted); }
+.lumo-room-execution-member[data-state="running"] { border-color: var(--lumo-mint); }
+.lumo-room-execution-member[data-state="failed"] { border-color: var(--lumo-danger); }
+.lumo-room-execution-member .lumo-engine-heading { min-width: 0; display: flex; gap: 6px; }
+.lumo-room-execution-member strong { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--lumo-fs-xxs-12); }
+.lumo-room-execution-member small { flex: none; font-size: var(--lumo-fs-xxxs-11); color: var(--lumo-muted); }
+.lumo-room-execution-model, .lumo-room-execution-task { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--lumo-fs-xxxs-11); }
+.lumo-room-execution-model { color: var(--lumo-muted); font-family: var(--lumo-mono); }
+.lumo-room-execution button:focus-visible { outline: 2px solid var(--lumo-mint); outline-offset: 2px; }
+@media (max-width: 600px) { .lumo-room-execution { padding: 5px 12px; } .lumo-room-execution-members { grid-auto-columns: minmax(215px, 80%); } }

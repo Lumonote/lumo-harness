@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '../../../../deepseek-harness/node_modules/@testing-library/react/dist/index.js'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { KnowledgeSurface } from '../src/client/index.tsx'
+import { KnowledgeSurface } from '../src/client/knowledge-surface.tsx'
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 const file = {
@@ -16,7 +16,7 @@ function deferred<T>() {
   const promise = new Promise<T>(done => { resolve = done })
   return { promise, resolve }
 }
-function mount(options: { files?: object[]; folders?: object[]; remove?: () => Promise<Response>; preview?: () => Promise<Response>; shares?: () => Promise<Response>; update?: () => Promise<Response> } = {}) {
+async function mount(options: { files?: object[]; folders?: object[]; remove?: () => Promise<Response>; preview?: () => Promise<Response>; shares?: () => Promise<Response>; update?: () => Promise<Response> } = {}) {
   let files = options.files ?? [file]
   let folders = options.folders ?? []
   const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
@@ -48,14 +48,14 @@ function mount(options: { files?: object[]; folders?: object[]; remove?: () => P
   })
   vi.stubGlobal('fetch', fetch)
   render(<KnowledgeSurface onClose={vi.fn()} />)
-  fireEvent.click(screen.getByRole('button', { name: /文件资料/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /文件资料/ }, { timeout: 5000 }))
   return fetch
 }
 
 describe('knowledge library page lifecycle', () => {
   it('requires confirmation, sends the displayed SHA, and removes preview after deletion', async () => {
     const pending = deferred<Response>()
-    const fetch = mount({ remove: () => pending.promise })
+    const fetch = await mount({ remove: () => pending.promise })
     await screen.findByText(file.filename)
     fireEvent.click(screen.getByRole('button', { name: '预览' }))
     await screen.findByText('报告正文')
@@ -75,7 +75,7 @@ describe('knowledge library page lifecycle', () => {
   })
 
   it('keeps the file on a conflict and offers a refresh instead of claiming success', async () => {
-    mount({ remove: async () => response({ error: 'stale version' }, 409) })
+    await mount({ remove: async () => response({ error: 'stale version' }, 409) })
     await screen.findByText(file.filename)
     fireEvent.click(screen.getByRole('button', { name: '删除' }))
     fireEvent.click(screen.getByRole('button', { name: '确认删除' }))
@@ -85,7 +85,7 @@ describe('knowledge library page lifecycle', () => {
   })
 
   it('shows directly shared children of hidden folders and hides viewer management actions', async () => {
-    mount({ folders: [folder], files: [{ ...file, folderId: 'hidden', canEdit: false }] })
+    await mount({ folders: [folder], files: [{ ...file, folderId: 'hidden', canEdit: false }] })
     await screen.findByText(file.filename)
     expect(screen.getByText(/共享业务/)).toBeTruthy()
     expect(screen.queryByRole('button', { name: '删除' })).toBeNull()
@@ -98,7 +98,7 @@ describe('knowledge library page lifecycle', () => {
   })
 
   it('deletes an editable empty folder through the existing folder endpoint', async () => {
-    const fetch = mount({ folders: [{ ...folder, parentId: null, canEdit: true }], files: [] })
+    const fetch = await mount({ folders: [{ ...folder, parentId: null, canEdit: true }], files: [] })
     await screen.findByText(/共享业务/)
     fireEvent.click(screen.getByRole('button', { name: '删除' }))
     expect(screen.getByText('仅允许删除空文件夹，请先移走或删除其中内容。')).toBeTruthy()
@@ -109,7 +109,7 @@ describe('knowledge library page lifecycle', () => {
 
   it('does not revive a closed preview when its request finishes late', async () => {
     const preview = deferred<Response>()
-    mount({ preview: () => preview.promise })
+    await mount({ preview: () => preview.promise })
     await screen.findByText(file.filename)
     fireEvent.click(screen.getByRole('button', { name: '预览' }))
     fireEvent.click(screen.getByRole('button', { name: '关闭', exact: true }))
@@ -120,7 +120,7 @@ describe('knowledge library page lifecycle', () => {
 
   it('cannot save an empty grant list while existing shares are still loading', async () => {
     const shares = deferred<Response>()
-    const fetch = mount({ shares: () => shares.promise })
+    const fetch = await mount({ shares: () => shares.promise })
     await screen.findByText(file.filename)
     fireEvent.click(screen.getByRole('button', { name: '分享' }))
     await screen.findByText('正在读取现有分享权限。')
@@ -133,7 +133,7 @@ describe('knowledge library page lifecycle', () => {
 
   it('connects the file editor to rename and move, then refreshes the visible list', async () => {
     const next = { ...folder, folderId: 'destination', parentId: null, name: '目标目录', canEdit: true, revision: 1 }
-    const fetch = mount({ files: [{ ...file, revision: 3 }], folders: [next] })
+    const fetch = await mount({ files: [{ ...file, revision: 3 }], folders: [next] })
     await screen.findByText(file.filename)
     const row = screen.getByText(file.filename).closest('article')!
     fireEvent.click(within(row).getByRole('button', { name: '整理' }))
@@ -152,7 +152,7 @@ describe('knowledge library page lifecycle', () => {
   })
 
   it('connects the folder editor and retains drafts when the server detects a conflict', async () => {
-    const fetch = mount({ files: [], folders: [{ ...folder, parentId: null, canEdit: true, revision: 4 }], update: async () => response({ error: 'changed' }, 409) })
+    const fetch = await mount({ files: [], folders: [{ ...folder, parentId: null, canEdit: true, revision: 4 }], update: async () => response({ error: 'changed' }, 409) })
     await screen.findByText(/共享业务/u)
     fireEvent.click(screen.getByRole('button', { name: '整理' }))
     const editor = within(screen.getByRole('region', { name: '整理目录' }))
@@ -165,7 +165,7 @@ describe('knowledge library page lifecycle', () => {
   })
 
   it('sends the displayed metadata version for file and folder deletion', async () => {
-    const fetch = mount({ files: [{ ...file, revision: 3 }], folders: [{ ...folder, parentId: null, canEdit: true, revision: 4 }] })
+    const fetch = await mount({ files: [{ ...file, revision: 3 }], folders: [{ ...folder, parentId: null, canEdit: true, revision: 4 }] })
     await screen.findByText(file.filename)
     fireEvent.click(within(screen.getByText(file.filename).closest('article')!).getByRole('button', { name: '删除' }))
     fireEvent.click(screen.getByRole('button', { name: '确认删除' }))
@@ -178,7 +178,7 @@ describe('knowledge library page lifecycle', () => {
   })
 
   it('does not expose organization controls when an old provider omits revisions', async () => {
-    mount()
+    await mount()
     await screen.findByText(file.filename)
     expect(screen.queryByRole('button', { name: '整理' })).toBeNull()
     expect(screen.getByRole('button', { name: '删除' })).toBeTruthy()

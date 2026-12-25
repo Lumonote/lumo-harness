@@ -180,6 +180,9 @@ func main() {
 		cat = catalog.NewNacos(nacosAddr, os.Getenv("LUMO_NACOS_SERVICE"), os.Getenv("LUMO_NACOS_GROUP"))
 		log.Info("使用 Nacos 节点目录", "addr", nacosAddr)
 	}
+	workers := catalog.WorkerDirectory{URL: os.Getenv("LUMO_GOVERNANCE_URL"), Token: os.Getenv("LUMO_CONTROL_PLANE_TOKEN")}
+	cat = catalog.WithDevices(cat, workers)
+	cat = catalog.WithAdapters(cat, catalog.AdapterDirectory{URL: os.Getenv("LUMO_ADAPTER_REGISTRY_URL"), Token: os.Getenv("LUMO_CONTROL_PLANE_TOKEN")})
 	// 联邦注册表打开判定时，目录给出的每个节点都带上它所属集群的状态（放置闸门的输入）。
 	// 包在目录这一层而不是各个调用点：List 在放置、节点列表、控制面寻址与指标快照
 	// 四处被调用，逐个加必然漏一处，而漏掉的那处就是「闸门在这条路上不生效」。
@@ -195,12 +198,17 @@ func main() {
 		}, log)
 	}
 	elec := &election.State{}
-	workers := catalog.WorkerDirectory{URL: os.Getenv("LUMO_GOVERNANCE_URL"), Token: os.Getenv("LUMO_CONTROL_PLANE_TOKEN")}
 
 	// HTTP 层在这里就构造出来（而不是等下面那段），因为 drain 循环要用它的
 	// `PreparePlacement` / `PickPrepared`：放置决策必须在两条路径上共用同一份实现，
 	// 各拼一遍的漂移方向恰好是「drain 里漏掉了亲和输入」。
 	api := server.New(st, elec, cat, log, os.Getenv("LUMO_SUBAGENT_HOST_TOKEN"))
+	if raw, set := os.LookupEnv("LUMO_SUBAGENT_HOST_TOKENS"); set {
+		if err := api.SetControlTokens(raw); err != nil {
+			log.Error("LUMO_SUBAGENT_HOST_TOKENS 配置错误", "err", err)
+			os.Exit(2)
+		}
+	}
 	api.SetWorkerDirectory(workers)
 	api.SetPlacementWeights(weights)
 
@@ -234,13 +242,20 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if !elec.IsLeader() {
-					continue
-				}
-				if _, err := st.RequeueStaleDispatch(ctx, *ttlMs*2); err != nil {
+				lease := elec.Current()
+				if lease == nil {
+					lease = clusterElec.Current()
+					if lease == nil {
+						continue
+					}
+					// 全局租约存在时不做本地接续。TakePending/PlaceTask 仍在事务内再次校验。
+					if _, active, err := st.LeaderEndpoint(ctx); err != nil || active {
+						continue
+					}
+				} else if _, err := st.RequeueStaleDispatch(ctx, *ttlMs*2); err != nil {
 					log.Warn("回收过期派发失败", "err", err)
 				}
-				api.Drain(ctx, elec.Current(), server.DrainOptions{Batch: int(*drainBatch),
+				api.Drain(ctx, lease, server.DrainOptions{Batch: int(*drainBatch),
 					Backoff: time.Duration(*pendingBackoff) * time.Millisecond, MaxBackoff: time.Duration(*pendingBackoffMax) * time.Millisecond})
 			}
 		}

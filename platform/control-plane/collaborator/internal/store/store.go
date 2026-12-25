@@ -242,6 +242,12 @@ CREATE INDEX IF NOT EXISTS thread_node_loss_notices_cursor
   ON thread_node_loss_notices (realm, seq);
 `
 
+const threadRoundCleanupDDL = `
+ALTER TABLE thread_rounds ADD COLUMN IF NOT EXISTS outcome_state TEXT NOT NULL DEFAULT '' CHECK (outcome_state IN ('','completed','failed','cancelled'));
+ALTER TABLE thread_rounds ADD COLUMN IF NOT EXISTS outcome_summary TEXT NOT NULL DEFAULT '' CHECK (char_length(outcome_summary)<=16000);
+ALTER TABLE thread_rounds ADD COLUMN IF NOT EXISTS cleanup_pending BOOLEAN NOT NULL DEFAULT false;
+`
+
 // Store 使用 PG 保存写者租约、WAL 和快照；Redis 仅用于旧数据导入。
 type Store struct {
 	pg  *pgxpool.Pool
@@ -281,6 +287,9 @@ func (s *Store) Init(ctx context.Context) error {
 	}
 	if _, err := tx.Exec(ctx, DDL); err != nil {
 		return fmt.Errorf("collaborator: 建表失败: %w", err)
+	}
+	if _, err := tx.Exec(ctx, threadRoundCleanupDDL); err != nil {
+		return fmt.Errorf("collaborator: thread round cleanup migration: %w", err)
 	}
 	if _, err := tx.Exec(ctx, threadCommandsDDL); err != nil {
 		return fmt.Errorf("initialize thread commands: %w", err)

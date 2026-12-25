@@ -29,6 +29,7 @@ import {
 import type { KnowledgeSeam } from '../../../shared/seam-contracts/knowledge.ts'
 import type { GraphSeam } from '../../../shared/seam-contracts/graph.ts'
 import {
+  assertIdentityAssertionConfig,
   SEAM_IDENTITY_AUDIENCE,
   verifyIdentityAssertion,
 } from '../../../shared/seam-contracts/identity.ts'
@@ -61,6 +62,8 @@ export interface SeamHostOptions {
   tokens: ReadonlyMap<string, string>
   /** 配置后只信任发给 lumo-seam-host 的短时签名调用方身份。 */
   identityAssertionSecret?: string
+  identityAssertionKid?: string
+  identityAssertionPrevious?: { secret: string; kid?: string }
   /** Configured certificate bundle turns this listener into a mandatory-client-cert mTLS endpoint. */
   tls?: MutualTLSFileConfig
   /** 惰性解析：能力可能在 host 之后才挂上，也可能这个节点压根没有 */
@@ -78,6 +81,7 @@ export interface Caller {
 export type SeamHostServer = HTTPServer | HTTPSServer
 
 export function createSeamHost(options: SeamHostOptions): SeamHostServer {
+  identityConfig(options)
   const handler = (req: IncomingMessage, res: ServerResponse) => {
     void handle(req, res, options).catch((e: unknown) => {
       // 兜底：handle 内部已把所有可预期错误转成响应，走到这里说明是写响应本身失败
@@ -106,27 +110,29 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: SeamHo
   const url = new URL(req.url ?? '/', 'http://seam-host.invalid')
   const path = url.pathname
 
-  if (req.method === 'GET' && (path === '/healthz' || path === '/seams')) {
-    respondOk(res, {
-      ok: true,
-      seams: mountedSeams(options),
-      methods: Object.fromEntries(
-        mountedSeams(options).map((s) => [s, Object.keys(METHOD_TABLE[s])]),
-      ),
-    })
+  if (req.method === 'GET' && path === '/healthz') {
+    respondOk(res, { ok: true })
     return
   }
-
+  const listing = req.method === 'GET' && path === '/seams'
   const parts = path.split('/').filter(Boolean)
-  if (req.method !== 'POST' || parts.length !== 3 || parts[0] !== 'seam') {
+  if (!listing && (req.method !== 'POST' || parts.length !== 3 || parts[0] !== 'seam')) {
     respond(res, 404, { ok: false, code: 'invalid', message: `未知路由 ${req.method} ${path}` })
     return
   }
-  const seamName = decodeURIComponent(parts[1]!)
-  const method = decodeURIComponent(parts[2]!)
-
+  let seamName = 'seams'
+  let method = 'list'
   try {
     const caller = authenticate(req, options)
+    if (listing) {
+      const seams = mountedSeams(options)
+      respondOk(res, { ok: true, seams, methods: Object.fromEntries(seams.map(s => [s, Object.keys(METHOD_TABLE[s])])) })
+      return
+    }
+    try {
+      seamName = decodeURIComponent(parts[1]!)
+      method = decodeURIComponent(parts[2]!)
+    } catch { throw invalid('请求路径编码无效') }
 
     // 闸 B：先问「这个 seam 允许过网吗」，再问「这个 host 实现了它吗」。
     //
@@ -170,8 +176,9 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: SeamHo
     // 文件资料 ACL 需要用户级身份。不能把 query body 中的 userId 或
     // libraryAdmin 当成身份来源：签名模式用已验证调用者覆盖；兼容令牌模式无可信
     // userId/角色声明，因此清掉字段，使 Provider 对私有文件 fail closed。
-    if (seamName === 'knowledge' && method === 'query') {
+    if (seamName === 'knowledge' && (method === 'query' || method === 'rankMemoryCandidates')) {
       const query = payload.args[0] as Record<string, unknown>
+      if (method === 'rankMemoryCandidates' && options.identityAssertionSecret === undefined) throw forbidden('memory ranking requires a signed current user identity')
       if (options.identityAssertionSecret !== undefined) {
         if (query['userId'] !== undefined && query['userId'] !== caller.userId) {
           throw forbidden('knowledge query userId must match the signed caller identity')
@@ -233,14 +240,28 @@ function authenticate(req: IncomingMessage, options: SeamHostOptions): Caller {
   return authenticateHeaders(req.headers, options)
 }
 
+type AuthOptions = Pick<SeamHostOptions, 'tokens' | 'identityAssertionSecret' | 'identityAssertionKid' | 'identityAssertionPrevious'>
+
+function identityConfig(options: AuthOptions) {
+  if (options.identityAssertionSecret === undefined) {
+    if (options.identityAssertionKid !== undefined || options.identityAssertionPrevious !== undefined) {
+      throw new Error('seam-host: rotation requires signed identity')
+    }
+    return undefined
+  }
+  const config = { audience: SEAM_IDENTITY_AUDIENCE, secret: options.identityAssertionSecret,
+    kid: options.identityAssertionKid, previous: options.identityAssertionPrevious }
+  assertIdentityAssertionConfig(config)
+  return config
+}
+
 /** 独立于 HTTP listener 的认证入口，供无端口单元测试和嵌入式 host 使用。 */
 export function authenticateHeaders(
   headers: Readonly<Record<string, string | string[] | undefined>>,
-  options: Pick<SeamHostOptions, 'tokens' | 'identityAssertionSecret'>,
+  options: AuthOptions,
 ): Caller {
-  const signed = options.identityAssertionSecret === undefined
-    ? undefined
-    : verifySignedCaller(headers, options.identityAssertionSecret)
+  const config = identityConfig(options)
+  const signed = config && verifySignedCaller(headers, config)
   const realm = signed?.realm ?? header(headers, 'x-lumo-realm')
   if (!realm) throw forbidden('缺少 X-Lumo-Realm：调用方身份不可省略')
   const userId = signed?.userId ?? header(headers, 'x-lumo-user') ?? 'unknown'
@@ -259,10 +280,10 @@ export function authenticateHeaders(
 
 function verifySignedCaller(
   headers: Readonly<Record<string, string | string[] | undefined>>,
-  secret: string,
+  config: NonNullable<ReturnType<typeof identityConfig>>,
 ): Caller {
   try {
-    return verifyIdentityAssertion(headers, { audience: SEAM_IDENTITY_AUDIENCE, secret })
+    return verifyIdentityAssertion(headers, config)
   } catch {
     // 切勿回退到普通头；否则攻击者只需带一个坏签名便可降级回可伪造的 legacy 身份。
     throw forbidden('调用方身份断言无效')

@@ -1,3 +1,6 @@
+mod request;
+use request::{validate_pet_request, PetAttachment};
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -18,7 +21,7 @@ use tauri::{
 
 pub const WINDOW: &str = "pet";
 const SCHEME: &str = "lumo-pet";
-const COMPACT_SIZE: (f64, f64) = (320.0, 280.0);
+const COMPACT_SIZE: (f64, f64) = (168.0, 160.0);
 const EXPANDED_SIZE: (f64, f64) = (360.0, 500.0);
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
 
@@ -95,18 +98,19 @@ fn cloud_origin(raw: &str) -> Result<tauri::Url, String> {
     {
         return Err(err.into());
     }
-    let rest = raw.strip_prefix("https://").ok_or(err)?;
+    let rest = raw.split_once("://").ok_or(err)?.1;
     let authority = rest.strip_suffix('/').unwrap_or(rest);
     if authority.is_empty() || authority.contains('/') || authority.chars().any(char::is_control) {
         return Err(err.into());
     }
-    let url: tauri::Url = raw.parse().map_err(|_| err)?;
+    let url: tauri::Url = super::server_book::origin(raw)?.parse().map_err(|_| err)?;
     if !is_external_web_link(&url) || url.path() != "/" {
         return Err(err.into());
     }
     Ok(url)
 }
 
+#[cfg(test)]
 fn change_workbenches(
     current: &[CloudWorkbench],
     change: &str,
@@ -167,18 +171,8 @@ pub fn asset(request: tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Ve
             "text/javascript; charset=utf-8",
             include_bytes!("../../desktop-assets/dev-tools.mjs"),
         ),
-        "/pet-whale.svg" => (
-            "image/svg+xml",
-            include_bytes!("../../desktop-assets/pet-whale.svg"),
-        ),
-        "/pet-breach-atlas.webp" => (
-            "image/webp",
-            include_bytes!("../../desktop-assets/pet-breach-atlas.webp"),
-        ),
-        "/pet-artwork.NOTICE" => (
-            "text/plain; charset=utf-8",
-            include_bytes!("../../desktop-assets/pet-artwork.NOTICE"),
-        ),
+        "/memory-sync.mjs" => ("text/javascript; charset=utf-8", include_bytes!("../../desktop-assets/memory-sync.mjs")),
+        "/lumo-logo.png" => ("image/png", include_bytes!("../../desktop-assets/lumo-logo.png")),
         _ => {
             return tauri::http::Response::builder()
                 .status(404)
@@ -200,6 +194,11 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_default();
     let visible = preferences.launch_on_start;
     let always_on_top = preferences.always_on_top;
+    let directory = file.parent().ok_or("缺少配置目录")?;
+    if !directory.join("server-book.json").exists() && !preferences.workbenches.is_empty() {
+        let legacy: Vec<_> = preferences.workbenches.iter().map(|w| serde_json::json!({"name":w.label,"origin":w.origin})).collect();
+        super::server_book::update(directory,&serde_json::json!({"merge":legacy}))?;
+    }
     app.manage(PetState {
         file,
         data: Mutex::new(PetData {
@@ -209,7 +208,7 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     });
     let url = format!("{SCHEME}://localhost/pet.html").parse()?;
     let window = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::CustomProtocol(url))
-        .title("DeepSeek · 桌面伙伴")
+        .title("Lumo · 桌面伙伴")
         .inner_size(COMPACT_SIZE.0, COMPACT_SIZE.1)
         .decorations(false)
         .transparent(true)
@@ -220,7 +219,7 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         .skip_taskbar(true)
         .visible(false)
         .accept_first_mouse(true)
-        .on_navigation(|url| is_pet_url(url))
+        .on_navigation(is_pet_url)
         .build()?;
     resize(&window, false)?;
     if visible {
@@ -269,14 +268,18 @@ pub fn runtime_failed(app: &AppHandle) {
     }
 }
 
-pub fn allow_main_navigation(app: &AppHandle, url: &tauri::Url) -> bool {
+pub fn is_boot_page(app: &AppHandle, url: &tauri::Url) -> bool {
     let bundled_boot = ((url.scheme() == "tauri" && url.host_str() == Some("localhost"))
         || (url.scheme() == "http" && url.host_str() == Some("tauri.localhost")))
         && url.path() == "/boot.html";
     let development_boot = app.config().build.dev_url.as_ref().is_some_and(|base| {
         cfg!(debug_assertions) && url.origin() == base.origin() && url.path() == "/boot.html"
     });
-    if bundled_boot || development_boot {
+    bundled_boot || development_boot
+}
+
+pub fn allow_main_navigation(app: &AppHandle, url: &tauri::Url) -> bool {
+    if is_boot_page(app, url) {
         return true;
     }
     app.try_state::<PetState>().is_some_and(|state| {
@@ -588,7 +591,7 @@ pub fn pet_snapshot(window: WebviewWindow, app: AppHandle) -> Result<Snapshot, S
         always_on_top: data.preferences.always_on_top,
         launch_on_start: data.preferences.launch_on_start,
         compact: !data.expanded,
-        workbenches: data.preferences.workbenches.clone(),
+        workbenches: shared_workbenches(state.file.parent().ok_or("缺少配置目录")?)?,
     })
 }
 
@@ -601,27 +604,30 @@ pub fn pet_cloud_workbench(
 ) -> Result<Vec<CloudWorkbench>, String> {
     authorize(&window)?;
     let state = window.app_handle().state::<PetState>();
-    let mut data = state.data.lock().map_err(|_| "桌宠设置暂不可用")?;
+    let directory=state.file.parent().ok_or("缺少配置目录")?;
+    let current=shared_workbenches(directory)?;
     if action == "open" {
-        let saved = data
-            .preferences
-            .workbenches
+        let normalized=super::server_book::origin(&origin)?;
+        let saved = current
             .iter()
-            .find(|item| item.origin == origin)
+            .find(|item| item.origin == normalized)
             .ok_or("请先保存云工作台地址")?;
         let url = cloud_origin(&saved.origin)?;
-        let items = data.preferences.workbenches.clone();
-        drop(data);
         open_external_link(&url)?;
-        return Ok(items);
+        return Ok(current);
     }
-    let next = change_workbenches(&data.preferences.workbenches, &action, &origin, &label)?;
-    let previous = std::mem::replace(&mut data.preferences.workbenches, next);
-    if let Err(err) = save(&state, &data) {
-        data.preferences.workbenches = previous;
-        return Err(err);
-    }
-    Ok(data.preferences.workbenches.clone())
+    let normalized=super::server_book::origin(&origin)?;
+    let change=match action.as_str() {
+        "save" => { let mut value=serde_json::json!({"save":{"name":label,"origin":normalized}}); if current.iter().any(|i|i.origin==normalized) {value["previous"]=serde_json::json!(normalized);} value },
+        "remove" => serde_json::json!({"remove":normalized}),
+        _ => return Err("未知地址簿操作".into()),
+    };
+    super::server_book::update(directory,&change)?;
+    shared_workbenches(directory)
+}
+
+fn shared_workbenches(directory:&Path)->Result<Vec<CloudWorkbench>,String> {
+    Ok(super::server_book::read(directory)?.into_iter().map(|s|CloudWorkbench{label:s.name,origin:s.origin}).collect())
 }
 
 #[tauri::command]
@@ -671,7 +677,7 @@ pub fn pet_set_preferences(
     Ok(())
 }
 
-fn evaluate(window: &WebviewWindow, script: String) -> Result<serde_json::Value, String> {
+pub(crate) fn evaluate(window: &WebviewWindow, script: String) -> Result<serde_json::Value, String> {
     let (send, receive) = mpsc::sync_channel(1);
     window
         .eval_with_callback(script, move |result| {
@@ -682,95 +688,6 @@ fn evaluate(window: &WebviewWindow, script: String) -> Result<serde_json::Value,
         .recv_timeout(Duration::from_secs(2))
         .map_err(|_| "工作台暂未响应，请稍后重试".to_string())?;
     serde_json::from_str(&result).map_err(|_| "工作台返回了无效状态".to_string())
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PetAttachment {
-    name: String,
-    mime_type: String,
-    base64: String,
-}
-
-const PET_MAX_FILES: usize = 4;
-const PET_FILE_BYTES: usize = 8 * 1024 * 1024;
-const PET_TOTAL_BYTES: usize = 16 * 1024 * 1024;
-
-fn attachment_bytes(file: &PetAttachment) -> Result<usize, String> {
-    let raw = file.base64.as_bytes();
-    if file.name.is_empty()
-        || file.name.chars().count() > 255
-        || file
-            .name
-            .chars()
-            .any(|ch| ch.is_control() || ch == '/' || ch == '\\')
-        || file.mime_type.len() > 255
-        || file.mime_type.chars().any(char::is_control)
-        || raw.is_empty()
-        || raw.len() > (PET_FILE_BYTES + 2) / 3 * 4
-        || raw.len() % 4 != 0
-    {
-        return Err("附件名称、类型或大小无效".into());
-    }
-    let padding = raw.iter().rev().take_while(|&&ch| ch == b'=').count();
-    if padding > 2
-        || raw[..raw.len() - padding]
-            .iter()
-            .any(|ch| !ch.is_ascii_alphanumeric() && *ch != b'+' && *ch != b'/')
-    {
-        return Err("附件编码无效".into());
-    }
-    let bytes = raw.len() / 4 * 3 - padding;
-    if bytes > PET_FILE_BYTES {
-        return Err("单个附件不能超过 8 MB".into());
-    }
-    Ok(bytes)
-}
-
-fn validate_pet_request(
-    target: &str,
-    draft: &str,
-    workspace_id: Option<&str>,
-    request_id: Option<&str>,
-    attachments: &[PetAttachment],
-) -> Result<bool, String> {
-    if !["home", "chat", "tasks"].contains(&target)
-        || draft.encode_utf16().count() > 12000
-        || (target != "chat"
-            && (!draft.is_empty() || !attachments.is_empty() || workspace_id.is_some()))
-    {
-        return Err("无效的桌宠请求".into());
-    }
-    if let Some(id) = workspace_id {
-        if id.trim().is_empty() || id.len() > 1024 || id.chars().any(char::is_control) {
-            return Err("请选择有效的工作空间".into());
-        }
-    }
-    if let Some(id) = request_id {
-        if id.is_empty()
-            || id.len() > 128
-            || !id
-                .bytes()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == b'_' || ch == b'-')
-        {
-            return Err("发送标识无效".into());
-        }
-    }
-    let submitting = target == "chat" && (!draft.trim().is_empty() || !attachments.is_empty());
-    if submitting && (workspace_id.is_none() || request_id.is_none()) {
-        return Err("发送需要工作空间和请求标识".into());
-    }
-    if attachments.len() > PET_MAX_FILES {
-        return Err("最多添加 4 个附件".into());
-    }
-    let mut total = 0;
-    for file in attachments {
-        total += attachment_bytes(file)?;
-    }
-    if total > PET_TOTAL_BYTES {
-        return Err("附件总大小不能超过 16 MB".into());
-    }
-    Ok(submitting)
 }
 
 fn cancellation_result(
@@ -835,7 +752,7 @@ fn handoff(window: WebviewWindow, request: serde_json::Value) -> Result<serde_js
     }
 }
 
-fn connected_main(app: &AppHandle) -> Result<WebviewWindow, String> {
+pub(crate) fn connected_main(app: &AppHandle) -> Result<WebviewWindow, String> {
     let main = super::main_window(app).ok_or("主窗口未创建")?;
     let expected = app
         .state::<PetState>()
@@ -934,7 +851,7 @@ fn project_directory(item: &serde_json::Value) -> Result<PathBuf, String> {
 
 static DEV_CONTROL: Mutex<()> = Mutex::new(());
 
-async fn with_dev_workspace<T: Send + 'static>(
+pub(crate) async fn with_dev_workspace<T: Send + 'static>(
     window: WebviewWindow,
     app: AppHandle,
     workspace_id: String,
@@ -1046,6 +963,7 @@ async fn dev_action(
     workspace_id: String,
     action: DevAction,
 ) -> Result<super::dev_memory::Memory, String> {
+    let launch = super::pet_acp::launcher(&app);
     with_dev_workspace(window, app, workspace_id, move |root, id, workspace| {
         use super::dev_memory::{append, handoff, read};
         let (tool, outcome) = match action {
@@ -1064,7 +982,7 @@ async fn dev_action(
                     &provider,
                     &action,
                     &session_id,
-                    super::dev_agents::launch,
+                    launch,
                 )
             }
             DevAction::Transcript {
@@ -1077,7 +995,7 @@ async fn dev_action(
                 let memory = read(root, id)?;
                 let previous = memory.entries.iter().rev().find(|e| e.kind == "goal");
                 if !goal.trim().is_empty() {
-                    if !previous.is_some_and(|e| e.text == goal) {
+                    if previous.is_none_or(|e| e.text != goal) {
                         append(root, id, "goal", &tool, &goal)?;
                     }
                 } else if previous.is_none() {
@@ -1591,16 +1509,15 @@ mod tests {
     }
 
     #[test]
-    fn standalone_assets_include_every_pet_module_and_original_artwork() {
+    fn standalone_assets_include_every_pet_module_and_lumo_image() {
         for (path, mime) in [
             ("/pet.html", "text/html; charset=utf-8"),
             ("/pet.css", "text/css; charset=utf-8"),
             ("/pet.mjs", "text/javascript; charset=utf-8"),
             ("/pet-motion.mjs", "text/javascript; charset=utf-8"),
             ("/dev-tools.mjs", "text/javascript; charset=utf-8"),
-            ("/pet-whale.svg", "image/svg+xml"),
-            ("/pet-breach-atlas.webp", "image/webp"),
-            ("/pet-artwork.NOTICE", "text/plain; charset=utf-8"),
+            ("/memory-sync.mjs", "text/javascript; charset=utf-8"),
+            ("/lumo-logo.png", "image/png"),
         ] {
             let response = asset(
                 tauri::http::Request::builder()
@@ -1616,17 +1533,7 @@ mod tests {
             );
             assert!(!response.body().is_empty(), "{path}");
         }
-        let atlas = asset(
-            tauri::http::Request::builder()
-                .uri("/pet-breach-atlas.webp")
-                .body(Vec::new())
-                .unwrap(),
-        );
-        assert_eq!(
-            atlas.body().as_slice(),
-            include_bytes!("../../desktop-assets/pet-breach-atlas.webp").as_slice()
-        );
-        for path in ["/missing.mjs", "/../pet.html", "/runtime.log"] {
+        for path in ["/missing.mjs", "/../pet.html", "/runtime.log", "/pet-whale.svg", "/pet-breach-atlas.webp"] {
             let response = asset(
                 tauri::http::Request::builder()
                     .uri(path)
@@ -1667,87 +1574,6 @@ mod tests {
         assert_eq!(fs::read_to_string(sentinel).unwrap(), "untouched");
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
         fs::remove_dir_all(&folder).unwrap();
-    }
-
-    #[test]
-    fn message_requests_require_workspace_and_stable_identity() {
-        assert_eq!(
-            validate_pet_request("chat", "hello", Some("workspace-1"), Some("request_1"), &[]),
-            Ok(true)
-        );
-        assert_eq!(
-            validate_pet_request("chat", "", Some("workspace-1"), None, &[]),
-            Ok(false)
-        );
-        assert!(validate_pet_request("chat", "hello", None, Some("request-1"), &[]).is_err());
-        assert!(validate_pet_request("chat", "hello", Some("workspace-1"), None, &[]).is_err());
-        assert!(validate_pet_request(
-            "chat",
-            "hello",
-            Some("workspace-1"),
-            Some("bad/request"),
-            &[]
-        )
-        .is_err());
-        assert!(validate_pet_request("home", "hello", None, None, &[]).is_err());
-        assert!(validate_pet_request("tasks", "", Some("workspace-1"), None, &[]).is_err());
-    }
-
-    #[test]
-    fn attachments_are_bounded_and_encoded_as_plain_base64() {
-        let file = PetAttachment {
-            name: "report.txt".into(),
-            mime_type: "text/plain".into(),
-            base64: "YQ==".into(),
-        };
-        assert_eq!(attachment_bytes(&file), Ok(1));
-        assert_eq!(
-            validate_pet_request(
-                "chat",
-                "",
-                Some("workspace-1"),
-                Some("request-1"),
-                &[file.clone()]
-            ),
-            Ok(true)
-        );
-        for encoded in [
-            "",
-            "=",
-            "data:text/plain;base64,YQ==",
-            "YQ=",
-            "Y===",
-            "YQ==AAAA",
-        ] {
-            assert!(
-                attachment_bytes(&PetAttachment {
-                    base64: encoded.into(),
-                    ..file.clone()
-                })
-                .is_err(),
-                "{encoded}"
-            );
-        }
-        for name in ["../secret", "folder\\report", "bad\nname", ""] {
-            assert!(attachment_bytes(&PetAttachment {
-                name: name.into(),
-                ..file.clone()
-            })
-            .is_err());
-        }
-        assert!(validate_pet_request(
-            "chat",
-            "",
-            Some("workspace-1"),
-            Some("request-1"),
-            &vec![file.clone(); 5]
-        )
-        .is_err());
-        let full = PetAttachment {
-            base64: "AAAA".repeat(PET_FILE_BYTES / 3 + 1),
-            ..file
-        };
-        assert!(attachment_bytes(&full).is_err());
     }
 
     #[test]

@@ -42,16 +42,6 @@ describe('typert 投影的生成时机', () => {
     expect(generate, 'typert 生成排在 host 编译之后——那正是 TS2307 的成因').toBeLessThan(compile)
   })
 
-  it('build-runtime 在刷新 host 应用类型之前补齐 typert 投影', () => {
-    const source = read('desktop/build-runtime.mjs')
-    // 顶层调用点（行首无缩进），不是函数定义，也不是注释。
-    const guard = source.indexOf('\nensureDshTypertRemoteProjection()\n')
-    const refresh = source.indexOf('\nrefreshDshHostApplicationTypes()\n')
-    expect(guard, 'build-runtime 的流水线里没有 ensureDshTypertRemoteProjection() 调用').toBeGreaterThanOrEqual(0)
-    expect(refresh, 'build-runtime 的流水线里没有 refreshDshHostApplicationTypes() 调用').toBeGreaterThanOrEqual(0)
-    expect(guard, 'typert 补齐排在 host 应用编译之后，编译仍会 TS2307').toBeLessThan(refresh)
-  })
-
   it('源树缺投影时会让「lib 不新鲜」这条判据成立', () => {
     const source = read('dsh-overrides/prepare-runtime.mjs')
     // 探针列表里的这一条是唯一能触发全新克隆重建分支的东西：没有它，

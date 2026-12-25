@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
-const css = readFileSync(new URL('../src/client/lumo.css', import.meta.url), 'utf8')
+const css = ['lumo.css','workbench-collaboration.css','workbench-pages.css'].map(name => readFileSync(new URL('../src/client/' + name, import.meta.url), 'utf8')).join('\n')
 
 /**
  * 由 JS 在运行期设置、因此**不在这张样式表里定义**的变量。每一项都必须写明设置点——

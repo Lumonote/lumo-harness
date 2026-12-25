@@ -2,43 +2,60 @@
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "$script_dir/lib/probe-profiles.sh"
 env_file="${LUMO_ENV_FILE:-$script_dir/.env}"
 timeout_seconds="${LUMO_SMOKE_TIMEOUT_SECONDS:-240}"
 
 command -v docker >/dev/null 2>&1 || { echo "smoke: docker is required" >&2; exit 127; }
 command -v curl >/dev/null 2>&1 || { echo "smoke: curl is required" >&2; exit 127; }
+command -v python3 >/dev/null 2>&1 || { echo "smoke: python3 is required" >&2; exit 127; }
 
 # Fail before inspecting a partially started topology when the daemon, compose
 # render, trust root, or mandatory control-plane credential is unavailable.
 LUMO_ENV_FILE="$env_file" "$script_dir/preflight-deployment.sh" cluster
 
 cluster_topology="${LUMO_CLUSTER_TOPOLOGY:-compact}"
+export LUMO_PROBE_PROFILES="$(cluster_probe_profile "$cluster_topology")"
 compose_files=("$script_dir/compose.shared.yml" "$script_dir/compose.control-plane.bundle.yml" "$script_dir/compose.cluster.yml")
-compose=(docker compose)
-for file in "${compose_files[@]}"; do compose+=(-f "$file"); done
 if [[ "$cluster_topology" == "compact" ]]; then
   compose_files+=("$script_dir/compose.cluster.compact.yml")
-  compose+=(-f "$script_dir/compose.cluster.compact.yml" --profile cluster-compact)
   # compact：scheduler 折叠进 api-bundle，宿主端口仍是 18083。
   LUMO_SCHEDULER_PROBE_PORT="${LUMO_SCHEDULER_PROBE_PORT:-18083}"
 elif [[ "$cluster_topology" == "full" ]]; then
-  compose+=(--profile cluster-full)
   # full：scheduler-0 是独立容器，宿主端口 18096（避开 api-bundle 的 18080-18095）。
   LUMO_SCHEDULER_PROBE_PORT="${LUMO_SCHEDULER_PROBE_PORT:-18096}"
+elif [[ "$cluster_topology" == "single" ]]; then
+  compose_files+=("$script_dir/compose.cluster.single.yml")
+  LUMO_SCHEDULER_PROBE_PORT="${LUMO_SCHEDULER_PROBE_PORT:-18083}"
 else
-  echo "smoke: LUMO_CLUSTER_TOPOLOGY must be compact or full" >&2
+  echo "smoke: LUMO_CLUSTER_TOPOLOGY must be compact, full, or single" >&2
   exit 64
 fi
 export LUMO_SCHEDULER_PROBE_PORT
-if [[ -f "$env_file" ]]; then
-  compose=(docker compose --env-file "$env_file")
-  for file in "${compose_files[@]}"; do compose+=(-f "$file"); done
-  if [[ "$cluster_topology" == "compact" ]]; then
-    compose+=(--profile cluster-compact)
-  else
-    compose+=(--profile cluster-full)
-  fi
+
+# Render the same overlays as up.sh so smoke checks use the deployed host ports
+# and profile-specific services.
+if [[ -z "${LUMO_MINIO_IMAGE:-}" ]]; then
+  compose_files+=("$script_dir/compose.minio-source.yml")
 fi
+if [[ -n "${LUMO_COMPOSE_EXTRA_FILES:-}" ]]; then
+  IFS=':' read -r -a extra_files <<< "$LUMO_COMPOSE_EXTRA_FILES"
+  for extra_file in "${extra_files[@]}"; do
+    [[ -r "$extra_file" ]] || {
+      echo "smoke: LUMO_COMPOSE_EXTRA_FILES contains an unreadable file: $extra_file" >&2
+      exit 66
+    }
+    compose_files+=("$extra_file")
+  done
+fi
+compose=(docker compose)
+if [[ -f "$env_file" ]]; then compose+=(--env-file "$env_file"); fi
+for file in "${compose_files[@]}"; do compose+=(-f "$file"); done
+case "$cluster_topology" in
+  compact) compose+=(--profile cluster-compact) ;;
+  full) compose+=(--profile cluster-full) ;;
+  single) ;;
+esac
 
 control_plane_token="${LUMO_CONTROL_PLANE_TOKEN:-}"
 if [[ -z "$control_plane_token" && -r "$env_file" ]]; then
@@ -141,7 +158,8 @@ wait_http() {
 # 用同一份——两份实现迟早会在「哪种失败算哪种」上分叉。
 source "$script_dir/lib/probes.sh"
 
-probe_targets="$(derive_probe_targets "${compose_files[@]}")"
+rendered_compose="$("${compose[@]}" config --format json)"
+probe_targets="$(printf '%s' "$rendered_compose" | python3 "$script_dir/probe-targets.py")"
 probe_count=0
 while IFS=$'\t' read -r probe_service probe_host probe_container; do
   [[ -n "$probe_service" ]] || continue
@@ -199,6 +217,8 @@ if [[ "$web_status" != 401 ]]; then
   exit 1
 fi
 echo "smoke: DSH web authentication boundary ok"
-wait_http "Prometheus ready" "http://127.0.0.1:${LUMO_PROMETHEUS_PORT:-9090}/-/ready"
+if [[ "$cluster_topology" != "single" ]]; then
+  wait_http "Prometheus ready" "http://127.0.0.1:${LUMO_PROMETHEUS_PORT:-9090}/-/ready"
+fi
 
 echo "smoke: cluster acceptance passed"

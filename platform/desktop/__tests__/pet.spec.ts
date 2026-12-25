@@ -1,22 +1,19 @@
 import { readFileSync } from 'node:fs'
-import { createHash } from 'node:crypto'
 import { JSDOM } from 'jsdom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mountPet, PET_ATTACHMENT_LIMITS } from '../../desktop-assets/pet.mjs'
-import { BREACH_DURATION, paintWhaleFrame, WHALE_ATLAS } from '../../desktop-assets/pet-motion.mjs'
+import { GLOW_DURATION, paintLumoFrame } from '../../desktop-assets/pet-motion.mjs'
 
 const html = readFileSync(new URL('../../desktop-assets/pet.html', import.meta.url), 'utf8')
 const ready = { runtime: 'ready', always_on_top: true, launch_on_start: true, compact: true }
 const cleanups: Array<() => void> = []
-const pixels = new Uint8ClampedArray(2304 * 1296 * 4)
-for (let index = 0; index < WHALE_ATLAS.frames; index++) {
-  const offset = ((Math.floor(index / 12) * 108 + 54) * 2304 + index % 12 * 192 + 96) * 4
-  pixels[offset] = 128
-  pixels[offset + 1] = 200
-}
 function drawing() {
-  return { clearRect: vi.fn(), drawImage: vi.fn(), setTransform: vi.fn(), beginPath: vi.fn(), arc: vi.fn(), fill: vi.fn(),
-    getImageData: vi.fn(() => ({ data: pixels })), globalAlpha: 1, fillStyle: '' }
+  return {
+    clearRect: vi.fn(), drawImage: vi.fn(), setTransform: vi.fn(), save: vi.fn(), restore: vi.fn(),
+    beginPath: vi.fn(), arc: vi.fn(), clip: vi.fn(), fill: vi.fn(), stroke: vi.fn(),
+    moveTo: vi.fn(), lineTo: vi.fn(),
+    createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+  }
 }
 type NativeCall = (command: string, args?: Record<string, unknown>) => unknown
 
@@ -36,7 +33,7 @@ function fixture(native?: NativeCall, options: { reduced?: boolean } = {}) {
     value(this: HTMLCanvasElement) { return this.id === 'whale-canvas' ? output : reader },
   })
   const image = view.document.createElement('img')
-  Object.defineProperties(image, { naturalWidth: { value: 2304, configurable: true }, naturalHeight: { value: 1296 } })
+  Object.defineProperties(image, { naturalWidth: { value: 512, configurable: true }, naturalHeight: { value: 512 } })
   Object.assign(view, { Image: function () { return image } })
   const load = () => image.dispatchEvent(new view.Event('load'))
   let clock = 0
@@ -88,6 +85,55 @@ afterEach(() => { for (const dispose of cleanups.splice(0)) dispose(); vi.useRea
 
 describe('desktop companion', () => {
   const toolInventory = (status = 'available') => ['vscode', 'vscode-insiders', 'cursor', 'trae-cn', 'zed', 'claude-code', 'codex', 'gemini'].map(id => ({ id, status, detail: status === 'available' ? '已检测到程序；登录由工具处理' : '标准安装目录未找到程序' }))
+
+  it('clears private card drafts and handoff selections when the verified account scope changes', async () => {
+    let scope: string | null = 'account-a'
+    const card = { id: 'shared-id', category: 'project', title: 'Alice private', body: 'Alice private body', revision: 1 }
+    const pet = fixture(command => {
+      if (command === 'pet_snapshot') return { ...ready, compact: false }
+      if (command === 'pet_dev_tools') return toolInventory()
+      if (command === 'pet_dev_memory') return { entries: [], cardScope: scope, library: { cards: [scope === 'account-a' ? card : { ...card, title: 'Other', body: 'Other body' }], aliases: {} } }
+      if (command === 'pet_dev_handoff') return { text: card.body, digest: 'a'.repeat(64) }
+    })
+    await settle(); pet.element('view-tools').click(); await settle()
+    setField(pet, 'dev-card', card.id, 'change')
+    setField(pet, 'dev-card-body', 'Private unsaved draft')
+    pet.element('dev-handoff-cards').querySelector<HTMLInputElement>('input')!.click()
+    pet.element('dev-handoff-preview').click(); await settle()
+    expect(pet.element<HTMLTextAreaElement>('dev-handoff-text').value).toBe(card.body)
+    expect(pet.invoke).toHaveBeenLastCalledWith('pet_dev_handoff', { workspaceId: 'work', selection: { scope: 'account-a', goal: false, cards: [{ id: card.id, revision: 1 }], transcript: null }, expectedDigest: null })
+    // A manual refresh keeps the selection within one account only.
+    pet.element('dev-refresh').click(); await settle()
+    expect(pet.element<HTMLTextAreaElement>('dev-card-body').value).toBe(card.body)
+    setField(pet, 'dev-card-body', 'Private unsaved draft')
+    scope = 'account-b'
+    pet.element('dev-refresh').click(); await settle()
+    for (const field of ['dev-card-title', 'dev-card-body', 'dev-handoff-text']) expect(pet.element<HTMLInputElement>(field).value).toBe('')
+    expect(pet.element('dev-handoff-cards').querySelector<HTMLInputElement>('input')!.checked).toBe(false)
+    setField(pet, 'dev-card', card.id, 'change')
+    scope = null
+    pet.element('dev-refresh').click(); await settle()
+    expect(pet.element<HTMLTextAreaElement>('dev-card-body').value).toBe('')
+  })
+
+  it('binds card creation, edits and removal to the account shown in the editor', async () => {
+    const card = { id: 'shared-id', category: 'project', title: 'Alice', body: 'Alice draft', revision: 1 }
+    const memory = { entries: [], cardScope: 'account-a', library: { cards: [card], aliases: {} } }
+    const pet = fixture(command => {
+      if (command === 'pet_snapshot') return { ...ready, compact: false }
+      if (command === 'pet_dev_tools') return toolInventory()
+      if (command === 'pet_dev_memory' || command === 'pet_dev_library') return memory
+    })
+    await settle(); pet.element('view-tools').click(); await settle()
+    setField(pet, 'dev-card-title', 'New draft'); setField(pet, 'dev-card-body', 'New body')
+    pet.element('dev-card-save').click(); await settle()
+    expect(pet.invoke).toHaveBeenCalledWith('pet_dev_library', { workspaceId: 'work', edit: { action: 'create', scope: 'account-a', category: 'project', title: 'New draft', body: 'New body' } })
+    setField(pet, 'dev-card', card.id, 'change'); setField(pet, 'dev-card-body', 'Updated draft')
+    pet.element('dev-card-save').click(); await settle()
+    expect(pet.invoke).toHaveBeenCalledWith('pet_dev_library', { workspaceId: 'work', edit: { action: 'update', scope: 'account-a', id: card.id, revision: 1, category: 'project', title: 'Alice', body: 'Updated draft' } })
+    pet.element('dev-card-remove').click(); pet.element('dev-card-remove').click(); await settle()
+    expect(pet.invoke).toHaveBeenCalledWith('pet_dev_library', { workspaceId: 'work', edit: { action: 'remove', scope: 'account-a', id: card.id, revision: 1 } })
+  })
 
   it('detects missing tools without disabling memory, then enables newly installed editors on refresh', async () => {
     const session = 'aaaaaaaa-1111-4111-8111-111111111111'
@@ -166,7 +212,7 @@ describe('desktop companion', () => {
     Object.defineProperty(pet.element('dev-transcript'), 'files', { value: [{ name: 'gemini.md', size: bytes.byteLength, arrayBuffer: async () => bytes.buffer }], configurable: true })
     pet.element('dev-transcript').dispatchEvent(new pet.view.Event('change', { bubbles: true })); await settle()
     pet.element('dev-handoff-transcript').click(); pet.element('dev-handoff-preview').click(); await settle()
-    expect(pet.invoke).toHaveBeenCalledWith('pet_dev_handoff', { workspaceId: 'work', selection: { goal: false, cards: [], transcript: { provider: 'gemini', session: id } }, expectedDigest: null })
+    expect(pet.invoke).toHaveBeenCalledWith('pet_dev_handoff', { workspaceId: 'work', selection: { scope: null, goal: false, cards: [], transcript: { provider: 'gemini', session: id } }, expectedDigest: null })
   })
 
   it('pins, searches, archives and restores sessions without removing imported history', async () => {
@@ -237,10 +283,10 @@ describe('desktop companion', () => {
     expect(pet.element<HTMLButtonElement>('dev-handoff-preview').disabled).toBe(true)
     pet.element('dev-handoff-cards').querySelector<HTMLInputElement>('input')!.click()
     pet.element('dev-handoff-preview').click(); await settle()
-    expect(pet.invoke).toHaveBeenLastCalledWith('pet_dev_handoff', { workspaceId: 'work', selection: { goal: false, cards: [{ id: 'card-a', revision: 3 }], transcript: null }, expectedDigest: null })
+    expect(pet.invoke).toHaveBeenLastCalledWith('pet_dev_handoff', { workspaceId: 'work', selection: { scope: null, goal: false, cards: [{ id: 'card-a', revision: 3 }], transcript: null }, expectedDigest: null })
     expect(pet.element<HTMLTextAreaElement>('dev-handoff-text').value).toBe('# 项目交接\n完整记忆')
     pet.element('dev-handoff-copy').click(); await settle()
-    expect(pet.invoke).toHaveBeenLastCalledWith('pet_dev_handoff', { workspaceId: 'work', selection: { goal: false, cards: [{ id: 'card-a', revision: 3 }], transcript: null }, expectedDigest: digest })
+    expect(pet.invoke).toHaveBeenLastCalledWith('pet_dev_handoff', { workspaceId: 'work', selection: { scope: null, goal: false, cards: [{ id: 'card-a', revision: 3 }], transcript: null }, expectedDigest: digest })
     pet.element('dev-handoff-goal').click()
     expect(pet.element('dev-handoff-result').hidden).toBe(true)
     expect(pet.element<HTMLButtonElement>('dev-handoff-copy').disabled).toBe(true)
@@ -788,24 +834,24 @@ describe('desktop companion', () => {
     expect(pet.invoke.mock.calls.filter(([command]) => command === 'pet_open_workbench')).toHaveLength(0)
   })
 
-  it('plays a compact breach once, then allows another breach after landing', async () => {
+  it('plays one Lumo glow at a time', async () => {
     const pet = fixture()
     pet.element('jump').click()
     expect(pet.element('assistant').hidden).toBe(true)
-    expect(pet.view.document.querySelector('[data-pet-root]')?.getAttribute('data-action')).toBe('breach')
+    expect(pet.view.document.querySelector('[data-pet-root]')?.getAttribute('data-action')).toBe('glow')
     expect(pet.element<HTMLButtonElement>('jump').disabled).toBe(true)
     pet.element('jump').click()
-    await vi.advanceTimersByTimeAsync(BREACH_DURATION - 1)
-    expect(pet.view.document.querySelector('[data-pet-root]')?.getAttribute('data-action')).toBe('breach')
+    await vi.advanceTimersByTimeAsync(GLOW_DURATION - 1)
+    expect(pet.view.document.querySelector('[data-pet-root]')?.getAttribute('data-action')).toBe('glow')
     await vi.advanceTimersByTimeAsync(1)
-    expect(pet.element('play-feedback').textContent).toBe('巨鲸落入海中，溅起水花。')
+    expect(pet.element('play-feedback').textContent).toBe('Lumo 随时准备帮助你。')
     expect(pet.element<HTMLButtonElement>('jump').disabled).toBe(false)
     pet.element('jump').click()
-    expect(pet.element('play-feedback').textContent).toContain('甩尾破水跃起')
+    expect(pet.element('play-feedback').textContent).toContain('正在闪耀')
     expect(pet.invoke).not.toHaveBeenCalled()
   })
 
-  it('cancels a breach for dragging, prevents another during drag, and cleans the timer', async () => {
+  it('cancels animation for dragging, prevents another during drag, and cleans the timer', async () => {
     const drag = deferred<void>()
     const pet = fixture(command => command === 'pet_snapshot' ? ready : command === 'pet_start_drag' ? drag.promise : undefined)
     await settle()
@@ -820,9 +866,9 @@ describe('desktop companion', () => {
     drag.resolve()
     await settle()
     pet.element('jump').click()
-    expect(pet.view.document.querySelector('[data-pet-root]')?.getAttribute('data-action')).toBe('breach')
+    expect(pet.view.document.querySelector('[data-pet-root]')?.getAttribute('data-action')).toBe('glow')
     pet.dispose()
-    await vi.advanceTimersByTimeAsync(BREACH_DURATION + 100)
+    await vi.advanceTimersByTimeAsync(GLOW_DURATION + 100)
     expect(pet.view.document.querySelector('[data-pet-root]')?.hasAttribute('data-action')).toBe(false)
     expect(pet.element('play-feedback').textContent).toBe('')
   })
@@ -832,60 +878,65 @@ describe('desktop companion', () => {
     pet.element('jump').click()
     await vi.advanceTimersByTimeAsync(1400)
     expect(pet.view.document.querySelector('[data-pet-root]')?.hasAttribute('data-action')).toBe(false)
-    expect(pet.element('play-feedback').textContent).toBe('巨鲸落入海中，溅起水花。')
+    expect(pet.element('play-feedback').textContent).toBe('Lumo 随时准备帮助你。')
   })
 
 
-  it('ships the exact official atlas instead of a redrawn whale', () => {
-    const atlas = readFileSync(new URL('../../desktop-assets/pet-breach-atlas.webp', import.meta.url))
-    expect(createHash('sha256').update(atlas).digest('hex')).toBe('6ab7c778b7085b0248525bd5640933eee2891c836ba33129a1bd6bbae80eaf63')
-    expect(html).not.toContain('whale-body')
-    expect(html).not.toContain('dragon-gate')
+  it('uses the shared Lumo brand asset for the companion and header', () => {
     const pet = fixture()
-    expect(pet.element('jump').textContent?.trim()).toBe('')
-    expect(pet.element('compact-status').classList.contains('sr-only')).toBe(true)
-    expect(pet.image.src).toContain('pet-breach-atlas.webp')
+    expect(html).not.toContain('DeepSeek')
+    expect(html).not.toContain('pet-whale.svg')
+    expect(pet.image.src).toContain('lumo-logo.png')
+    expect(pet.view.document.querySelector('.identity')?.textContent).toBe('Lumo')
     expect(pet.element('whale-canvas').dataset.ready).toBeUndefined()
     pet.load()
     expect(pet.element('whale-canvas').dataset.ready).toBe('true')
-    expect(pet.reader.drawImage).toHaveBeenCalled()
-    expect(pet.output.arc).toHaveBeenCalled()
+    expect(pet.output.drawImage).toHaveBeenCalled()
   })
 
-  it('preserves official cell positions while making the silhouette solid and retaining water attenuation', () => {
+  it('keeps the orb small and fixed while its internal light paths move', () => {
     const context = drawing()
-    const paintedAlpha: number[] = []
-    context.fill.mockImplementation(() => { paintedAlpha.push(context.globalAlpha) })
-    paintWhaleFrame(context, pixels, 136, 320, 280, '#405ce8')
-    const cell = 320 / 192 * .98
-    expect(context.arc).toHaveBeenCalledTimes(1)
-    expect(context.arc).toHaveBeenCalledWith((320 - 192 * cell) / 2 + 96.5 * cell,
-      (280 - 108 * cell) / 2 + 54.5 * cell, Math.min(128 / 255 * 1.6, .64) * cell, 0, Math.PI * 2)
-    expect(context.fillStyle).toBe('#405ce8')
-    expect(paintedAlpha).toEqual([1])
-    const water = new Uint8ClampedArray(pixels.length)
-    const offset = ((Math.floor(136 / 12) * 108 + 54) * 2304 + 136 % 12 * 192 + 96) * 4
-    water[offset] = 40
-    water[offset + 1] = 8
-    const spray = drawing()
-    let sprayAlpha = 0
-    spray.fill.mockImplementation(() => { sprayAlpha = spray.globalAlpha })
-    paintWhaleFrame(spray, water, 136, 320, 280, '#405ce8')
-    expect(sprayAlpha).toBeCloseTo(Math.sqrt(8 / 255) * 1.6)
-    expect(sprayAlpha).toBeLessThan(.3)
-    expect(spray.arc.mock.calls[0]?.[2]).toBeCloseTo(40 / 255 * 1.6 * cell)
-    expect(context.globalAlpha).toBe(1)
-    expect(BREACH_DURATION).toBe(5700)
+    const image = {} as HTMLImageElement
+    paintLumoFrame(context, image, 0, 144, 144)
+    const rest = context.drawImage.mock.calls.at(-1)!
+    const paths = context.lineTo.mock.calls.slice()
+    context.lineTo.mockClear()
+    paintLumoFrame(context, image, 2, 144, 144)
+    expect(context.drawImage.mock.calls.at(-1)).toEqual(rest)
+    expect(rest.at(-2)).toBeLessThanOrEqual(88)
+    expect(rest.at(-1)).toBeLessThanOrEqual(88)
+    expect(context.lineTo.mock.calls.length).toBeGreaterThan(0)
+    expect(context.lineTo.mock.calls).not.toEqual(paths)
+    paintLumoFrame(context, image, 40, 144, 144, 1)
+    expect(context.drawImage.mock.calls.at(-1)).toEqual(rest)
   })
 
-  it('autonomously plays the official frames, stops while hidden, and releases canvas memory', async () => {
+  it('continues internal motion after an interaction ends and pauses during dragging', async () => {
+    const drag = deferred<void>()
+    const pet = fixture(command => command === 'pet_snapshot' ? ready : command === 'pet_start_drag' ? drag.promise : undefined)
+    await settle()
+    pet.load()
+    expect(pet.rafs.size).toBe(1)
+    pet.element('jump').click()
+    pet.frame(GLOW_DURATION + 100)
+    await vi.advanceTimersByTimeAsync(GLOW_DURATION + 100)
+    expect(pet.rafs.size).toBe(1)
+    pet.pointer('pointerdown', 10)
+    pet.pointer('pointermove', 22)
+    expect(pet.rafs.size).toBe(0)
+    drag.resolve()
+    await settle()
+    expect(pet.rafs.size).toBe(1)
+  })
+
+  it('autonomously animates Lumo, stops while hidden, and releases canvas memory', async () => {
     const pet = fixture()
     pet.load()
     await vi.advanceTimersByTimeAsync(600)
-    expect(pet.view.document.querySelector('[data-pet-root]')?.getAttribute('data-action')).toBe('breach')
+    expect(pet.view.document.querySelector('[data-pet-root]')?.getAttribute('data-action')).toBe('glow')
     expect(pet.element('play-feedback').textContent).toBe('')
     pet.frame(1500)
-    expect(pet.output.arc).toHaveBeenCalled()
+    expect(pet.output.drawImage).toHaveBeenCalled()
     expect(pet.rafs.size).toBe(1)
     Object.defineProperty(pet.view.document, 'hidden', { value: true, configurable: true })
     pet.view.document.dispatchEvent(new pet.view.Event('visibilitychange'))
@@ -899,10 +950,10 @@ describe('desktop companion', () => {
     expect(pet.image.hasAttribute('src')).toBe(false)
   })
 
-  it('holds a real official frame without scheduling animation for reduced motion', async () => {
+  it('holds the Lumo logo without scheduling animation for reduced motion', async () => {
     const pet = fixture(undefined, { reduced: true })
     pet.load()
-    expect(pet.output.arc).toHaveBeenCalled()
+    expect(pet.output.drawImage).toHaveBeenCalled()
     expect(pet.rafs.size).toBe(0)
     await vi.advanceTimersByTimeAsync(15000)
     expect(pet.view.document.querySelector('[data-pet-root]')?.hasAttribute('data-action')).toBe(false)
@@ -910,13 +961,13 @@ describe('desktop companion', () => {
     expect(pet.rafs.size).toBe(0)
   })
 
-  it('retains the official logo fallback if the frame asset cannot be decoded', () => {
+  it('retains the static Lumo fallback if the animation asset cannot be decoded', () => {
     const pet = fixture()
     Object.defineProperty(pet.image, 'naturalWidth', { value: 1 })
     pet.load()
     expect(pet.element('whale-canvas').dataset.failed).toBe('true')
     expect(pet.element('whale-canvas').dataset.ready).toBeUndefined()
-    expect(pet.view.document.querySelector('.whale-fallback')?.getAttribute('src')).toBe('pet-whale.svg')
+    expect(pet.view.document.querySelector('.whale-fallback')?.getAttribute('src')).toBe('lumo-logo.png')
     expect(pet.rafs.size).toBe(0)
     pet.element('whale').click()
     expect(pet.element('assistant').hidden).toBe(false)

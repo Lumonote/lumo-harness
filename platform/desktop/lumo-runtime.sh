@@ -2,7 +2,12 @@
 set -eu
 
 runtime_root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-state_dir="${LUMO_RUNTIME_STATE_DIR:-${DSH_HOME:-${HOME}/Library/Application Support/Lumo/dsh}/runtime}"
+if [ "$(uname -s)" = Linux ]; then
+  export DSH_HOME="${DSH_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/io.lumo.desktop/dsh}"
+else
+  export DSH_HOME="${DSH_HOME:-${HOME}/Library/Application Support/Lumo/dsh}"
+fi
+state_dir="${LUMO_RUNTIME_STATE_DIR:-$DSH_HOME/runtime}"
 mkdir -p "$state_dir"
 
 export LUMO_PACKAGED_RUNTIME=1
@@ -21,7 +26,6 @@ export LUMO_DSH_ROOT="$runtime_root"
 export LUMO_DSH_CLI="$runtime_root/node_modules/@deepseek-ai/dsh/lib/bin.js"
 export LUMO_PATCH_PATH="${LUMO_PATCH_PATH:-$state_dir/lumo.patch.yml}"
 export LUMO_AUTO_INSTALL_PLUGINS=0
-export DSH_HOME="${DSH_HOME:-${HOME}/Library/Application Support/Lumo/dsh}"
 export LUMO_DEPLOYMENT_MODE="${LUMO_DEPLOYMENT_MODE:-local}"
 export LUMO_DSH_PROFILE="${LUMO_DSH_PROFILE:-web}"
 export LUMO_WEB_PORT="${LUMO_WEB_PORT:-3080}"
@@ -33,6 +37,7 @@ mkdir -p "$NODE_COMPILE_CACHE"
 # 插件市场更新插件时需要 pnpm/corepack/npx——它们随 Node 一起打包进 runtime/bin，置入 PATH。
 # corepack 下载/缓存 pnpm 到 state 目录，避免写进只读的应用包。
 export PATH="$runtime_root/bin:$PATH"
+if [ -f "$runtime_root/pnpm.tgz" ]; then export PATH="$runtime_root:$PATH"; fi
 export COREPACK_HOME="${COREPACK_HOME:-$state_dir/corepack}"
 export COREPACK_ENABLE_PROJECT_SPEC=0
 export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
@@ -45,10 +50,14 @@ mkdir -p "$COREPACK_HOME"
 # platform/tools/check-corepack-pin.py 盯着这条链路）。
 #
 # 只做一次：`lastKnownGood.json` 是 corepack 记录默认版本的地方，装过就跳过，不给每次冷启动
-# 加一次网络往返。失败也不拦住启动——没网时插件市场本来就更新不了，让整个 App 起不来更糟。
+# 加一次网络往返。Linux 从打包的归档填充，其他构建在离线时仍可启动。
 if [ ! -f "$COREPACK_HOME/lastKnownGood.json" ]; then
-  corepack install --global pnpm@11.7.0 >/dev/null 2>&1 ||
-    echo "lumo: 未能预装 pnpm 默认版本（离线？）——插件市场更新时会退回到下载最新版" >&2
+  if [ -f "$runtime_root/pnpm.tgz" ]; then
+    COREPACK_ENABLE_NETWORK=0 corepack install --global "$runtime_root/pnpm.tgz" >/dev/null
+  else
+    corepack install --global pnpm@11.7.0 >/dev/null 2>&1 ||
+      echo "lumo: 未能预装 pnpm 默认版本（离线？）——插件市场更新时会退回到下载最新版" >&2
+  fi
 fi
 
 exec "$runtime_root/node" --experimental-strip-types "$runtime_root/dsh-node/src/index.ts"

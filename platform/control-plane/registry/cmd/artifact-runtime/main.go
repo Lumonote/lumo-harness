@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -40,7 +41,7 @@ func main() {
 	switch os.Args[1] {
 	case "serve":
 		err = serve(os.Args[2:])
-	case "list", "start", "stop", "health", "logs", "uninstall":
+	case "list", "start", "stop", "health", "logs", "uninstall", "invoke", "test-connection":
 		err = client(os.Args[1], os.Args[2:])
 	default:
 		usage()
@@ -52,7 +53,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: artifact-runtime {serve|list|start|stop|health|logs|uninstall} [options]")
+	fmt.Fprintln(os.Stderr, "usage: artifact-runtime {serve|list|start|stop|health|logs|uninstall|invoke|test-connection} [options]")
 	os.Exit(64)
 }
 
@@ -127,6 +128,8 @@ func client(action string, args []string) error {
 	name := flags.String("name", "", "artifact name")
 	version := flags.String("version", "", "artifact version")
 	tailBytes := flags.Int("tail-bytes", 64<<10, "log tail bytes (logs only)")
+	operation := flags.String("operation", "", "declared operation")
+	input := flags.String("input", "", "JSON input (invoke only)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -135,12 +138,27 @@ func client(action string, args []string) error {
 	}
 	path := "/v1/runtimes"
 	method := http.MethodGet
+	var body io.Reader
 	if action != "list" {
 		if !validArtifactID(*name, *version) {
 			return errors.New("artifact-runtime: -name and -version must identify an artifact")
 		}
 		path += "/" + *name + "/" + *version
 		switch action {
+		case "invoke", "test-connection":
+			if *operation == "" {
+				return errors.New("artifact-runtime: -operation is required")
+			}
+			request := artifactruntime.Invocation{Operation: *operation}
+			if action == "invoke" {
+				if !json.Valid([]byte(*input)) {
+					return errors.New("artifact-runtime: -input must be JSON")
+				}
+				request.Input = json.RawMessage(*input)
+			}
+			raw, _ := json.Marshal(request)
+			body = bytes.NewReader(raw)
+			method, path = http.MethodPost, path+"/"+action
 		case "start":
 			method, path = http.MethodPost, path+"/start"
 		case "stop":
@@ -156,7 +174,7 @@ func client(action string, args []string) error {
 			method = http.MethodDelete
 		}
 	}
-	request, err := http.NewRequest(method, "http://artifact-runtime"+path, nil)
+	request, err := http.NewRequest(method, "http://artifact-runtime"+path, body)
 	if err != nil {
 		return err
 	}
@@ -167,7 +185,7 @@ func client(action string, args []string) error {
 			return dialer.DialContext(ctx, "unix", *socket)
 		},
 	}
-	response, err := (&http.Client{Transport: transport, Timeout: 20 * time.Second}).Do(request)
+	response, err := (&http.Client{Transport: transport, Timeout: 35 * time.Second}).Do(request)
 	if err != nil {
 		return fmt.Errorf("artifact-runtime: call local controller: %w", err)
 	}
@@ -201,7 +219,47 @@ func (c *runtimeController) routes() http.Handler {
 	mux.HandleFunc("GET /v1/runtimes/{name}/{version}/health", c.health)
 	mux.HandleFunc("GET /v1/runtimes/{name}/{version}/logs", c.logs)
 	mux.HandleFunc("DELETE /v1/runtimes/{name}/{version}", c.uninstall)
+	mux.HandleFunc("POST /v1/runtimes/{name}/{version}/invoke", c.invoke)
+	mux.HandleFunc("POST /v1/runtimes/{name}/{version}/test-connection", c.invoke)
 	return mux
+}
+
+func (c *runtimeController) invoke(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	spec, ok := c.spec(w, r)
+	if !ok {
+		return
+	}
+	var input artifactruntime.Invocation
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	d.DisallowUnknownFields()
+	if d.Decode(&input) != nil || d.Decode(&struct{}{}) != io.EOF {
+		writeError(w, 400, errors.New("invalid invocation"))
+		return
+	}
+	var result artifactruntime.InvocationResult
+	var err error
+	if strings.HasSuffix(r.URL.Path, "/test-connection") {
+		result, err = artifactruntime.TestConnection(r.Context(), spec, input.Operation)
+	} else {
+		result, err = artifactruntime.Invoke(r.Context(), spec, input)
+	}
+	if err != nil {
+		var failure *artifactruntime.InvocationError
+		if errors.As(err, &failure) {
+			status := 400
+			outcome := "rejected"
+			if failure.Unknown {
+				status = 502
+				outcome = "unknown"
+			}
+			writeJSON(w, status, map[string]any{"code": failure.Code, "outcome": outcome, "retryable": false})
+			return
+		}
+		writeError(w, 400, err)
+		return
+	}
+	writeJSON(w, 200, result)
 }
 
 func (c *runtimeController) list(w http.ResponseWriter, _ *http.Request) {

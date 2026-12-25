@@ -46,8 +46,10 @@ vi.mock('../src/governed-run.ts', () => ({ startGovernedDispatch: () => ({
 vi.mock('../src/callback-outbox.ts', () => ({
   persistCallback: vi.fn(), startCallbackDelivery: () => ({ close: h.closeDelivery, wake() {} }),
 }))
-vi.mock('../src/run.ts', () => ({ runChild: (_ctx: unknown, _request: unknown, runs: Map<string, unknown>) => {
+vi.mock('../src/run.ts', () => ({ runChild: (_ctx: unknown, _request: unknown, runs: Map<string, unknown>,
+  _deliver: unknown, _before: unknown, options: import('../src/run.ts').ChildRunOptions) => {
   runs.set('live-child', { cancel: h.cancel })
+  options.registration!.ready()
   return h.execute()
 } }))
 vi.mock('../src/server.ts', async () => {
@@ -89,6 +91,7 @@ it.each(['listener', 'renewal'] as const)('fences all execution on %s failure an
   h.closeGoverned.mockReturnValue(governed.promise)
   h.closeReports.mockReturnValue(reports.promise)
   const ctx = {
+    provide: vi.fn(),
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, agents: { get: () => undefined },
     on(_name: string, hook: typeof h.tool) { h.tool = hook },
     effect(install: () => (() => Promise<void>)) { h.dispose = install() },
@@ -100,7 +103,7 @@ it.each(['listener', 'renewal'] as const)('fences all execution on %s failure an
     } })
   const host = h.options!
   expect(host.lifecycle!.admitting()).toBe(true)
-  host.start({ realm: 'realm', childId: 'child' } as StartChildRequest)
+  await host.start({ realm: 'realm', childId: 'child' } as StartChildRequest)
   await vi.advanceTimersByTimeAsync(10_000)
   expect(h.renew).toHaveBeenCalledOnce()
   if (source === 'listener') h.server!.emit('error', new Error('accept EMFILE'))
@@ -140,6 +143,7 @@ it.each(['listener', 'renewal'] as const)('fences all execution on %s failure an
 it.each([true, false])('keeps anonymous hosts fenced after listener error (listener was ready: %s)', async listening => {
   h.autoListen = listening
   const ctx = {
+    provide: vi.fn(),
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, agents: { get: () => undefined },
     on(_name: string, hook: typeof h.tool) { h.tool = hook },
     effect(install: () => (() => Promise<void>)) { h.dispose = install() },
@@ -174,6 +178,7 @@ it('owns discovery in the host and drains only after an earlier enabled registra
     return new Response('ok')
   })
   const ctx = {
+    provide: vi.fn(),
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, agents: { get: () => undefined },
     on(_name: string, hook: typeof h.tool) { h.tool = hook },
     effect(install: () => (() => Promise<void>)) { h.dispose = install() },

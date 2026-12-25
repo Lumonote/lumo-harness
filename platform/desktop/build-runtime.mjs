@@ -19,14 +19,14 @@ import { createRequire } from 'node:module'
 import { arch as hostArch, platform as hostPlatform } from 'node:os'
 import { createHash } from 'node:crypto'
 import { overriddenPackageDirectories } from '../dsh-overrides/apply.mjs'
-import { generateTypertArtifacts, hasTypertRemoteProjection } from '../dsh-overrides/prepare-runtime.mjs'
+import { ensureNativeAddonsBuilt } from '../dsh-overrides/prepare-runtime.mjs'
+import { buildUpstreamArtifacts } from './build-upstream.mjs'
 import { resolveWorkspaceNodeTool } from './node-tools.mjs'
-import { dshClientTypeConfigs, hasUsableDshClientTypes } from './dsh-client-types.mjs'
-import { dshClientBundleArgs } from './dsh-client-bundle.mjs'
 import { prepareSkillHubArchive, stageSkillHub } from './skillhub-tooling.mjs'
 import { acquireBuildLock } from './build-lock.mjs'
 import { prepareSourcePlugins } from '../tools/prepare-source-plugins.mjs'
-import { assertRuntimePackageTargets, assertWindowsRuntimePaths, copyRuntimePackage, isOptionalRuntimeDependency, planRuntimePackages, resolveInstalledPackage, shouldStageRuntimeDependency } from './runtime-dependencies.mjs'
+import { isTestPath, pruneRuntimeTests } from '../tools/runtime-files.mjs'
+import { assertRuntimePackageTargets, assertTargetNativePayload, assertWindowsRuntimePaths, copyRuntimePackage, isOptionalRuntimeDependency, planRuntimePackages, resolveInstalledPackage, shouldStageRuntimeDependency } from './runtime-dependencies.mjs'
 import { compilePackagedTypeScriptPlugin, packagedTypeScriptPluginDirectories } from './packaged-typescript.mjs'
 import { stageDshNode } from './stage-dsh-node.mjs'
 import { cuaProviderPackages, verifyCuaHelper } from './cua-helper.mjs'
@@ -35,6 +35,11 @@ import { stageOptionalComputerUse } from './optional-computer-use.mjs'
 import { copyPortablePythonTree } from './portable-python.mjs'
 import { writeRuntimeSizeReport } from './runtime-size.mjs'
 import { verifyWorkbenchClient } from './verify-workbench-client.mjs'
+import { stageDeviceAgent } from './build-device-agent.mjs'
+import { curl } from './runtime-download.mjs'
+import { ensureSqliteRuntime } from './sqlite-runtime.mjs'
+import { assertLinuxX64, checkLinuxLinks, resolveRuntimeTarget } from './runtime-target.mjs'
+import { assertWebRuntimeEntryPoints } from './runtime-entrypoints.mjs'
 
 const desktopRoot = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(desktopRoot, '..', '..')
@@ -67,12 +72,9 @@ const sourceDshRoot = process.env.LUMO_DSH_SOURCE_ROOT === undefined
   ? resolve(repoRoot, 'deepseek-harness')
   : resolve(process.env.LUMO_DSH_SOURCE_ROOT)
 const dshRoot = resolve(repoRoot, 'platform', '.build', 'deepseek-harness')
-prepareIsolatedDshRuntime()
 const cliRoot = resolve(dshRoot, 'apps', 'cli')
 const dshNodeRoot = resolve(repoRoot, 'platform', 'data-plane', 'dsh-node')
-// 覆盖层改写过的包必须从快照里取，不能靠闭包遍历撞运气：遍历走的是 node_modules，
-// 而快照的 node_modules 是软链回源树的，realpathSync 一解析就落回上游 packages/，
-// 拿到的是没有 Lumo 插槽的那份产物。显式播种能抢在遍历之前把名字占住。
+// 覆盖层包从同一次原生构建的暂存产物取，保证插件闭包包含 Lumo 的扩展入口。
 const overriddenPackageRoots = overriddenPackageDirectories.map((directory) => resolve(dshRoot, directory))
 const lumoUiRoot = resolve(repoRoot, 'platform', 'dsh-plugins', 'lumo-ui')
 const knowledgeVaultRoot = resolve(repoRoot, 'platform', 'dsh-plugins', 'knowledge-vault')
@@ -82,16 +84,15 @@ const bundledSkillSources = resolve(repoRoot, 'platform', 'upstream', 'skill-sou
 // 桌面包按 target 选二进制（Node、Python），而不是「构建机上恰好有什么」。target 由
 // build.sh 经 LUMO_DESKTOP_TARGET 传入（tauri 的 beforeBuildCommand 不接受参数），
 // 也可直接 `node build-runtime.mjs --target win-x64`。默认宿主平台与架构。
-const SUPPORTED_TARGETS = ['darwin-arm64', 'darwin-x64', 'win-x64']
-const buildTarget = resolveBuildTarget()
-const targetPlatform = buildTarget.startsWith('win-') ? 'win32' : 'darwin'
-const targetArch = buildTarget.slice(targetPlatform === 'win32' ? 'win-'.length : 'darwin-'.length)
-const targetNativePty = targetPlatform === 'win32' ? `win32-${targetArch}` : `darwin-${targetArch}`
-const targetNativeRipgrep = targetPlatform === 'win32' ? `${targetArch}-win32` : `${targetArch}-darwin`
+const target = resolveRuntimeTarget(process.argv.slice(2), process.env.LUMO_DESKTOP_TARGET)
+const { platform: targetPlatform, arch: targetArch } = target
+const buildTarget = `${targetPlatform === 'win32' ? 'win' : targetPlatform}-${targetArch}`
+const targetNativePty = `${targetPlatform}-${targetArch}`
+const targetNativeRipgrep = `${targetArch}-${targetPlatform}`
 // lipo -archs 报 x86_64 而非 x64；Windows 目标只有官方 x64 Node。
 const targetLipoArch = targetArch === 'x64' ? 'x86_64' : 'arm64'
 // 与 nodejs.org 发布文件名一致；LUMO_RUNTIME_NODE 钉死本地文件时不下载。
-const RUNTIME_NODE_VERSION = process.env['LUMO_RUNTIME_NODE_VERSION'] ?? '24.19.0'
+const RUNTIME_NODE_VERSION = process.env['LUMO_RUNTIME_NODE_VERSION'] ?? '24.22.3'
 const nodeCacheRoot = resolve(repoRoot, 'platform', '.build', 'node')
 // PPT venv 按 target 分目录：native wheel 决定了 x64 venv 只能在 x64 环境里建。
 const pptVenvRoot = resolve(bundledSkillsRoot, 'ppt-master', `.venv-${buildTarget}`)
@@ -125,12 +126,7 @@ const packagedTypeScriptPlugins = new Set(packagedTypeScriptPluginRoots.map(root
 const gracefullyOptionalDependencyPrefixes = ['@metaharness/']
 const gracefullyOptionalDependencyNames = new Set(['metaharness'])
 // 裁剪规则见下方 pruneStagedRuntime；目录名单提前到常量区，避免顶层调用时撞上 TDZ。
-const PRUNE_DIRECTORY_NAMES = new Set(['test', 'tests', '__tests__', 'docs', 'doc', 'example', 'examples', '.github'])
-// 这两个名字不会出现在可 require 的路径里，任意深度都可裁；其余只裁包根一层（见 pruneDeadWeight）。
-// `tests` 不能升到「任意深度」：zod/src/v3/benchmarks/primitives.ts 就 import 了
-// ../tests/Mocker.js，全深度裁剪会删掉被引用的文件。嵌套 tests 目录的处置见
-// stagingRoot 的说明——靠把载荷挪出 cargo target 目录解决，而不是删文件。
-const PRUNE_ANYWHERE_DIRECTORY_NAMES = new Set(['__tests__', '.github'])
+const PRUNE_DIRECTORY_NAMES = new Set(['docs', 'doc', 'example', 'examples'])
 // 基线插件 pin 名单的唯一真相源：platform/shared/manifests/plugin-baseline.manifest.json。
 // 本脚本在构建期、在仓库内运行，直接读原件即可——不复制、不生成，因此结构上不可能与
 // dsh-node 侧的生成物漂移（那边因运行期读不到仓库文件才需要生成 + 漂移锁）。
@@ -151,8 +147,8 @@ const upstreamPluginSpecs = baselineManifest.baseline.map((entry) => {
   return `${entry.name}@${entry.version}`
 })
 
-if (!existsSync(resolve(dshRoot, 'package.json'))) {
-  throw new Error(`无法构建桌面 runtime：找不到 ${resolve(dshRoot, 'package.json')}`)
+if (!existsSync(resolve(sourceDshRoot, 'package.json'))) {
+  throw new Error(`无法构建桌面 runtime：找不到 ${resolve(sourceDshRoot, 'package.json')}`)
 }
 
 // The host half is compiled before the package-closure walk below. A partially
@@ -248,10 +244,8 @@ function ensureDshHostDependencies() {
 
   // pnpm's virtual store can survive while one workspace-level link is lost.
   // Restore that single link directly before invoking a full install.
-  let repaired = false
   missing = missing.filter(([relativeRoot, name]) => {
     if (!restoreDshPackageLink(relativeRoot, name)) return true
-    repaired = true
     return false
   })
   if (missing.length > 0) {
@@ -266,18 +260,7 @@ function ensureDshHostDependencies() {
     if (stillMissing.length > 0) {
       throw new Error(`无法构建桌面 runtime：重装 DSH 依赖后仍缺少 ${stillMissing.map(([, , label]) => label).join(', ')}`)
     }
-    repaired = true
   }
-  if (repaired) refreshIsolatedDshModuleLinks()
-}
-
-// 预检跑在快照准备之后：修复只落在源树，而快照的包级 node_modules 是 prepare 阶段
-// 逐个链出来的。对上游新增、源树原本连 node_modules 目录都没有的包
-//（test-support/remote-mock），快照里不会有对应软链——不补链，快照内的 tsc/tsdown
-// 仍然 TS2307 找不到刚恢复的依赖。重跑一次 prepare-runtime 即可：指纹未变时它走
-// 缓存分支，只执行 linkWorkspaceModules 把新增目录链进快照，不重编任何产物。
-function refreshIsolatedDshModuleLinks() {
-  runPlatformScript('prepare-runtime.mjs', [sourceDshRoot, dshRoot], 'DSH 隔离运行时依赖链接刷新失败')
 }
 
 // The packaged app must not run pnpm or reach the registry on first launch.
@@ -290,18 +273,10 @@ prepareUpstreamPlugins()
 await assertUpstreamPluginTypertCodecs()
 ensureDshHostDependencies()
 
-// Overridden packages have no projected lib/. Emit each face before tsdown
-// consumes it, including API packages with separate Host and Client programs.
-ensureDshTypertRemoteProjection()
-refreshDshHostApplicationTypes()
-buildDshHostPackages()
-rebuildDshHostArtifacts()
-// 快照对被覆盖的客户端包不投影 lib/（其产物必须从打补丁后的
-// 快照源码重建），而它们的 tsdown 配置又消费 lib/types —— 全量 client pass 之前
-// 必须先 tsc 出这些包的类型，否则 UNRESOLVED_ENTRY lib/types/index.js。
-refreshDshClientTypePrerequisites()
-buildDshClientPackages()
-rebuildDshClientArtifacts()
+// Delegate the complete dependency graph to upstream once; reuse its verified
+// outputs for subsequent packages and previews. Lumo bundles are built below.
+buildUpstreamArtifacts(sourceDshRoot, dshRoot)
+if (targetPlatform === 'linux') ensureNativeAddonsBuilt(dshRoot)
 
 // lumo-ui is bundled JavaScript (unlike the two small local server plugins
 // compiled below). Build it before copying the package closure so a desktop
@@ -310,13 +285,6 @@ buildLumoUiPlugin()
 // knowledge-vault 在 src 里跨包 import 了 ../knowledge/src/consumer.ts，transpileModule
 // 单文件语义搬不动它——用 tsdown 打成单入口 bundle（两个 src 目录都进图）。
 buildKnowledgeVaultPlugin()
-
-// Always rebuild the Web shell. The desktop artifact embeds the Vite bundle,
-// so a cached dist/index.html would otherwise hide changes to the resident
-// composer (including root-scoped homepage extension seats).
-console.log('构建 DSH Web 前端资源（含创作与多智能体编排能力）...')
-runWorkspaceBinary(join('apps', 'web'), 'vite', ['build'], 'DSH Web 前端构建失败')
-runPlatformScript('brand-web.mjs', [dshRoot], 'DSH Web 品牌资源覆盖失败')
 
 // The build lock excludes competing writers; retry transient filesystem errors.
 rmSync(stagingRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 500 })
@@ -424,6 +392,7 @@ function queuePackage(packageRoot) {
 // bundles explicitly, plus the SQLite backend and Lumo's local UI/skills.
 for (const root of [
   cliRoot,
+  ...(targetPlatform === 'linux' ? [resolve(dshRoot, 'native/system/packages/linux-x64')] : []),
   packagePath('@deepseek-ai/dsh-base'),
   packagePath('@deepseek-ai/dsh-web-app'),
   ...overriddenPackageRoots,
@@ -510,7 +479,7 @@ for (let index = 0; index < packageQueue.length; index += 1) {
         const repaired = packagePath(name, current.root)
         if (repaired !== undefined) {
           const repairedManifest = readManifest(repaired)
-          if (shouldStageRuntimeDependency(repairedManifest, { platform: targetPlatform, arch: targetArch }, { optional: targetOptional, importer: current.manifest.name })) {
+          if (shouldStageRuntimeDependency(repairedManifest, target, { optional: targetOptional, importer: current.manifest.name })) {
             current.dependencies.set(name, queuePackage(repaired))
           }
           continue
@@ -521,14 +490,14 @@ for (let index = 0; index < packageQueue.length; index += 1) {
     const dependencyManifest = readManifest(root)
     // Missing-package fallbacks do not authorize removing a present required
     // dependency. Only the manifest's explicit optional edges may be skipped.
-    if (!shouldStageRuntimeDependency(dependencyManifest, { platform: targetPlatform, arch: targetArch }, { optional: targetOptional, importer: current.manifest.name })) continue
+    if (!shouldStageRuntimeDependency(dependencyManifest, target, { optional: targetOptional, importer: current.manifest.name })) continue
     current.dependencies.set(name, queuePackage(root))
   }
 }
 
 assertDshPackagesCameFromSnapshot()
 let runtimePackages = planRuntimePackages(modulesRoot, packageSources)
-assertRuntimePackageTargets(runtimePackages, { platform: targetPlatform, arch: targetArch })
+assertRuntimePackageTargets(runtimePackages, target)
 for (const { root, destination, manifest } of runtimePackages) {
   copyRuntimePackage(root, destination, {
     exclude: cuaProviderPackages.includes(manifest.name) ? [join('native', '.build'), join('native', 'bin')]
@@ -555,26 +524,31 @@ cpSync(bundledSkillsRoot, resolve(stagingRoot, 'skills'), {
   filter(source) {
     const rel = relative(bundledSkillsRoot, source)
     if (rel === '') return true
-    return !rel.split(sep).some((part) => part === '.git' || part.startsWith('.venv') || part === '__pycache__')
+    return !isTestPath(rel) && !rel.split(sep).some((part) => part === '.git' || part.startsWith('.venv') || part === '__pycache__')
   },
 })
 const pptPython = bundlePptPython()
-const prunedBytes = pruneStagedRuntime()
-assertTargetNativePayload()
-// Bundle bytes are content-addressed and signed. Generic pruning must not alter them.
-if (computerUse.available) {
-  if (targetPlatform === 'win32') verifyWindowsCua({ packageRoot: windowsCuaPackageRoot, targetArch, modulesRoot })
-  else verifyCuaHelper({ packageRoot: cuaPackageRoot, targetArch })
+const nodeSource = findPortableNode()
+for (const { manifest, destination } of runtimePackages) {
+  if (manifest.name === 'better-sqlite3') ensureSqliteRuntime({
+    packageRoot: destination, nodeBinary: nodeSource, platform: targetPlatform, arch: targetArch,
+    cacheRoot: resolve(repoRoot, 'platform', '.build', 'sqlite-runtime'),
+  })
 }
+const prunedBytes = pruneStagedRuntime()
 
 const runtimeNode = resolve(stagingRoot, targetPlatform === 'win32' ? 'node.exe' : 'node')
-const nodeSource = findPortableNode()
 cpSync(nodeSource, runtimeNode)
 if (targetPlatform !== 'win32') chmodSync(runtimeNode, 0o755)
 assertBinaryArchitecture(runtimeNode, '打包 Node')
 // 把随 Node 发行的 corepack/npm 与 pnpm shim 塞进 runtime，并落到 PATH——否则打包后插件市场
 // 更新插件时会报“未找到 pnpm/corepack/npx”（见 stageNodeTooling 与 lumo-runtime.sh）。
 stageNodeTooling(nodeSource, resolve(stagingRoot, 'bin'), resolve(stagingRoot, 'lib', 'node_modules'))
+if (targetPlatform === 'linux') {
+  const packed = spawnSync(resolve(stagingRoot, 'bin/corepack'), ['pack', upstreamPluginPackageManager, '-o', resolve(stagingRoot, 'pnpm.tgz')], { stdio: 'inherit' })
+  if (packed.status !== 0) throw Error('Linux 桌面离线 pnpm 归档失败', { cause: packed.error })
+}
+stageDeviceAgent(resolve(stagingRoot, 'bin'), buildTarget)
 // Both launchers export bin/skillhub.mjs. Ship the actual CLI and check it using
 // the final, pruned Python runtime before Tauri is allowed to bundle resources.
 const skillhub = stageSkillHub(stagingRoot, skillhubArchive.archive, targetPlatform, skillhubArchive.source)
@@ -591,6 +565,15 @@ const launcherSource = resolve(desktopRoot, launcherName)
 const launcherDestination = resolve(stagingRoot, launcherName)
 cpSync(launcherSource, launcherDestination)
 if (targetPlatform !== 'win32') chmodSync(launcherDestination, 0o755)
+// Finish native builds and staging first. Validate and measure exactly the tree
+// handed to Tauri, including generated code, tooling and extracted skill files.
+pruneRuntimeTests(stagingRoot)
+assertWebRuntimeEntryPoints(stagingRoot)
+assertTargetNativePayload(modulesRoot, { platform: targetPlatform, arch: targetArch })
+if (computerUse.available) {
+  if (targetPlatform === 'win32') verifyWindowsCua({ packageRoot: windowsCuaPackageRoot, targetArch, modulesRoot })
+  else verifyCuaHelper({ packageRoot: cuaPackageRoot, targetArch })
+}
 if (targetPlatform === 'win32') assertWindowsRuntimePaths(stagingRoot)
 
 const workbenchClient = verifyWorkbenchClient(resolve(modulesRoot, '@lumo', 'dsh-platform-ui'))
@@ -621,9 +604,7 @@ writeRuntimeSizeReport(stagingRoot, {
 
 console.log(`桌面 runtime 已准备：${buildTarget}，${runtimePackages.length} 个包，Node ${nodeVersion(nodeSource)}，裁剪回收 ${(prunedBytes / 1024 / 1024).toFixed(0)} MB`)
 
-// 构建后复查上游洁净度。暂存副本的 node_modules 是软链回源树的，pnpm 有可能顺着
-// workspace 链接把编译产物写回 deepseek-harness/packages —— 那正是仓库里那批
-// .js/.d.ts/.map 的来路。产物已经落盘才发现，好过打包发出去之后才发现。
+// 构建后复查上游源码与锁文件，确保所有改动都留在 Lumo 或忽略的产物目录。
 runPlatformScript('assert-pristine.mjs', [sourceDshRoot], '构建把产物写回了上游源码树')
 
 function bundlePptPython() {
@@ -632,7 +613,7 @@ function bundlePptPython() {
     ? resolve(pptVenvRoot, 'Scripts', 'python.exe')
     : resolve(pptVenvRoot, 'bin', 'python')
   if (!existsSync(venvPython)) {
-    throw new Error(`无法构建桌面 runtime：PPT Master Python 环境不存在（${pptVenvRoot}）。请先执行 platform/upstream/install-components.sh --target ${buildTarget}`)
+    throw new Error(`无法构建桌面 runtime：PPT Master Python 环境不存在（${pptVenvRoot}）。请先执行 ${targetPlatform === 'linux' ? 'bash platform/desktop/build-linux.sh prepare' : 'platform/upstream/install-components.sh --target ' + buildTarget}`)
   }
   const probe = spawnSync(venvPython, ['-c', [
     'import json, pathlib, site, sys',
@@ -648,6 +629,9 @@ function bundlePptPython() {
   }
   const inspected = JSON.parse(probe.stdout.trim())
   const baseRoot = realpathSync(inspected.base)
+  if (targetPlatform === 'linux' && (['/', '/usr', '/usr/local'].includes(baseRoot) || !baseRoot.includes('/cpython-'))) {
+    throw Error('Linux 桌面包需要 uv 管理的独立 CPython，拒绝复制系统 Python')
+  }
   const sitePackages = realpathSync(inspected.site)
   const versionDirectory = `python${inspected.version}`
   const baseSitePackages = windows
@@ -661,23 +645,24 @@ function bundlePptPython() {
   assertBinaryArchitecture(portableExecutable, 'PPT Master Python')
 
   const baseCopy = copyPortablePythonTree(baseRoot, destination, {
-    preserveLinks: !windows,
+    preserveLinks: targetPlatform === 'darwin',
     filter(source) {
       const rel = relative(baseRoot, source)
       if (rel === '') return true
       if (isDanglingSymlink(source)) return false
       if (source === baseSitePackages || source.startsWith(`${baseSitePackages}${sep}`)) return false
-      return !rel.split(sep).some((part) => part === '__pycache__')
+      return !isTestPath(rel) && !rel.split(sep).includes('__pycache__')
     },
   })
   const runtimeSitePackages = windows
     ? resolve(destination, 'Lib', 'site-packages')
     : resolve(destination, 'lib', versionDirectory, 'site-packages')
   const siteCopy = copyPortablePythonTree(sitePackages, runtimeSitePackages, {
-    preserveLinks: !windows,
+    preserveLinks: targetPlatform === 'darwin',
     filter(source) {
       if (isDanglingSymlink(source)) return false
-      return !relative(sitePackages, source).split(sep).some((part) => part === '__pycache__')
+      const rel = relative(sitePackages, source)
+      return !isTestPath(rel) && !rel.split(sep).includes('__pycache__')
     },
   })
   const runtimePython = windows
@@ -735,10 +720,26 @@ function pruneStagedRuntime() {
     for (const entry of readdirSync(onnxWebDist, { withFileTypes: true })) {
       if (entry.isFile() && entry.name.endsWith('.wasm')) removeFile(join(onnxWebDist, entry.name))
     }
+    const nestedOnnxWebDist = join(modulesRoot, '@xenova', 'node_modules', 'onnxruntime-web', 'dist')
+    if (existsSync(nestedOnnxWebDist)) {
+      for (const entry of readdirSync(nestedOnnxWebDist, { withFileTypes: true })) {
+        if (entry.isFile() && entry.name.endsWith('.wasm')) removeFile(join(nestedOnnxWebDist, entry.name))
+      }
+    }
   } else if (!hasTargetOnnx && existsSync(onnxWebDist)) {
     console.warn(`Lumo: [WARN] onnxruntime-node 缺少 ${buildTarget} 原生 binding，保留 onnxruntime-web WASM fallback`)
   }
-  // 3) 全树死重：sourcemap、测试/文档/示例目录。
+  // 2.5) 当目标平台原生 LibreOfficeKit 存在时，移除 145 MiB 的 WASM 冗余副本。
+  const nativeLokiPkg = join(modulesRoot, '@deepseek-ai', `libreoffice-kit-${targetPlatform}-${targetArch}`)
+  const wasmLokiPkg = join(modulesRoot, '@deepseek-ai', 'libreoffice-kit-wasm')
+  if (existsSync(nativeLokiPkg) && existsSync(wasmLokiPkg)) {
+    removeTree(wasmLokiPkg)
+  }
+  // 2.6) 未启用 Computer Use 时，移除残留的 50 MiB 原生 CUA driver。
+  if (!computerUse.available) {
+    removeTree(join(modulesRoot, '@trycua'))
+  }
+  // 3) sourcemap、文档和示例目录。测试路径统一由 runtime-files.mjs 判断。
   pruneDeadWeight(modulesRoot, removeTree, removeFile, { isPackageRoot: false })
   // 4) Python：密封运行时里用不到 pip/ensurepip/idle/turtle 和解释器自带的单元测试。
   const pythonLibRoot = resolve(stagingRoot, 'python', targetPlatform === 'win32' ? 'Lib' : 'lib')
@@ -779,47 +780,23 @@ function keepOnly(directory, keep, removeTree) {
   }
 }
 
-// 测试/文档/示例目录只在“包根目录”这一层裁：dist/lib 里同名目录往往是真代码——
+// 文档和示例目录只在“包根目录”这一层裁：dist/lib 里同名目录往往是真代码——
 // yaml/dist/doc 是 Document 实现（被 compose/composer.js require），agentic-flow、fastmcp
 // 的 dist/examples 也会被同包引用。之前全树裁剪把 yaml/dist/doc 删掉，直接让
 // @deepseek-ai/dsh-settings-file 在启动时报 Cannot find module '../doc/directives.js'。
 // 包根的判定：该目录自带 package.json（npm 包）或它就是扫描起点（python site-packages）。
 // `scope`：'package-root' 用于 node_modules；'anywhere' 用于 Python site-packages——
-// Python 包没有 package.json 可判包根，而其 tests 目录从不被 import，沿用全树裁剪。
+// Python 包没有 package.json 可判包根，沿用全树裁剪。
 function pruneDeadWeight(directory, removeTree, removeFile, { scope = 'package-root', isPackageRoot = true } = {}) {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name)
     if (entry.isDirectory()) {
-      const prunable = PRUNE_ANYWHERE_DIRECTORY_NAMES.has(entry.name)
+      const prunable = entry.name === '.github'
         || ((scope === 'anywhere' || isPackageRoot) && PRUNE_DIRECTORY_NAMES.has(entry.name))
       if (prunable) removeTree(path)
       else pruneDeadWeight(path, removeTree, removeFile, { scope, isPackageRoot: existsSync(join(path, 'package.json')) })
     } else if (entry.isFile() && (entry.name.endsWith('.map') || entry.name.endsWith('.d.ts') || entry.name.endsWith('.d.cts') || entry.name.endsWith('.d.mts') || entry.name.endsWith('.tsbuildinfo'))) {
       removeFile(path)
-    }
-  }
-}
-
-function assertTargetNativePayload() {
-  const onnxRoot = join(modulesRoot, 'onnxruntime-node', 'bin', 'napi-v6', targetPlatform)
-  if (existsSync(onnxRoot)) {
-    const entries = readdirSync(onnxRoot)
-    if (!entries.includes(targetArch)) {
-      console.warn(`Lumo: [WARN] onnxruntime-node 缺少目标架构 ${targetArch}，继续构建并禁用原生推理`)
-    }
-    if (entries.some((name) => name !== targetArch)) {
-      throw new Error(`无法构建桌面 runtime：onnxruntime-node 仍包含非目标架构：${entries.join(', ')}`)
-    }
-  }
-  const ptyRoot = join(modulesRoot, 'node-pty', 'prebuilds')
-  if (existsSync(ptyRoot)) {
-    const expected = targetNativePty
-    const entries = readdirSync(ptyRoot)
-    if (!entries.includes(expected)) {
-      console.warn(`Lumo: [WARN] node-pty 缺少目标架构 ${expected}，继续构建并禁用 PTY 能力`)
-    }
-    if (entries.some((name) => name !== expected)) {
-      throw new Error(`无法构建桌面 runtime：node-pty 仍包含非目标架构：${entries.join(', ')}`)
     }
   }
 }
@@ -1064,185 +1041,10 @@ function buildLumoUiPlugin() {
   }
 }
 
-// Host 面产物必须在快照上重产：`tsc -b` 只产出 lib/types；Typert 的
-// lib/typert.* 由 ensureDshTypertRemoteProjection 提前独立生成，tsdown
-// host pass 负责包 bundle，不再负责补齐这些投影。上游 master 重构期
-// 根 tsdown.config.ts 的 dsh-root 花括号 entry 会卡死该序，apply.mjs 的
-// LUMO_DSH_TYSDOWN_ENTRY 补丁已在快照上修好入口（synthesize-dsh-libs 补
-// 附加入口形状）。依赖开发树旧 lib 是这个构建链最大的坑——旧产物会同包。
-// 快照的 node_modules 软链指向开发树 packages/*（linkWorkspaceModules），
-// 因此再生产物必须回拷开发树，否则闭包遍历/TS 解析落回旧 lib。
-// Host 应用入口及其依赖先由 refreshDshHostApplicationTypes 按快照重编；
-// 被覆盖的 host 包再由 buildDshHostPackages 单包编译。
-function rebuildDshHostArtifacts() {
-  console.log('重建 DSH host 面产物（tsdown 包，保留已生成的 typert 投影）...')
-  runWorkspaceBinary('.', 'tsdown', ['--env.DSH_BUILD_FACE', 'host'], 'DSH host 面产物重建失败')
-  mirrorSnapshotLibsBackToSource()
-}
-
-/**
- * `@deepseek-ai/dsh-api-<包名>/remote` 的类型面是 typert 生成物（lib/typert.remote-client.*），
- * 不是 tsc 产物，而 `lib/` 是 gitignored —— 全新克隆一个都没有。紧接着的
- * refreshDshHostApplicationTypes 用 `tsc -b --force` 编 apps/cli 与 apps/desktop-host，
- * 这两棵引用图会拉到 client 面的包（remotes / product-analytics 等），它们开头就是
- * `import type {} from '…/remote'`：缺投影时先报 TS2307，随后 ClientRemote 的声明合并
- * 一起失效（.job/.session/.productAnalytics 变成「不存在」，再连出一串参数类型不匹配）。
- *
- * prepare-runtime 在「源树 lib/ 不新鲜」时已经补过这一步；这里再判一次，是因为快照
- * 命中指纹缓存的分支会整段跳过它，而源树被手工清过 lib/ 时也未必走到。
- * 判据落在「解析实际会落到的那棵树上有没有这个文件」，不落在「上游有没有跑过某个步骤」。
- * 快照的 node_modules 软链回源树；源码内的相对引用又会读取快照自身的 lib/。
- * 两棵树都必须齐全，回拷 bundle 时才能保留被覆盖包的 Typert 产物。
- */
-function ensureDshTypertRemoteProjection() {
-  for (const root of new Set([sourceDshRoot, dshRoot])) {
-    if (hasTypertRemoteProjection(root)) continue
-    console.log(`生成 dsh typert 投影（补齐源树与隔离快照的全部 remote 类型：${root}）...`)
-    generateTypertArtifacts(root)
-  }
-}
-
-function refreshDshHostApplicationTypes() {
-  const stage = readFileSync(resolve(dshRoot, '.lumo-stage'), 'utf8').trim()
-  const marker = resolve(dshRoot, '.lumo-host-application-types-stage')
-  const entries = [
-    'apps/cli/lib/types/bin.js',
-    'apps/cli/lib/types/profile-boot.js',
-    'apps/desktop-host/lib/types/index.js',
-    'apps/desktop-host/lib/types/cli.js',
-  ]
-  if (existsSync(marker) && readFileSync(marker, 'utf8').trim() === stage
-    && entries.every((entry) => existsSync(resolve(dshRoot, entry)))) return
-  // Host workspace bundling includes both applications. Their projected output
-  // can predate a new entry such as desktop-host/src/cli.ts; emit their reference
-  // graphs from this snapshot instead of trusting upstream lib/ or buildinfo.
-  rmSync(marker, { force: true })
-  console.log('刷新 DSH Host 应用类型产物（CLI 与 Desktop Host）...')
-  runWorkspaceBinary('.', 'tsc', [
-    '-b', 'apps/cli/tsconfig.json', 'apps/desktop-host/tsconfig.json',
-    '--force', '--pretty', 'false',
-  ], 'DSH Host 应用类型产物刷新失败', [
-    // 全新克隆上这是整张引用图的第一次编译；上游 build:lib:host 对同一步也开 8 GiB
-    // （见 package.json）。Node 默认堆在 macOS arm64 runner 上会耗尽并以 SIGABRT 退出，
-    // 而那看起来像「编译失败」而不是「内存不够」。
-    '--max-old-space-size=8192',
-  ])
-  if (entries.some((entry) => !existsSync(resolve(dshRoot, entry)))) {
-    throw new Error('DSH Host 应用编译成功但打包入口仍缺失；请检查上游应用入口布局')
-  }
-  writeFileSync(marker, `${stage}\n`)
-}
-
-// Compile only the overridden Host programs against projected dependencies.
-// A dual-face package's root config is solution-only, so tsc -p must select
-// tsconfig.host.json explicitly to emit the entry consumed by tsdown.
-function buildDshHostPackages() {
-  console.log('构建 DSH 覆盖层主机包...')
-  for (const directory of overriddenPackageDirectories) {
-    const hostConfig = existsSync(resolve(dshRoot, directory, 'tsconfig.host.json'))
-      ? 'tsconfig.host.json'
-      : directory.startsWith('packages/client/') ? undefined : 'tsconfig.json'
-    if (hostConfig === undefined) continue
-    runWorkspaceBinary(directory, 'tsc', ['-p', hostConfig, '--pretty', 'false'], `${directory} 主机类型产物构建失败`)
-  }
-}
-
-// Client 面整 workspace 重建：host 面里 clientBundle 包被 SKIP_WORKSPACE_BUILD
-// 跳过（其 node 半要靠 client 面补齐——tsdown.client.ts 的契约），只打被点名的
-// 包会漏掉所有 loader 入口包的 node 半（typert-registry / api-gateway /
-// client-modules 的 lib/index.js 曾因此停留在合成再导出形态，default 丢失导致
-// cordis "invalid plugin, received object"——2026-09 的实测根因）。client 面在
-// 修复后的 tsdown.config.ts 下可完整跑通（UNRESOLVED_ENTRY 幻影发生在补丁落地前）。
-function rebuildDshClientArtifacts() {
-  console.log('重建 DSH client 面产物（整 workspace：clientBundle 包 node 半 + 浏览器 bundle）...')
-  runWorkspaceBinary('.', 'tsdown', dshClientBundleArgs(dshRoot), 'DSH client 面产物重建失败')
-  mirrorSnapshotLibsBackToSource()
-}
-
-// 把快照里重产出的 lib/ 回拷到开发库（只覆盖 gitignored 产物；快照为源头）。
-// 快照的 node_modules 软链指向 sourceDshRoot 的 packages/*（linkWorkspaceModules），
-// 两边必须同态，否则 TS 解析与闭包遍历落回旧产物。
-function mirrorSnapshotLibsBackToSource() {
-  if (sourceDshRoot !== resolve(repoRoot, 'deepseek-harness')) {
-    // LUMO_DSH_SOURCE_ROOT 指向外部 checkout 时回拷由用户自行决定
-    console.log('跳过快照产物回拷（LUMO_DSH_SOURCE_ROOT 为外部库）')
-    return
-  }
-  let copied = 0
-  const manifests = spawnSync('git', ['-C', sourceDshRoot, 'ls-files', '-z', '**/package.json', 'package.json'], { encoding: 'utf8' })
-  if (manifests.error !== undefined || manifests.status !== 0) return
-  for (const manifest of manifests.stdout.split('\0').filter(Boolean)) {
-    const packageDir = dirname(resolve(sourceDshRoot, manifest))
-    const snapshotLib = resolve(dshRoot, dirname(manifest), 'lib')
-    if (!existsSync(snapshotLib)) continue
-    const targetLib = join(packageDir, 'lib')
-    rmSync(targetLib, { recursive: true, force: true })
-    cpSync(snapshotLib, targetLib, { recursive: true, dereference: true })
-    copied++
-  }
-  console.log(`DSH 产物已回拷开发库（${copied} 个包）`)
-}
-
-function buildDshClientPackages() {
-  const clientConfigs = overriddenPackageDirectories.flatMap((directory) => {
-    if (existsSync(resolve(dshRoot, directory, 'tsconfig.client.json'))) return [join(directory, 'tsconfig.client.json')]
-    return directory.startsWith('packages/client/') ? [join(directory, 'tsconfig.json')] : []
-  })
-  console.log('构建 DSH 覆盖层客户端包...')
-  runWorkspaceBinary('.', 'tsc', [
-    '-b',
-    ...clientConfigs,
-    '--pretty', 'false',
-  ], 'DSH 客户端类型产物构建失败')
-
-  for (const config of clientConfigs) {
-    const packageDirectory = dirname(config)
-    runWorkspaceBinary(packageDirectory, 'tsdown', dshClientBundleArgs(dshRoot), `${packageDirectory} 客户端包构建失败`)
-  }
-}
-
-function refreshDshClientTypePrerequisites() {
-  const stage = readFileSync(resolve(dshRoot, '.lumo-stage'), 'utf8').trim()
-  const marker = resolve(dshRoot, '.lumo-client-types-stage')
-  const emittedForStage = existsSync(marker) && readFileSync(marker, 'utf8').trim() === stage
-  const configs = dshClientTypeConfigs(dshRoot)
-  // Projected lib/types may belong to an older upstream revision even when
-  // every entry and sourcemap exists. Emit the entire Client graph once per
-  // isolated snapshot; only a successful emit may mark these outputs current.
-  const staleConfigs = emittedForStage
-    ? configs.filter((config) => !hasUsableDshClientTypes(dshRoot, config))
-    : configs
-  if (staleConfigs.length === 0) return
-  rmSync(marker, { force: true })
-  console.log(`刷新 DSH 客户端基础声明（隔离快照：${staleConfigs.length} 个 Client 项目）...`)
-  for (const config of staleConfigs) {
-    // tsc does not remove files that belonged to a deleted source module. Clear
-    // only the generated type tree in the snapshot, otherwise the sourcemap
-    // plugin can still discover an orphaned `.js.map` after a successful emit.
-    rmSync(resolve(dshRoot, dirname(config), 'lib', 'types'), { recursive: true, force: true })
-  }
-  runWorkspaceBinary('.', 'tsc', [
-    '-b', ...staleConfigs,
-    '--force',
-    '--pretty', 'false',
-  ], 'DSH 客户端基础声明刷新失败', [
-    // 与 host 面同一张规模的引用图，同一个 4 GiB 天花板。2026-10-31 的 run
-    // 41213627664 先在 host 面炸（FATAL ERROR: Ineffective mark-compacts near heap
-    // limit，4082 MB / SIGABRT），client 面还没走到；这里预先给足，免得下一轮换到
-    // 这里再炸一次。
-    '--max-old-space-size=8192',
-  ])
-  writeFileSync(marker, `${stage}\n`)
-}
-
-// 快照里的每个 node_modules 都是软链回源树的同一份目录，所以绝不能在快照里跑
-// `pnpm run` —— pnpm 会顺着链接把源树的 workspace 链接重写成指向快照，而快照只有
-// src/、没有构建好的 lib/，下一次 Vite 解析 experimental/webworker-runtime/worker
-// 就崩。直调二进制既跳过了这层重链，也跳过了 registry。
 function runWorkspaceBinary(packageDirectory, binaryName, args, failureMessage, nodeArgs = []) {
   const cwd = resolve(dshRoot, packageDirectory)
   const binary = resolveWorkspaceNodeTool(cwd, dshRoot, binaryName)
-  const result = spawnSync(process.execPath, [...nodeArgs, binary, ...args], { cwd, stdio: 'inherit' })
+  const result = spawnSync(process.execPath, [...nodeArgs, binary, ...args], { cwd, stdio: 'inherit', env: { ...process.env, DSH_CLIENT_TITLE: 'Lumo' } })
   if (result.error !== undefined) throw result.error
   if (result.status !== 0) throw new Error(`${failureMessage}：${String(result.status ?? result.signal)}`)
 }
@@ -1259,42 +1061,12 @@ function runPlatformScript(name, args, failureMessage) {
   if (result.status !== 0) throw new Error(`${failureMessage}：${String(result.status ?? result.signal)}`)
 }
 
-function prepareIsolatedDshRuntime() {
-  if (!existsSync(resolve(sourceDshRoot, 'package.json'))) {
-    throw new Error(`无法构建桌面 runtime：找不到 ${resolve(sourceDshRoot, 'package.json')}`)
-  }
-  runPlatformScript('prepare-runtime.mjs', [sourceDshRoot, dshRoot], 'DSH 隔离运行时准备失败')
-}
-
 function nodeVersion(binary) {
   const result = spawnSync(binary, ['--version'], { encoding: 'utf8' })
   if (result.error !== undefined || result.status !== 0) {
     throw new Error(`无法读取 Node 版本：${binary}`)
   }
   return result.stdout.trim()
-}
-
-function resolveBuildTarget() {
-  const flagIndex = process.argv.indexOf('--target')
-  const fromFlag = flagIndex === -1 ? undefined : process.argv[flagIndex + 1]
-  const fromArg = process.argv.find((value) => value.startsWith('--target='))?.slice('--target='.length)
-  const requested = fromFlag ?? fromArg ?? process.env['LUMO_DESKTOP_TARGET']
-  if (requested === undefined) {
-    if (hostPlatform() !== 'darwin' && hostPlatform() !== 'win32') {
-      throw new Error(`桌面 runtime 只能在 macOS 或 Windows 上构建（当前宿主 ${hostPlatform()}）`)
-    }
-    return hostPlatform() === 'win32'
-      ? 'win-x64'
-      : `darwin-${hostArch() === 'arm64' ? 'arm64' : 'x64'}`
-  }
-  if (!SUPPORTED_TARGETS.includes(requested)) {
-    throw new Error(`不支持的桌面构建目标：${requested}（可用：${SUPPORTED_TARGETS.join(', ')}）`)
-  }
-  const expectedHost = requested.startsWith('win-') ? 'win32' : 'darwin'
-  if (hostPlatform() !== expectedHost) {
-    throw new Error(`${requested} 必须在 ${expectedHost === 'win32' ? 'Windows' : 'macOS'} 上构建（当前宿主 ${hostPlatform()}）`)
-  }
-  return requested
 }
 
 function findPortableNode() {
@@ -1426,25 +1198,13 @@ function stageNodeTooling(nodeBinary, binDir, libDir) {
   console.log(`桌面 runtime 已注入 corepack/npm/pnpm shim（${binDir}）`)
 }
 
-function curl(url, destination) {
-  // 与 SkillHub 归档同一类单点：只试一个地址、短窗口，DNS 抖动即构建失败。
-  // 口径与 skillhub-tooling.mjs 一致 —— 只对连接类失败退避重试（--retry-connrefused），
-  // 404 这类永久性错误立刻失败，不靠退避硬扛。
-  const result = spawnSync('curl', [
-    '-fsSL', '--retry', '4', '--retry-connrefused', '--retry-delay', '5', '--retry-max-time', '240',
-    '--connect-timeout', '20', '--max-time', '300', '-o', destination, url,
-  ], { encoding: 'utf8', timeout: 360_000 })
-  if (result.error !== undefined || result.status !== 0) {
-    throw new Error(`下载失败：${url}\n${result.stderr || result.error?.message || ''}`.trim())
-  }
-}
-
 function isPortableRuntimeBinary(candidate) {
   if (targetPlatform === 'win32') {
     if (!candidate.toLowerCase().endsWith('.exe')) return false
     const inspect = spawnExecutable(candidate, ['--version'], { encoding: 'utf8' })
     return inspect.error === undefined && inspect.status === 0
   }
+  if (targetPlatform === 'linux') return checkLinuxLinks(candidate, dirname(dirname(candidate)))
   const inspect = spawnExecutable('/usr/bin/otool', ['-L', candidate], { encoding: 'utf8' })
   if (inspect.status !== 0 || inspect.error !== undefined) return false
   return !hasNonSystemDarwinDependency(inspect.stdout)
@@ -1454,6 +1214,7 @@ function isPortableRuntimeBinary(candidate) {
 // 「x64 包」——打包成功、能分发、在 Intel 上直接起不来，且错误信息不指向架构。
 function assertBinaryArchitecture(binary, label) {
   if (targetPlatform === 'win32') return
+  if (targetPlatform === 'linux') return assertLinuxX64(binary, label)
   const inspect = spawnSync('/usr/bin/lipo', ['-archs', binary], { encoding: 'utf8' })
   if (inspect.error !== undefined || inspect.status !== 0) {
     throw new Error(`无法读取 ${label} 的架构（lipo -archs）：${binary}\n${inspect.stderr ?? ''}`.trim())

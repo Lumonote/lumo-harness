@@ -570,6 +570,11 @@ manifest 格式为 JSON 而非 YAML：签名覆盖的是上传的原始字节，
 - 联邦：多集群 namespace 隔离 + 跨集群同步，信任仍靠制品签名（非仅网络）。
 - **发现用 watch 事件驱动，不轮询**；**元数据强一致（Nacos Raft），心跳快路径（TTL 秒级过期）**。
 
+> **桌面调度实现偏离（2026-11-29）**：出站 mTLS 桌面连接目前没有 Gateway→Nacos Naming 投影。
+> Scheduler 暂通过治理服务的受保护租约目录合并桌面候选，再应用集群、驻留和容量门禁；集群服务继续使用 Nacos。
+> 设备只提供绑定所有者的 `desktop-task`，以有效网关租约、策略代际和运行器就绪共同决定接单，排空存活与可调度分开。
+> 尚未完成桌面 Naming/watch 目标；后续统一投影不得取消这些权威检查。见[实施记录](./distributed-collaboration-implementation-2026-11-28.md)。
+
 ### 6.2 Scheduler 调度（放置 + 并发闸 + 容错）
 
 - **放置算法**：`score = w1*constraintMatch(requires,node) + w2*affinityGain(靠数据/靠队友) + w3*(1-node.load) − w4*crossAZcost`，只在有空闲 AgentSlot 且满足 `requires` 的节点候选。

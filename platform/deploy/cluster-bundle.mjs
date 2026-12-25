@@ -108,6 +108,7 @@ function schedulerEnv() {
   return {
     ...process.env,
     LUMO_INSTANCE: `scheduler-${clusterId}`,
+    LUMO_ADAPTER_REGISTRY_URL: process.env.LUMO_ADAPTER_REGISTRY_URL || '',
     LUMO_LISTEN: ':8083',
     // 集群本地调度器同样参与全局选主；当上全局 leader 时，其他副本按这个地址转发。
     // 主机名是 compose 给本 bundle 容器挂的网络别名（scheduler-cluster-a/b）。
@@ -134,6 +135,7 @@ function nodeEnv() {
     LUMO_PATCH_PATH: `/var/lib/lumo/dsh/${nodeId}/lumo.patch.yml`,
     LUMO_SESSION_LOG_SPOOL_DIR: `${process.env.LUMO_SESSION_LOG_SPOOL_DIR || "/var/lib/lumo/session-spool"}/${nodeId}`,
     LUMO_ROLE: 'node',
+    LUMO_RUNTIME_HEALTH_PORT: '8101',
     LUMO_SEAM_MODE: 'host',
     LUMO_SEAM_BIND: '0.0.0.0',
     LUMO_SEAM_PORT: '8090',
@@ -164,6 +166,7 @@ function agentEnv() {
     LUMO_PATCH_PATH: `/var/lib/lumo/dsh/${agentId}/lumo.patch.yml`,
     LUMO_SESSION_LOG_SPOOL_DIR: `${process.env.LUMO_SESSION_LOG_SPOOL_DIR || "/var/lib/lumo/session-spool"}/${agentId}`,
     LUMO_ROLE: 'agent',
+    LUMO_RUNTIME_HEALTH_PORT: '8102',
     LUMO_SEAM_MODE: 'proxy',
     LUMO_SEAM_ENDPOINTS: 'http://127.0.0.1:8090',
     LUMO_SUBAGENT_HOST_TOKENS: JSON.stringify({ [nodeId]: subagentToken }),

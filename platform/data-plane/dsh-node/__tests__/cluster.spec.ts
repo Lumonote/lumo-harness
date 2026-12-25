@@ -20,3 +20,11 @@ describe('cluster runtime assembly', () => {
     expect(() => clusterWiring({ LUMO_LEDGER_TRANSPORT: 'invalid' }, 'cluster', 'node')).toThrow('LUMO_LEDGER_TRANSPORT')
   })
 })
+
+it('enables dedicated seam discovery and enforcement only when configured', () => {
+  const env = { LUMO_NACOS_ADDR: 'http://nacos', LUMO_NACOS_SEAM_SERVICE: 'seams', LUMO_SEAM_BUDGET_MODE: 'enforce' }
+  expect(clusterWiring(env, 'cluster', 'node')).toMatchObject({ budgetMode: 'enforce',
+    discovery: { serviceName: 'seams', groupName: 'DEFAULT_GROUP', clusterId: 'default' } })
+  expect(() => clusterWiring({ ...env, LUMO_NACOS_SERVICE: 'seams' }, 'cluster', 'node')).toThrow('dedicated')
+  expect(() => clusterWiring({ ...env, LUMO_SEAM_BUDGET_MODE: 'ignore' }, 'cluster', 'node')).toThrow('BUDGET_MODE')
+})

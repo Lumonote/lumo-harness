@@ -55,7 +55,7 @@ func (s *Store) MigratableActiveTasks(ctx context.Context, clusterIDs []string) 
 	rows, err := s.pool.Query(ctx, `
 		SELECT t.task_id, t.realm, COALESCE(NULLIF(t.assigned_cluster_id,''),NULLIF(n.cluster_id,''),t.cluster_id), COALESCE(t.node_id, ''), t.attempt, t.state, t.avoid_nodes
 		FROM scheduler_tasks t LEFT JOIN scheduler_nodes n ON n.node_id=t.node_id AND n.realm=t.realm
-		WHERE t.state = ANY($1) AND COALESCE(NULLIF(t.assigned_cluster_id,''),NULLIF(n.cluster_id,''),t.cluster_id) = ANY($2)
+		WHERE t.required_node_id='' AND t.state = ANY($1) AND COALESCE(NULLIF(t.assigned_cluster_id,''),NULLIF(n.cluster_id,''),t.cluster_id) = ANY($2)
 		ORDER BY task_id`, MigratableStates(), clusterIDs)
 	if err != nil {
 		return nil, fmt.Errorf("scheduler: 查询可漂移任务失败: %w", err)
@@ -153,12 +153,19 @@ type MigrationResult struct {
 //
 // 台账与状态在同一事务内落库：分开写会出现「任务已经被搬走但没人知道为什么」的
 // 窗口，而台账的全部价值就在于解释那次搬家。
-func (s *Store) MigrateTask(ctx context.Context, rec MigrationRecord) (MigrationResult, error) {
+func (s *Store) MigrateTask(ctx context.Context, lease *domain.Lease, rec MigrationRecord) (MigrationResult, error) {
 	tx, err := s.beginWork(ctx)
 	if err != nil {
 		return MigrationResult{}, fmt.Errorf("scheduler: 开启事务失败: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	// 只有全局任期能作出跨集群、不可逆的裁决。必须校验采集证据前的那一代。
+	if lease == nil || lease.Scope != "" {
+		return MigrationResult{}, &domain.FencedOutError{}
+	}
+	if err := checkFencing(ctx, tx, lease); err != nil {
+		return MigrationResult{}, err
+	}
 
 	// 先取当前行并加锁。反亲和名单必须读出来再改（列是 TEXT，SQL 侧拼 JSON
 	// 会在存量内容不是规范形式时写出坏 JSON）。
@@ -171,7 +178,7 @@ func (s *Store) MigrateTask(ctx context.Context, rec MigrationRecord) (Migration
 	err = tx.QueryRow(ctx, `
 		SELECT state, attempt, COALESCE(NULLIF(assigned_cluster_id,''),
 		 (SELECT NULLIF(n.cluster_id,'') FROM scheduler_nodes n WHERE n.node_id=t.node_id AND n.realm=t.realm),cluster_id), avoid_nodes
-		FROM scheduler_tasks t WHERE task_id = $1 FOR UPDATE OF t`, rec.TaskID).
+		FROM scheduler_tasks t WHERE task_id = $1 AND required_node_id='' AND realm=$2 AND node_id=$3 FOR UPDATE OF t`, rec.TaskID, rec.Realm, rec.FromNodeID).
 		Scan(&state, &attempt, &fromClus, &avoidNodes)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return MigrationResult{}, nil

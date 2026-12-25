@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { JobControlExecutor } from '../src/executor.ts'
 import type { JobControlInbox, LocalJobSnapshot, PendingJobControl } from '../src/pg-job-control.ts'
@@ -20,6 +20,21 @@ class FakeInbox implements JobControlInbox {
 }
 
 describe('JobControlExecutor', () => {
+  it('releases failed registrations without overwriting a live cancellation handle', async () => {
+    const inbox = new FakeInbox()
+    const executor = new JobControlExecutor('node', { list: () => [], kill: () => 'requested' }, inbox)
+    const partial = { sessionRef: 'parent', jobId: 'child' }
+    const snapshot = { kind: 'subagent', label: 'work', status: 'running' as const, startedAt: 1 }
+    const cancel = vi.fn()
+    vi.spyOn(inbox, 'record').mockRejectedValueOnce(new Error('commit failed'))
+    await expect(executor.register(partial, snapshot, vi.fn())).rejects.toThrow('commit failed')
+    const ref = await executor.register(partial, snapshot, cancel)
+    await expect(executor.register(partial, snapshot, vi.fn())).rejects.toThrow('already registered')
+    inbox.pending = [{ correlationId: 'stop', ref, command: 'kill', reason: 'requested' }]
+    await executor.drainOnce()
+    expect(cancel).toHaveBeenCalledExactlyOnceWith('requested')
+  })
+
   it('exports only session-owned jobs as node-addressed JobRefs', async () => {
     const inbox = new FakeInbox()
     const registry = {
@@ -118,4 +133,24 @@ describe('JobControlExecutor', () => {
       { ref, kind: 'subagent', label: 'research', status: 'killed', startedAt: 1, finishedAt: 2 },
     ])
   })
+  it('does not acknowledge a subagent stop until its durable intent commits', async () => {
+    const inbox = new FakeInbox()
+    const executor = new JobControlExecutor('node-a', { list: () => [], kill: () => 'requested', onJobsChanged: () => () => {}, onJobDone: () => () => {} }, inbox)
+    const commit = Promise.withResolvers<void>()
+    const cancel = vi.fn(async () => { await commit.promise })
+    const ref = await executor.register({ sessionRef: 'parent', jobId: 'child' }, { kind: 'subagent', label: 'task', status: 'running', startedAt: 1 }, cancel)
+    const command: PendingJobControl = { correlationId: 'cancel-child', ref, command: 'kill', reason: 'user cancelled' }
+    inbox.pending = [command]
+    const first = executor.drainOnce()
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(1))
+    expect(inbox.acknowledged).toEqual([])
+    commit.reject(new Error('database unavailable'))
+    await expect(first).rejects.toThrow('database unavailable')
+    expect(inbox.acknowledged).toEqual([])
+    cancel.mockResolvedValue(undefined)
+    inbox.pending = [command]
+    await executor.drainOnce()
+    expect(inbox.acknowledged).toEqual(['cancel-child'])
+  })
+
 })

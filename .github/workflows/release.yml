@@ -58,20 +58,43 @@ permissions:
 
 jobs:
   source-identity:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       upstream-sha: ${{ steps.upstream.outputs.sha }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v5
         with:
-          node-version: '24'
+          node-version: '24.22.3'
       - name: Require formal tag and product versions to agree
         if: startsWith(github.ref, 'refs/tags/v')
         run: node platform/tools/verify-release-version.mjs
-      - name: Resolve upstream master once for this release
+      # 输出 platform/dsh-pin.json 钉住的 SHA（不再现解析 master；升级见 docs/dsh-compat.md）
+      - name: Resolve pinned upstream dsh commit for this release
         id: upstream
         run: node platform/tools/resolve-upstream-ref.mjs
+      - name: Read previous published release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh api --paginate --slurp 'repos/{owner}/{repo}/releases?per_page=100' > "$RUNNER_TEMP/releases.json"
+      - name: Rehearse previous migrations, upgrade and independent database restore
+        if: startsWith(github.ref, 'refs/tags/v')
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          docker pull pgvector/pgvector:pg16
+          node platform/tools/release-rollback.mjs rehearse "$RUNNER_TEMP/releases.json" "$RUNNER_TEMP/drill.json"
+      - name: Retain only migration and recovery evidence
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v6
+        with:
+          name: release-recovery
+          path: ${{ runner.temp }}/drill.json
+          if-no-files-found: error
+          retention-days: 30
 
   basic-validation:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -86,6 +109,51 @@ jobs:
     uses: ./.github/workflows/cluster-acceptance.yml
     with:
       upstream_ref: ${{ needs.source-identity.outputs.upstream-sha }}
+
+  # 原生架构构建服务端运行树，与集群镜像使用同一 Dockerfile 和上游 pin。
+  server:
+    needs: source-identity
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: deepseek-ai/deepseek-harness
+          ref: ${{ needs.source-identity.outputs.upstream-sha }}
+          fetch-depth: 0
+          path: deepseek-harness
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24.22.3'
+      # Skill snapshots are git-ignored; populate the Docker context on clean runners.
+      - name: Prepare pinned skill snapshots
+        shell: bash
+        run: bash platform/upstream/install-components.sh --snapshots-only
+      - name: Build and package the server runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --target dsh-node -f platform/data-plane/dsh-node/Dockerfile -t lumo-server-release .
+          container="$(docker create lumo-server-release)"
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          mkdir -p "$RUNNER_TEMP/lumo-server-tree"
+          docker cp "$container:/workspace/." "$RUNNER_TEMP/lumo-server-tree/"
+          node platform/tools/remote/pack-server.mjs --tree "$RUNNER_TEMP/lumo-server-tree" --os linux --arch '${{ matrix.arch }}' --out dist-server
+      - name: Upload Linux server bundle
+        uses: actions/upload-artifact@v6
+        with:
+          name: lumo-server-linux-${{ matrix.arch }}
+          path: dist-server/lumo-server-*.tar.gz*
+          if-no-files-found: error
+          retention-days: 7
   # 桌面安装包。build.sh 的 build_desktop 要求 target == 宿主平台/架构
   # （native wheel 与 Rust 壳都不可跨架构），所以每个 target 必须有自己的 runner。
   desktop:
@@ -130,9 +198,17 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v5
         with:
-          node-version: '24'
+          # Match the packaged runtime and pinned upstream engine requirement.
+          # A major-only range can select an older cached Node on Intel runners.
+          node-version: '24.22.3'
           cache: 'pnpm'
           cache-dependency-path: platform/pnpm-lock.yaml
+
+      - name: Setup Go for managed desktop agent
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.25.x'
+          cache-dependency-path: platform/control-plane/registry/go.sum
 
       - name: Select signed or unsigned desktop packaging
         id: signing-mode
@@ -185,11 +261,11 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/.cargo/bin
-          key: cargo-tauri-cli-${{ runner.os }}-${{ runner.arch }}
+          key: cargo-tauri-cli-2.11.2-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install tauri CLI
         if: steps.tauri-cli-cache.outputs.cache-hit != 'true'
-        run: cargo install tauri-cli --version "^2.0.0" --locked
+        run: cargo install tauri-cli --version "=2.11.2" --locked
 
       # NSIS 由 Tauri 官方下载并校验；与 Cargo 编译缓存分开保存，避免每次构建
       # 都依赖 GitHub Release 下载。useLocalToolsDir 将工具放到 target/.tauri。
@@ -297,6 +373,23 @@ jobs:
           LUMO_RELEASE_SIGNING_REQUIRED: ${{ steps.signing-mode.outputs.required }}
         run: ./platform/build.sh --targets ${{ matrix.target }}
 
+      - name: Package macOS server from the verified native runtime
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          target='${{ matrix.target }}'
+          test "$(git -C deepseek-harness rev-parse HEAD)" = '${{ needs.source-identity.outputs.upstream-sha }}'
+          node platform/tools/remote/pack-server.mjs --runtime platform/desktop/lumo-runtime --os darwin --arch "${target#darwin-}" --out dist-server
+
+      - name: Upload macOS server bundle
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v6
+        with:
+          name: lumo-server-${{ matrix.target }}
+          path: dist-server/lumo-server-*.tar.gz*
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Prepare next measured runtime size baseline
         shell: bash
         run: |
@@ -317,6 +410,16 @@ jobs:
           git rev-parse HEAD > platform/desktop/target/release/source-evidence/platform-commit.txt
           git -C deepseek-harness rev-parse HEAD > platform/desktop/target/release/source-evidence/upstream-commit.txt
           test "$(cat platform/desktop/target/release/source-evidence/upstream-commit.txt)" = '${{ needs.source-identity.outputs.upstream-sha }}'
+
+      - name: Record resolved native toolchain and lock inputs
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -euo pipefail
+          node platform/tools/release-rollback.mjs toolchain '${{ matrix.target }}' \
+            "$(cd platform && pnpm --version)" "$(cd deepseek-harness && pnpm --version)" \
+            "$(go env GOVERSION)" "$(rustc --version)" "$(cargo --version)" "$(cargo tauri --version)" \
+            "$(uv --version)" "$("$LUMO_PPT_BOOTSTRAP_PYTHON" --version)"
 
       - name: Preserve runtime size and release evidence
         if: always()
@@ -372,42 +475,78 @@ jobs:
 
   # 只在 tag 上运行：桌面包和完整集群验收全部成功后才发布 Release。
   release:
+    concurrency:
+      group: github-release-writer-${{ github.ref }}
+      cancel-in-progress: false
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [basic-validation, desktop, cluster-validation]
-    runs-on: ubuntu-latest
+    needs: [basic-validation, desktop, server, cluster-validation]
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      # 本 job 只做「取产物 + 发布」，但要读 CHANGELOG.md 与 release-notes.sh 生成正文。
+      # 验证升级演练绑定的上版标签、SQL 和本次提交。
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Download artifacts
         uses: actions/download-artifact@v7
         with:
           path: artifacts
 
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24.22.3'
+
+      - name: Collect all server targets and generate download checksums
+        run: |
+          set -euo pipefail
+          mkdir -p server-bundles
+          for target in linux-x64 linux-arm64 darwin-x64 darwin-arm64; do
+            name="lumo-server-${GITHUB_REF_NAME#v}-$target.tar.gz"
+            test -f "artifacts/lumo-server-$target/$name"
+            cp "artifacts/lumo-server-$target/$name" "server-bundles/$name"
+            cp "artifacts/lumo-server-$target/$name.sha256" "server-bundles/$name.sha256"
+          done
+          (cd server-bundles && cat ./*.tar.gz.sha256 | sha256sum --check)
+          node platform/tools/remote/pack-server.mjs --sums server-bundles
+
+      - uses: azure/setup-helm@v5
+      - name: Package the version-checked Helm chart
+        run: |
+          set -euo pipefail
+          helm package platform/deploy/helm/lumo-platform --destination artifacts
+          cd artifacts
+          chart="lumo-platform-${GITHUB_REF_NAME#v}.tgz"
+          sha256sum "$chart" > "$chart.sha256"
+
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          files=()
+          files=("artifacts/lumo-platform-${GITHUB_REF_NAME#v}.tgz" "artifacts/lumo-platform-${GITHUB_REF_NAME#v}.tgz.sha256")
           while IFS= read -r f; do files+=("$f"); done < <(
-            find artifacts -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.release.json' \) | sort
+            find artifacts/lumo-desktop-* artifacts/desktop-evidence-* -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.release.json' \) | sort
           )
-          test "${#files[@]}" -gt 0 || { echo "没有可发布的安装包" >&2; exit 1; }
+          while IFS= read -r f; do files+=("$f"); done < <(
+            find server-bundles -type f \( -name 'lumo-server-*.tar.gz' -o -name '*.sha256' -o -name 'SHA256SUMS' \) | sort
+          )
+          gh api --paginate --slurp 'repos/{owner}/{repo}/releases?per_page=100' > "$RUNNER_TEMP/releases.json"
+          node platform/tools/release-rollback.mjs seal "$RUNNER_TEMP/releases.json" artifacts/release-recovery/drill.json "${files[@]}"
+          files+=(lumo-release.json LUMO-SHA256SUMS)
           printf '发布 %s 个文件：\n' "${#files[@]}"
           printf '  %s\n' "${files[@]}"
           # 正文与 changelog-release.yml 同源：都取 CHANGELOG.md 的对应小节，
           # 而不是 GitHub 自动生成的 notes —— 后者在 release 被删后重建时会悄悄替换掉 CHANGELOG。
           bash .github/scripts/release-notes.sh "${GITHUB_REF_NAME#v}" > "$RUNNER_TEMP/notes.md"
-          # 同一 tag 重跑时不因 release 已存在而失败，改为覆盖上传并同步正文。
-          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" "${files[@]}" --clobber
-            gh release edit "${GITHUB_REF_NAME}" --draft=false --notes-file "$RUNNER_TEMP/notes.md"
-          else
-            gh release create "${GITHUB_REF_NAME}" \
-              --title "${GITHUB_REF_NAME}" \
-              --notes-file "$RUNNER_TEMP/notes.md" \
-              "${files[@]}"
+          # 只允许覆盖草稿。已发布版本保留原文件，回滚时可用新版本记录的摘要复验。
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft \
+              --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
           fi
+          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq '.isDraft')" = true
+          gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
+          gh api --paginate --slurp 'repos/{owner}/{repo}/releases?per_page=100' > "$RUNNER_TEMP/uploaded.json"
+          node platform/tools/release-rollback.mjs verify-draft "$RUNNER_TEMP/uploaded.json"
+          gh release edit "$GITHUB_REF_NAME" --draft=false --notes-file "$RUNNER_TEMP/notes.md"

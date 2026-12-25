@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -116,6 +117,7 @@ type TokenUsageAggregates struct {
 
 // TokenUsageResponse is the operator-facing LLM token report.
 type TokenUsageResponse struct {
+	Realm       string              `json:"realm,omitempty"`
 	From        string              `json:"from"`
 	To          string              `json:"to"`
 	Totals      TokenUsageTotals    `json:"totals"`
@@ -137,7 +139,7 @@ type Source interface {
 // TokenUsageSource provides the fixed llm.tokens aggregates used by the operator report.
 // It is separate from Source so existing aggregate-only sources remain compatible.
 type TokenUsageSource interface {
-	AggregateTokens(ctx context.Context, fromDay, toDay string) (TokenUsageAggregates, error)
+	AggregateTokens(ctx context.Context, fromDay, toDay, realm string) (TokenUsageAggregates, error)
 }
 
 // Service 是查询服务。
@@ -177,7 +179,7 @@ func (s *Service) Aggregate(ctx context.Context, fromDay, toDay, projectID strin
 }
 
 // AggregateTokens returns daily totals and the top 10 models, users, and projects.
-func (s *Service) AggregateTokens(ctx context.Context, fromDay, toDay string) (TokenUsageResponse, error) {
+func (s *Service) AggregateTokens(ctx context.Context, fromDay, toDay, realm string) (TokenUsageResponse, error) {
 	if err := validateTokenUsageRange(fromDay, toDay); err != nil {
 		return TokenUsageResponse{}, err
 	}
@@ -185,7 +187,7 @@ func (s *Service) AggregateTokens(ctx context.Context, fromDay, toDay string) (T
 	if !ok {
 		return TokenUsageResponse{}, ErrTokenUsageUnavailable
 	}
-	aggregates, err := source.AggregateTokens(ctx, fromDay, toDay)
+	aggregates, err := source.AggregateTokens(ctx, fromDay, toDay, realm)
 	if err != nil {
 		return TokenUsageResponse{}, err
 	}
@@ -202,7 +204,8 @@ func (s *Service) AggregateTokens(ctx context.Context, fromDay, toDay string) (T
 		aggregates.TopProjects = []ProjectTokenUsage{}
 	}
 	response := TokenUsageResponse{
-		From: fromDay, To: toDay,
+		Realm: realm,
+		From:  fromDay, To: toDay,
 		Daily: aggregates.Daily, TopModels: aggregates.TopModels,
 		TopUsers: aggregates.TopUsers, TopProjects: aggregates.TopProjects,
 	}
@@ -241,17 +244,50 @@ func (s *Service) AggregateHandler() http.HandlerFunc {
 	}
 }
 
+// The control-plane middleware authenticates the calling service. Only its
+// verified account headers can grant access. Never take a realm from the URL.
+func reportRealm(r *http.Request) (string, bool) {
+	for _, key := range []string{"X-Lumo-User", "X-Lumo-Realm", "X-Lumo-Roles"} {
+		if len(r.Header.Values(key)) != 1 || strings.TrimSpace(r.Header.Get(key)) == "" {
+			return "", false
+		}
+	}
+	realm := r.Header.Get("X-Lumo-Realm")
+	if realm != strings.TrimSpace(realm) || strings.Contains(realm, ",") {
+		return "", false
+	}
+	admin := false
+	for _, role := range strings.Split(r.Header.Get("X-Lumo-Roles"), ",") {
+		switch strings.TrimSpace(role) {
+		case "platform_admin":
+			return "", true
+		case "realm_admin", "admin":
+			admin = true
+		}
+	}
+	return realm, admin
+}
+
 // TokenUsageHandler exposes GET /v1/usage/tokens?from=&to= for operator reporting.
 func (s *Service) TokenUsageHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		realm, allowed := reportRealm(r)
+		if !allowed {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin access required"})
+			return
+		}
 		query := r.URL.Query()
+		if len(query) != 2 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "only from and to are supported"})
+			return
+		}
 		fromValues, toValues := query["from"], query["to"]
 		if len(fromValues) != 1 || len(toValues) != 1 || fromValues[0] == "" || toValues[0] == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "from 与 to 各需提供一次，格式 YYYY-MM-DD"})
 			return
 		}
-		response, err := s.AggregateTokens(r.Context(), fromValues[0], toValues[0])
+		response, err := s.AggregateTokens(r.Context(), fromValues[0], toValues[0], realm)
 		if err != nil {
 			if errors.Is(err, ErrInvalidRange) {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})

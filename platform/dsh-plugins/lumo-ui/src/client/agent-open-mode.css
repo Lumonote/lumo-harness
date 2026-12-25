@@ -1,0 +1,119 @@
+.lumo-agent-open-mode {
+  container: agent-open-mode / inline-size;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  min-width: 0;
+}
+.lumo-agent-open-mode > label {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  padding: 10px;
+  gap: 14px;
+  cursor: pointer;
+  user-select: none;
+  color: var(--lumo-ink);
+  border: 1px solid var(--lumo-line-strong);
+  background: var(--lumo-bg);
+  border-radius: 16px;
+  transition: border-color .14s ease, box-shadow .14s ease;
+}
+.lumo-agent-open-mode > label:hover { border-color: var(--lumo-faint); }
+.lumo-agent-open-mode > label:has(:checked) {
+  border-color: currentColor;
+  box-shadow: 0 0 0 1px currentColor;
+}
+.lumo-agent-open-mode > label:has(:focus-visible) {
+  outline: 2px solid var(--dsw-alias-border-focus, var(--lumo-cyan));
+  outline-offset: 4px;
+}
+.lumo-agent-open-mode[aria-disabled=true] > label { cursor: not-allowed; opacity: .58; }
+.lumo-agent-open-mode input[type=radio] {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  cursor: inherit;
+}
+.lumo-mode-label {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 4px 10px;
+  align-items: center;
+  line-height: 1.4;
+  padding: 0 6px 5px;
+}
+.lumo-mode-label strong { font-size: 15px; font-weight: 600; }
+.lumo-mode-label > :last-child { grid-column: 2; font-size: 13px; color: var(--lumo-muted); }
+.lumo-mode-label path { visibility: hidden; }
+:checked ~ .lumo-mode-label circle { fill: currentColor; stroke: currentColor; }
+:checked ~ .lumo-mode-label path { visibility: visible; }
+.lumo-mode-preview {
+  --example-bubble: color-mix(in srgb, var(--lumo-ink) 6%, var(--lumo-panel));
+  --example-link: color-mix(in srgb, var(--dsw-alias-state-business-primary, SlateBlue) 65%, SlateBlue);
+  --example-node: color-mix(in srgb, var(--lumo-cyan) 9%, var(--lumo-panel));
+  --example-success: var(--dsw-alias-state-success-primary, SeaGreen);
+  --example-send: color-mix(in srgb, var(--example-success) 50%, var(--lumo-panel));
+  display: block;
+  padding: 11px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--lumo-panel) 60%, var(--lumo-bg));
+}
+.lumo-mode-window {
+  display: block;
+  background: var(--ui-field, var(--lumo-bg));
+  border-radius: 10px;
+  border: 1px solid var(--lumo-line-strong);
+  overflow: hidden;
+}
+.lumo-mode-window > svg { display: block; width: 100%; height: auto; }
+.lumo-agent-open-mode > label:first-child .lumo-mode-window > svg { background: var(--lumo-panel); }
+.lumo-mode-bar, .lumo-mode-bar > span { display: flex; align-items: center; }
+.lumo-mode-bar {
+  padding: 4px 6px 0;
+  gap: 9px;
+  color: var(--lumo-faint);
+  border-bottom: 1px solid var(--lumo-line);
+}
+.lumo-mode-bar > span {
+  min-width: 0;
+  gap: 5px;
+  background: var(--lumo-panel);
+  border-radius: 6px 6px 0 0;
+  padding: 4px 8px;
+  line-height: 1.35;
+  font-size: 11px;
+}
+.lumo-mode-bar > span > :nth-child(2) {
+  color: var(--lumo-ink);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.lumo-mode-bar .lumo-engine-logo {
+  width: 13px;
+  height: 13px;
+  border: none;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+}
+@container agent-open-mode (max-width: 540px) {
+  .lumo-agent-open-mode > label { gap: 10px; padding: 6px; border-radius: 12px; }
+  .lumo-mode-preview { padding: 0; }
+  .lumo-mode-label { column-gap: 6px; }
+  .lumo-mode-label > :last-child { font-size: 12px; }
+  .lumo-mode-bar > span { font-size: 10px; padding: 3px 4px; }
+  .lumo-mode-bar > svg, .lumo-mode-bar > span > svg { display: none; }
+}
+@container agent-open-mode (max-width: 410px) {
+  .lumo-mode-label > :last-child { grid-column: 1 / -1; }
+}
+@media (max-height: 680px) {
+  .lumo-mode-bar { display: none; }
+  .lumo-agent-open-mode > label { gap: 6px; padding: 6px; }
+  .lumo-mode-label { padding-bottom: 0; }
+}

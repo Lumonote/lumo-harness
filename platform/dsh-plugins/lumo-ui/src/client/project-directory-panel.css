@@ -4,10 +4,10 @@
 .lumo-project-directory-summary { display: flex; flex-wrap: wrap; gap: 12px 24px; color: var(--lumo-muted); font-size: 13px; }
 .lumo-project-directory-summary strong { margin-left: 6px; color: var(--lumo-ink); font-variant-numeric: tabular-nums; }
 .lumo-project-directory-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
-.lumo-project-directory-filters label { display: grid; gap: 6px; color: var(--lumo-muted); font-size: 12px; }
+.lumo-project-directory-filters label { display: grid; min-width: 0; gap: 6px; color: var(--lumo-muted); font-size: 12px; }
 .lumo-project-directory-filters .lumo-project-directory-search { flex: 1 1 220px; }
 .lumo-project-directory-filters input,
-.lumo-project-directory-filters select { min-height: 36px; width: 100%; padding: 7px 10px; border: 1px solid var(--lumo-line); border-radius: 8px; color: var(--lumo-ink); background: var(--lumo-panel); font: inherit; }
+.lumo-project-directory-filters select { box-sizing: border-box; min-width: 0; max-width: 100%; min-height: 36px; width: 100%; padding: 7px 10px; border: 1px solid var(--lumo-line); border-radius: 8px; color: var(--lumo-ink); background: var(--lumo-panel); font: inherit; }
 .lumo-project-directory-filters input:focus-visible,
 .lumo-project-directory-filters select:focus-visible { outline: 2px solid var(--lumo-mint); outline-offset: 1px; }
 .lumo-project-directory-list { display: grid; }

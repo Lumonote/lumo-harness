@@ -1,0 +1,68 @@
+.lumo-view-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 9px;
+  margin-inline-start: auto;
+  border: 1px solid var(--lumo-line);
+  background: var(--lumo-bg);
+}
+.lumo-view-toggle button, .lumo-terminal-tabs button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: transparent;
+  color: var(--lumo-muted);
+  border: 0;
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: 6px;
+  white-space: nowrap;
+  line-height: 16px;
+  cursor: pointer;
+}
+.lumo-view-toggle button svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+.lumo-view-toggle button[aria-pressed=true], .lumo-view-toggle button:hover, .lumo-terminal-tabs button:hover {
+  color: var(--lumo-ink);
+  background: var(--lumo-panel-raised);
+}
+.lumo-inline-terminals:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--lumo-bg);
+  color: var(--lumo-ink);
+}
+.lumo-terminal-tabs {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex: none;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--lumo-line);
+}
+.lumo-terminal-tab-list { display: flex; min-width: 0; gap: 6px; overflow-x: auto; }
+.lumo-terminal-tab-list > div { display: flex; flex: none; align-items: center; gap: 3px; border-radius: 7px; padding-right: 3px; }
+.lumo-terminal-tab-list > div[data-current] { background: var(--lumo-panel); }
+.lumo-terminal-tabs strong { font-weight: 500; color: var(--lumo-ink); }
+.lumo-terminal-tabs button > span:last-child { max-width: min(30vw, 220px); overflow: hidden; text-overflow: ellipsis; }
+.lumo-terminal-tabs .lumo-engine-logo { height: 16px; width: 16px; border: none; padding: 0; }
+.lumo-terminal-tab-list button:last-child { padding: 4px; }
+.lumo-terminal-page { flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.lumo-chat-workspace > .lumo-chat-main[hidden], .lumo-inline-terminals[hidden], .lumo-terminal-page[hidden] { display: none; }
+
+/* Keep the drawer trigger and toolbar on the same line. */
+[data-sidebar-drawer] .lumo-native-agent-panel[data-terminal-docked] .lumo-native-agent-toolbar {
+  padding-inline-start: 48px;
+}
+
+.lumo-chat-sidebar > .lumo-view-toggle, .lumo-chat-mobile-bar > .lumo-view-toggle { margin-inline: auto; }
+@media (max-width: 680px) {
+  .lumo-chat-sidebar > .lumo-view-toggle,
+  .lumo-chat-workspace[data-history-open="true"] > .lumo-inline-terminals { display: none; }
+}

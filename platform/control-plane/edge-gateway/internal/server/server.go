@@ -20,26 +20,32 @@ import (
 
 // Options 装配网关所需的全部依赖与阈值。
 type Options struct {
-	Compiled     *routing.Compiled
-	ProxyClient  *http.Client // 注意：不应设整体 Timeout，否则会截断流式响应
-	Limiter      gate.RateLimiter
-	GlobalRPM    int   // 全局每客户端配额（0 = 不限）
-	FailOpen     bool  // 限流器不可用时是否放行（默认 false = fail-closed）
-	MaxBodyBytes int64 // 请求体上限（0 = 不限）
-	MaxConns     int64 // 全局在途连接数上限（0 = 不限）
-	CORSOrigins  []string
-	CORSMethods  string
-	WafRules     waf.Rules
-	Logger       *slog.Logger
+	Compiled       *routing.Compiled
+	TrustedProxies gate.TrustedProxies
+	ProxyClient    *http.Client // 注意：不应设整体 Timeout，否则会截断流式响应
+	Limiter        gate.RateLimiter
+	GlobalRPM      int   // 全局每客户端配额（0 = 不限）
+	FailOpen       bool  // 限流器不可用时是否放行（默认 false = fail-closed）
+	MaxBodyBytes   int64 // 请求体上限（0 = 不限）
+	MaxConns       int64 // 全局在途连接数上限（0 = 不限）
+	CORSOrigins    []string
+	CORSMethods    string
+	WafRules       waf.Rules
+	Logger         *slog.Logger
+
+	// SessionIdentity 用于 identity=session 的路由（见 routing.Route.Identity）；
+	// 为 nil 时这类路由一律 503（fail-closed）。
+	SessionIdentity func(http.Handler) http.Handler
 }
 
 // Server 持有当前路由表与代理工厂，支持原子热重载。
 type Server struct {
-	mu       sync.RWMutex
-	compiled *routing.Compiled
-	byRoute  map[*routing.CompiledRoute]http.Handler
-	factory  *proxyFactory
-	opts     Options
+	mu        sync.RWMutex
+	compiled  *routing.Compiled
+	byRoute   map[*routing.CompiledRoute]http.Handler
+	factory   *proxyFactory
+	connLimit *gate.ConnLimit
+	opts      Options
 }
 
 type proxyFactory struct {
@@ -71,8 +77,9 @@ func New(opts Options) *Server {
 		opts.ProxyClient = &http.Client{Transport: http.DefaultTransport}
 	}
 	s := &Server{
-		opts:    opts,
-		factory: &proxyFactory{transport: opts.ProxyClient.Transport, cache: make(map[string]*httputil.ReverseProxy)},
+		opts:      opts,
+		connLimit: gate.NewConnLimit(opts.MaxConns),
+		factory:   &proxyFactory{transport: opts.ProxyClient.Transport, cache: make(map[string]*httputil.ReverseProxy)},
 	}
 	s.Swap(opts.Compiled)
 	return s
@@ -98,13 +105,46 @@ func (s *Server) buildHandler(cr *routing.CompiledRoute) http.Handler {
 		target := cr.SelectUpstream(r)
 		s.factory.For(target).ServeHTTP(w, r)
 	})
-	h := gate.NewConnLimit(s.opts.MaxConns).Wrap(
+	var inner http.Handler = proxyH
+	if cr.Raw.Identity == "session" {
+		inner = sessionIdentity(s.opts.SessionIdentity)(inner)
+	}
+	inner = gate.MaxBodyBytes(s.opts.MaxBodyBytes)(waf.Middleware(s.opts.WafRules)(inner))
+	h := s.connLimit.Wrap(
 		gate.CORS(s.opts.CORSOrigins, s.opts.CORSMethods)(
 			gate.RateLimit(s.opts.Limiter, s.globalLimitOpts())(
-				gate.RateLimit(s.opts.Limiter, s.routeLimitOpts(cr))(
-					gate.MaxBodyBytes(s.opts.MaxBodyBytes)(
-						waf.Middleware(s.opts.WafRules)(proxyH))))))
-	return h
+				gate.RateLimit(s.opts.Limiter, s.routeLimitOpts(cr))(inner))))
+	return s.opts.TrustedProxies.Wrap(h)
+}
+
+// sessionIdentity 在未配置身份解析时 fail-closed：绝不把 identity=session 的路由
+// 退化成「不鉴权直通」。
+func sessionIdentity(mw func(http.Handler) http.Handler) func(http.Handler) http.Handler {
+	if mw != nil {
+		return mw
+	}
+	return func(http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, `{"error":"edge_identity","message":"edge identity is not configured"}`, http.StatusServiceUnavailable)
+		})
+	}
+}
+
+// Front 返回网关的最外层处理器：命中 identity=session 路由的请求由该路由自己的
+// 会话鉴权链处理（用户不持有控制面令牌），其余请求一律先过 guarded（控制面令牌
+// 校验 + mux）。/healthz、/metrics、/v1/routes 不可能命中 session 路由以外的分支，
+// 因为 session 路由的前缀在加载时已被拒绝与其他前缀重叠。
+func (s *Server) Front(guarded http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.RLock()
+		compiled, byRoute := s.compiled, s.byRoute
+		s.mu.RUnlock()
+		if cr := compiled.Match(r.URL.Path, r.Host); cr != nil && cr.Raw.Identity == "session" {
+			byRoute[cr].ServeHTTP(w, r)
+			return
+		}
+		guarded.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) globalLimitOpts() gate.RateLimitOpts {

@@ -169,7 +169,7 @@ func (s *Server) runtimeBotAuthorization(w http.ResponseWriter, r *http.Request)
 	deny := func() {
 		writeError(w, 403, "bot_authorization_denied", "current sender, Flow author, team, project and Agent grant are required")
 	}
-	if req.Channel == "" || req.Subject == "" || req.Sender == "" || req.BindingRevision < 1 || req.GrantRevision < 1 || req.FlowID == "" || req.FlowVersion < 1 || req.NodeID == "" || (req.Capability != "delegation.create" && req.Capability != "computer-use.request") {
+	if req.Channel == "" || req.Subject == "" || req.Sender == "" || req.BindingRevision < 1 || req.GrantRevision < 1 || req.FlowID == "" || req.FlowVersion < 1 || req.NodeID == "" || !store.ValidBotCapability(req.Capability) {
 		deny()
 		return
 	}

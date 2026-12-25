@@ -17,6 +17,7 @@ import {
   reassignTask,
   removeMember,
   requeueTask,
+  reviewTask,
   seedTasks,
   startTask,
   TeamError,
@@ -156,15 +157,28 @@ describe('认领与推进', () => {
     expect(claimableBy(team, 'bob').map(t => t.id)).toEqual(['t2'])
   })
 
-  it('完成后解锁下游', () => {
+  it('完成产出后默认仍需独立审核才能解锁下游', () => {
     let team = fixture('planner-worker', ['执行项'])
     team = claimTask(team, 't1', 'alice', NOW)
     team = startTask(team, 't1', 'alice', NOW)
     expect(readyTasks(team).map(t => t.id)).toEqual([])
-    team = completeTask(team, 't1', 'alice', '拆成两步', NOW)
+    team = completeTask(team, 't1', 'alice', '拆成两步', NOW, undefined, ['run:plan'])
+    expect(readyTasks(team).map(t => t.id)).toEqual([])
+    expect(() => reviewTask(team, 't1', 'alice', 'accepted', NOW)).toThrow(/不能审核自己的任务/)
+    team = reviewTask(team, 't1', 'captain', 'accepted', NOW)
     expect(readyTasks(team).map(t => t.id)).toEqual(['t2'])
     expect(team.tasks[0]!.output).toBe('拆成两步')
     expect(team.members.find(m => m.name === 'alice')?.status).toBe('idle')
+  })
+
+  it('只有显式声明 completed 的中间任务允许按执行完成解锁下游', () => {
+    let team = addTasks(fixture('pipeline', ['a']), [
+      { subject: '中间转换', dependencies: ['t1'], dependencyPolicy: 'completed' },
+    ], NOW).team
+    team = claimTask(team, 't1', 'alice', NOW)
+    team = completeTask(team, 't1', 'alice', 'raw result', NOW)
+    expect(readyTasks(team).map(task => task.id)).toEqual(['t2'])
+    expect(team.tasks[1]!.dependencyPolicy).toBe('completed')
   })
 
   it('只有指派者能推进', () => {

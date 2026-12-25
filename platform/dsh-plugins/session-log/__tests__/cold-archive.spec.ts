@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { randomBytes } from 'node:crypto'
+import { Context } from '@deepseek-ai/cordis'
+import type { SessionEvent } from '@deepseek-ai/dsh-session'
 
 import {
   SegmentCorruptError,
@@ -10,6 +12,9 @@ import { MinioObjectStore } from '../../object-store/src/minio-store.ts'
 import { minioOptions, testEnabled, uniqueRealm } from '../../object-store/__tests__/minio-helper.ts'
 import { PgColdLogArchiver } from '../src/cold-log.ts'
 import { PgSessionLog } from '../src/pg-log.ts'
+import { restoreSession } from '../src/restore.ts'
+import { mountMemorySessions } from './memory-sessions.ts'
+import { FencedOutError } from '../../../shared/seam-contracts/session-log.ts'
 import { schemaDsn } from './pg-schema.ts'
 import { parseManagedContentKey } from '../../../shared/seam-contracts/managed-content.ts'
 
@@ -46,7 +51,7 @@ async function withArchiver(fn: (cold: PgColdLogArchiver, log: PgSessionLog) => 
   try {
     await log.init()
     await cold.init()
-    await log.raw('TRUNCATE session_log, session_log_archive, session_log_archive_plans')
+    await log.raw('TRUNCATE session_log, session_writer_lease, session_log_heads, session_log_archive, session_log_archive_plans')
     await fn(cold, log)
   } finally {
     await log.close()
@@ -67,6 +72,59 @@ async function seed(log: PgSessionLog, sessionRef: string, seqs: number[], type 
 }
 
 describe(`冷层归档 —— 对真 PG+MinIO（需 SESSION_LOG_TEST_DSN + OBJECT_STORE_TEST_ENDPOINT，当前${suffix}）`, () => {
+  t('冷归档跨节点恢复保留继承边界，新写者继续提交且失效写者被拒绝', async () => {
+    await withArchiver(async (cold, log) => {
+      const ref = 'cold-restore-' + REALM
+      const events: SessionEvent[] = [
+        { type: 'turn/start', seq: 0, time: 1700000000000, data: { turn: 1 } },
+        { type: 'session/end-seed', seq: 1, time: 1700000000001, data: { inherited: true } },
+        { type: 'turn/start', seq: 2, time: 1700000000002, data: { turn: 2 } },
+      ]
+      const record = (payload: SessionEvent) => ({ sessionRef: ref, seq: payload.seq, time: payload.time, type: payload.type, payload })
+      const old = await log.acquire(ref, 'node-a', 60000)
+      for (const event of events) await log.append(record(event), old!.fencingToken)
+      expect(await cold.archive(ref)).toHaveLength(2)
+      // The original process can no longer renew. Use the isolated test schema's
+      // DB clock to expire this lease without waiting or releasing on its behalf.
+      await log.raw('UPDATE session_writer_lease SET expires_at = 0 WHERE session_ref = $1', [ref])
+      const connectionString = await schemaDsn(DSN!, 'session_log_cold_test')
+      const replica = new PgSessionLog(connectionString)
+      const reader = new PgColdLogArchiver({ connectionString, realm: REALM }, new MinioObjectStore(minioOptions()))
+      const ctx = new Context()
+      try {
+        await replica.init()
+        await reader.init()
+        await mountMemorySessions(ctx)
+        const lease = await replica.acquire(ref, 'node-b', 60000)
+        expect(lease?.fencingToken).toBe(old!.fencingToken + 1)
+        // Only archive metadata and verified MinIO objects may seed this session.
+        const restored = await restoreSession(ctx, {
+          async read(id) {
+            const segments = await reader.list(id)
+            const pages = await Promise.all(segments.map(range => reader.fetch(id, range)))
+            return pages.flat()
+          },
+        }, ref)
+        expect(restored?.restored).toBe(events.length)
+        if (!restored) throw Error('missing cold history')
+        ctx.effect(() => restored.detach)
+        const session = restored.session
+        expect(session.inheritedEventCount).toBe(1)
+        expect(session.firstLifecycleSeq).toBe(events.length)
+        expect(session.snapshotEvents().slice(0, events.length)).toEqual(events)
+        session.append('turn/start', { turn: 3 } as never)
+        const tail = session.snapshotEvents().slice(events.length)
+        await expect(log.append(record(tail[0]!), old!.fencingToken)).rejects.toBeInstanceOf(FencedOutError)
+        for (const event of tail) await replica.append(record(event), lease!.fencingToken)
+        expect((await replica.read(ref)).map(row => row.payload)).toEqual(session.snapshotEvents())
+        expect(await reader.archive(ref)).toHaveLength(1)
+        expect(await reader.archive(ref)).toEqual([])
+      } finally {
+        await Promise.all([ctx.fiber.dispose(), reader.close(), replica.close()])
+      }
+    })
+  })
+
   t('archive：按 maxItems 切成无缝段，返回段含键/sha/bytes/items', async () => {
     await withArchiver(async (cold, log) => {
       const s = 's-archive-boundary'

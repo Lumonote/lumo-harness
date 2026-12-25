@@ -71,7 +71,7 @@ func TestThreadRoundHTTPAuthStrictRequestsAndOwnership(t *testing.T) {
 	valid := roundHTTPAdmission(thread, "run-1", 1)
 	validRaw := roundHTTPBody(t, valid)
 	for _, route := range []struct{ method, path string }{
-		{http.MethodPost, path}, {http.MethodGet, path + "/run-1"}, {http.MethodPost, path + "/run-1/finish"},
+		{http.MethodPost, path}, {http.MethodGet, path + "/run-1"}, {http.MethodGet, path + "/latest"}, {http.MethodPost, path + "/run-1/finish"},
 	} {
 		for _, missing := range []string{"realm", "user"} {
 			realm, user := thread.Realm, "owner"
@@ -83,6 +83,7 @@ func TestThreadRoundHTTPAuthStrictRequestsAndOwnership(t *testing.T) {
 			roundHTTPStatus(t, roundHTTPRequest(handler, route.method, route.path, realm, user, validRaw), http.StatusUnauthorized)
 		}
 	}
+	roundHTTPStatus(t, roundHTTPRequest(handler, http.MethodGet, path+"/latest", thread.Realm, "owner", nil), http.StatusNotFound)
 	roundHTTPStatus(t, roundHTTPRequest(handler, http.MethodPost, path, thread.Realm, "other-owner", validRaw), http.StatusForbidden)
 	roundHTTPStatus(t, roundHTTPRequest(handler, http.MethodPost, path, "other-realm", "owner", validRaw), http.StatusNotFound)
 	for _, invalid := range [][]byte{
@@ -108,7 +109,7 @@ func TestThreadRoundHTTPAuthStrictRequestsAndOwnership(t *testing.T) {
 		t.Fatal("admission must disclose its token only once and forbid caching")
 	}
 	for _, route := range []struct{ method, path string }{
-		{http.MethodGet, path + "/run-1"}, {http.MethodPost, path + "/run-1/finish"},
+		{http.MethodGet, path + "/run-1"}, {http.MethodGet, path + "/latest"}, {http.MethodPost, path + "/run-1/finish"},
 	} {
 		body := roundHTTPBody(t, map[string]any{"token": admission.Token, "state": "completed", "summary": "deliverable"})
 		roundHTTPStatus(t, roundHTTPRequest(handler, route.method, route.path, thread.Realm, "other-owner", body), http.StatusNotFound)
@@ -122,10 +123,12 @@ func TestThreadRoundHTTPAuthStrictRequestsAndOwnership(t *testing.T) {
 	} {
 		roundHTTPStatus(t, roundHTTPRequest(handler, http.MethodPost, finishPath, thread.Realm, "owner", invalid), http.StatusBadRequest)
 	}
-	read := roundHTTPRequest(handler, http.MethodGet, path+"/run-1", thread.Realm, "owner", nil)
-	roundHTTPStatus(t, read, http.StatusOK)
-	if strings.Contains(read.Body.String(), "token") || read.Header().Get("Cache-Control") != "no-store" {
-		t.Fatal("read disclosed the token or allowed caching")
+	for _, id := range []string{"run-1", "latest"} {
+		read := roundHTTPRequest(handler, http.MethodGet, path+"/"+id, thread.Realm, "owner", nil)
+		roundHTTPStatus(t, read, http.StatusOK)
+		if strings.Contains(read.Body.String(), "token") || read.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("read disclosed the token or allowed caching")
+		}
 	}
 }
 
@@ -205,11 +208,22 @@ func TestThreadRoundHTTPConcurrentAdmissionRestartAndFinish(t *testing.T) {
 	if err != nil || current.State != domain.ThreadStateIdle {
 		t.Fatalf("finished thread was not released: %+v %v", current, err)
 	}
+	latest := func(attempt int, runID, state string) {
+		t.Helper()
+		read := roundHTTPRequest(handler, http.MethodGet, path+"/latest", thread.Realm, "owner", nil)
+		roundHTTPStatus(t, read, http.StatusOK)
+		var receipt store.ThreadRoundReceipt
+		if err := json.Unmarshal(read.Body.Bytes(), &receipt); err != nil || receipt.Attempt != attempt || receipt.RunID != runID || receipt.State != state {
+			t.Fatalf("latest round cursor differs: %s, %v", read.Body, err)
+		}
+	}
+	latest(7, "run-7", "completed")
 	next := roundHTTPRequest(handler, http.MethodPost, path, thread.Realm, "owner", roundHTTPBody(t, roundHTTPAdmission(thread, "run-8", 8)))
 	roundHTTPStatus(t, next, http.StatusCreated)
 	if !strings.Contains(next.Body.String(), `"session_mode":"resume"`) {
 		t.Fatal("continuation lost its required session mode")
 	}
+	latest(8, "run-8", "running")
 }
 
 func TestThreadRoundHTTPNodeLossRejectsLateSuccess(t *testing.T) {

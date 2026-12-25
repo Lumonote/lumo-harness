@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS session_controllers (
   commands    TEXT[] NOT NULL,
   PRIMARY KEY (session_ref, user_id)
 );
+
 `
 
 /**
@@ -104,7 +105,9 @@ export class PgControlSeam implements ControlSeam {
   }
 
   async init(): Promise<void> {
-    await this.pool.query(CONTROL_DDL)
+    // A multi-statement simple query runs in one implicit transaction. Serialize
+    // concurrent cold starts before PostgreSQL allocates the table's row type.
+    await this.pool.query(`SELECT pg_advisory_xact_lock(18201, 1);\n${CONTROL_DDL}`)
   }
 
   /**
@@ -243,6 +246,7 @@ async function submit(plane: ControlPlane, request: ControlRequest): Promise<Con
       signal: AbortSignal.timeout(plane.timeoutMs),
       headers: {
         'content-type': 'application/json',
+        'X-Lumo-Realm': request.realm, 'X-Lumo-User': request.actor, 'X-Lumo-Roles': request.role,
         ...(plane.token ? { authorization: `Bearer ${plane.token}` } : {}),
       },
       body: JSON.stringify({

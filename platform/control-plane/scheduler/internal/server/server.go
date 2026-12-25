@@ -46,6 +46,7 @@ type Server struct {
 	catalog      catalog.Catalog
 	log          *slog.Logger
 	controlToken string
+	nodeTokens   map[string]map[string]string
 	workers      catalog.WorkerDirectory
 
 	// nodeMu / nodeSnap 缓存目录里的节点快照。见 metrics.go 的包注释：
@@ -148,11 +149,13 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /metrics", s.handleMetrics)
 	mux.HandleFunc("GET /v1/leader", s.handleLeader)
 	mux.HandleFunc("GET /v1/nodes", s.handleNodes)
+	mux.HandleFunc("GET /v1/adapter-capacity", s.handleAdapterCapacity)
 	mux.HandleFunc("POST /v1/placements", s.handlePlace)
 	mux.HandleFunc("GET /v1/placements/{taskId}", s.handleGetPlacement)
 	mux.HandleFunc("POST /v1/tasks/{taskId}/cancel", s.handleCancel)
 	mux.HandleFunc("POST /v1/tasks/{taskId}/result", s.handleResult)
 	mux.HandleFunc("POST /v1/nodes", s.handleUpsertNode)
+	mux.HandleFunc("POST /v1/nodes/{nodeId}/agent-hung", s.handleAgentHung)
 	mux.HandleFunc("PUT /v1/clusters/{clusterId}", s.handleReportCluster)
 	mux.HandleFunc("GET /v1/clusters", s.handleListClusters)
 	mux.HandleFunc("GET /v1/clusters/{clusterId}", s.handleGetCluster)
@@ -201,17 +204,18 @@ func (s *Server) handleLeader(w http.ResponseWriter, _ *http.Request) {
 
 // placeRequest 放置请求体。
 type placeRequest struct {
-	TaskID     string               `json:"task_id"`
-	WorkerID   string               `json:"worker_id"`
-	ProjectID  string               `json:"project_id"`
-	ClusterID  string               `json:"cluster_id"`
-	Requires   []domain.Requirement `json:"requires"`
-	Priority   int                  `json:"priority"`
-	Residency  string               `json:"residency"`
-	DeadlineMS int64                `json:"deadline_ms"`
-	Queue      string               `json:"queue"`
-	Weight     int                  `json:"weight"`
-	AvoidNodes []string             `json:"avoid_nodes"`
+	TaskID         string               `json:"task_id"`
+	RequiredNodeID string               `json:"required_node_id"`
+	WorkerID       string               `json:"worker_id"`
+	ProjectID      string               `json:"project_id"`
+	ClusterID      string               `json:"cluster_id"`
+	Requires       []domain.Requirement `json:"requires"`
+	Priority       int                  `json:"priority"`
+	Residency      string               `json:"residency"`
+	DeadlineMS     int64                `json:"deadline_ms"`
+	Queue          string               `json:"queue"`
+	Weight         int                  `json:"weight"`
+	AvoidNodes     []string             `json:"avoid_nodes"`
 	// PreferredClusters 软集群偏好：只影响候选排序，不做硬绑定（ClusterID 才是硬绑定）。
 	PreferredClusters []string `json:"preferred_clusters"`
 }
@@ -231,9 +235,13 @@ func (s *Server) handlePlace(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad-request", "请求体非法或缺少 task_id")
 		return
 	}
+	if !domain.ValidRequiredNodeID(req.RequiredNodeID) {
+		writeError(w, http.StatusBadRequest, "bad-request", "required_node_id 非法")
+		return
+	}
 	task := domain.Task{
 		TaskID: req.TaskID, Realm: realm, ClusterID: req.ClusterID,
-		WorkerID: req.WorkerID, ProjectID: req.ProjectID,
+		WorkerID: req.WorkerID, ProjectID: req.ProjectID, RequiredNodeID: req.RequiredNodeID,
 		Requires: req.Requires, Priority: req.Priority, Residency: req.Residency,
 		DeadlineMS: req.DeadlineMS, Queue: req.Queue, Weight: req.Weight, AvoidNodes: req.AvoidNodes,
 		PreferredClusters: req.PreferredClusters,
@@ -300,6 +308,11 @@ func (s *Server) handlePlace(w http.ResponseWriter, r *http.Request) {
 	if ahead, err := s.store.CapacityWaiterAhead(r.Context(), task); err == nil && ahead {
 		s.queueAndMaybePreempt(w, r, raw, lease, task, nodes)
 		return
+	}
+	if reservations, err := s.store.SlotReservations(r.Context(), slotReservationHold); err == nil {
+		active = reservedView(task, active, reservations, nil)
+	} else {
+		s.log.Warn("读取槽位预留失败", "err", err)
 	}
 	s.PreparePlacement(r.Context(), []*domain.Task{&task})
 	n := s.PickPrepared(r.Context(), task, nodes, active)
@@ -394,7 +407,11 @@ func (s *Server) requestPreemption(ctx context.Context, waiting domain.Task, nod
 	if err != nil {
 		return "", err
 	}
-	full := planner.FullEligibleNodes(waiting, nodes, active)
+	quotaEligible, err := s.store.AdapterEligibleNodes(ctx, waiting, planner.EligibleNodes(waiting, nodes))
+	if err != nil {
+		return "", err
+	}
+	full := planner.FullEligibleNodes(waiting, quotaEligible, active)
 	if len(full) == 0 {
 		return "", nil
 	}
@@ -415,6 +432,23 @@ func (s *Server) requestPreemption(ctx context.Context, waiting domain.Task, nod
 	started, err := s.store.RecordPreemptionIntent(ctx, victim.TaskID, victim.Attempt, waiting.TaskID)
 	if err != nil || !started {
 		return "", err
+	}
+	device, err := s.store.IsDesktopPlacement(ctx, domain.Placement{TaskID: victim.TaskID, Realm: waiting.Realm, NodeID: victim.NodeID, Attempt: victim.Attempt})
+	if err != nil {
+		return "", err
+	}
+	if device {
+		// The mTLS gateway delivers this durable cancellation asynchronously.
+		// Keep the occupied slot until a terminal receipt, with the command
+		// still REQUESTED until an actual device acknowledgement arrives.
+		p, err := s.store.RequestDeviceStop(ctx, victim.TaskID, victim.Attempt, domain.ControlCommandPreempt)
+		if err != nil {
+			return "", err
+		}
+		if p.Attempt == victim.Attempt && p.State == domain.StateCancelling {
+			return victim.TaskID, nil
+		}
+		return "", nil
 	}
 	node, err := s.controlNode(ctx, waiting.Realm, victim.NodeID)
 	if err != nil {
@@ -471,10 +505,10 @@ func (s *Server) handleGetPlacement(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, p)
 }
 
-// handleCancel first asks the exact execution node that owns the placement to
-// stop. Only after the node acknowledges the request do we persist CANCELLING.
-// This deliberately prevents a control-plane/UI request from falsely claiming
-// that already-running work was cancelled.
+// handleCancel persists a cancellation intent. HTTP hosts acknowledge a stop;
+// outbound desktop devices receive the durable CANCELLING through their mTLS
+// gateway. Neither path releases capacity or claims a terminal cancellation
+// until the exact execution reports its outcome.
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	realm, ok := requestRealm(w, r)
 	if !ok {
@@ -549,6 +583,26 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if current.State == domain.StatePlaced || current.State == domain.StateRunning || current.State == domain.StateCancelling {
+		device, err := s.store.IsDesktopPlacement(r.Context(), current)
+		if err != nil {
+			s.respondStoreError(w, err)
+			return
+		}
+		if device {
+			p, err := s.store.RequestDeviceStop(r.Context(), taskID, current.Attempt, domain.ControlCommandCancel)
+			if err != nil {
+				s.respondStoreError(w, err)
+				return
+			}
+			status := http.StatusOK
+			if p.State == domain.StateCancelling {
+				status = http.StatusAccepted
+			}
+			writeJSON(w, status, p)
+			return
+		}
+	}
 	if current.State == domain.StatePlaced || current.State == domain.StateRunning {
 		node, err := s.controlNode(r.Context(), realm, current.NodeID)
 		if err != nil {
@@ -622,10 +676,19 @@ func (s *Server) requestStop(parent context.Context, node domain.Node, realm, ta
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Lumo-Realm", realm)
-	if s.controlToken != "" {
-		req.Header.Set("X-Lumo-Seam-Token", s.controlToken)
+	token := s.controlToken
+	if s.nodeTokens != nil {
+		token = s.nodeTokens[realm][node.NodeID]
+		if token == "" || node.Realm != realm {
+			return false, errors.New("missing realm/node control credential")
+		}
 	}
-	res, err := observability.ConfiguredHTTPClient(10 * time.Second).Do(req)
+	if token != "" {
+		req.Header.Set("X-Lumo-Seam-Token", token)
+	}
+	client := *observability.ConfiguredHTTPClient(10 * time.Second)
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := client.Do(req)
 	if err != nil {
 		return false, err
 	}

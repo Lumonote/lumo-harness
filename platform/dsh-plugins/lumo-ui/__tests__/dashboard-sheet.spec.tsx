@@ -3,6 +3,9 @@ import { cleanup, fireEvent, render, screen, waitFor } from '../../../../deepsee
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DashboardSheet } from '../src/client/index.tsx'
 
+// Scheduling reads are covered in automation-schedule; isolate resource races here.
+vi.mock('../src/client/automation-schedule.tsx', () => ({ AutomationScheduleStatus: () => null, AutomationScheduleWizard: () => null }))
+
 afterEach(cleanup)
 const rule = { automationId: 'auto/1', projectId: 'p/1', triggerKind: 'event', triggerSpec: 'task.done', flowRef: 'flow-1', enabled: true, revision: 1 }
 const data = { project: { id: 'p/1', name: 'Project', status: 'active', realm: 'realm' }, yourRole: 'owner', members: [{ userId: 'owner', role: 'owner' }], spaces: [], artifacts: [], automations: [rule], usage: [] }

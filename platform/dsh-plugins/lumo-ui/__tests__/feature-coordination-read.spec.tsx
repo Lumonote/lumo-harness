@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '../../../../deepseek-harness/node_modules/@testing-library/react/dist/index.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LumoOverlay } from '../src/client/index.tsx'
+import { settleWorkbenchImports } from './fixtures/workbench.ts'
 import { takeOperationsTarget } from '../src/client/operations-navigation.ts'
 
 const project = { id: 'a', name: '项目 a', realm: 'realm-a', status: 'active' }
@@ -32,10 +33,12 @@ async function mount(custom: (path: string, init?: RequestInit) => Response | Pr
     if (path === '/lumo/api/delegations') return json({ tasks: [] })
     if (url.pathname === '/lumo/api/projects/directory') return json({ projects: [{ ...project, yourRole: 'owner', memberCount: 1 }], summary: { total: 1, active: 1, archived: 0 }, total: 1, limit: 20, offset: 0, hasMore: false })
     if (path === '/lumo/api/projects/a/dashboard') return json(dashboard)
+    if (path === '/lumo/api/projects/a/plans?offset=0') return json({ project: project.id, realm: project.realm, user: 'owner', role: 'owner', plans: [], more: false })
     throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${path}`)
   })
   vi.stubGlobal('fetch', fetch)
   render(<LumoOverlay {...{} as never} />)
+  await settleWorkbenchImports()
   await waitFor(() => expect((screen.getByRole('button', { name: '重新读取' }) as HTMLButtonElement).disabled).toBe(false))
   return fetch
 }
@@ -59,6 +62,7 @@ describe('project and employee read coordination', () => {
     })
     fireEvent.click(await screen.findByRole('button', { name: '打开项目 项目 a' }))
     const sheet = within(await screen.findByRole('complementary', { name: '项目详情' }))
+    fireEvent.click(sheet.getByRole('button', { name: '项目配置' }))
     fireEvent.change(sheet.getByRole('textbox', { name: '项目空间名称' }), { target: { value: '知识空间' } })
     fireEvent.click(sheet.getByRole('button', { name: '创建空间' }))
     await waitFor(() => expect(reads).toBe(2))
@@ -84,7 +88,7 @@ describe('project and employee read coordination', () => {
     await mount((path, init) => path === '/lumo/api/users/u-a/tags' && init?.method !== 'PUT'
       ? ++reads === 1 ? json({ message: '标签服务暂不可用' }, 503) : json({ tags: ['合同'] })
       : undefined)
-    fireEvent.click(screen.getByRole('button', { name: '协作执行委派、专家与运行证据' }))
+    fireEvent.click(screen.getByRole('button', { name: '协作执行' }))
     await screen.findByText('标签服务暂不可用')
     expect((screen.getByRole('textbox', { name: '标签' }) as HTMLInputElement).disabled).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: '重新读取标签' }))
@@ -96,8 +100,8 @@ describe('project and employee read coordination', () => {
   it('treats a null tag list from Go as an empty profile that can receive its first tag', async () => {
     const fetch = await mount((path, init) => path === '/lumo/api/users/u-a/tags'
       ? json({ tags: init?.method === 'PUT' ? ['合同'] : null }) : undefined)
-    fireEvent.click(screen.getByRole('button', { name: '协作执行委派、专家与运行证据' }))
-    const input = screen.getByRole('textbox', { name: '标签' }) as HTMLInputElement
+    fireEvent.click(screen.getByRole('button', { name: '协作执行' }))
+    const input = await screen.findByRole('textbox', { name: '标签' }) as HTMLInputElement
     await waitFor(() => expect(input.disabled).toBe(false))
     expect(input.value).toBe('')
     fireEvent.change(input, { target: { value: '合同' } })
@@ -115,8 +119,8 @@ describe('project and employee read coordination', () => {
       if (path === '/lumo/api/users/u-b/tags') return init?.method === 'PUT' ? currentWrite.promise : json({ tags: ['B 原标签'] })
       return undefined
     })
-    fireEvent.click(screen.getByRole('button', { name: '协作执行委派、专家与运行证据' }))
-    const input = screen.getByRole('textbox', { name: '标签' }) as HTMLInputElement
+    fireEvent.click(screen.getByRole('button', { name: '协作执行' }))
+    const input = await screen.findByRole('textbox', { name: '标签' }) as HTMLInputElement
     await waitFor(() => expect(input.value).toBe('A 原标签'))
     fireEvent.change(input, { target: { value: 'A 新标签' } })
     fireEvent.click(screen.getByRole('button', { name: '保存标签' }))

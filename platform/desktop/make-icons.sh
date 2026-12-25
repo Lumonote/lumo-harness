@@ -1,6 +1,6 @@
 #!/bin/sh
-# 从 icons/deepseek-logo.svg（品牌源，DeepSeek 鱼形）生成 macOS 风格的圆角应用图标（icon.png + Lumo.icns）、
-# 菜单栏模板图标（tray.png，同源剪影）与启动页圆形徽章（../desktop-assets/lumo-logo.png，boot.html + /branding/logo.png 共用）。
+# 从 icons/lumo-neural.png（原创无文字神经网络图片）生成 macOS 风格的圆角应用图标（icon.png + Lumo.icns）、
+# 菜单栏图片（tray.png，同源裁切）与启动页圆形徽章（../desktop-assets/lumo-logo.png，boot.html + /branding/logo.png 共用）。
 # 只依赖宿主 macOS 自带的 swiftc / iconutil，不引入 npm 依赖。构建入口见 tauri.conf.json 的 beforeBuildCommand。
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -11,9 +11,9 @@ mkdir -p "$build" "$assets"
 
 generator="$build/make-icons"
 if [ ! -x "$generator" ] || [ "$here/make-icons.swift" -nt "$generator" ]; then
-  swiftc -O -o "$generator" "$here/make-icons.swift"
+  swiftc -module-cache-path "$build/module-cache" -O -o "$generator" "$here/make-icons.swift"
 fi
-"$generator" "$icons/deepseek-logo.svg" "$icons/icon.png" "$icons/tray.png" "$assets/lumo-logo.png"
+"$generator" "$icons/lumo-neural.png" "$icons/icon.png" "$icons/tray.png" "$assets/lumo-logo.png"
 
 # iconutil 需要一套固定命名的 iconset；每个尺寸从 1024 主图缩放，圆角与边距随之等比缩放。
 iconset="$build/Lumo.iconset"

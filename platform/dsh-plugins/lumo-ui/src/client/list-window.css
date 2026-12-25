@@ -1,0 +1,19 @@
+.lumo-list-window {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+  gap: 4px; padding: 6px 0; color: var(--lumo-muted); font-size: var(--lumo-fs-xxxs-11);
+  font-variant-numeric: tabular-nums;
+}
+.lumo-list-window button {
+  font: inherit; color: var(--lumo-ink); padding: 5px 7px; cursor: pointer;
+  border: 1px solid var(--lumo-line); background: transparent; border-radius: 6px;
+}
+.lumo-list-window button:disabled { cursor: default; opacity: .48; }
+.lumo-list-window button:not(:disabled):hover { background: var(--lumo-accent-6); }
+.lumo-local-summary { display: grid; gap: 6px; min-width: 0; }
+.lumo-local-summary > label { display: flex; align-items: center; gap: 6px; }
+.lumo-local-summary > label input[type=checkbox] { width: auto; }
+.lumo-local-summary textarea { max-width: 100%; box-sizing: border-box; }
+.lumo-chat-activity .lumo-activity-search {
+  width: 100%; min-width: 0; box-sizing: border-box; padding: 6px; color: inherit;
+  font-size: var(--lumo-fs-xs-13); border: 1px solid var(--lumo-line); background: transparent; border-radius: 6px;
+}

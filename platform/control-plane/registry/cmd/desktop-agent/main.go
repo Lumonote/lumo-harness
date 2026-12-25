@@ -270,6 +270,10 @@ func runTaskRunner(ctx context.Context, socket, commandID string, task taskEnvel
 	if socket == "" {
 		return out, errors.New("desktop-agent: task runner is not configured")
 	}
+	deadline := taskRunnerDeadline(time.Now(), task.DeadlineMS)
+	if !deadline.After(time.Now()) {
+		return out, errors.New("desktop-agent: task deadline expired")
+	}
 	dialer := net.Dialer{Timeout: 5 * time.Second}
 	conn, err := dialer.DialContext(ctx, "unix", socket)
 	if err != nil {
@@ -280,12 +284,11 @@ func runTaskRunner(ctx context.Context, socket, commandID string, task taskEnvel
 	// the deadline below is absolute, so a blocked Decode never observes a
 	// cancelled context. Closing is also the only interruption the runner can
 	// receive at all — the exchange is one request and one response, with no
-	// mid-flight frame by design. Whether the runner actually stops on EOF is
-	// decided on the far side of this socket, which is outside this repository;
-	// see docs/superpowers/specs/2026-09-17-device-cancel-and-recovery-design.md.
+	// mid-flight frame by design. The managed local runner cancels and terminates
+	// its engine on EOF, retaining the interrupted session and workspace.
 	stopOnCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stopOnCancel()
-	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+	_ = conn.SetDeadline(deadline)
 	if err = json.NewEncoder(conn).Encode(taskRunnerRequest{Type: "execute_task", CommandID: commandID, Task: task}); err != nil {
 		return out, errors.New("desktop-agent: task runner request failed")
 	}
@@ -304,6 +307,16 @@ func runTaskRunner(ctx context.Context, socket, commandID string, task taskEnvel
 		return out, errors.New("desktop-agent: completed task has no deliverable")
 	}
 	return out, nil
+}
+
+// Model turns can take minutes. Bound the entire task by its absolute server
+// deadline and a local 30-minute ceiling, rather than a 30-second HTTP timeout.
+func taskRunnerDeadline(now time.Time, deadlineMS int64) time.Time {
+	deadline := now.Add(30 * time.Minute)
+	if deadlineMS > 0 && time.UnixMilli(deadlineMS).Before(deadline) {
+		deadline = time.UnixMilli(deadlineMS)
+	}
+	return deadline
 }
 
 // finishDeviceTask runs one already-accepted task to completion and reports the
@@ -344,7 +357,18 @@ func finishDeviceTask(ctx context.Context, write func(message) error, socket, no
 		return
 	}
 	if err = write(message{Type: "task_result", CommandID: commandID, Result: payload}); err != nil {
-		log.Printf("desktop-agent: task result for %s was not delivered: %v", task.RunID, err)
+		log.Printf("desktop-agent: task result for %s was not delivered (retained for retry on reconnect): %v", task.RunID, err)
+		return
+	}
+	markReceiptDelivered(inbox, task.RunID)
+}
+
+const taskDeliveredSuffix = ".delivered"
+
+func markReceiptDelivered(dir, runID string) {
+	p := filepath.Join(dir, runID+taskDeliveredSuffix)
+	if err := os.WriteFile(p, []byte("ok\n"), 0o600); err != nil {
+		log.Printf("desktop-agent: could not mark receipt %s delivered: %v", runID, err)
 	}
 }
 
@@ -417,9 +441,26 @@ func recoverTaskInbox(dir string, nodeID string, write func(message) error) {
 			continue
 		}
 		runID := strings.TrimSuffix(entry.Name(), taskInboxSuffix)
+		deliveredPath := filepath.Join(dir, runID+taskDeliveredSuffix)
+		if _, err := os.Stat(deliveredPath); err == nil {
+			continue // already delivered to the control plane
+		}
 		receiptPath := filepath.Join(dir, runID+taskReceiptSuffix)
-		if _, err := os.Stat(receiptPath); err == nil {
-			continue // already finished, and reported when it finished
+		if rawReceipt, err := os.ReadFile(receiptPath); err == nil {
+			var existing taskReceipt
+			if json.Unmarshal(rawReceipt, &existing) == nil && existing.Version == 1 && existing.Task.RunID == runID {
+				payload, encErr := taskResultPayload(existing, nodeID)
+				if encErr != nil {
+					log.Printf("desktop-agent: undelivered receipt for %s could not be encoded: %v", runID, encErr)
+					continue
+				}
+				if sendErr := write(message{Type: "task_result", CommandID: existing.CommandID, Result: payload}); sendErr != nil {
+					log.Printf("desktop-agent: redelivery of receipt for %s failed: %v", runID, sendErr)
+					continue
+				}
+				markReceiptDelivered(dir, runID)
+			}
+			continue
 		} else if !errors.Is(err, os.ErrNotExist) {
 			log.Printf("desktop-agent: task receipt for %s could not be checked: %v", runID, err)
 			continue
@@ -454,25 +495,30 @@ func recoverTaskInbox(dir string, nodeID string, write func(message) error) {
 		}
 		if err := write(message{Type: "task_result", CommandID: record.CommandID, Result: payload}); err != nil {
 			log.Printf("desktop-agent: recovered result for %s was not delivered: %v", runID, err)
+		} else {
+			markReceiptDelivered(dir, runID)
 		}
 	}
 }
 
 type message struct {
-	Type          string          `json:"type"`
-	Revision      int64           `json:"revision,omitempty"`
-	ClientVersion string          `json:"client_version,omitempty"`
-	Installed     []artifact      `json:"installed,omitempty"`
-	Error         string          `json:"error,omitempty"`
-	CommandID     string          `json:"command_id,omitempty"`
-	State         string          `json:"state,omitempty"`
-	Result        json.RawMessage `json:"result,omitempty"`
-	Policy        *policy         `json:"policy,omitempty"`
-	Commands      []command       `json:"commands,omitempty"`
-	OS            string          `json:"os,omitempty"`
-	Arch          string          `json:"arch,omitempty"`
+	Type            string          `json:"type"`
+	Revision        int64           `json:"revision,omitempty"`
+	ClientVersion   string          `json:"client_version,omitempty"`
+	TaskRunnerReady bool            `json:"task_runner_ready"`
+	Installed       []artifact      `json:"installed,omitempty"`
+	Error           string          `json:"error,omitempty"`
+	CommandID       string          `json:"command_id,omitempty"`
+	State           string          `json:"state,omitempty"`
+	Result          json.RawMessage `json:"result,omitempty"`
+	Policy          *policy         `json:"policy,omitempty"`
+	Commands        []command       `json:"commands,omitempty"`
+	OS              string          `json:"os,omitempty"`
+	Arch            string          `json:"arch,omitempty"`
 }
 type options struct {
+	statusFile, controlFile                                                                                  string
+	reporter                                                                                                 *localStatusReporter
 	computerHostFile                                                                                         string
 	gateway, realm, nodeID, stateDir, installDir, caFile, codeFile, clientVersion, allowed, taskRunnerSocket string
 	trustFile, shapeJSON                                                                                     string
@@ -487,7 +533,7 @@ func main() {
 	}
 }
 
-func run() error {
+func run() (runErr error) {
 	var o options
 	flag.StringVar(&o.gateway, "gateway", "", "HTTPS device gateway origin")
 	flag.StringVar(&o.realm, "realm", "", "registered realm")
@@ -502,6 +548,8 @@ func run() error {
 	flag.StringVar(&o.allowed, "allow-runtime-digests", "", "explicit local consent: comma-separated exact manifest digests permitted to execute")
 	flag.StringVar(&o.taskRunnerSocket, "task-runner-socket", "", "optional absolute mode-0600 Unix socket for the provisioned task runner")
 	flag.StringVar(&o.computerHostFile, "computer-host-file", "", "optional private local computer-use Host discovery file; requires a local human decision for each request")
+	flag.StringVar(&o.statusFile, "status-file", "", "optional private status JSON inside state-dir; contains no identity secrets")
+	flag.StringVar(&o.controlFile, "control-file", "", "optional private local pause control JSON inside state-dir")
 	flag.DurationVar(&o.maxRuntime, "max-runtime", time.Minute, "maximum lifetime of a locally approved process (up to 5m)")
 	flag.Parse()
 	if o.computerHostFile != "" && !filepath.IsAbs(o.computerHostFile) {
@@ -549,9 +597,28 @@ func run() error {
 	if err = os.Chmod(o.stateDir, 0o700); err != nil {
 		return err
 	}
+	if err = validateLocalFiles(o); err != nil {
+		return err
+	}
+	o.reporter = newLocalStatusReporter(o)
+	o.reporter.update(func(s *localAgentStatus) { s.State = "enrolling" })
+	defer func() {
+		o.reporter.update(func(s *localAgentStatus) {
+			s.Connected = false
+			s.State = "stopped"
+			if runErr != nil {
+				s.State = "failed"
+				s.Error = "设备启动或身份更新失败，请检查网关、激活码与信任配置"
+			}
+		})
+	}()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	id, err := loadIdentity(ctx, o)
+	// The desktop-created activation file is one-use input, never a stored credential.
+	if o.controlFile != "" && o.codeFile != "" && filepath.Dir(filepath.Clean(o.codeFile)) == filepath.Clean(o.stateDir) {
+		_ = os.Remove(o.codeFile)
+	}
 	if err != nil {
 		return err
 	}
@@ -562,7 +629,9 @@ func run() error {
 				return err
 			}
 		}
+		o.reporter.update(func(s *localAgentStatus) { s.State = "connecting"; s.CertificateExpires = id.ExpiresAt })
 		err = connect(ctx, o, id)
+		o.reporter.update(func(s *localAgentStatus) { s.Connected = false; s.State = "reconnecting" })
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -777,6 +846,11 @@ func connect(parent context.Context, o options, id identity) error {
 		return errors.New("desktop-agent: device connection failed")
 	}
 	defer ws.Close()
+	o.reporter.update(func(s *localAgentStatus) {
+		s.State = "connected"
+		s.Connected = true
+		s.CertificateExpires = id.ExpiresAt
+	})
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	ws.SetReadLimit(4 << 20)
@@ -804,6 +878,13 @@ func connect(parent context.Context, o options, id identity) error {
 	snapshot := message{Type: "heartbeat", ClientVersion: o.clientVersion, Error: "reconcile_required"}
 	write := func(value message) error {
 		if value.Type == "heartbeat" {
+			paused := locallyPaused(o)
+			value.TaskRunnerReady = !paused && taskRunnerAvailable(ctx, o.taskRunnerSocket)
+			if paused {
+				value.Revision = 0
+				value.Error = "reconcile_required"
+			}
+			o.reporter.update(func(s *localAgentStatus) { s.Paused = paused })
 			value.OS, value.Arch = runtime.GOOS, runtime.GOARCH
 			if value.OS == "darwin" {
 				value.OS = "macos"
@@ -851,6 +932,7 @@ func connect(parent context.Context, o options, id identity) error {
 			_ = ws.SetReadDeadline(time.Now().Add(30 * time.Second))
 			// Lease messages are consumed immediately even during a long download.
 			if next.Type == "status" {
+				o.reporter.update(func(s *localAgentStatus) { s.GatewayState = next.State; s.LastGatewayAt = time.Now().UTC() })
 				continue
 			}
 			select {
@@ -995,6 +1077,14 @@ func connect(parent context.Context, o options, id identity) error {
 				var acceptedContext context.Context
 				accepted := false
 				if cmd.ExpiresAt.After(time.Now()) && cmd.Revision == revision && desired != nil {
+					// Pause leaves accepted work and cancellation alive, but refuses new execution.
+					if locallyPaused(o) && (cmd.Action == "execute_task" || cmd.Action == "start" || cmd.Action == "computer_use_request") {
+						result.Result = json.RawMessage(`{"error":"paused_locally"}`)
+						if write(result) != nil {
+							return errors.New("desktop-agent: result delivery failed")
+						}
+						continue
+					}
 					switch cmd.Action {
 					case "computer_use_request", "computer_use_revoke":
 						if deliverComputerCommand(ctx, o, cmd) == nil {
@@ -1007,7 +1097,7 @@ func connect(parent context.Context, o options, id identity) error {
 						// what moves the task to RUNNING in the control plane, so
 						// accepting work that will never run writes a false
 						// RUNNING into the task ledger.
-						if o.taskRunnerSocket == "" {
+						if !taskRunnerAvailable(ctx, o.taskRunnerSocket) {
 							break
 						}
 						task, taskErr := cmd.taskBody()
@@ -1037,6 +1127,7 @@ func connect(parent context.Context, o options, id identity) error {
 						taskCtx, taskCancel := context.WithCancel(ctx)
 						inflight.begin(task.RunID, taskCancel)
 						acceptedTask, acceptedContext, accepted = task, taskCtx, true
+						o.reporter.update(func(s *localAgentStatus) { s.ActiveTasks++ })
 						result.State = "completed"
 						result.Result = json.RawMessage(`{"accepted":true}`)
 					case "cancel_task":
@@ -1122,6 +1213,11 @@ func connect(parent context.Context, o options, id identity) error {
 				// must not run inline, or a long task would stall the heartbeat.
 				if accepted {
 					go func(commandID string, task taskEnvelope, taskCtx context.Context) {
+						defer o.reporter.update(func(s *localAgentStatus) {
+							if s.ActiveTasks > 0 {
+								s.ActiveTasks--
+							}
+						})
 						defer func() { <-taskSlot }()
 						// Deregisters before the slot is released, so a cancel that
 						// arrives after the run ends finds nothing rather than

@@ -72,6 +72,7 @@ export class MilvusKnowledgeProvider implements KnowledgeSeam {
       await this.client.request('/v2/vectordb/collections/create', { method: 'POST', body: JSON.stringify({
         collectionName: this.collection, dimension: this.dimension, metricType: 'COSINE',
         idType: 'VarChar', autoID: false, primaryFieldName: 'id', vectorFieldName: 'vector',
+        params: { max_length: 65535 },
       }) })
     }
   }

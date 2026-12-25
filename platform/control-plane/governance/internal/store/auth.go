@@ -169,12 +169,25 @@ func (s *Store) EnsureBootstrapAuthUser(ctx context.Context, input BootstrapAuth
 }
 
 func (s *Store) CreateCaptcha(ctx context.Context, ttl time.Duration) (CaptchaChallenge, error) {
-	if ttl <= 0 {
-		ttl = 2 * time.Minute
-	}
 	challenge, err := authcrypto.NewCaptcha()
 	if err != nil {
 		return CaptchaChallenge{}, err
+	}
+	return s.saveCaptcha(ctx, ttl, challenge)
+}
+
+func (s *Store) CreatePuzzle(ctx context.Context, ttl time.Duration) (CaptchaChallenge, []byte, error) {
+	c, image, err := authcrypto.NewPuzzle()
+	if err != nil {
+		return CaptchaChallenge{}, nil, err
+	}
+	challenge, err := s.saveCaptcha(ctx, ttl, c)
+	return challenge, image, err
+}
+
+func (s *Store) saveCaptcha(ctx context.Context, ttl time.Duration, challenge authcrypto.Captcha) (CaptchaChallenge, error) {
+	if ttl <= 0 {
+		ttl = 2 * time.Minute
 	}
 	expiresAt := time.Now().UTC().Add(ttl)
 	if _, err := s.pool.Exec(ctx, `DELETE FROM governance_auth_captchas WHERE expires_at <= now()`); err != nil {
@@ -294,7 +307,7 @@ func (s *Store) createAuthSession(ctx context.Context, realm, userID, clientIP s
 		return LoginResult{}, err
 	}
 	expiresAt := time.Now().UTC().Add(ttl)
-	if _, err := s.pool.Exec(ctx, `DELETE FROM governance_auth_sessions WHERE expires_at <= now()`); err != nil {
+	if _, err := s.pool.Exec(ctx, `DELETE FROM governance_auth_sessions s WHERE expires_at<=now() AND NOT EXISTS(SELECT 1 FROM governance_native_sessions n WHERE n.session_id=s.session_id AND n.expires_at>now())`); err != nil {
 		return LoginResult{}, err
 	}
 	tx, err := s.beginOrganizationChange(ctx, realm)
@@ -401,9 +414,9 @@ func (s *Store) Session(ctx context.Context, token string) (AuthPrincipal, error
 		JOIN governance_users u ON u.realm=s.realm AND u.id=s.user_id
 		WHERE s.token_hash=$1 AND s.expires_at>now() AND u.status='active' AND (
 		  (s.oidc_issuer='' AND EXISTS(SELECT 1 FROM governance_auth_credentials c WHERE c.realm=u.realm AND c.user_id=u.id AND c.enabled))
-		  OR (s.oidc_issuer<>'' AND s.oidc_issuer=$2 AND s.realm=$3 AND EXISTS(
+		  OR (s.oidc_issuer<>'' AND s.oidc_issuer=COALESCE(($2::jsonb)->>s.realm,'') AND EXISTS(
 		    SELECT 1 FROM governance_auth_oidc_identities i WHERE i.realm=u.realm AND i.user_id=u.id AND i.issuer=s.oidc_issuer AND i.enabled))
-		)`, authcrypto.TokenHash(token), s.oidcIssuer, s.oidcRealm).
+		)`, authcrypto.TokenHash(token), s.oidcProviderJSON()).
 		Scan(&realm, &userID, &expiresAt, &issuer)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AuthPrincipal{}, ErrNotFound

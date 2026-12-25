@@ -1,0 +1,178 @@
+{
+  "schema_version": 1,
+  "review_date": "2026-12-01",
+  "timezone": "Asia/Shanghai",
+  "commit": "b486be2c6ac973becbf21ed93c6fa729b7b6222a",
+  "environment": {
+    "node": "v22.22.2",
+    "vitest": "4.1.11",
+    "mode": "local selected suites; mock engine and in-memory adapters; project workflow tests use temporary real Git worktrees and check processes"
+  },
+  "validation_scope": "Not a full-platform rerun, live external model run, multi-host or production acceptance. Go findings were inspected statically. Three reproductions confirm current gaps rather than desired behavior.",
+  "totals": {
+    "files": 16,
+    "passed": 232,
+    "failed": 0,
+    "skipped": 0
+  },
+  "reports": [
+    {
+      "source_report": "/tmp/lumo-capability-audit-20261201-vitest.json",
+      "sha256": "a381ba9e1de3f79bcf48ce165fba4405487801f184ef970f99e5d926aaa9323e",
+      "passed": 173,
+      "failed": 0,
+      "pending": 0,
+      "todo": 0,
+      "suites": [
+        {
+          "file": "platform/dsh-plugins/acp-engines/__tests__/project-workflow-checks.spec.ts",
+          "status": "passed",
+          "passed": 9,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "file": "platform/dsh-plugins/acp-engines/__tests__/project-workflow-integration.spec.ts",
+          "status": "passed",
+          "passed": 20,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "file": "platform/dsh-plugins/acp-engines/__tests__/project-workflow-model.spec.ts",
+          "status": "passed",
+          "passed": 13,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "file": "platform/dsh-plugins/acp-engines/__tests__/project-workflow-review.spec.ts",
+          "status": "passed",
+          "passed": 12,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "file": "platform/dsh-plugins/acp-engines/__tests__/role-library.spec.ts",
+          "status": "passed",
+          "passed": 8,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "file": "platform/dsh-plugins/agent-teams/__tests__/acceptance.spec.ts",
+          "status": "passed",
+          "passed": 10,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "file": "platform/dsh-plugins/agent-teams/__tests__/quality-eval.spec.ts",
+          "status": "passed",
+          "passed": 12,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "file": "platform/dsh-plugins/agent-teams/__tests__/quality-gate.spec.ts",
+          "status": "passed",
+          "passed": 4,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "file": "platform/dsh-plugins/agent-teams/__tests__/thread-dispatch.spec.ts",
+          "status": "passed",
+          "passed": 9,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "file": "platform/dsh-plugins/agent-teams/__tests__/thread-runner.spec.ts",
+          "status": "passed",
+          "passed": 26,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "file": "platform/dsh-plugins/lumo-ui/__tests__/asks-panel.spec.ts",
+          "status": "passed",
+          "passed": 2,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "file": "platform/dsh-plugins/lumo-ui/__tests__/connected-task-evidence.spec.ts",
+          "status": "passed",
+          "passed": 26,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "file": "platform/dsh-plugins/lumo-ui/__tests__/project-memory-panel.spec.tsx",
+          "status": "passed",
+          "passed": 8,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "file": "platform/dsh-plugins/lumo-ui/__tests__/project-workflow-panel.spec.tsx",
+          "status": "passed",
+          "passed": 14,
+          "failed": 0,
+          "skipped": 0
+        }
+      ]
+    },
+    {
+      "source_report": "/tmp/lumo-capability-audit-20261201-state-tests.json",
+      "sha256": "a0eb684732a5a7366a77349d373c47cc4e32a33550951613687cb40845197b38",
+      "passed": 59,
+      "failed": 0,
+      "pending": 0,
+      "todo": 0,
+      "suites": [
+        {
+          "file": "platform/dsh-plugins/agent-teams/__tests__/service.spec.ts",
+          "status": "passed",
+          "passed": 41,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "file": "platform/dsh-plugins/acp-engines/__tests__/project-workflow-planner.spec.ts",
+          "status": "passed",
+          "passed": 18,
+          "failed": 0,
+          "skipped": 0
+        }
+      ]
+    }
+  ],
+  "reproduction": {
+    "baseline": "b486be2",
+    "kind": "in-memory current service reproduction; no external model or tools",
+    "rejected_acceptance_releases_dependency": {
+      "upstreamVerdict": {
+        "accept": false,
+        "reason": "no-criteria"
+      },
+      "downstreamDispatched": "t2"
+    },
+    "cancel_does_not_stop_member": {
+      "boardStatus": "cancelled",
+      "aborted": false,
+      "disposedAtCancellation": false
+    },
+    "reconcile_does_not_finalize_settled": {
+      "reconcile": {
+        "requeued": [],
+        "running": [],
+        "settling": [
+          "t1"
+        ]
+      },
+      "boardStatus": "claimed"
+    }
+  }
+}

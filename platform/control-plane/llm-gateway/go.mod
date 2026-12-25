@@ -20,3 +20,7 @@ require (
 	golang.org/x/sync v0.10.0 // indirect
 	golang.org/x/text v0.21.0 // indirect
 )
+
+require github.com/lumo-harness/platform/metering-schema v0.0.0
+
+replace github.com/lumo-harness/platform/metering-schema => ../metering-schema

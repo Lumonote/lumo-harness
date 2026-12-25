@@ -25,6 +25,7 @@
  */
 import { createHash } from 'node:crypto'
 import pg from 'pg'
+import { DIFF_COMMENTS_DDL, PgDiffCommentStore } from './pg-diff-comments.ts'
 import {
   FencedOutError,
   LogForkError,
@@ -35,6 +36,7 @@ import {
 } from '../../../shared/seam-contracts/session-log.ts'
 
 export const SESSION_LOG_DDL = `
+${DIFF_COMMENTS_DDL}
 CREATE TABLE IF NOT EXISTS session_log (
   session_ref   TEXT   NOT NULL,
   -- dsh 原生的会话内单调序号；与 session_ref 组成主键，主键冲突即分叉信号
@@ -82,9 +84,11 @@ const NOW_MS = `(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint`
 
 export class PgSessionLog implements SessionLogSeam {
   private pool: pg.Pool
+  readonly diffComments: PgDiffCommentStore
 
   constructor(connectionString: string) {
     this.pool = new pg.Pool({ connectionString, max: 8, connectionTimeoutMillis: 5000, query_timeout: 5000, statement_timeout: 5000 })
+    this.diffComments = new PgDiffCommentStore(this.pool)
   }
 
   async publishHead(sessionRef: string, seq: number, token: number): Promise<void> {

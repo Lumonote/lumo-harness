@@ -24,7 +24,7 @@
   "devDependencies": {
     "@deepseek-ai/dsh-agent-loop": "link:../../../deepseek-harness/packages/core/agent-loop",
     "@deepseek-ai/dsh-agent-loop-testkit": "link:../../../deepseek-harness/packages/test-support/agent-loop-testkit",
-    "@deepseek-ai/dsh-tool-executor-native": "link:../../../deepseek-harness/packages/core/tool-executor-native",
+    "@deepseek-ai/dsh-tool-registry-native": "link:../../../deepseek-harness/packages/core/tool-registry-native",
     "@deepseek-ai/dsh-tool-testkit": "link:../../../deepseek-harness/packages/test-support/tool-testkit"
   }
 }

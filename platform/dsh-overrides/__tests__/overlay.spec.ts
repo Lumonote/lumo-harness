@@ -2,7 +2,8 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { createRequire } from 'node:module'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { applyLumoDshOverrides, diagnoseOverlayAnchors, overriddenPackageDirectories } from '../apply.mjs'
@@ -22,6 +23,10 @@ import { brandWebBuild } from '../brand-web.mjs'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const dshRoot = resolve(process.env['LUMO_DSH_SOURCE_ROOT'] ?? resolve(repoRoot, 'deepseek-harness'))
+const dshPin = JSON.parse(readFileSync(resolve(repoRoot, 'platform/dsh-pin.json'), 'utf8')) as { sha: string }
+// Unit tests use the release pin by default, even when a developer's read-only
+// checkout has advanced. Set LUMO_UPSTREAM_REF to exercise a candidate SHA or master.
+const dshRef = process.env['LUMO_UPSTREAM_REF'] ?? dshPin.sha
 
 /** 覆盖层触碰的上游文件；保留旧项目顺序以稳定现有用例的读取下标。 */
 const PATCHED = [
@@ -63,16 +68,17 @@ function temporaryRoot(label: string): string {
 }
 
 /**
- * 把上游当前 HEAD 的文件铺进临时目录。走 `git show` 而不是读工作区 —— 工作区可能
- * 带着尚未迁移的改动，那样测的就不是「覆盖层能否作用于干净上游」了。
+ * 把目标上游版本的文件铺进临时目录。默认读取发布 pin；通过
+ * LUMO_UPSTREAM_REF 可显式检查候选 SHA 或 master。走 `git show` 而不是读工作区 ——
+ * 工作区可能带着尚未迁移的改动，那样测的就不是「覆盖层能否作用于干净上游」了。
  *
- * 走 HEAD 而不是某个固定 tag：上游 checkout 跟随 master，所以这份护栏会自动对着
- * 最新上游跑，`git pull` 之后锚点若漂移，跑测试就红，不必等到打桌面包才发现。
+ * 前瞻兼容性由 check-compatibility.mjs 针对候选 checkout 执行；普通回归保持与发布
+ * 输入一致，避免本机跟随 master 的 checkout 让正式 pin 测试产生误报。
  */
 function stagePristineUpstream(label: string): string {
   const root = temporaryRoot(label)
   for (const relativePath of PATCHED) {
-    const source = execFileSync('git', ['-C', dshRoot, 'show', `HEAD:${relativePath}`], { encoding: 'utf8' })
+    const source = execFileSync('git', ['-C', dshRoot, 'show', `${dshRef}:${relativePath}`], { encoding: 'utf8' })
     const target = resolve(root, relativePath)
     mkdirSync(dirname(target), { recursive: true })
     writeFileSync(target, source)
@@ -84,15 +90,202 @@ function read(root: string, relativePath: string): string {
   return readFileSync(resolve(root, relativePath), 'utf8')
 }
 
+// The two-phase startup in upstream 841f76d3 preserves per-entry failure
+// isolation, but must register isolated realm providers before other plugins.
+const ISOLATED_BOOT = `      const create = async ({ id }: { readonly id: string }): Promise<void> => {
+        await this.create(loader, id).catch((error: unknown) => { loader.ctx.logger.error(error) })
+      }
+      // The registry must be installed and its iframe factory registered before an isolated bundle executes.
+      if (manifest.modules.some(row => row.isolation.script)) {
+        await Promise.all(manifest.plugins.filter(row => ISOLATED_REALM_PROVIDER_ROWS.includes(row.id)).map(create))
+        await loader.await()
+      }
+      await Promise.all(manifest.plugins.filter(row => !this.managed.has(row.id)).map(create))
+      await loader.await()
+`
+
+// Generation-aware carrier guard introduced upstream at 741a7ae1. Socket
+// loss must still wait for its replacement generation, while failures on a
+// live generation may use Lumo's bounded backoff.
+const GENERATION_AWARE_REMOTE_RETRY = `  signal.throwIfAborted()
+  const socketLoss = error instanceof RemoteStreamSocketLostError
+  const stale = socketLoss ? error.lostGeneration : undefined
+  const current = connection.generation.getSnapshot()
+  if (current !== undefined && current !== stale) {
+    if (socketLoss || attempt === 1) return
+    throw error
+  }
+`
+
+const LEGACY_REMOTE_RETRY = `  signal.throwIfAborted()
+  if (connection.generation.getSnapshot() !== undefined) {
+    if (attempt === 1) return
+    throw error
+  }
+`
+
+function modelFixture(layout: 'pinned' | 'addressed'): string {
+  const addressed = layout === 'addressed'
+  return `class ModelDirectory {
+  private syncInputs(): void {
+    if (this.disposed) return
+    const catalog = this.catalog.store.getSnapshot()
+    const projected = modelSelectionProjection(this.projected.getSnapshot())
+${addressed ? `    const defaultSelection = this.address() === undefined
+      ? catalog.value?.default
+      : undefined
+` : ''}    if (catalog.status !== 'ready' || catalog.value === null || projected === undefined) {
+      this.store.set({
+        current: catalog.value === null ? null : this.store.getSnapshot().current,
+        routable: null,
+        groups: catalog.value?.groups ?? [],
+        failures: catalog.value?.failures ?? [],
+        status: catalog.status === 'error' ? 'error' : 'loading',
+        pending: this.store.getSnapshot().pending,
+        error: catalog.error,
+      })
+      return
+    }
+    const selection = projected.next ?? ${addressed ? 'defaultSelection' : 'catalog.value.default'}
+    const routable = ${addressed ? 'selection !== undefined && ' : ''}catalog.value.groups.some(group => group.id === selection.provider
+      && group.models.some(model => model.id === selection.model))
+    this.store.set({
+      current: selection${addressed ? ' ?? null' : ''},
+      routable,
+      groups: catalog.value.groups,
+      failures: catalog.value.failures,
+      status: this.store.getSnapshot().status === 'selecting'
+        ? 'selecting'
+        : 'ready',
+      pending: this.store.getSnapshot().pending,
+      error: null,
+    })
+  }
+}
+`
+}
+
 describe('applyLumoDshOverrides', () => {
-  it('全部锚点与上游 HEAD 同步,一次报全漂移点而不是逐个抛错', () => {
+  it.each(['pinned', 'addressed'] as const)('模型目录兼容 %s 布局且保留未知选择与会话默认值语义', (layout) => {
+    const root = stagePristineUpstream(`model-${layout}`)
+    const file = 'packages/client/ui-model-selection/src/client/directory.ts'
+    writeFileSync(resolve(root, file), modelFixture(layout))
+    applyLumoDshOverrides(root)
+    const patched = read(root, file)
+    // Execute the patched syncInputs body itself; no modeled replacement logic.
+    const body = patched.split('  private syncInputs(): void {\n')[1]!.split('\n  }\n}')[0]!
+    const sync = new Function('modelSelectionProjection', `return function () {${body}\n}`)((value: unknown) => value)
+    const defaultModel = { provider: 'p', model: 'default' }
+    const savedModel = { provider: 'p', model: 'saved' }
+    let projected: { next?: typeof defaultModel } | undefined
+    let address: object | undefined
+    let state: Record<string, unknown> = { current: null, pending: null }
+    const catalog = { status: 'ready', value: { default: defaultModel, groups: [{ id: 'p', models: [{ id: 'default' }, { id: 'saved' }] }], failures: [] }, error: null }
+    const context = {
+      catalog: { store: { getSnapshot: () => catalog } }, projected: { getSnapshot: () => projected },
+      address: () => address, store: { getSnapshot: () => state, set: (value: typeof state) => { state = value } },
+    }
+    sync.call(context)
+    expect(state).toMatchObject({ status: 'ready', current: null, routable: null, groups: catalog.value.groups })
+    projected = { next: savedModel }
+    sync.call(context)
+    expect(state).toMatchObject({ current: savedModel, routable: true })
+    projected = undefined
+    sync.call(context)
+    expect(state).toMatchObject({ current: savedModel, status: 'ready' })
+    projected = {}
+    sync.call(context)
+    expect(state).toMatchObject({ current: defaultModel, routable: true })
+    if (layout === 'addressed') {
+      address = { mode: 'continuable' }
+      sync.call(context)
+      expect(state).toMatchObject({ current: null, routable: false })
+      projected = { next: savedModel }
+      sync.call(context)
+      expect(state).toMatchObject({ current: savedModel, routable: true })
+    }
+    applyLumoDshOverrides(root)
+    expect(read(root, file)).toBe(patched)
+  })
+
+  it('841f76d3 分阶段原生启动保留隔离提供方先行与每项失败隔离，不改源码', () => {
+    const root = stagePristineUpstream('isolated-boot')
+    const file = 'packages/client/modules/src/client/entries.ts'
+    writeFileSync(resolve(root, file), ISOLATED_BOOT)
+    expect(diagnoseOverlayAnchors(root)).toEqual([])
+    expect(read(root, file)).toBe(ISOLATED_BOOT)
+    applyLumoDshOverrides(root)
+    expect(read(root, file)).toBe(ISOLATED_BOOT)
+  })
+
+  it.each([false, true])('原生启动实际执行时等待隔离提供方且可选失败不阻止其他插件 (isolated: %s)', async (isolated) => {
+    const root = stagePristineUpstream('execute-isolated-boot')
+    const file = 'packages/client/modules/src/client/entries.ts'
+    writeFileSync(resolve(root, file), ISOLATED_BOOT)
+    applyLumoDshOverrides(root)
+    // Execute the retained upstream sequence, removing only TypeScript annotations.
+    const body = read(root, file)
+      .replace('({ id }: { readonly id: string }): Promise<void>', '({ id })')
+      .replace('(error: unknown)', '(error)')
+    const start = new Function('manifest', 'loader', 'ISOLATED_REALM_PROVIDER_ROWS', `return async function () {${body}}`)
+    const events: string[] = []
+    const managed = new Map<string, boolean>()
+    let providerReady = false
+    const failure = new Error('optional entry unavailable')
+    const loader = {
+      ctx: { logger: { error: (error: unknown) => {
+        expect(error).toBe(failure)
+        events.push('error:optional')
+      } } },
+      await: async () => { providerReady = true; events.push('settled') },
+    }
+    const manifest = {
+      modules: [{ isolation: { script: isolated } }],
+      plugins: ['consumer', 'provider', 'optional'].map(id => ({ id })),
+    }
+    const context = {
+      managed,
+      create: async (_loader: unknown, id: string) => {
+        if (isolated && id !== 'provider') expect(providerReady).toBe(true)
+        expect(managed.has(id)).toBe(false)
+        managed.set(id, true)
+        events.push(`create:${id}`)
+        if (id === 'optional') throw failure
+      },
+    }
+    await start(manifest, loader, ['provider']).call(context)
+    expect(events).toEqual(isolated
+      ? ['create:provider', 'settled', 'create:consumer', 'create:optional', 'error:optional', 'settled']
+      : ['create:consumer', 'create:provider', 'create:optional', 'error:optional', 'settled'])
+  })
+
+  it.each([
+    (source: string) => source.replace('.catch((error: unknown) => { loader.ctx.logger.error(error) })', ''),
+    (source: string) => source.replace('!this.managed.has(row.id)', 'this.managed.has(row.id)'),
+    (source: string) => source + source,
+  ])('分阶段启动失去失败隔离、重复执行保护或出现歧义时仍拒绝', (change) => {
+    const root = stagePristineUpstream('invalid-isolated-boot')
+    const file = 'packages/client/modules/src/client/entries.ts'
+    writeFileSync(resolve(root, file), change(ISOLATED_BOOT))
+    expect(() => applyLumoDshOverrides(root)).toThrow(/entries\.ts/u)
+    expect(diagnoseOverlayAnchors(root)).toEqual([expect.objectContaining({ file })])
+  })
+
+  it('新模型目录的未知选择表达式仍报告失配', () => {
+    const root = stagePristineUpstream('invalid-model')
+    const file = 'packages/client/ui-model-selection/src/client/directory.ts'
+    writeFileSync(resolve(root, file), modelFixture('addressed').replace('projected.next ?? defaultSelection', 'projected.next || defaultSelection'))
+    expect(() => applyLumoDshOverrides(root)).toThrow(/directory\.ts/u)
+  })
+
+  it('全部锚点与所选上游版本同步，一次报全漂移点而不是逐个抛错', () => {
     // 上游一次重构常同时漂移多处，而 replaceExactlyOnce 在第一个失配处就抛错——
     // 逐个修要跑 N 遍完整桌面构建才知道下一个卡在哪。诊断模式一次报全：返回非空
     // 即覆盖层落后于上游，失败信息里直接给出文件与锚点文本。
     expect(diagnoseOverlayAnchors(stagePristineUpstream('diagnose'))).toEqual([])
   })
 
-  it.each(['index,invariant,startup', 'index,startup'])('tsdown 兼容上游 %s 入口,保留 client 面且重复执行幂等', (entries) => {
+  it.each(['index,invariant,startup', 'index,startup'])('保留上游 %s 的全部原生构建入口且重复执行幂等', (entries) => {
     const root = stagePristineUpstream('tsdown-entry')
     const target = resolve(root, 'tsdown.config.ts')
     // 固定两代上游入口，避免 HEAD 前进后旧布局的兼容性失去覆盖。
@@ -107,22 +300,41 @@ describe('applyLumoDshOverrides', () => {
 
     expect(diagnoseOverlayAnchors(root)).toEqual([])
     const patched = read(root, 'tsdown.config.ts')
-    expect(patched).toContain("entry: client ? '' : ['lib/types/index.js'],")
-    expect(patched).not.toContain('lib/types/{')
+    expect(patched).toContain(`entry: client ? '' : ['lib/types/{${entries}}.js'],`)
     expect(patched).toContain("plugins: client ? [] : [typertPlugin({ mode: 'workspace', faces: ['host'] })]")
 
     applyLumoDshOverrides(root)
     expect(read(root, 'tsdown.config.ts')).toBe(patched)
   })
 
-  it('tsdown 出现未知入口布局时仍拒绝并报告失配', () => {
-    const root = stagePristineUpstream('tsdown-unknown')
-    writeFileSync(resolve(root, 'tsdown.config.ts'), "export default { entry: ['lib/types/renamed.js'] }\n")
+  it('leaves future upstream build entry layouts to the native builder', () => {
+    const root = stagePristineUpstream('tsdown-future')
+    const source = "export default { entry: ['lib/types/renamed.js'] }\n"
+    writeFileSync(resolve(root, 'tsdown.config.ts'), source)
+    applyLumoDshOverrides(root)
+    expect(read(root, 'tsdown.config.ts')).toBe(source)
+  })
 
-    expect(() => { applyLumoDshOverrides(root) }).toThrow(/tsdown\.config\.ts does not contain the expected upstream anchor/u)
-    expect(diagnoseOverlayAnchors(root)).toEqual([
-      expect.objectContaining({ file: 'tsdown.config.ts', kind: 'missing' }),
-    ])
+  it('natively bundles and imports the separate web-startup entry after applying overlays', () => {
+    const root = stagePristineUpstream('web-startup-bundle')
+    applyLumoDshOverrides(root)
+    const entry = read(root, 'tsdown.config.ts').match(/entry: client \? '' : \['([^']+)'\]/)![1]
+    const pkg = resolve(root, 'web-app')
+    mkdirSync(resolve(pkg, 'lib/types'), { recursive: true })
+    writeFileSync(resolve(pkg, 'package.json'), '{"type":"module"}')
+    writeFileSync(resolve(pkg, 'lib/types/index.js'), 'export const name = "web-runtime"')
+    writeFileSync(resolve(pkg, 'lib/types/startup.js'), 'export const name = "web-startup"')
+    const require = createRequire(resolve(dshRoot, 'package.json'))
+    const bundler = pathToFileURL(require.resolve('tsdown')).href
+    execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import { build } from ${JSON.stringify(bundler)};
+      await build({config:false,entry:[${JSON.stringify(entry)}],outDir:'lib',format:['esm'],
+        platform:'node',target:'es2024',fixedExtension:false,dts:false,clean:false});
+      const startup = await import('./lib/startup.js');
+      if (startup.name !== 'web-startup') throw Error('wrong startup entry');
+    `], { cwd: pkg, stdio: 'pipe' })
+    expect(existsSync(resolve(pkg, 'lib/index.js'))).toBe(true)
+    expect(existsSync(resolve(pkg, 'lib/startup.js'))).toBe(true)
   })
 
   /**
@@ -219,58 +431,27 @@ describe('applyLumoDshOverrides', () => {
     '      <div className={css.sectionHeader}>\n',
     '      <div className={clsx(css.sectionHeader, wide && searchSpacingMotionEnabled && css.searchSpacingMotion)}>\n',
     '      <div className={clsx(css.sectionHeader, wide && searchSpacingMotionEnabled && css.searchSpacingMotion)} data-sidebar-workspace-header="">\n',
-  ])('历史切换兼容已知 header 并保留上游属性:%s', (header) => {
+  ])('不再覆盖历史目录 header:%s', (header) => {
     const root = stagePristineUpstream('history-header')
     const file = 'packages/client/ui-workspace/src/client/rows/WorkspaceBrowser.tsx'
     writeFileSync(resolve(root, file), `function History() { return (\n${header}        native header\n      </div>\n) }`)
     expect(diagnoseOverlayAnchors(root)).toEqual([])
     const patched = read(root, file)
     expect(patched).toContain(header)
-    expect(patched).toContain("actions.setGroupBy('flat'); setQuery('')")
+    expect(patched).not.toContain("actions.setGroupBy('flat'); setQuery('')")
     applyLumoDshOverrides(root)
     expect(read(root, file)).toBe(patched)
   })
 
-  it('锚点在当前上游 HEAD 里仍然存在,会话与侧边栏都被打上扩展位', () => {
+  it('会话、侧栏与项目目录完全使用公开扩展位，保留原生源码字节', () => {
     const root = stagePristineUpstream('anchors')
     applyLumoDshOverrides(root)
-
-    const applyTs = read(root, PATCHED[0]!)
-    expect(applyTs).toContain("'conversation.hero.input.left': { kind: 'list', scope: 'root' }")
-    expect(applyTs).toContain("'conversation.hero.composer.dock': { kind: 'list', scope: 'root' }")
-
-    const slots = read(root, PATCHED[1]!)
-    expect(slots).toContain('HeroComposerOwnerProps')
-    expect(slots).toContain('LUMO_HERO_INPUT_BRIDGE')
-    expect(slots).toContain('readonly inputActions?: InputActions')
-    // 两个座位要在**两个**声明面都落上：全局 SlotMap（owner 类型）与 factory 的
-    // children（实例内 renderSlot 的类型来源）。上游 2026-09 的重构把后者从
-    // ConversationSlotProps 的 PropsRenderSlots 联合搬进了 SlotFactoryMap。
-    expect(slots).toContain("'conversation.hero.input.left': { kind: 'list'; scope: 'root'; owner: HeroComposerOwnerProps }")
-    expect(slots).toContain("'conversation.hero.composer.dock': { kind: 'list'; scope: 'root'; owner: HeroComposerOwnerProps }")
-    expect(slots).toContain("'conversation.hero.input.left': { kind: 'list'; scope: 'root' }")
-    expect(slots).toContain("'conversation.hero.composer.dock': { kind: 'list'; scope: 'root' }")
-
-    const conversationContent = read(root, PATCHED[2]!)
-    expect(conversationContent).toContain("renderSlot('conversation.hero.input.left', { input: inputState, inputActions: props.inputActions })")
-    expect(conversationContent).toContain("renderSlot('conversation.hero.composer.dock', { input: inputState, inputActions: props.inputActions })")
-
-    const sidebarApply = read(root, PATCHED[3]!)
-    expect(sidebarApply).toContain("'sidebar.navigation': { kind: 'list', scope: 'root' }")
-    const sidebarSlots = read(root, PATCHED[4]!)
-    expect(sidebarSlots).toContain('SidebarNavigationOwnerProps')
-    expect(sidebarSlots).toContain("| 'sidebar.navigation'")
-    const sidebarRoot = read(root, PATCHED[5]!)
-    expect(sidebarRoot).toContain("renderSlot('sidebar.navigation', { wide })")
-    if (sidebarRoot.includes('<div className={css.scrollRegion}>')) {
-      expect(sidebarRoot.indexOf("renderSlot('sidebar.navigation', { wide })")).toBeLessThan(sidebarRoot.indexOf('<div className={css.scrollRegion}>'))
+    for (const file of [...PATCHED.slice(0, 6), 'packages/client/ui-workspace/src/client/rows/WorkspaceBrowser.tsx', 'packages/client/ui-workspace/src/client/locales.ts']) {
+      expect(read(root, file)).toBe(execFileSync('git', ['show', `${dshRef}:${file}`], { cwd: dshRoot, encoding: 'utf8' }))
     }
-
-    const history = read(root, 'packages/client/ui-workspace/src/client/rows/WorkspaceBrowser.tsx')
-    expect(history).toContain('data-lumo-history-toggle')
-    expect(history).toContain("actions.setGroupBy('flat'); setQuery('')")
-    expect(history).toContain("actions.setGroupBy('workspace'); setQuery('')")
-    expect(read(root, 'packages/client/ui-workspace/src/client/locales.ts')).toContain("'groupBy.flat': '全部对话'")
+    for (const directory of ['packages/client/ui-conversation', 'packages/client/ui-sidebar', 'packages/client/ui-workspace']) {
+      expect(overriddenPackageDirectories).not.toContain(directory)
+    }
 
     // LUMO_STREAM_RESILIENCE：三处流韧性补丁都落上，且带各自的护栏标记。
     const streamServer = read(root, 'packages/api/gateway/src/stream-server.ts')
@@ -283,7 +464,16 @@ describe('applyLumoDshOverrides', () => {
     expect(remoteStream).toContain('LUMO_CARRIER_BACKOFF')
     expect(remoteStream).toContain('if (attempt <= 5)')
     // 保留原有「首次失败立即重试」的快速路径，只有后续失败才退避。
-    expect(remoteStream).toContain('if (attempt === 1) return')
+    expect(remoteStream).toContain(remoteStream.includes('const socketLoss = error instanceof RemoteStreamSocketLostError')
+      ? 'if (socketLoss || attempt === 1) return'
+      : 'if (attempt === 1) return')
+    expect(remoteStream).toContain('Math.min(1000 * 2 ** (attempt - 2), 8000)')
+    expect(remoteStream).toContain('if (signal.aborted) aborted()')
+    // alpha.4 的 socket-loss stale-generation 栅栏必须完整保留。
+    if (remoteStream.includes('const socketLoss = error instanceof RemoteStreamSocketLostError')) {
+      expect(remoteStream).toContain('if (socketLoss || attempt === 1) return')
+      expect(remoteStream).toContain('generation !== stale')
+    }
 
     const session = read(root, 'packages/api/session-controller/src/client/sessions/session.ts')
     expect(session).toContain('scheduleStreamReopen')
@@ -320,39 +510,14 @@ describe('applyLumoDshOverrides', () => {
     expect(originals[2]).not.toContain('ClientActivationError')
   })
 
-  it('旧版web启动仍兼容原有逐插件失败隔离', () => {
+  it('不再改写缺少原生启动审计的旧版本', () => {
     const root = stagePristineUpstream('legacy-boot')
-    writeFileSync(resolve(root, 'packages/client/web/src/boot-client.ts'),
-      "import { STATE_LABELS } from './loader-status.ts'\n"
-        + "    throw new Error(`web boot: ${String(failures.length)} entr${failures.length === 1 ? 'y' : 'ies'} did not activate\\n${failures.join('\\n')}`)\n")
-    writeFileSync(resolve(root, 'packages/client/modules/src/client/entries.ts'),
-      "      await Promise.all(this.desired.plugins.map(async ({ id }) => {\n"
-        + "        await this.create(loader, id)\n"
-        + "      }))\n"
-        + "      await loader.await()\n")
-    writeFileSync(resolve(root, 'packages/client/web/src/boot.ts'),
-      "import { bootClient } from './boot-client.ts'\n"
-        + "   * Load and activate every client entry, then hand the mount point to the\n"
-        + "   * UI renderer. Plugin failures remain visible on the boot page.\n"
-        + "      await bootClient({\n"
-        + "        ctx,\n"
-        + "        modules: this.modules,\n"
-        + "        manifest: this.manifest,\n"
-        + "        onEntryState: (name, state) => {\n"
-        + "          if (onFailure === undefined || state !== 'failed') this.page.setState(name, state)\n"
-        + "        },\n"
-        + "      })\n"
-        + "      await mountClient(ctx, this.container)\n")
-    applyLumoDshOverrides(root)
-    const source = read(root, 'packages/client/web/src/boot.ts')
-    const audit = read(root, 'packages/client/web/src/boot-client.ts')
-    expect(source).toContain('LUMO_BEST_EFFORT_BOOT')
-    expect(source).toMatch(/try \{\n\s+await bootClient\(\{/u)
-    expect(source).not.toContain('entryStates')
-    expect(audit).toContain('throw new ClientActivationError(failures)')
-    expect(source).toContain('if (!(bootFailure instanceof ClientActivationError)) throw bootFailure')
-    expect(source).toContain("if (ctx.get('uiRenderer') === undefined)")
-    expect(source).toMatch(/for \(const failure of bootFailure.failures\)[^]*await mountClient\(ctx, this\.container\)/u)
+    const file = 'packages/client/web/src/boot-client.ts'
+    const legacy = 'export async function bootClient() {}'
+    writeFileSync(resolve(root, file), legacy)
+    expect(() => applyLumoDshOverrides(root)).toThrow(/boot-client\.ts/u)
+    expect(diagnoseOverlayAnchors(root)).toEqual([expect.objectContaining({ file, kind: 'missing' })])
+    expect(read(root, file)).toBe(legacy)
   })
 
   it('原生启动的未知关键插件失败处理仍会报锚点失配', () => {
@@ -370,7 +535,10 @@ describe('applyLumoDshOverrides', () => {
     // 只让快照自己重编这些包。补丁打在没登记的包上 = 改了源码但产物仍是旧的
     // （上一轮 ui-sidebar 插槽缺失就是这么安静漏出去的），因此逐个核对。
     // 根级文件（tsdown.config.ts）不属于任何包，按定义没有可登记的目录。
-    const directories = new Set(PATCHED
+    const root = stagePristineUpstream('rebuilt')
+    const originals = new Map(PATCHED.map(file => [file, read(root, file)]))
+    applyLumoDshOverrides(root)
+    const directories = new Set(PATCHED.filter(file => originals.get(file) !== read(root, file))
       .map(path => /^(packages\/[^/]+\/[^/]+)\//u.exec(path)?.[1])
       .filter((directory): directory is string => directory !== undefined))
     expect(directories.size).toBeGreaterThan(0)
@@ -379,15 +547,13 @@ describe('applyLumoDshOverrides', () => {
     }
   })
 
-  it('首页无会话时 hero 座位只在 hero 模式渲染,会话仍走上游的 input.dock 槽', () => {
+  it('原生 input.dock 覆盖空白和已发消息会话，无会话冷启动保持原生禁用语义', () => {
     const root = stagePristineUpstream('scope')
     applyLumoDshOverrides(root)
     const source = read(root, PATCHED[2]!)
-    // 上游已把 composer 重构为 input.dock + composer.bar,不再有 leftItems/三元。
-    // 关键:会话输入走上游的 input.dock;hero 座位用 hero 守卫,绝不无条件替换会话槽。
-    expect(source).toContain("renderSlot('conversation.input.dock', zone)")
-    expect(source).toContain("{hero && renderSlot('conversation.hero.input.left', { input: inputState, inputActions: props.inputActions })}")
-    expect(source).not.toMatch(/zone === undefined\s*\?\s*renderSlot\('conversation\.hero\.input\.left'/u)
+    expect(source).toContain("{zone !== undefined && renderSlot('conversation.input.dock', zone)}")
+    expect(source).toContain('session === undefined || inputState === undefined ? undefined : { session, input: inputState }')
+    expect(source).not.toContain('conversation.hero.composer.dock')
   })
 
   it('重复执行是幂等的,不会打第二遍', () => {
@@ -400,19 +566,85 @@ describe('applyLumoDshOverrides', () => {
 
   it('锚点消失时立刻报错并点名文件,而不是静默少打一个扩展位', () => {
     const root = stagePristineUpstream('missing')
-    // 模拟上游重构掉了 agentPreset 那一行。
-    const target = resolve(root, PATCHED[0]!)
-    writeFileSync(target, readFileSync(target, 'utf8').replace(/^.*conversation\.hero\.agentPreset.*$/mu, ''))
-    expect(() => { applyLumoDshOverrides(root) }).toThrow(/apply\.ts does not contain the expected upstream anchor/u)
+    const target = resolve(root, 'packages/api/gateway/src/stream-server.ts')
+    writeFileSync(target, readFileSync(target, 'utf8').replace('const MAX_MISSED_HEARTBEATS = 2', 'const MAX_MISSED_HEARTBEATS = 3'))
+    expect(() => { applyLumoDshOverrides(root) }).toThrow(/stream-server\.ts does not contain the expected upstream anchor/u)
   })
 
   it('锚点出现多次时拒绝,而不是赌第一处是对的', () => {
     const root = stagePristineUpstream('ambiguous')
-    const target = resolve(root, PATCHED[0]!)
+    const target = resolve(root, 'packages/api/gateway/src/stream-server.ts')
     const source = readFileSync(target, 'utf8')
-    const anchor = "      'conversation.hero.agentPreset': "
+    const anchor = 'const MAX_MISSED_HEARTBEATS = 2\n'
     writeFileSync(target, source.replace(anchor, anchor + anchor))
     expect(() => { applyLumoDshOverrides(root) }).toThrow(/contains the upstream anchor more than once/u)
+  })
+
+  it('载波重试锚点缺失或同时匹配多个上游布局时明确拒绝', () => {
+    const root = stagePristineUpstream('carrier-anchor-drift')
+    const relativePath = 'packages/api/gateway/src/client/remote-stream.ts'
+    const target = resolve(root, relativePath)
+    const source = readFileSync(target, 'utf8')
+    const latest = source.includes('const socketLoss = error instanceof RemoteStreamSocketLostError')
+    const current = latest
+      ? '  const current = connection.generation.getSnapshot()\n'
+        + '  if (current !== undefined && current !== stale) {\n'
+        + '    if (socketLoss || attempt === 1) return\n'
+        + '    throw error\n'
+        + '  }\n'
+      : '  signal.throwIfAborted()\n'
+        + '  if (connection.generation.getSnapshot() !== undefined) {\n'
+        + '    if (attempt === 1) return\n'
+        + '    throw error\n'
+        + '  }\n'
+    const other = latest
+      ? '  signal.throwIfAborted()\n'
+        + '  if (connection.generation.getSnapshot() !== undefined) {\n'
+        + '    if (attempt === 1) return\n'
+        + '    throw error\n'
+        + '  }\n'
+      : '  const current = connection.generation.getSnapshot()\n'
+        + '  if (current !== undefined && current !== stale) {\n'
+        + '    if (socketLoss || attempt === 1) return\n'
+        + '    throw error\n'
+        + '  }\n'
+
+    writeFileSync(target, source.replace(current, '  // unsupported carrier retry layout\n'))
+    expect(() => applyLumoDshOverrides(root)).toThrow(/remote-stream\.ts does not contain any expected upstream anchor/u)
+    expect(diagnoseOverlayAnchors(root)).toEqual([expect.objectContaining({ file: relativePath, kind: 'missing' })])
+
+    writeFileSync(target, source + `\n${other}`)
+    expect(() => applyLumoDshOverrides(root)).toThrow(/remote-stream\.ts contains more than one supported upstream anchor/u)
+    expect(diagnoseOverlayAnchors(root)).toEqual([expect.objectContaining({ file: relativePath, kind: 'ambiguous' })])
+  })
+
+  it('兼容上游 generation-aware 载波布局，同时拒绝未知或并存锚点', () => {
+    const relativePath = 'packages/api/gateway/src/client/remote-stream.ts'
+    const root = stagePristineUpstream('carrier-generation-layout')
+    const target = resolve(root, relativePath)
+    writeFileSync(target, `async function waitForRemoteStreamRetry(): Promise<void> {\n${GENERATION_AWARE_REMOTE_RETRY}}\n`)
+
+    expect(diagnoseOverlayAnchors(root)).toEqual([])
+    applyLumoDshOverrides(root)
+    const patched = read(root, relativePath)
+    expect(patched).toContain('if (socketLoss || attempt === 1) return\n    // LUMO_CARRIER_BACKOFF:')
+    expect(patched).toContain('const stale = socketLoss ? error.lostGeneration : undefined')
+    expect(patched).toContain('if (current !== undefined && current !== stale)')
+    applyLumoDshOverrides(root)
+    expect(read(root, relativePath)).toBe(patched)
+
+    const unknownRoot = stagePristineUpstream('carrier-generation-unknown')
+    const unknownTarget = resolve(unknownRoot, relativePath)
+    const unknownLayout = GENERATION_AWARE_REMOTE_RETRY.replace('if (socketLoss || attempt === 1) return', 'if (socketLoss) return')
+    writeFileSync(unknownTarget, `async function waitForRemoteStreamRetry(): Promise<void> {\n${unknownLayout}}\n`)
+    expect(() => applyLumoDshOverrides(unknownRoot)).toThrow(/remote-stream\.ts does not contain any expected upstream anchor/u)
+    expect(diagnoseOverlayAnchors(unknownRoot)).toEqual([expect.objectContaining({ file: relativePath, kind: 'missing' })])
+
+    const ambiguousRoot = stagePristineUpstream('carrier-generation-ambiguous')
+    const ambiguousTarget = resolve(ambiguousRoot, relativePath)
+    writeFileSync(ambiguousTarget, `async function waitForRemoteStreamRetry(): Promise<void> {\n${GENERATION_AWARE_REMOTE_RETRY}${LEGACY_REMOTE_RETRY}}\n`)
+    expect(() => applyLumoDshOverrides(ambiguousRoot)).toThrow(/remote-stream\.ts contains more than one supported upstream anchor/u)
+    expect(diagnoseOverlayAnchors(ambiguousRoot)).toEqual([expect.objectContaining({ file: relativePath, kind: 'ambiguous' })])
   })
 })
 

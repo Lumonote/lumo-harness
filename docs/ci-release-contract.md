@@ -1,6 +1,28 @@
-# CI 与正式发布合同
+# CI 与## 发布前检查
 
-正式 `v*` tag 必须是规范语义版本，并与 `platform/package.json`、桌面 Tauri 版本、Chart version/appVersion 四处相同；错误标签在构建前失败。通过后只解析一次 upstream `master` 的完整 Git SHA。基础 CI、集群验收和三种桌面安装器均使用该 SHA；任一基础检查、集群验收或桌面构建失败，发布 job 都不会执行。普通 push/PR 与夜间集群工作流继续验证最新 `master`，不将上游长期冻结。
+正式标签采用 `v` 加规范语义版本号，例如 `v2.0.0`。[版本检查脚本](../platform/tools/verify-release-version.mjs)会核对以下六个文件。版本不一致，或 [CHANGELOG](../CHANGELOG.md) 中缺少唯一且非空的对应小节，都会阻止正式构建。
+
+| 范围 | 核对字段 |
+| --- | --- |
+| 平台 | `platform/package.json` 的 `version` 和 `platform/dsh-pin.json` 的 `lumoVersion` |
+| 桌面 | `platform/desktop/tauri.conf.json` 的 `version`，以及该目录 `Cargo.toml`、`Cargo.lock` 中 `lumo-desktop` 的版本 |
+| Helm | `platform/deploy/helm/lumo-platform/Chart.yaml` 的 `version` 和 `appVersion` |
+
+从仓库根目录校验版本并预览发布正文。下次发布时只需调整第一行的版本号。
+
+```sh
+version=2.0.0
+GITHUB_REF="refs/tags/v$version" node platform/tools/verify-release-version.mjs
+bash .github/scripts/release-notes.sh "$version"
+```
+
+## 从标签到安装包
+
+1. 推送正式标签后，[正文同步](../.github/workflows/changelog-release.yml)会提取该版本的更新日志，创建发布草稿或更新已有正文。
+2. [发布工作流](../.github/workflows/release.yml)检查版本，读取上一版发布资产并验证升级与还原流程。基础 CI、集群验收、服务端与桌面构建共用 [dsh-pin.json](../platform/dsh-pin.json) 中的上游 SHA。仅定时的集群兼容性检查跟踪上游 `master`。
+3. 四组任务全部成功后，发布任务汇总服务端产物与三种桌面安装包，生成 `lumo-release.json` 和 `LUMO-SHA256SUMS`，上传并核验后才公开 Release。看到 Git 标签或草稿时，仍需检查对应的 Actions 运行结果。
+
+切换上游版本见[兼容矩阵](./dsh-compat.md)。恢复上一版本见[升级与回滚](./release-rollback.md)。
 
 ## 桌面签名模式与凭据
 

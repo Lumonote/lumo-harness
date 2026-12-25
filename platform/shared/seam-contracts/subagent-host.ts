@@ -1,3 +1,4 @@
+import { validateHandoff, type ContextHandoff } from './context-handoff.ts'
 /**
  * 跨节点子代理委派的 wire 契约（行 5 切片 1：one-shot spawn）。
  *
@@ -33,6 +34,7 @@
  * （HTTP 状态与传输/超时）走 `SeamError`（归因分界见 subagent-remote/src/client.ts）。
  */
 import { invalid } from './errors.ts'
+import { ADAPTER_CAPABILITIES, type AdapterCapability } from './adapter-manifest.ts'
 import { validRealmKey } from './object-store.ts'
 
 /** 运行表键的分隔符。realm/childId 均为平台签发 id，约定不含 `::`。 */
@@ -42,8 +44,6 @@ const RUN_KEY_SEP = '::'
 export interface ChildParentDescriptor {
   /** 父会话 id（child 的 meta.parentSession）。 */
   readonly sessionId: string
-  /** 父会话 header 的 cwd（承载侧的 child 工作区）。 */
-  readonly cwd?: string
   /** 父会话持久化的委派深度（承载侧 childDepth = +1；`delegationDepthOf` 的传输形态）。 */
   readonly delegationDepth: number
   /** 父 agent 路由 —— child 继承（照 `resolveChildAgentOptions` 的传输面）。 */
@@ -55,8 +55,64 @@ export interface ChildParentDescriptor {
   readonly approvalPolicy?: 'never'
 }
 
+/** Stable project identity crosses nodes; filesystem paths remain deployment-owned. */
+export interface RemoteProjectReference {
+  readonly projectId: string
+  readonly repository: string
+  readonly revision: string
+}
+
+/** Explicitly created on each machine; never deserialize this from a task payload. */
+export interface ProjectWorkspaceBinding extends RemoteProjectReference {
+  readonly realm: string
+  readonly workspaceRoot: string
+}
+
+export function assertRemoteProjectReference(value: unknown): asserts value is RemoteProjectReference {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid('remote project reference is required')
+  const ref = value as Record<string, unknown>
+  if (Object.keys(ref).some(key => !['projectId', 'repository', 'revision'].includes(key))
+    || typeof ref.projectId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(ref.projectId)
+    || typeof ref.repository !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(ref.repository)
+    || typeof ref.revision !== 'string' || !/^[a-f0-9]{40}$/u.test(ref.revision)) {
+    throw invalid('remote project requires a stable projectId, owner/repository and full Git revision; paths are not accepted')
+  }
+}
+
+export function projectReference(binding: RemoteProjectReference): RemoteProjectReference {
+  return { projectId: binding.projectId, repository: binding.repository, revision: binding.revision }
+}
+
+/** Configuration-only parser shared by desktop/node composition. */
+export function parseProjectWorkspaceBindings(value: unknown): ProjectWorkspaceBinding[] {
+  if (!Array.isArray(value)) throw invalid('project workspace bindings must be an array')
+  const identities = new Set<string>(), roots = new Set<string>()
+  return value.map(item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)
+      || Object.keys(item).some(key => !['realm', 'projectId', 'repository', 'revision', 'workspaceRoot'].includes(key))) {
+      throw invalid('invalid deployment project workspace binding')
+    }
+    const binding = item as ProjectWorkspaceBinding
+    assertRemoteProjectReference(projectReference(binding))
+    if (typeof binding.realm !== 'string') throw invalid('project workspace realm is required')
+    assertValidRealm(binding.realm, 'project workspace realm')
+    if (typeof binding.workspaceRoot !== 'string' || !/^(?:\/|[A-Za-z]:[\\/])/u.test(binding.workspaceRoot)
+      || /[\x00-\x1f]/u.test(binding.workspaceRoot)) throw invalid('project workspace root must be an absolute local directory')
+    const identity = `${binding.realm}::${binding.projectId}`, root = `${binding.realm}::${binding.workspaceRoot}`
+    if (identities.has(identity) || roots.has(root)) throw invalid('project workspace binding is ambiguous')
+    identities.add(identity); roots.add(root)
+    return { ...projectReference(binding), realm: binding.realm, workspaceRoot: binding.workspaceRoot }
+  })
+}
+
+export function projectWorkspaceCapability(project: RemoteProjectReference): string {
+  assertRemoteProjectReference(project)
+  return `project-workspace:${project.projectId}:${project.repository}:${project.revision}`
+}
+
 /** 承载侧建立远端子代理的确定性输入。 */
 export interface StartChildRequest {
+  readonly handoff?: ContextHandoff
   /** 父侧 mint 的 child session id（幂等键：承载侧已存在 → notFound/invalid）。 */
   readonly childId: string
   readonly realm: string
@@ -69,6 +125,15 @@ export interface StartChildRequest {
   /** 子代理描述（`SubagentDescriptorData` 结构等价；承载侧 append `subagent/descriptor`）。 */
   readonly descriptor: unknown
   readonly parent: ChildParentDescriptor
+  /** Opaque grant issued by the parent metering service; identity/pool are never wire input. */
+  readonly meteringDelegation?: { readonly id: string }
+  readonly project?: RemoteProjectReference
+  readonly isolation?: 'worktree'
+  readonly adapterSessionId?: string
+  readonly adapterId?: string
+  readonly requiredAdapterCapabilities?: AdapterCapability[]
+  /** Host-issued bounded history, accepted only with the tool-free handoff profile. */
+  readonly recoverySeed?: unknown[]
   /** 完成/中止结果回执端点（承载侧 POST `ChildResultBody`）。 */
   readonly callbackUrl: string
 }
@@ -99,7 +164,9 @@ export interface ChildResultBody {
   readonly ok: boolean
   readonly output?: unknown[]
   readonly structured?: unknown
+  readonly adapterSession?: { id: string; resumable: boolean }
   readonly diagnostic?: string
+  readonly recovery?: { sourceSessionId: string; nodeId: string; seed: unknown[] }
   readonly stopReason?: SubagentResultStopReason
   readonly code?: string
   readonly message?: string
@@ -163,7 +230,8 @@ function assertParent(v: unknown): ChildParentDescriptor {
       `subagent-host: parent.delegationDepth 必须是非负安全整数，收到 ${JSON.stringify(depth)}`,
     )
   }
-  for (const key of ['cwd', 'provider', 'model', 'sandboxMode'] as const) {
+  if (p.cwd !== undefined) throw invalid('parent.cwd is not accepted across nodes; configure a project workspace binding')
+  for (const key of ['provider', 'model', 'sandboxMode'] as const) {
     stringOrUndefined(p, key, 'parent')
   }
   const maxTokens = p.maxTokens
@@ -184,6 +252,15 @@ export function assertStartChildRequest(v: unknown): asserts v is StartChildRequ
     throw invalid('subagent-host: StartChildRequest 必须是对象')
   }
   const req = v as Record<string, unknown>
+  if (req.handoff !== undefined) {
+    const handoff = req.handoff as ContextHandoff
+    validateHandoff(handoff, { ...handoff.permissions, realm: String(req.realm), tools: [] }, Date.now())
+  }
+  if (req.meteringDelegation !== undefined) {
+    const grant = req.meteringDelegation as Record<string, unknown> | null
+    if (!grant || Array.isArray(grant) || Object.keys(grant).length !== 1 || typeof grant.id !== 'string'
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(grant.id)) throw invalid('subagent-host: invalid metering delegation')
+  }
   if (req.schedulerAttempt !== undefined || req.schedulerNodeId !== undefined) {
     if (!Number.isSafeInteger(req.schedulerAttempt) || Number(req.schedulerAttempt) < 1
       || typeof req.schedulerNodeId !== 'string' || !req.schedulerNodeId) {
@@ -220,6 +297,15 @@ export function assertStartChildRequest(v: unknown): asserts v is StartChildRequ
     throw invalid('subagent-host: StartChildRequest.descriptor 必须是描述对象，收到 null')
   }
   assertParent(req.parent)
+  if (req.project !== undefined) assertRemoteProjectReference(req.project)
+  if (req.adapterId !== undefined && (typeof req.adapterId !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/u.test(req.adapterId) || !req.project)) throw invalid('adapter execution requires a valid adapter ID and bound project')
+  if (req.adapterSessionId !== undefined && (!req.adapterId || typeof req.adapterSessionId !== 'string' || !/^[0-9a-f-]{36}$/u.test(req.adapterSessionId))) throw invalid('invalid adapter session reference')
+  if (req.requiredAdapterCapabilities !== undefined && (!req.adapterId || !Array.isArray(req.requiredAdapterCapabilities) || req.requiredAdapterCapabilities.some(value => !(ADAPTER_CAPABILITIES as readonly unknown[]).includes(value)))) throw invalid('invalid adapter capabilities')
+  if (req.recoverySeed !== undefined) {
+    if (!req.handoff) throw invalid('automatic recovery requires the tool-free handoff profile')
+    assertRecoverySeed(req.recoverySeed)
+  }
+  if (req.isolation !== undefined && (req.isolation !== 'worktree' || req.project === undefined)) throw invalid('worktree isolation requires an authorized project reference')
 }
 
 /** 结果回执校验（失败抛 invalid）。 */
@@ -237,6 +323,15 @@ export function assertChildResultBody(v: unknown): asserts v is ChildResultBody 
   }
   for (const key of ['diagnostic', 'code', 'message'] as const) {
     stringOrUndefined(b, key, 'ChildResultBody')
+  }
+  if (b.adapterSession !== undefined) {
+    const session = b.adapterSession as Record<string, unknown>
+    if (!session || typeof session.id !== 'string' || !/^[0-9a-f-]{36}$/u.test(session.id) || typeof session.resumable !== 'boolean') throw invalid('invalid adapter session receipt')
+  }
+  if (b.recovery !== undefined) {
+    const recovery = b.recovery as Record<string, unknown>
+    if (!recovery || b.ok !== false || b.code !== 'AGENT_HUNG' || typeof recovery.sourceSessionId !== 'string' || recovery.sourceSessionId !== b.runId || typeof recovery.nodeId !== 'string' || !recovery.nodeId) throw invalid('invalid recovery receipt')
+    assertRecoverySeed(recovery.seed)
   }
   if (b.stopReason !== undefined) {
     if (typeof b.stopReason !== 'string' || !isResultStopReason(b.stopReason)) {
@@ -275,4 +370,16 @@ export function childDepthOf(parent: ChildParentDescriptor): number {
     throw invalid(`subagent-host: 父深 parent.delegationDepth 必须是非负安全整数，收到 ${JSON.stringify(depth)}`)
   }
   return depth + 1
+}
+
+export function assertRecoverySeed(value: unknown): asserts value is unknown[] {
+  if (!Array.isArray(value) || value.length > 4096 || Buffer.byteLength(JSON.stringify(value)) > 512 * 1024) throw invalid('recovery history exceeds its bound')
+  if (value.some((event, seq) => !event || typeof event !== 'object' || event.seq !== seq || typeof event.type !== 'string' || !Number.isSafeInteger(event.time))) throw invalid('recovery history must contain contiguous Session events')
+}
+
+/** Both live settlement and crash recovery must project the same immutable receipt. */
+export function childStateOf(reason: ChildResultBody['stopReason']): 'completed' | 'killed' | 'failed' {
+  if (reason === 'completed') return 'completed'
+  if (reason === 'aborted') return 'killed'
+  return 'failed'
 }

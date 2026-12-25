@@ -1,0 +1,8 @@
+{
+  "repository": "https://github.com/deepseek-ai/deepseek-harness.git",
+  "tag": "dsh-v0.3.0-rc.4",
+  "sha": "22a53e17f6b4c38096bfa655da76c46f2f9887b3",
+  "pinnedAt": "2026-12-22",
+  "lumoVersion": "2.0.0",
+  "note": "Release/CI/acceptance check out this immutable commit. master is only exercised by the nightly cluster-acceptance schedule. Bump with: node platform/tools/resolve-upstream-ref.mjs --bump <sha> [tag]; then update docs/dsh-compat.md."
+}

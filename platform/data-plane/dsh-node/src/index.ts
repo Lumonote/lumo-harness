@@ -17,6 +17,8 @@ import { fileURLToPath } from 'node:url'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
+import { randomBytes } from 'node:crypto'
+import { startAgentWatchdog, startPowerNotifications } from './agent-watchdog.ts'
 import { spawn } from 'node:child_process'
 import { localStorageRows, localVaultRows, profileLifetimeOverlay, profileStorageRows, workflowEngineOverlay } from './workflow.ts'
 import { localSkillSnapshotAssembly, skillSnapshotSource, waitForSkillSnapshotFile } from './skills.ts'
@@ -34,6 +36,7 @@ import { FAKE_IP_PROVIDER_ID } from '@lumo/web-fetch-fakeip'
 import { superagentProfileOverlay } from './superagent.ts'
 import { validateSessionAttachments } from '../../../dsh-plugins/user-auth/src/session-attachments.ts'
 import { validateSessionConnectors } from '../../../dsh-plugins/user-auth/src/session-connectors.ts'
+import { parseProjectWorkspaceBindings } from '../../../shared/seam-contracts/subagent-host.ts'
 import { validateSessionKnowledge } from '../../../dsh-plugins/user-auth/src/session-knowledge.ts'
 import { SessionModelPolicy, type SessionModelConfiguration } from '../../../dsh-plugins/user-auth/src/session-model-policy.ts'
 import { managedContentSettings } from './managed-content-config.ts'
@@ -193,14 +196,20 @@ if (workerBinding && (threadExecution as { agentId?: unknown } | undefined)?.age
   throw new Error('Thread text execution requires a dedicated Agent; it cannot share the governed Worker concurrency budget')
 }
 const seamToken = process.env['LUMO_SEAM_TOKEN'] || controlPlaneToken
+const identityAssertionKid = process.env['LUMO_SEAM_IDENTITY_KID'] || undefined
+const previousSeamSecret = process.env['LUMO_SEAM_IDENTITY_PREVIOUS_SECRET']
 const seamRows = cluster.seamMode === 'disabled' ? '' : `    - id: lumo-seam-${cluster.seamMode}
       name: ${JSON.stringify(cluster.seamMode === 'proxy' ? seamProxyEntry : seamHostEntry)}
       config: ${JSON.stringify(cluster.seamMode === 'proxy' ? {
         mode: 'remote', endpoints: cluster.endpoints, realm: platformRealm, userId: userID,
-        roles: [userRole], token: seamToken, identityAssertionSecret, tls: cluster.tls,
+        roles: [userRole], token: seamToken, identityAssertionSecret, identityAssertionKid, tls: cluster.tls,
+        discovery: cluster.discovery, budgetMode: cluster.budgetMode,
       } : {
         host: cluster.seamHost, port: cluster.port, tokens: { [platformRealm]: seamToken },
-        identityAssertionSecret, tls: cluster.tls,
+        identityAssertionSecret, identityAssertionKid, tls: cluster.tls,
+        identityAssertionPrevious: previousSeamSecret ? { secret: previousSeamSecret, kid: process.env['LUMO_SEAM_IDENTITY_PREVIOUS_KID'] || undefined } : undefined,
+        discovery: cluster.discovery && { ...cluster.discovery, nodeId: jobControlNodeId, realm: platformRealm,
+          host: process.env['LUMO_NODE_ADVERTISE_HOST'] || hostname() },
       })}
 `
 // `pnpm --filter ... start -- <args>` keeps the separator in argv. The DSH
@@ -318,11 +327,19 @@ if (isWebProfile) {
   if (!localMode) mountedPlugins.push({ id: 'auth', label: '用户中心', description: '账号、安全与会话退出', surface: 'account', kind: 'governance' })
 }
 
+const runtimeHealthToken = randomBytes(32).toString('hex')
+const runtimeHealthPort = integerEnv('LUMO_RUNTIME_HEALTH_PORT', hostPort + 10)
+
 // 行 5 的下发段:角色不同,只挂对应一侧(承载节点不需要 remote,父节点不需要 host)。
-const roleRows = localMode ? '' : role === 'node'
+const resilienceRows = `    - id: lumo-runtime-resilience
+      name: ${JSON.stringify(resolve(here, `runtime-resilience-plugin.${packagedRuntimeRoot ? 'js' : 'ts'}`))}
+      inject: [agents]
+      config: ${JSON.stringify({ port: runtimeHealthPort, token: runtimeHealthToken, schedulerUrl: process.env['LUMO_SCHEDULER_URL'], controlPlaneToken: process.env['LUMO_CONTROL_PLANE_TOKEN'] })}
+`
+const roleRows = resilienceRows + (localMode ? '' : role === 'node'
   ? `    - id: lumo-subagent-host
       name: ${JSON.stringify(subagentHostEntry)}
-      inject: [agents, jobControl, workingDirectory, subagents, sessionLogReplication]
+      inject: [agents, jobControl, jobControlRuntime, workingDirectory, subagents, sessionLogReplication, runtimeHealth, powerEvent]
       config:
         host: ${JSON.stringify(hostBind)}
         port: ${hostPort}
@@ -332,6 +349,7 @@ const roleRows = localMode ? '' : role === 'node'
         connectionString: ${JSON.stringify(pgDSN)}
         nodeId: ${JSON.stringify(jobControlNodeId)}
         requireSessionLog: true
+        projectBindings: ${JSON.stringify(parseProjectWorkspaceBindings(JSON.parse(process.env['LUMO_HOST_PROJECT_BINDINGS'] ?? '[]')))}
 ${process.env['LUMO_NACOS_ADDR'] ? `        discovery: ${JSON.stringify({
   baseUrl: process.env['LUMO_NACOS_ADDR'], serviceName: process.env['LUMO_NACOS_SERVICE'] ?? 'lumo-dsh-node',
   groupName: process.env['LUMO_NACOS_GROUP'] ?? 'DEFAULT_GROUP', nodeId: jobControlNodeId,
@@ -369,11 +387,15 @@ ${workerBinding ? `        runtimeReport: ${JSON.stringify({
         defaultHostToken: ${JSON.stringify(process.env['LUMO_SUBAGENT_HOST_TOKEN'] ?? 'dev-subagent-token')}
         realm: ${JSON.stringify(subagentRealm)}
         ownerUserId: ${JSON.stringify(userID)}
+        projectBindings: ${JSON.stringify(parseProjectWorkspaceBindings(JSON.parse(process.env['LUMO_REMOTE_PROJECT_BINDINGS'] ?? '[]')))}
+${process.env['LUMO_TASK_ISOLATION'] === 'worktree' ? '        isolation: worktree\n' : ''}
+${process.env['LUMO_REMOTE_ADAPTER_ID'] ? `        adapterId: ${JSON.stringify(process.env['LUMO_REMOTE_ADAPTER_ID'])}\n        requiredAdapterCapabilities: ${JSON.stringify((process.env['LUMO_REMOTE_ADAPTER_CAPABILITIES'] ?? '').split(',').map(value => value.trim()).filter(Boolean))}\n` : ''}
+        hungRetryLimit: ${integerEnv('LUMO_HUNG_RETRY_LIMIT', 1)}
         callbackPort: ${callbackPort}
         callbackHost: ${JSON.stringify(process.env['LUMO_SUBAGENT_CALLBACK_HOST'] ?? '127.0.0.1')}
         callbackBindHost: ${JSON.stringify(callbackBind)}
 `
-
+)
 
 // fake-ip 代理（Surge 增强模式/Clash TUN/sing-box）下 web_fetch 的自动修复（见
 // docs/configuration.md）：挂 fake-ip 感知的 fetch 提供者,并把官方 `web` 条目的
@@ -416,6 +438,7 @@ const agentTeamsRows = `    - id: lumo-agent-teams
       config:
         realm: ${JSON.stringify(platformRealm)}
         storageBackend: ${JSON.stringify(localMode ? 'sqlite' : 'pg')}
+${process.env['LUMO_AUTOMATION_TRIGGERS'] ? `        automationTriggers: ${JSON.stringify(JSON.parse(process.env['LUMO_AUTOMATION_TRIGGERS']))}\n` : ''}
         collaboratorUrl: ${JSON.stringify(process.env['LUMO_COLLABORATOR_URL'] ?? '')}
         controlPlaneToken: ${JSON.stringify(controlPlaneToken)}
         actingUserId: ${JSON.stringify(userID)}
@@ -442,12 +465,25 @@ ${isWebProfile ? `${localMode ? `# Local desktop serves the native DSH Web shell
   config:
     host: 127.0.0.1
     port: ${localMode ? webPort : 0}
+# Lumo supplies branding via the public sidebar slots and static assets.
+- id: ui-brand-official
+  disabled: true
 - id: web-runtime
   config:
     openBrowser: false
     printUrl: false
     surfaceContext: false
     trustedHosts: []
+${localMode ? '' : `# Platform sessions own server login. Keep model settings available without
+# the separate Harness account menu, sign-in surfaces or automatic onboarding.
+- id: ui-settings-account
+  disabled: true
+- id: ui-account-notifications
+  disabled: true
+- id: ui-settings-models
+  config:
+    credentialOnboarding: false
+`}
 ${webFetchFakeIpPatchRow}` : ''}${localMode ? '' : `- id: attachment-local
   disabled: true
 - id: spill-local
@@ -719,9 +755,8 @@ const dshArgs = [
   ...extraArgs,
 ]
 
-// Packaged desktop builds carry their own Node and official dsh CLI. Repository
-// previews keep the pnpm path so HMR and local workspace development remain
-// unchanged.
+// Packaged builds and isolated previews launch the official CLI directly.
+// Raw source development can still use its package-manager script.
 // 集群存活自报（联邦注册表的客户端侧，见 cluster-reporter.ts）。与 Nacos 注册是
 // **两件不同的事**：Nacos 报的是「本机这个**节点**在服务发现里还活着」，这里报的是
 // 「本集群还活着」，后者是跨集群放置闸门的输入。多集群拓扑里一个调度实例只能替一个
@@ -752,7 +787,7 @@ const childCommand = packagedDshCli
   ? process.execPath
   : windowsCorepack ? 'cmd.exe' : 'corepack'
 const childArgs = packagedDshCli
-  ? [packagedDshCli, ...dshArgs]
+  ? [...(process.env['LUMO_PACKAGED_RUNTIME'] === '1' ? [] : ['--import', 'tsx/esm']), packagedDshCli, ...dshArgs]
   : windowsCorepack
     ? ['/d', '/s', '/c', 'corepack.cmd', 'pnpm', 'run', 'dsh', ...dshArgs]
     : ['pnpm', 'run', 'dsh', ...dshArgs]
@@ -769,6 +804,17 @@ const childEnv: NodeJS.ProcessEnv = {
   ].filter(Boolean).join(delimiter),
 }
 let child: ReturnType<typeof spawn> | undefined
+const watchdog = startAgentWatchdog({
+  baseUrl: `http://127.0.0.1:${runtimeHealthPort}`, token: runtimeHealthToken,
+  timeoutMs: integerEnv('LUMO_AGENT_HUNG_TIMEOUT_MS', 300000),
+  intervalMs: integerEnv('LUMO_AGENT_WATCHDOG_INTERVAL_MS', 10000),
+  killHungProcess: () => {
+    if (!child?.pid) return
+    if (process.platform === 'win32') spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => child?.kill('SIGKILL'))
+    else { try { process.kill(-child.pid, 'SIGKILL') } catch { child.kill('SIGKILL') } }
+  },
+})
+const stopPowerNotifications = startPowerNotifications(event => watchdog.power(event))
 let recoveryAttempts = 0
 const maxRecoveryAttempts = 32
 const forwardSignal = (signal: NodeJS.Signals): void => {
@@ -777,8 +823,9 @@ const forwardSignal = (signal: NodeJS.Signals): void => {
   void (async () => {
     if (!localMode && role === 'node') {
       const timeoutMS=integerEnv('LUMO_DRAIN_TIMEOUT_MS',150000)
+      const drainHost = hostBind && hostBind !== '0.0.0.0' && hostBind !== '::' ? hostBind : '127.0.0.1'
       try {
-        const response=await fetch(`http://127.0.0.1:${hostPort}/drain`,{
+        const response=await fetch(`http://${drainHost}:${hostPort}/drain`,{
           method:'POST',headers:{'content-type':'application/json','x-lumo-realm':subagentRealm,'x-lumo-seam-token':hostToken},
           body:JSON.stringify({timeout_ms:timeoutMS}),signal:AbortSignal.timeout(timeoutMS+5000),
         })
@@ -793,6 +840,8 @@ process.once('SIGTERM', () => forwardSignal('SIGTERM'))
 process.once('SIGINT', () => forwardSignal('SIGINT'))
 
 const finish = (code: number): void => {
+  watchdog.close()
+  stopPowerNotifications()
   // 两个上报循环都要停掉再退出：自报定时器已 unref，单靠它不会拖住进程，但在退出
   // 前取消在途请求可以避免一个必然失败的 PUT 把错误日志留在最后一行。
   void Promise.allSettled([
@@ -814,6 +863,8 @@ const launchChild = (): void => {
   if (handoffFile) rmSync(handoffFile, { force: true })
   const nextChild = spawn(childCommand, childArgs, {
     cwd: dshRoot,
+    // Own a process group so watchdog termination includes the package-manager wrapper.
+    detached: process.platform !== 'win32',
     // Keep stdout interactive while teeing stderr for recovery diagnostics.
     stdio: ['inherit', 'inherit', 'pipe'],
     env: childEnv,

@@ -66,6 +66,10 @@ func (h *Ingress) receive(w http.ResponseWriter, r *http.Request) {
 		respond(w, 404, map[string]string{"error": "unknown_channel"})
 		return
 	}
+	if c.Provider != "" {
+		h.receiveExternal(w, r, c)
+		return
+	}
 	mid, stamp := r.Header.Get("X-Lumo-Bot-Id"), r.Header.Get("X-Lumo-Bot-Timestamp")
 	ts, err := strconv.ParseInt(stamp, 10, 64)
 	now := h.now().Unix()

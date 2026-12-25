@@ -17,6 +17,18 @@ x-cluster-bundle-environment: &cluster-bundle-environment
   LUMO_GOVERNANCE_URL: http://governance:8089
   LUMO_SESSION_CONTROL_URL: http://session-control:8092
   # Inherited by both DSH children; the fixed binding must be authorized on each.
+  LUMO_HOST_PROJECT_BINDINGS: "${LUMO_HOST_PROJECT_BINDINGS:-[]}"
+  LUMO_REMOTE_PROJECT_BINDINGS: "${LUMO_REMOTE_PROJECT_BINDINGS:-[]}"
+  LUMO_AUTOMATION_TRIGGERS: "${LUMO_AUTOMATION_TRIGGERS:-}"
+  LUMO_TASK_ISOLATION: "${LUMO_TASK_ISOLATION:-}"
+  LUMO_HUNG_RETRY_LIMIT: "${LUMO_HUNG_RETRY_LIMIT:-1}"
+  LUMO_AGENT_HUNG_TIMEOUT_MS: "${LUMO_AGENT_HUNG_TIMEOUT_MS:-300000}"
+  LUMO_AGENT_WATCHDOG_INTERVAL_MS: "${LUMO_AGENT_WATCHDOG_INTERVAL_MS:-10000}"
+  LUMO_ADAPTER_REGISTRY_URL: "${LUMO_ADAPTER_REGISTRY_URL:-}"
+  LUMO_CLI_AGENT_GATEWAY_URL: "${LUMO_CLI_AGENT_GATEWAY_URL:-}"
+  LUMO_ADAPTER_TIMEOUT_MS: "${LUMO_ADAPTER_TIMEOUT_MS:-300000}"
+  LUMO_REMOTE_ADAPTER_ID: "${LUMO_REMOTE_ADAPTER_ID:-}"
+  LUMO_REMOTE_ADAPTER_CAPABILITIES: "${LUMO_REMOTE_ADAPTER_CAPABILITIES:-}"
   LUMO_THREAD_EXECUTION: "${LUMO_THREAD_EXECUTION:-}"
   LUMO_NACOS_ADDR: http://nacos:8848
   LUMO_NACOS_SERVICE: lumo-dsh-node
@@ -37,6 +49,8 @@ services:
   # 不抓那两个目标的 prometheus-cluster-compact.yml）。
   api-bundle:
     command: ["/usr/local/bin/lumo-control-plane-bundle", "platform-cluster"]
+    labels:
+      lumo.probe.targets: "edge-gateway:8080,collaborator-0:8081,connector-gateway:8082,scheduler-0:8083,registry:8084,usage-ledger:8085,projects:8086,flows:8087,llm-gateway:8088,governance:8089,terminal-gateway:8090,session-control:8092"
     environment:
       LUMO_NACOS_ADDR: http://nacos:8848
       LUMO_NACOS_SERVICE: lumo-dsh-node
@@ -78,6 +92,8 @@ services:
       - ./prometheus-cluster-compact.yml:/etc/prometheus/prometheus.yml:ro
 
   cluster-a-bundle:
+    labels:
+      lumo.probe.targets: "scheduler-cluster-a:8083"
     stop_grace_period: 180s
     profiles: [cluster-compact]
     build:
@@ -121,6 +137,8 @@ services:
         aliases: [scheduler-cluster-a, cluster-a-dsh-0, cluster-a-dsh-1]
 
   cluster-b-bundle:
+    labels:
+      lumo.probe.targets: "scheduler-cluster-b:8083"
     stop_grace_period: 180s
     profiles: [cluster-compact]
     # 复用 cluster-a-bundle 构建的镜像。

@@ -2,11 +2,22 @@
 set -euo pipefail
 
 : "${DATABASE_URL:?DATABASE_URL must be set}"
-script_dir="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+script_dir="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+psql_cmd=(psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 --single-transaction -f -)
+# Serialize table creation as well as each check/apply/record operation. psql
+# substitutes :'version' in script input, but not in a SQL string passed to -c.
+"${psql_cmd[@]}" <<'SQL'
+SELECT pg_advisory_xact_lock(hashtextextended('lumo_schema_migrations', 0));
+CREATE TABLE IF NOT EXISTS lumo_schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());
+SQL
 for migration in "$script_dir"/migrations/*.sql; do
   version="$(basename "$migration" .sql)"
-  applied="$(psql "$DATABASE_URL" -tAc "SELECT 1 FROM lumo_schema_migrations WHERE version = '$version'" 2>/dev/null || true)"
-  if [ "$applied" = "1" ]; then continue; fi
-  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$migration"
-  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "INSERT INTO lumo_schema_migrations(version) VALUES ('$version') ON CONFLICT DO NOTHING"
+  "${psql_cmd[@]}" -v version="$version" -v migration="$migration" <<'SQL'
+SELECT pg_advisory_xact_lock(hashtextextended('lumo_schema_migrations', 0));
+SELECT NOT EXISTS (SELECT 1 FROM lumo_schema_migrations WHERE version = :'version') AS pending \gset
+\if :pending
+\i :migration
+INSERT INTO lumo_schema_migrations(version) VALUES (:'version');
+\endif
+SQL
 done

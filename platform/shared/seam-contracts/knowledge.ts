@@ -57,7 +57,7 @@ export interface KnowledgeQuery {
    * 召回零条。区分两者是刻意的：把一个「过滤条件算出来是空集」误当成「没有过滤条件」，
    * 会让一次本该返回空的结果变成返回全部。
    */
-  spaces?: readonly string[]
+  spaces?: readonly string[] | undefined
 }
 
 /**
@@ -120,12 +120,14 @@ export interface AuthenticatedKnowledgeRequest {
   projectId: string
   text: string
   topK: number
-  spaces?: readonly string[]
+  spaces?: readonly string[] | undefined
 }
 /** Host-only read capability. Remote implementations sign each request with the
  * supplied current authenticated identity, never the shared deployment owner. */
 export interface AuthenticatedKnowledgeQuery {
   query(principal: KnowledgeQueryPrincipal, request: AuthenticatedKnowledgeRequest, signal: AbortSignal): Promise<KnowledgeHit[]>
+  /** Only ranks supplied authorized snapshots; final Governance resolution is mandatory. */
+  rankMemories?(principal: KnowledgeQueryPrincipal, request: import('./knowledge-memory.ts').AuthenticatedMemoryRankRequest, signal: AbortSignal): Promise<import('./knowledge-memory.ts').MemoryRankHit[]>
 }
 export function authenticatedKnowledgeRequest(principal: KnowledgeQueryPrincipal, request: AuthenticatedKnowledgeRequest): KnowledgeQuery {
   if (!principal.realm?.trim() || !principal.userId?.trim() || !Array.isArray(principal.roles)

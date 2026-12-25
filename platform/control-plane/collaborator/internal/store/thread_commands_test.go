@@ -15,10 +15,10 @@ func TestThreadCommandFixedNodeDurableWakeAndSingleClaim(t *testing.T) {
 	st, pool := roundStore(t)
 	thread := roundThread(t, st, "command")
 	deadline := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
-	c := store.ThreadCommand{ID: "command-1", Realm: thread.Realm, ThreadID: thread.ID, OwnerUserID: "owner", NodeID: thread.NodeID, CoordinatorSessionRef: thread.CoordinatorSessionRef, TaskID: thread.TaskID, Attempt: 1, Prompt: "immutable task", WakeKey: "ready", WakeDeadline: &deadline}
+	c := store.ThreadCommand{ID: "command-1", Realm: thread.Realm, ThreadID: thread.ID, OwnerUserID: "owner", NodeID: thread.NodeID, CoordinatorSessionRef: thread.CoordinatorSessionRef, TaskID: thread.TaskID, Attempt: 1, Prompt: "immutable task", MeteringDelegation: "opaque-grant", MeterSessionRef: "round-meter-authority", WakeKey: "ready", WakeDeadline: &deadline}
 	ctx := context.Background()
 	saved, created, err := st.EnqueueThreadCommand(ctx, c)
-	if err != nil || !created || saved.State != "waiting" {
+	if err != nil || !created || saved.State != "waiting" || saved.MeteringDelegation != c.MeteringDelegation || saved.MeterSessionRef != c.MeterSessionRef {
 		t.Fatalf("enqueue: %+v %v", saved, err)
 	}
 	replay, created, err := st.EnqueueThreadCommand(ctx, c)
@@ -26,7 +26,7 @@ func TestThreadCommandFixedNodeDurableWakeAndSingleClaim(t *testing.T) {
 		t.Fatalf("replay: %+v %v", replay, err)
 	}
 	changed := c
-	changed.Prompt = "changed"
+	changed.MeteringDelegation = "forged-grant"
 	if _, _, err := st.EnqueueThreadCommand(ctx, changed); !errors.Is(err, store.ErrThreadRoundConflict) {
 		t.Fatal("changed prompt accepted", err)
 	}
@@ -80,13 +80,26 @@ func TestThreadCommandFixedNodeDurableWakeAndSingleClaim(t *testing.T) {
 	if _, err := st.WakeThreadCommand(ctx, thread.Realm, c.ID, "owner", "ready", "event-2"); !errors.Is(err, store.ErrThreadRoundConflict) {
 		t.Fatal("new event accepted", err)
 	}
-	if _, err := st.FinishThreadCommand(ctx, thread.Realm, c.ID, thread.NodeID, "owner", strings.Repeat("0", 64), "completed", "run", "done"); !errors.Is(err, store.ErrThreadRoundConflict) {
-		t.Fatal("wrong token", err)
+	if _, err := st.FinishThreadCommand(ctx, thread.Realm, c.ID, thread.NodeID, "owner", winner.ClaimToken, "completed", c.ID, "done"); !errors.Is(err, store.ErrThreadRoundConflict) {
+		t.Fatal("claim alone was treated as proof of execution", err)
 	}
-	if _, err := st.FinishThreadCommand(ctx, thread.Realm, c.ID, thread.NodeID, "owner", winner.ClaimToken, "completed", "run", "done"); err != nil {
+	receipt, admitted, err := admitRound(st, thread, 1, c.ID, roundIdentity())
+	if err != nil || !admitted {
 		t.Fatal(err)
 	}
-	if _, err := st.FinishThreadCommand(ctx, thread.Realm, c.ID, thread.NodeID, "owner", winner.ClaimToken, "completed", "run", "done"); err != nil {
+	if _, err := st.FinishThreadRound(ctx, thread.Realm, c.ThreadID, c.ID, receipt.Token, "completed", "done"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.FinishThreadCommand(ctx, thread.Realm, c.ID, thread.NodeID, "owner", strings.Repeat("0", 64), "completed", c.ID, "done"); !errors.Is(err, store.ErrThreadRoundConflict) {
+		t.Fatal("wrong token", err)
+	}
+	if _, err := st.FinishThreadCommand(ctx, thread.Realm, c.ID, thread.NodeID, "owner", winner.ClaimToken, "completed", "wrong-run", "done"); !errors.Is(err, store.ErrThreadRoundConflict) {
+		t.Fatal("wrong run", err)
+	}
+	if _, err := st.FinishThreadCommand(ctx, thread.Realm, c.ID, thread.NodeID, "owner", winner.ClaimToken, "completed", c.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.FinishThreadCommand(ctx, thread.Realm, c.ID, thread.NodeID, "owner", winner.ClaimToken, "completed", c.ID, "done"); err != nil {
 		t.Fatal("finish replay", err)
 	}
 	if got, err := st.GetThreadCommand(ctx, thread.Realm, c.ID, "owner"); err != nil || got.ClaimToken != "" || got.State != "completed" {
@@ -227,5 +240,36 @@ func TestThreadCommandDeadlineCannotBeExtendedByThreadLockWait(t *testing.T) {
 				t.Fatalf("command state after expiry = %q, want %q: %v", state, want, err)
 			}
 		})
+	}
+}
+
+func TestThreadCommandProjectsSavedRoundAfterFinishResponseLoss(t *testing.T) {
+	st, _ := roundStore(t)
+	thread := roundThread(t, st, "command-projection")
+	c := store.ThreadCommand{ID: "round-command", Realm: thread.Realm, ThreadID: thread.ID, OwnerUserID: "owner", NodeID: thread.NodeID, CoordinatorSessionRef: thread.CoordinatorSessionRef, TaskID: thread.TaskID, Attempt: 1, Prompt: "work"}
+	ctx := context.Background()
+	if _, _, err := st.EnqueueThreadCommand(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ClaimThreadCommand(ctx, thread.Realm, thread.NodeID, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	receipt, admitted, err := admitRound(st, thread, 1, c.ID, roundIdentity())
+	if err != nil || !admitted {
+		t.Fatal(err)
+	}
+	if _, err = st.CheckpointThreadRound(ctx, thread.Realm, thread.ID, c.ID, receipt.Token, "completed", "saved"); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := st.GetThreadCommand(ctx, thread.Realm, c.ID, "owner")
+	if err != nil || pending.State != "claimed" {
+		t.Fatal("pending cleanup must retain claim", pending, err)
+	}
+	if _, err = st.RecoverThreadRound(ctx, thread.Realm, thread.ID, c.ID, strings.Repeat("a", 64)); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := st.GetThreadCommand(ctx, thread.Realm, c.ID, "owner")
+	if err != nil || recovered.State != "completed" || recovered.RunID != c.ID || recovered.Summary != "saved" {
+		t.Fatal("saved receipt not projected", recovered, err)
 	}
 }

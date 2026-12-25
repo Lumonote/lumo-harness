@@ -35,6 +35,7 @@ import { lstat, mkdir } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 
 import type { createThreadDispatch } from './thread-dispatch.ts'
+import { commandNotice, type ThreadAttentionInput, type ThreadReauthorizeInput, type ThreadReconcileInput } from './thread-command-management.ts'
 import type { CourierSettle, CourierWait, TeamCourier } from './courier.ts'
 import {
   nodeLossPayload, planThreadReplacement, resolveThreadWorkspacePath, threadActionDecision,
@@ -182,16 +183,29 @@ export class ThreadsRuntime {
   private allocateSession: ThreadsRuntimeOptions['allocateSession']
   private dispatch: ReturnType<typeof createThreadDispatch> | undefined
   setDispatch(dispatch: ReturnType<typeof createThreadDispatch> | undefined): void { this.dispatch = dispatch }
-  async scheduleRound(input: {threadId: string; attempt: number; prompt: string; parent: unknown; signal: AbortSignal; wakeKey: string; deadline: string}) {
+  private requireDispatch() {
     if (!this.dispatch) throw new ThreadsUnavailableError('Durable Thread dispatch is unavailable')
+    return this.dispatch
+  }
+  async threadCommandAttention(input: ThreadAttentionInput) {
+    return this.requireDispatch().threadCommandAttention(input)
+  }
+  async reconcileThreadCommand(input: ThreadReconcileInput) {
+    return this.requireDispatch().reconcileThreadCommand(input)
+  }
+  async reauthorizeScheduled(input: ThreadReauthorizeInput) {
+    return this.requireDispatch().reauthorizeScheduled(input)
+  }
+  async scheduleRound(input: {threadId: string; attempt: number; prompt: string; parent: unknown; signal: AbortSignal; wakeKey: string; deadline: string}) {
+    const dispatch = this.requireDispatch()
     const thread = await this.getThread(input.threadId)
     if (!thread) throw new ThreadsUnavailableError('Thread not found')
-    return this.dispatch.schedule({thread, round: {task_id: thread.task_id, attempt: input.attempt}, prompt: input.prompt,
-      parent: input.parent, signal: input.signal}, {key: input.wakeKey, deadline: input.deadline})
+    if (dispatch !== this.dispatch) throw new ThreadsUnavailableError('Thread dispatcher changed during authorization')
+    return commandNotice(await dispatch.schedule({thread, round: {task_id: thread.task_id, attempt: input.attempt}, prompt: input.prompt,
+      parent: input.parent, signal: input.signal}, {key: input.wakeKey, deadline: input.deadline}))
   }
   async wakeScheduled(id: string, key: string, eventId: string) {
-    if (!this.dispatch) throw new ThreadsUnavailableError('Durable Thread dispatch is unavailable')
-    return this.dispatch.wake(id, key, eventId)
+    return commandNotice(await this.requireDispatch().wake(id, key, eventId))
   }
 
   constructor(options: ThreadsRuntimeOptions) {

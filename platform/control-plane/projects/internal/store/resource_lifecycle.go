@@ -60,11 +60,18 @@ func (s *Store) DeleteSpace(ctx context.Context, projectID, spaceID, expectedNam
 	return tx.Commit(ctx)
 }
 
-const automationColumns = `automation_id,project_id,trigger_kind,trigger_spec,flow_ref,enabled,revision`
+const automationColumns = `automation_id,project_id,trigger_kind,trigger_spec,flow_ref,enabled,revision,stop_at,notification_policy`
+
+func automationNotification(value string) string {
+	if value == "" {
+		return "attention"
+	}
+	return value
+}
 
 func scanAutomation(row pgx.Row) (domain.Automation, error) {
 	var a domain.Automation
-	err := row.Scan(&a.ID, &a.ProjectID, &a.TriggerKind, &a.TriggerSpec, &a.FlowRef, &a.Enabled, &a.Revision)
+	err := row.Scan(&a.ID, &a.ProjectID, &a.TriggerKind, &a.TriggerSpec, &a.FlowRef, &a.Enabled, &a.Revision, &a.StopAt, &a.NotificationPolicy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return a, ErrNotFound
 	}
@@ -77,7 +84,7 @@ func (s *Store) CreateAutomation(ctx context.Context, a domain.Automation) (doma
 		return domain.Automation{}, err
 	}
 	defer tx.Rollback(ctx)
-	saved, err := scanAutomation(tx.QueryRow(ctx, `INSERT INTO project_automations(automation_id,project_id,trigger_kind,trigger_spec,flow_ref,enabled) VALUES($1,$2,$3,$4,$5,$6) RETURNING `+automationColumns, a.ID, a.ProjectID, a.TriggerKind, a.TriggerSpec, a.FlowRef, a.Enabled))
+	saved, err := scanAutomation(tx.QueryRow(ctx, `INSERT INTO project_automations(automation_id,project_id,trigger_kind,trigger_spec,flow_ref,enabled,stop_at,notification_policy) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING `+automationColumns, a.ID, a.ProjectID, a.TriggerKind, a.TriggerSpec, a.FlowRef, a.Enabled, a.StopAt, automationNotification(a.NotificationPolicy)))
 	if isUniqueViolation(err) {
 		return saved, ErrResourceConflict
 	}
@@ -100,7 +107,16 @@ func (s *Store) UpdateAutomation(ctx context.Context, a domain.Automation, expec
 	if current.Revision != expected {
 		return domain.Automation{}, ErrResourceStale
 	}
-	saved, err := scanAutomation(tx.QueryRow(ctx, `UPDATE project_automations SET trigger_kind=$3,trigger_spec=$4,flow_ref=$5,enabled=$6,revision=revision+1 WHERE project_id=$1 AND automation_id=$2 RETURNING `+automationColumns, a.ProjectID, a.ID, a.TriggerKind, a.TriggerSpec, a.FlowRef, a.Enabled))
+	// Older clients do not send scheduling policy. Preserve the existing stop
+	// boundary when they update or enable a rule. New editors send the policy
+	// explicitly, including null stopAt when removing a boundary.
+	if a.NotificationPolicy == "" {
+		a.NotificationPolicy = current.NotificationPolicy
+		if a.StopAt == nil {
+			a.StopAt = current.StopAt
+		}
+	}
+	saved, err := scanAutomation(tx.QueryRow(ctx, `UPDATE project_automations SET trigger_kind=$3,trigger_spec=$4,flow_ref=$5,enabled=$6,stop_at=$7,notification_policy=$8,revision=revision+1 WHERE project_id=$1 AND automation_id=$2 RETURNING `+automationColumns, a.ProjectID, a.ID, a.TriggerKind, a.TriggerSpec, a.FlowRef, a.Enabled, a.StopAt, automationNotification(a.NotificationPolicy)))
 	if err != nil {
 		return saved, err
 	}

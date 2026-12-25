@@ -1,0 +1,35 @@
+button.lumo-terminal-trigger {
+  flex: none; display: inline-grid; place-items: center; box-sizing: border-box; width: 30px; height: 30px;
+  padding: 0; border: 0; border-radius: 7px; background: transparent; cursor: pointer;
+  color: var(--dsw-alias-label-secondary, var(--lumo-muted));
+}
+.lumo-acp-toolbar > header .lumo-terminal-trigger { margin-left: auto; }
+button.lumo-terminal-trigger.is-native { width: 28px; height: 28px; }
+.lumo-terminal-trigger svg, .lumo-terminal-menu button > svg { flex: none; width: 17px; height: 17px; }
+.lumo-terminal-menu {
+  position: fixed; z-index: 1200; display: block; box-sizing: border-box; width: min(258px, calc(100vw - 16px));
+  padding: 5px; overflow: auto; overscroll-behavior: contain;
+  background: var(--dsw-alias-bg-layer-1, var(--lumo-panel));
+  color: var(--dsw-alias-label-primary, var(--lumo-ink));
+  border: 1px solid var(--dsw-alias-border-l2, var(--lumo-line-strong)); border-radius: 12px;
+  box-shadow: 0 10px 30px color-mix(in srgb, var(--lumo-bg) 40%, transparent);
+  font: 13px/1.45 var(--lumo-body);
+}
+.lumo-terminal-menu [role=group] { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--dsw-alias-border-l1, var(--lumo-line)); }
+.lumo-terminal-menu button {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; min-height: 35px;
+  border: 0; border-radius: 7px; background: transparent; padding: 6px 9px;
+  color: inherit; cursor: pointer; text-align: left; font: inherit;
+}
+.lumo-terminal-menu button > span:not(.lumo-engine-logo) { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.lumo-terminal-menu button .lumo-engine-logo { width: 18px; height: 18px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: inherit; }
+.lumo-terminal-menu button[aria-disabled=true] { opacity: .6; cursor: wait; }
+.lumo-terminal-menu button:hover, .lumo-terminal-menu button:focus-visible,
+button.lumo-terminal-trigger:hover, button.lumo-terminal-trigger[aria-expanded=true] {
+  background: var(--dsw-alias-bg-layer-2, var(--lumo-panel-raised)); color: var(--dsw-alias-label-primary, var(--lumo-ink));
+}
+.lumo-terminal-menu button:focus-visible, button.lumo-terminal-trigger:focus-visible { outline: 2px solid var(--dsw-alias-border-focus, var(--lumo-mint)); outline-offset: -2px; }
+.lumo-terminal-menu small, .lumo-terminal-menu p { font-size: 12px; color: var(--dsw-alias-label-secondary, var(--lumo-muted)); }
+.lumo-terminal-menu small { flex: none; margin-left: auto; }
+.lumo-terminal-menu p { margin: 5px 9px; overflow-wrap: anywhere; }
+.lumo-terminal-menu [role=alert] { color: var(--dsw-alias-state-error-primary, var(--lumo-danger)); }

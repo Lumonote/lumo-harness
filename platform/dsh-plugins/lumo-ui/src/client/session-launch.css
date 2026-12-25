@@ -1,0 +1,66 @@
+.lumo-session-launch {
+  container: session-launch / inline-size;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  padding: clamp(16px, 50vh - 360px, 120px) clamp(14px, 4%, 40px) 20px;
+  overflow: auto;
+}
+.lumo-session-launch .lumo-acp-toolbar {
+  width: min(100%, clamp(540px, 100vh - 126px, 700px));
+  margin: 0 auto auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+.lumo-launch-retry,
+.lumo-session-launch .lumo-acp-toolbar > header,
+.lumo-session-launch .lumo-acp-toolbar > footer { display: flex; align-items: center; gap: 12px; }
+.lumo-session-launch h2 { margin: 0; font-size: 19px; font-weight: 600; }
+.lumo-launch-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  align-items: start;
+  gap: 18px 14px;
+}
+.lumo-launch-fields > * { min-width: 0; }
+.lumo-launch-fields > label { display: grid; gap: 6px; }
+.lumo-launch-fields > label .lumo-engine-logo { display: none; }
+.lumo-launch-fields select { min-width: 0; width: 100%; text-overflow: ellipsis; }
+.lumo-launch-fields .lumo-engine-model-picker { grid-column: 1 / -1; }
+.lumo-session-launch .lumo-acp-toolbar > footer {
+  justify-content: space-between;
+  border-top: 1px solid var(--lumo-line);
+  padding-top: 16px;
+}
+.lumo-session-launch small { color: var(--lumo-muted); font-size: 12px; }
+.lumo-session-launch footer button { flex: none; }
+@container session-launch (max-width: 480px) {
+  .lumo-launch-fields { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+}
+.lumo-session-launch .lumo-launch-fields .lumo-engine-model-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+}
+.lumo-launch-fields .lumo-engine-model-picker > * { flex: 1 0 100%; }
+.lumo-launch-fields .lumo-engine-model-picker > p.lumo-muted { flex: 1 1 auto; }
+.lumo-launch-fields .lumo-engine-model-picker > details:not([open]) { flex: none; }
+.lumo-session-launch .lumo-acp-toolbar > footer .lumo-native-button {
+  min-width: 96px;
+  min-height: 34px;
+  font-size: 13px;
+}
+@media (max-height: 760px) {
+  .lumo-session-launch { padding-block: 12px; }
+  .lumo-session-launch .lumo-acp-toolbar { gap: 11px; }
+  .lumo-launch-fields { row-gap: 10px; }
+  .lumo-session-launch .lumo-acp-toolbar > footer { padding-top: 10px; }
+}
+@media (max-height: 680px) {
+  .lumo-session-launch .lumo-acp-toolbar { width: min(100%, 500px); }
+  .lumo-session-launch .lumo-acp-toolbar > header { display: none; }
+}

@@ -246,3 +246,107 @@ func TestSessionMigrationActivatedRetryRejectsDeactivatedOwner(t *testing.T) {
 		t.Fatalf("rejected retry changed durable receipt: %+v %v", m, err)
 	}
 }
+
+func TestSessionMigrationRollbackFencesLateActivationAndOldWriter(t *testing.T) {
+	for _, mode := range []string{"abort", "sweep", "read", "acquire", "activate"} {
+		t.Run(mode, func(t *testing.T) {
+			s, ref, source, target, in := migrationFixture(t)
+			ctx := context.Background()
+			m, err := s.CheckpointSessionMigration(ctx, ref, in)
+			if err != nil || !m.ExpiresAt.After(m.CreatedAt) {
+				t.Fatalf("missing deadline: %+v %v", m, err)
+			}
+			abort := SessionMigrationActivation{OwnerUserID: "alice", SnapshotSHA256: in.SnapshotSHA256, Execution: source}
+			activate := abort
+			activate.Execution = target
+			if _, err = s.AbortSessionMigration(ctx, ref, in.ID, activate); !errors.Is(err, ErrOwnerConflict) {
+				t.Fatalf("target aborted: %v", err)
+			}
+			wrong := abort
+			wrong.OwnerUserID = "other"
+			if _, err = s.AbortSessionMigration(ctx, ref, in.ID, wrong); !errors.Is(err, ErrOwnerConflict) {
+				t.Fatalf("wrong owner aborted: %v", err)
+			}
+			expected := "expired"
+			if mode == "abort" {
+				expected = "aborted"
+				if _, err = s.AbortSessionMigration(ctx, ref, in.ID, abort); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err = s.pool.Exec(ctx, `UPDATE session_migrations SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1`, in.ID); err != nil {
+					t.Fatal(err)
+				}
+				switch mode {
+				case "sweep":
+					if count, err := s.ExpireSessionMigrations(ctx); err != nil || count != 1 {
+						t.Fatalf("sweep %d %v", count, err)
+					}
+				case "activate":
+					if _, err = s.ActivateSessionMigration(ctx, ref, in.ID, activate); !errors.Is(err, ErrOwnerConflict) {
+						t.Fatalf("late activation %v", err)
+					}
+				case "acquire":
+					if _, err = s.SessionExecutionLease(ctx, ref, source, "acquire"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			read, err := s.SessionMigration(ctx, "r", ref, in.ID)
+			if err != nil || read.State != expected || read.RolledBackAt == nil || read.ActivatedAt != nil {
+				t.Fatalf("rollback %+v %v", read, err)
+			}
+			if _, err = s.SessionExecutionLease(ctx, ref, source, "renew"); !errors.Is(err, ErrExecutionFenced) {
+				t.Fatalf("old lease revived %v", err)
+			}
+			lease, err := s.SessionExecutionLease(ctx, ref, source, "acquire")
+			if err != nil || lease.FencingToken != source.FencingToken+2 || lease.NodeID != source.NodeID {
+				t.Fatalf("rollback lease %+v %v", lease, err)
+			}
+			if _, err = s.ActivateSessionMigration(ctx, ref, in.ID, activate); !errors.Is(err, ErrOwnerConflict) {
+				t.Fatalf("late recovery %v", err)
+			}
+			if replay, err := s.AbortSessionMigration(ctx, ref, in.ID, abort); err != nil || replay.State != expected || !replay.RolledBackAt.Equal(*read.RolledBackAt) {
+				t.Fatalf("retry %+v %v", replay, err)
+			}
+			if _, err = s.pool.Exec(ctx, `UPDATE session_execution_leases SET expires_at=clock_timestamp() WHERE session_ref=$1`, ref); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = s.SessionExecutionLease(ctx, ref, source, "acquire"); !errors.Is(err, ErrExecutionFenced) {
+				t.Fatalf("rollback reused twice %v", err)
+			}
+		})
+	}
+}
+
+func TestSessionMigrationConcurrentAbortAndActivation(t *testing.T) {
+	s, ref, source, target, in := migrationFixture(t)
+	ctx := context.Background()
+	if _, err := s.CheckpointSessionMigration(ctx, ref, in); err != nil {
+		t.Fatal(err)
+	}
+	results := make(chan error, 2)
+	go func() {
+		_, err := s.AbortSessionMigration(ctx, ref, in.ID, SessionMigrationActivation{OwnerUserID: "alice", SnapshotSHA256: in.SnapshotSHA256, Execution: source})
+		results <- err
+	}()
+	go func() {
+		_, err := s.ActivateSessionMigration(ctx, ref, in.ID, SessionMigrationActivation{OwnerUserID: "alice", SnapshotSHA256: in.SnapshotSHA256, Execution: target})
+		results <- err
+	}()
+	first, second := <-results, <-results
+	if (first == nil) == (second == nil) || !errors.Is(errors.Join(first, second), ErrOwnerConflict) {
+		t.Fatalf("expected one winner: %v %v", first, second)
+	}
+	m, err := s.SessionMigration(ctx, "r", ref, in.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := s.SessionOwner(ctx, "r", ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !(m.State == "aborted" && owner.NodeID == source.NodeID || m.State == "activated" && owner.NodeID == target.NodeID) {
+		t.Fatalf("inconsistent winner: %+v %+v", m, owner)
+	}
+}

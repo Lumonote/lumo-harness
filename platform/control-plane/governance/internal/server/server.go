@@ -6,9 +6,7 @@ package server
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,18 +29,19 @@ import (
 
 type Config struct {
 	DeploymentMode domain.DeploymentMode
-	// ClusterStatus is the operator's declaration (LUMO_CLUSTER_STATUS), not the
-	// effective status. The gate is resolved per request from this plus Health.
+	// ClusterStatus is the declared status. Per-request gates also require Health.
 	ClusterStatus string
 	// Health supplies the derived readiness. It is required whenever the
 	// declaration says ready, because a declared-but-unverified cluster is
 	// exactly the state that must not open the management surface.
 	Health              domain.HealthSource
 	SchedulerURL        string
+	DeliveryMax         int
 	ClusterID           string
 	ControlPlaneToken   string
 	BotTeamsURL         string
 	CollaboratorURL     string
+	ConnectorGatewayURL string
 	PermissionPolicyURL string
 	RecoveryProvider    bg.ProviderConfig
 	AuthMaxAttempts     int
@@ -56,6 +55,7 @@ type Config struct {
 	// passkeys are unavailable; partial configuration is rejected at startup.
 	WebAuthn          authcrypto.WebAuthnConfig
 	OIDC              authcrypto.OIDCConfig
+	IdentityProviders []authcrypto.IdentityProvider
 	DeviceGateway     *device.Gateway
 	RemoteComputerUse bool
 }
@@ -73,6 +73,12 @@ type Server struct {
 }
 
 func New(st *store.Store, cfg Config, log *slog.Logger) (*Server, error) {
+	if cfg.DeliveryMax < 0 || cfg.DeliveryMax > 32 {
+		return nil, errors.New("delivery concurrency must be between 1 and 32")
+	}
+	if err := authcrypto.ValidateIdentityProviders(cfg.IdentityProviders, cfg.OIDC); err != nil {
+		return nil, err
+	}
 	if err := cfg.RecoveryProvider.Validate(); err != nil {
 		return nil, err
 	}
@@ -112,6 +118,11 @@ func New(st *store.Store, cfg Config, log *slog.Logger) (*Server, error) {
 		if cfg.OIDC.Enabled() && cfg.OIDC.Validate() == nil && domain.IntentIsCluster(cfg.DeploymentMode, cfg.ClusterStatus) {
 			st.SetOIDCProvider(cfg.OIDC.Issuer, cfg.OIDC.Realm)
 		}
+		if domain.IntentIsCluster(cfg.DeploymentMode, cfg.ClusterStatus) {
+			for _, provider := range cfg.IdentityProviders {
+				st.SetOIDCProvider(provider.OIDC.Issuer, provider.OIDC.Realm)
+			}
+		}
 	}
 	server := &Server{store: st, cfg: cfg, log: log}
 	if cfg.RemoteComputerUse && cfg.DeviceGateway != nil {
@@ -121,6 +132,8 @@ func New(st *store.Store, cfg Config, log *slog.Logger) (*Server, error) {
 }
 
 func (s *Server) Register(mux *http.ServeMux) {
+	s.registerEnterpriseIdentityRoutes(mux)
+	s.registerCollaborationRecords(mux)
 	s.registerRemoteComputerRoutes(mux)
 	s.registerUserSecurityRoutes(mux)
 	mux.HandleFunc("GET /v1/storage/quota", s.storageQuota)
@@ -167,7 +180,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/agent-presets/{presetID}", s.getAgentPreset)
 	mux.HandleFunc("PATCH /v1/agent-presets/{presetID}", s.updateAgentPreset)
 	mux.HandleFunc("GET /v1/workers", s.listWorkers)
-	mux.HandleFunc("GET /v1/workforce/progress", s.workforceProgress)
+	s.registerWorkforceProgressRoutes(mux)
 	mux.HandleFunc("GET /v1/workers/{workerID}/profile", s.workerProfile)
 	mux.Handle("PUT /v1/workers/{workerID}/runtime", observability.RequireControlPlaneToken(s.cfg.ControlPlaneToken)(http.HandlerFunc(s.reportWorkerRuntime)))
 	mux.Handle("GET /v1/runtime/agent-presets/{presetID}", observability.RequireControlPlaneToken(s.cfg.ControlPlaneToken)(http.HandlerFunc(s.runtimeAgentPreset)))
@@ -175,10 +188,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.Handle("POST /v1/runtime/bot-authorization", observability.RequireControlPlaneToken(s.cfg.ControlPlaneToken)(http.HandlerFunc(s.runtimeBotAuthorization)))
 	mux.HandleFunc("PUT /v1/bot/channels/{channel}/subjects/{subject}", s.manageBotSubject)
 	mux.HandleFunc("PUT /v1/bot/channels/{channel}/subjects/{subject}/grants", s.manageBotGrant)
-	mux.Handle("PUT /v1/runtime/task-runs/{runID}/result", observability.RequireControlPlaneToken(s.cfg.ControlPlaneToken)(http.HandlerFunc(s.runtimeTaskResult)))
-	mux.Handle("GET /v1/runtime/task-runs/{runID}/progress", observability.RequireControlPlaneToken(s.cfg.ControlPlaneToken)(http.HandlerFunc(s.runtimeTaskProgress)))
-	mux.Handle("PUT /v1/runtime/task-runs/{runID}/progress", observability.RequireControlPlaneToken(s.cfg.ControlPlaneToken)(http.HandlerFunc(s.runtimeTaskProgress)))
-	mux.Handle("GET /v1/runtime/workers/{workerID}/nodes", observability.RequireControlPlaneToken(s.cfg.ControlPlaneToken)(http.HandlerFunc(s.workerNodes)))
+	s.registerRuntimeExecutionRoutes(mux)
 	mux.HandleFunc("GET /v1/users", s.listUsers)
 	mux.HandleFunc("GET /v1/users/{userID}/tags", s.userTags)
 	mux.HandleFunc("PUT /v1/users/{userID}/tags", s.userTags)
@@ -441,7 +451,6 @@ func (s *Server) permissionDecision(ctx context.Context, c caller, action delega
 	if err != nil {
 		return domain.PermissionDecision{}, err
 	}
-	roleAction := roles.Actions[action]
 	var projectAllowed, spaceAllowed *bool
 	if resource.SpaceID != "" {
 		projectID, found, err := s.store.SpaceProject(ctx, c.realm, resource.SpaceID)
@@ -466,6 +475,11 @@ func (s *Server) permissionDecision(ctx context.Context, c caller, action delega
 		}
 		projectAllowed = &allowed
 	}
+	return s.permissionWithFacts(ctx, c, action, resource, roles, projectAllowed, spaceAllowed)
+}
+
+func (s *Server) permissionWithFacts(ctx context.Context, c caller, action delegationAction, resource domain.PermissionResource, roles domain.RoleResolution, projectAllowed, spaceAllowed *bool) (domain.PermissionDecision, error) {
+	roleAction := roles.Actions[action]
 	request := domain.PermissionRequest{
 		Actor:    domain.PermissionActor{UserID: c.userID, Realm: c.realm, Roles: c.roleNames()},
 		Resource: resource, Action: action,
@@ -664,16 +678,20 @@ type delegationPreview struct {
 }
 
 func (s *Server) matchDelegation(ctx context.Context, realm string, req domain.DelegationSpec) (delegationPreview, error) {
+	profiles, err := s.store.ListWorkerProfiles(ctx, realm, req.ProjectID, "")
+	if err != nil {
+		return delegationPreview{}, err
+	}
+	return rankDelegation(req, profiles)
+}
+
+func rankDelegation(req domain.DelegationSpec, profiles []domain.UserProfile) (delegationPreview, error) {
 	contract, err := domain.NormalizeIntent(req.Intent, req.IntentContract)
 	if err != nil {
 		return delegationPreview{}, fmt.Errorf("%w: %v", store.ErrBadRequest, err)
 	}
 	if req.IntentContract != nil {
 		contract = *req.IntentContract
-	}
-	profiles, err := s.store.ListWorkerProfiles(ctx, realm, req.ProjectID, "")
-	if err != nil {
-		return delegationPreview{}, err
 	}
 	matching := req
 	matching.Intent = contract.Objective
@@ -715,6 +733,11 @@ func (s *Server) placeRun(ctx context.Context, realm, taskID string, schedule *d
 		}
 		if workerID == "" {
 			return schedulerPlacement{}, errors.New("task has no governed execution worker")
+		}
+	}
+	if strings.HasPrefix(workerID, "user:") {
+		if schedule == nil || len(schedule.Requires) == 0 || (len(schedule.Requires) == 1 && schedule.Requires[0].Key == "subagent") {
+			requires = []schedulerRequirement{{Key: "desktop-task"}}
 		}
 	}
 	payload, err := json.Marshal(map[string]any{
@@ -1022,13 +1045,26 @@ func (s *Server) createDelegation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "no_eligible_delegatee", "没有同时满足意图、标签和技能要求的 active 用户")
 		return
 	}
+	task, run, err := s.delegationRecords(c, req, preview, chosen)
+	if err != nil {
+		s.respondStoreError(w, err)
+		return
+	}
+	createdTask, createdRun, err := s.store.CreateDelegatedTaskWithRun(r.Context(), task, run, receipts...)
+	if err != nil {
+		s.respondStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"task": createdTask, "run": createdRun})
+}
+
+func (s *Server) delegationRecords(c caller, req delegationRequest, preview delegationPreview, chosen *domain.DelegationCandidate) (domain.DelegatedTask, domain.TaskRun, error) {
 	scheduleSnapshot := json.RawMessage(`{}`)
 	if req.Schedule != nil {
 		var marshalErr error
 		scheduleSnapshot, marshalErr = json.Marshal(req.Schedule)
 		if marshalErr != nil {
-			writeError(w, http.StatusBadRequest, "bad_request", "调度约束无法序列化")
-			return
+			return domain.DelegatedTask{}, domain.TaskRun{}, fmt.Errorf("%w: 调度约束无法序列化", store.ErrBadRequest)
 		}
 	}
 	task := domain.DelegatedTask{
@@ -1045,12 +1081,7 @@ func (s *Server) createDelegation(w http.ResponseWriter, r *http.Request) {
 		run.State, run.SchedulerTaskID = domain.DelegationQueued, run.ID
 		task.State, task.SchedulerTaskID = domain.DelegationQueued, run.ID
 	}
-	createdTask, createdRun, err := s.store.CreateDelegatedTaskWithRun(r.Context(), task, run, receipts...)
-	if err != nil {
-		s.respondStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{"task": createdTask, "run": createdRun})
+	return task, run, nil
 }
 
 func (s *Server) listDelegations(w http.ResponseWriter, r *http.Request) {
@@ -1125,8 +1156,9 @@ func (s *Server) getDelegation(w http.ResponseWriter, r *http.Request) {
 		s.respondStoreError(w, err)
 		return
 	}
+	access := "contributor"
 	if !isRealmAdmin(c) {
-		access, err := s.store.TaskAccess(r.Context(), c.realm, task.ID, c.userID)
+		access, err = s.store.TaskAccess(r.Context(), c.realm, task.ID, c.userID)
 		if err != nil {
 			s.respondStoreError(w, err)
 			return
@@ -1142,7 +1174,11 @@ func (s *Server) getDelegation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	task = s.reconcileCancelling(r.Context(), c.realm, task)
-	writeJSON(w, http.StatusOK, task)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, struct {
+		domain.DelegatedTask
+		Access string `json:"access"`
+	}{task, access})
 }
 
 func workerView(profile domain.UserProfile) domain.WorkerProfile {
@@ -1196,314 +1232,6 @@ func (s *Server) workerProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, profile)
-}
-
-type agentPresetCreateRequest struct {
-	OutputProfile      string   `json:"output_profile,omitempty"`
-	ProjectID          string   `json:"project_id,omitempty"`
-	Name               string   `json:"name"`
-	Description        string   `json:"description,omitempty"`
-	OwnerUserID        string   `json:"owner_user_id,omitempty"`
-	Status             string   `json:"status,omitempty"`
-	Version            string   `json:"version,omitempty"`
-	Provider           string   `json:"provider"`
-	ModelRef           string   `json:"model_ref"`
-	SystemPromptRef    string   `json:"system_prompt_ref,omitempty"`
-	ConnectorIDs       []string `json:"connector_ids,omitempty"`
-	KnowledgeSpaceIDs  []string `json:"knowledge_space_ids,omitempty"`
-	MaxConcurrency     int      `json:"max_concurrency,omitempty"`
-	TrustLevel         string   `json:"trust_level,omitempty"`
-	Residency          string   `json:"residency,omitempty"`
-	MaxBudgetCents     int64    `json:"max_budget_cents,omitempty"`
-	TimeoutSeconds     int      `json:"timeout_seconds,omitempty"`
-	MaxDelegationDepth int      `json:"max_delegation_depth,omitempty"`
-}
-
-func (r agentPresetCreateRequest) preset(realm, presetID, ownerUserID string) domain.AgentPreset {
-	if strings.TrimSpace(r.OwnerUserID) != "" {
-		ownerUserID = r.OwnerUserID
-	}
-	preset := domain.AgentPreset{
-		OutputProfile: r.OutputProfile,
-		ID:            presetID, Realm: realm, ProjectID: r.ProjectID, Name: r.Name, Description: r.Description,
-		OwnerUserID: ownerUserID, Status: r.Status, Version: r.Version, Provider: r.Provider, ModelRef: r.ModelRef,
-		SystemPromptRef: r.SystemPromptRef, ConnectorIDs: r.ConnectorIDs, KnowledgeSpaceIDs: r.KnowledgeSpaceIDs,
-		MaxConcurrency: r.MaxConcurrency, TrustLevel: r.TrustLevel, Residency: r.Residency,
-		MaxBudgetCents: r.MaxBudgetCents, TimeoutSeconds: r.TimeoutSeconds, MaxDelegationDepth: r.MaxDelegationDepth,
-	}
-	preset.Normalize()
-	return preset
-}
-
-// Agent preset PATCH is explicitly sparse; Revision is mandatory so one
-// operator cannot silently clobber another operator's configuration update.
-type agentPresetPatchRequest struct {
-	OutputProfile      *string   `json:"output_profile,omitempty"`
-	Revision           int       `json:"revision"`
-	ProjectID          *string   `json:"project_id,omitempty"`
-	Name               *string   `json:"name,omitempty"`
-	Description        *string   `json:"description,omitempty"`
-	OwnerUserID        *string   `json:"owner_user_id,omitempty"`
-	Status             *string   `json:"status,omitempty"`
-	Version            *string   `json:"version,omitempty"`
-	Provider           *string   `json:"provider,omitempty"`
-	ModelRef           *string   `json:"model_ref,omitempty"`
-	SystemPromptRef    *string   `json:"system_prompt_ref,omitempty"`
-	ConnectorIDs       *[]string `json:"connector_ids,omitempty"`
-	KnowledgeSpaceIDs  *[]string `json:"knowledge_space_ids,omitempty"`
-	MaxConcurrency     *int      `json:"max_concurrency,omitempty"`
-	TrustLevel         *string   `json:"trust_level,omitempty"`
-	Residency          *string   `json:"residency,omitempty"`
-	MaxBudgetCents     *int64    `json:"max_budget_cents,omitempty"`
-	TimeoutSeconds     *int      `json:"timeout_seconds,omitempty"`
-	MaxDelegationDepth *int      `json:"max_delegation_depth,omitempty"`
-}
-
-func (r agentPresetPatchRequest) apply(preset *domain.AgentPreset) {
-	if r.OutputProfile != nil {
-		preset.OutputProfile = *r.OutputProfile
-	}
-	if r.ProjectID != nil {
-		preset.ProjectID = *r.ProjectID
-	}
-	if r.Name != nil {
-		preset.Name = *r.Name
-	}
-	if r.Description != nil {
-		preset.Description = *r.Description
-	}
-	if r.OwnerUserID != nil {
-		preset.OwnerUserID = *r.OwnerUserID
-	}
-	if r.Status != nil {
-		preset.Status = *r.Status
-	}
-	if r.Version != nil {
-		preset.Version = *r.Version
-	}
-	if r.Provider != nil {
-		preset.Provider = *r.Provider
-	}
-	if r.ModelRef != nil {
-		preset.ModelRef = *r.ModelRef
-	}
-	if r.SystemPromptRef != nil {
-		preset.SystemPromptRef = *r.SystemPromptRef
-	}
-	if r.ConnectorIDs != nil {
-		preset.ConnectorIDs = *r.ConnectorIDs
-	}
-	if r.KnowledgeSpaceIDs != nil {
-		preset.KnowledgeSpaceIDs = *r.KnowledgeSpaceIDs
-	}
-	if r.MaxConcurrency != nil {
-		preset.MaxConcurrency = *r.MaxConcurrency
-	}
-	if r.TrustLevel != nil {
-		preset.TrustLevel = *r.TrustLevel
-	}
-	if r.Residency != nil {
-		preset.Residency = *r.Residency
-	}
-	if r.MaxBudgetCents != nil {
-		preset.MaxBudgetCents = *r.MaxBudgetCents
-	}
-	if r.TimeoutSeconds != nil {
-		preset.TimeoutSeconds = *r.TimeoutSeconds
-	}
-	if r.MaxDelegationDepth != nil {
-		preset.MaxDelegationDepth = *r.MaxDelegationDepth
-	}
-}
-
-func canManageAgentPreset(c caller, preset domain.AgentPreset) bool {
-	return isRealmAdmin(c) || preset.OwnerUserID == c.userID
-}
-
-func (s *Server) listAgentPresets(w http.ResponseWriter, r *http.Request) {
-	if !s.requireCluster(w) {
-		return
-	}
-	c, ok := s.caller(w, r)
-	if !ok {
-		return
-	}
-	presets, err := s.store.ListAgentPresets(r.Context(), c.realm)
-	if err != nil {
-		s.respondStoreError(w, err)
-		return
-	}
-	if !isRealmAdmin(c) {
-		owned := presets[:0]
-		for _, preset := range presets {
-			if preset.OwnerUserID == c.userID {
-				owned = append(owned, preset)
-			}
-		}
-		presets = owned
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"agent_presets": presets})
-}
-
-func (s *Server) createAgentPreset(w http.ResponseWriter, r *http.Request) {
-	if !s.requireCluster(w) {
-		return
-	}
-	c, ok := s.caller(w, r)
-	if !ok || !requireRealmAdmin(w, c) {
-		return
-	}
-	var req agentPresetCreateRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	preset, err := s.store.CreateAgentPreset(r.Context(), req.preset(c.realm, newID("agent"), c.userID))
-	if err != nil {
-		s.respondStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, preset)
-}
-
-func (s *Server) getAgentPreset(w http.ResponseWriter, r *http.Request) {
-	if !s.requireCluster(w) {
-		return
-	}
-	c, ok := s.caller(w, r)
-	if !ok {
-		return
-	}
-	preset, err := s.store.GetAgentPreset(r.Context(), c.realm, r.PathValue("presetID"))
-	if err != nil {
-		s.respondStoreError(w, err)
-		return
-	}
-	if !canManageAgentPreset(c, preset) {
-		writeError(w, http.StatusForbidden, "forbidden", "agent preset is not managed by this caller")
-		return
-	}
-	writeJSON(w, http.StatusOK, preset)
-}
-
-func (s *Server) updateAgentPreset(w http.ResponseWriter, r *http.Request) {
-	if !s.requireCluster(w) {
-		return
-	}
-	c, ok := s.caller(w, r)
-	if !ok {
-		return
-	}
-	preset, err := s.store.GetAgentPreset(r.Context(), c.realm, r.PathValue("presetID"))
-	if err != nil {
-		s.respondStoreError(w, err)
-		return
-	}
-	if !canManageAgentPreset(c, preset) {
-		writeError(w, http.StatusForbidden, "forbidden", "agent preset is not managed by this caller")
-		return
-	}
-	var req agentPresetPatchRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	if req.Revision < 1 {
-		writeError(w, http.StatusBadRequest, "bad_request", "revision is required")
-		return
-	}
-	if !isRealmAdmin(c) && ((req.OwnerUserID != nil && *req.OwnerUserID != preset.OwnerUserID) || (req.ProjectID != nil && *req.ProjectID != preset.ProjectID)) {
-		writeError(w, http.StatusForbidden, "forbidden", "only a realm admin can transfer ownership or project scope")
-		return
-	}
-	req.apply(&preset)
-	updated, err := s.store.UpdateAgentPreset(r.Context(), preset, req.Revision)
-	if err != nil {
-		s.respondStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, updated)
-}
-
-func (s *Server) taskAccess(w http.ResponseWriter, r *http.Request, c caller, required string) (domain.DelegatedTask, bool) {
-	task, err := s.store.GetDelegationTask(r.Context(), c.realm, r.PathValue("taskID"))
-	if err != nil {
-		s.respondStoreError(w, err)
-		return domain.DelegatedTask{}, false
-	}
-	access := ""
-	if isRealmAdmin(c) {
-		access = "contributor"
-	} else {
-		access, err = s.store.TaskAccess(r.Context(), c.realm, task.ID, c.userID)
-		if err != nil {
-			s.respondStoreError(w, err)
-			return domain.DelegatedTask{}, false
-		}
-	}
-	if access == "" || (required == "contributor" && access != "contributor") {
-		writeError(w, http.StatusForbidden, "forbidden", "task collaborator access required")
-		return domain.DelegatedTask{}, false
-	}
-	if !s.requirePermission(r.Context(), w, c, actionDelegate, domain.PermissionResource{
-		Kind: "task", ID: task.ID, ProjectID: task.ProjectID,
-	}) {
-		return domain.DelegatedTask{}, false
-	}
-	return task, true
-}
-
-func (s *Server) taskParticipant(w http.ResponseWriter, r *http.Request, c caller) (domain.DelegatedTask, bool) {
-	return s.taskAccess(w, r, c, "contributor")
-}
-
-func (s *Server) taskViewer(w http.ResponseWriter, r *http.Request, c caller) (domain.DelegatedTask, bool) {
-	return s.taskAccess(w, r, c, "viewer")
-}
-
-type taskTransitionRequest struct {
-	Event string `json:"event"`
-	// §24.7 组合验证闸门的事实（P6c，判据在 domain/coordinator.go）。
-	//
-	// 两个字段都是普通 bool，**缺省即 false 即整批打回**：不设三态、不设 omitempty。
-	// 「没跑验证」与「验证没过」在判定上必须同归打回，否则漏填一个字段就等于静默放行；
-	// 而三态会让这两种情形在日志里长得一样，运维分不出是漏填还是真没过。
-	// 只有 `event == "complete"` 这条边读它们（IN_REVIEW → DONE）。
-	ContractTestsPass bool `json:"contract_tests_pass"`
-	SmokePass         bool `json:"smoke_pass"`
-}
-
-func (s *Server) transitionTask(w http.ResponseWriter, r *http.Request) {
-	if !s.requireCluster(w) {
-		return
-	}
-	c, ok := s.caller(w, r)
-	if !ok || !s.requireDelegationAuthority(w, r, c) {
-		return
-	}
-	task, ok := s.taskParticipant(w, r, c)
-	if !ok {
-		return
-	}
-	var req taskTransitionRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	if requiresRequesterReview(strings.TrimSpace(req.Event)) && task.RequesterUserID != c.userID && !isRealmAdmin(c) {
-		writeError(w, http.StatusForbidden, "forbidden", "requester review is required")
-		return
-	}
-	// 闸门事实随请求进来，而不是在 store 里回查：本切片不新增 PG 表，批级的验证结论
-	// 没有落脚点可存，只能由发起验收的协调者当场给出（缺省即打回，见请求结构体注释）。
-	task, err := s.store.TransitionBusinessTask(r.Context(), c.realm, r.PathValue("taskID"), strings.TrimSpace(req.Event), c.userID,
-		domain.IntegrationGateFacts{ContractTestsPass: req.ContractTestsPass, SmokePass: req.SmokePass})
-	if err != nil {
-		if errors.Is(err, store.ErrLegacyTask) {
-			writeError(w, http.StatusConflict, "legacy_task", err.Error())
-			return
-		}
-		s.respondStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, task)
 }
 
 func (s *Server) listTaskRuns(w http.ResponseWriter, r *http.Request) {
@@ -1779,7 +1507,9 @@ func (s *Server) cancelDelegation(w http.ResponseWriter, r *http.Request) {
 }
 
 type retryDelegationRequest struct {
-	Reason string `json:"reason"`
+	Reason      string              `json:"reason"`
+	Expected    *store.PlanRecovery `json:"expected"`
+	SchedulerID *string             `json:"expected_scheduler_task_id"`
 }
 
 // retryDelegation persists a new Run and its scheduling request together.
@@ -1796,7 +1526,7 @@ func (s *Server) retryDelegation(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if task.State != domain.DelegationFailed && task.State != domain.DelegationCancelled && task.State != domain.DelegationBlocked {
+	if !task.Recoverable() {
 		writeError(w, http.StatusConflict, "run_active", "只有失败、已取消或阻塞的任务可以重试")
 		return
 	}
@@ -1820,32 +1550,13 @@ func (s *Server) retryDelegation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "missing_assignee", "任务缺少可重试的执行者")
 		return
 	}
-	runID := newID("run")
-	run, err := s.store.CreateNextTaskRun(r.Context(), c.realm, task.ID, domain.TaskRun{
-		ID: runID, WorkerID: workerID, SchedulerTaskID: runID, State: domain.DelegationQueued,
-	})
-	if err != nil {
-		s.respondStoreError(w, err)
-		return
-	}
-	updated, err := s.store.GetDelegationTask(r.Context(), c.realm, task.ID)
-	if err != nil {
-		s.respondStoreError(w, err)
-		return
-	}
-	if err := s.store.RecordTaskAudit(r.Context(), c.realm, task.ID, "retry_requested", c.userID, map[string]any{
-		"from_state": task.State, "run_id": run.ID, "attempt": run.Attempt, "reason": strings.TrimSpace(req.Reason),
-		"scheduler_task_id": runID,
-	}); err != nil {
-		s.log.Warn("写入重试审计失败", "task_id", task.ID, "err", err)
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{"task": updated, "run": run})
+	s.recoverDelegation(w, r, c, task, req, workerID, nil)
 }
 
 type reassignDelegationRequest struct {
+	retryDelegationRequest
 	AssigneeUserID   string `json:"assignee_user_id"`
 	AssigneeWorkerID string `json:"assignee_worker_id"`
-	Reason           string `json:"reason"`
 }
 
 func selectReassignmentCandidate(candidates []domain.DelegationCandidate, previousWorker, requestedUser, requestedWorker string) *domain.DelegationCandidate {
@@ -1855,7 +1566,7 @@ func selectReassignmentCandidate(candidates []domain.DelegationCandidate, previo
 			continue
 		}
 		if requestedUser != "" || requestedWorker != "" {
-			if (requestedUser != "" && candidate.UserID == requestedUser) || (requestedWorker != "" && candidate.WorkerID == requestedWorker) {
+			if (requestedUser == "" || candidate.UserID == requestedUser) && (requestedWorker == "" || candidate.WorkerID == requestedWorker) {
 				return candidate
 			}
 			continue
@@ -1880,7 +1591,7 @@ func (s *Server) reassignDelegation(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if task.State != domain.DelegationFailed && task.State != domain.DelegationCancelled && task.State != domain.DelegationBlocked {
+	if !task.Recoverable() {
 		writeError(w, http.StatusConflict, "run_active", "只有失败、已取消或阻塞的任务可以改派")
 		return
 	}
@@ -1898,16 +1609,7 @@ func (s *Server) reassignDelegation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "invalid_schedule_snapshot", "任务的调度约束快照无效，拒绝弱化后改派")
 		return
 	}
-	spec := domain.DelegationSpec{
-		IntentContract: task.IntentContract,
-		Title:          task.Title, Intent: task.Intent, ProjectID: task.ProjectID,
-		RequiredTags: task.RequiredTags, RequiredSkills: task.RequiredSkills,
-	}
-	if schedule != nil {
-		spec.Residency = schedule.Residency
-		spec.RequiredTrustLevel = schedule.TrustLevel
-	}
-	preview, err := s.matchDelegation(r.Context(), c.realm, spec)
+	candidates, err := s.reassignmentCandidates(r.Context(), task, schedule, nil)
 	if err != nil {
 		s.respondStoreError(w, err)
 		return
@@ -1918,7 +1620,7 @@ func (s *Server) reassignDelegation(w http.ResponseWriter, r *http.Request) {
 	}
 	requestedUser := strings.TrimSpace(req.AssigneeUserID)
 	requestedWorker := strings.TrimSpace(req.AssigneeWorkerID)
-	chosen := selectReassignmentCandidate(preview.Candidates, previousWorker, requestedUser, requestedWorker)
+	chosen := selectReassignmentCandidate(candidates, previousWorker, requestedUser, requestedWorker)
 	if chosen == nil {
 		if requestedUser != "" || requestedWorker != "" {
 			writeError(w, http.StatusUnprocessableEntity, "delegatee_not_eligible", "指定的改派对象不满足约束，或仍是原执行者")
@@ -1931,14 +1633,39 @@ func (s *Server) reassignDelegation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "scheduler_unavailable", "调度器未配置，无法创建新的执行尝试")
 		return
 	}
-	runID := newID("run")
-	run, err := s.store.CreateNextAssignedTaskRun(r.Context(), c.realm, task.ID, domain.TaskRun{
-		ID: runID, WorkerID: chosen.WorkerID, SchedulerTaskID: runID, State: domain.DelegationQueued,
-	}, store.TaskRunAssignment{
+	s.recoverDelegation(w, r, c, task, req.retryDelegationRequest, chosen.WorkerID, &store.TaskRunAssignment{
 		UserID: chosen.UserID, WorkerID: chosen.WorkerID, SelectedSkills: chosen.MatchedSkills,
 		MatchScore: chosen.Score, Rationale: chosen.Rationale, ConfidenceBand: chosen.ConfidenceBand,
 		ScoreBreakdown: chosen.ScoreBreakdown, ScoreWeights: chosen.ScoreWeights,
 	})
+}
+
+func (s *Server) recoverDelegation(w http.ResponseWriter, r *http.Request, c caller, task domain.DelegatedTask, req retryDelegationRequest, worker string, assignment *store.TaskRunAssignment) {
+	if task.ProjectID != "" && !s.requirePermission(r.Context(), w, c, actionDelegate, domain.PermissionResource{Kind: "delegation", ProjectID: task.ProjectID}) {
+		return
+	}
+	decision := store.RecoveryDecision{Actor: c.userID, Admin: isRealmAdmin(c), Observed: task, Reason: req.Reason, Expected: req.Expected, SchedulerID: req.SchedulerID}
+	run, err := s.store.RecoverTaskRun(r.Context(), decision, newID("run"), worker, assignment)
+	switch {
+	case errors.Is(err, store.ErrOwnerReview):
+		writeError(w, 409, "recovery_owner_review", "本次运行失败后，请先由项目负责人在最近巡检中批准恢复")
+		return
+	case errors.Is(err, store.ErrRecoveryEffects):
+		writeError(w, 409, "recovery_effects_unresolved", "请先核对执行停止凭证及外部影响，暂不可重新执行")
+		return
+	case errors.Is(err, store.ErrPlanCapacity), errors.Is(err, store.ErrPlanParallel):
+		writeError(w, 409, "recovery_capacity", "计划或执行者并发已满，请等待其他任务结束")
+		return
+	case errors.Is(err, store.ErrPlanMember):
+		writeError(w, 409, "recovery_member", "执行者已不可用，请重新选择接手人")
+		return
+	case errors.Is(err, store.ErrPlanBudget):
+		writeError(w, 409, "recovery_budget", "项目已达到预算硬上限，请核对预算")
+		return
+	case errors.Is(err, store.ErrConflict):
+		writeError(w, 409, "recovery_conflict", "运行、计划或派单条件已变化，请刷新核对")
+		return
+	}
 	if err != nil {
 		s.respondStoreError(w, err)
 		return
@@ -1947,13 +1674,6 @@ func (s *Server) reassignDelegation(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.respondStoreError(w, err)
 		return
-	}
-	if err := s.store.RecordTaskAudit(r.Context(), c.realm, task.ID, "reassigned", c.userID, map[string]any{
-		"from_worker_id": previousWorker, "to_worker_id": chosen.WorkerID,
-		"run_id": run.ID, "attempt": run.Attempt, "reason": reason,
-		"scheduler_task_id": runID,
-	}); err != nil {
-		s.log.Warn("写入改派审计失败", "task_id", task.ID, "err", err)
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"task": updated, "run": run})
 }
@@ -2495,32 +2215,4 @@ func (s *Server) respondStoreError(w http.ResponseWriter, err error) {
 		s.log.Error("governance request failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal", "internal service error")
 	}
-}
-
-func decodeJSON(w http.ResponseWriter, r *http.Request, target any) bool {
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body: "+err.Error())
-		return false
-	}
-	return true
-}
-
-func writeJSON(w http.ResponseWriter, status int, value any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
-}
-
-func writeError(w http.ResponseWriter, status int, code, message string) {
-	writeJSON(w, status, map[string]string{"error": code, "message": message})
-}
-
-func newID(prefix string) string {
-	var raw [8]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano())
-	}
-	return prefix + "-" + strings.ToLower(hex.EncodeToString(raw[:]))
 }

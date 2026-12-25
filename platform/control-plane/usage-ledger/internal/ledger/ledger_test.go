@@ -91,8 +91,8 @@ func TestInsertSQLShape(t *testing.T) {
 	if err != nil {
 		t.Fatalf("生成失败: %v", err)
 	}
-	// 18 列 × 2 行 = 36 占位符：列清单变了这里自动失配
-	for i := 1; i <= 36; i++ {
+	// 19 列 × 2 行 = 38 占位符：列清单变了这里自动失配
+	for i := 1; i <= 38; i++ {
 		if !strings.Contains(sql, "$"+itoa(i)+",") && !strings.Contains(sql, "$"+itoa(i)+")") {
 			t.Fatalf("缺占位符 $%d", i)
 		}

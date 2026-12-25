@@ -186,18 +186,31 @@ func TestCancelledRequestDoesNotHoldABatchSlot(t *testing.T) {
 // 报成取消的后果是：一个已经被放行（上游即将收到）的请求被调用方当成没发出去，
 // 重试一次就重复计费。
 func TestCancellationRacingReleaseReportsReleased(t *testing.T) {
-	c := mustNew(t, Config{Window: 30 * time.Millisecond, MaxBatch: 8})
+	c := mustNew(t, Config{Window: time.Hour, MaxBatch: 8})
 
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- c.Acquire(ctx, "m") }()
 
-	// 卡在「窗口刚放行」与「取消」之间：先等窗口到点，再立刻取消。
-	time.Sleep(35 * time.Millisecond)
+	// Hold the batch lock so cancellation cannot remove this waiter before
+	// release commits. No scheduler delay can reverse the order under test.
+	waitFor(t, func() bool { return c.groupSize("m") == 1 })
+	c.mu.Lock()
 	cancel()
+	c.releaseLocked("m", c.groups["m"])
+	c.mu.Unlock()
 
-	if err := <-done; err != nil {
-		t.Fatalf("已放行的请求不该被报成取消: %v", err)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("已放行的请求不该被报成取消: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("request did not observe the release")
+	}
+	if waiting, released := c.Stats(); waiting != 0 || released != 1 {
+		t.Fatalf("waiting=%d released=%d", waiting, released)
 	}
 }
 
@@ -224,7 +237,7 @@ func TestAlreadyCancelledContextTakesNoSlot(t *testing.T) {
 // 判断的话，它会把「刚开、还没攒够」的下一批提前放行——表现为「批大小随机地
 // 变成 1」，而吞吐问题恰恰是最难从现象倒推原因的那类。
 func TestStaleWindowTimerCannotReleaseTheNextBatch(t *testing.T) {
-	c := mustNew(t, Config{Window: 20 * time.Millisecond, MaxBatch: 2})
+	c := mustNew(t, Config{Window: time.Hour, MaxBatch: 2})
 
 	// 手动造出「旧批已被释放，但旧回调仍在跑」的状态。
 	c.mu.Lock()
@@ -234,9 +247,14 @@ func TestStaleWindowTimerCannotReleaseTheNextBatch(t *testing.T) {
 	c.release("m", old)
 
 	// 新的一批：1 个请求，应当等满窗口才走。
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	newWaiter := make(chan error, 1)
-	go func() { newWaiter <- c.Acquire(context.Background(), "m") }()
-	waitFor(t, func() bool { w, _ := c.Stats(); return w == 1 })
+	go func() { newWaiter <- c.Acquire(ctx, "m") }()
+	waitFor(t, func() bool { return c.groupSize("m") == 1 })
+	c.mu.Lock()
+	current := c.groups["m"]
+	c.mu.Unlock()
 
 	// 旧回调此刻到达（代次不同）。
 	c.release("m", old)
@@ -244,11 +262,42 @@ func TestStaleWindowTimerCannotReleaseTheNextBatch(t *testing.T) {
 	select {
 	case err := <-newWaiter:
 		t.Fatalf("旧回调误放行了新批: err=%v", err)
-	case <-time.After(10 * time.Millisecond):
+	default:
 	}
-	// 此刻只该有「手动释放旧批」那一批；新批还在等它自己的窗口。
-	if _, released := c.Stats(); released != 1 {
-		t.Fatalf("旧回调不该产生额外的批, released=%d", released)
+	if waiting, released := c.Stats(); waiting != 1 || released != 1 {
+		t.Fatalf("旧回调改变了新批, waiting=%d released=%d", waiting, released)
+	}
+	c.release("m", current)
+	select {
+	case err := <-newWaiter:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("current window did not release its waiter")
+	}
+}
+
+type closeDuringAdmission struct {
+	context.Context
+	c *Coalescer
+}
+
+func (ctx closeDuringAdmission) Err() error {
+	// Schedule shutdown between the fast-path check and insertion.
+	ctx.c.Close()
+	return ctx.Context.Err()
+}
+
+func TestCloseDuringAdmissionCannotStartAnotherBatch(t *testing.T) {
+	c := mustNew(t, Config{Window: time.Hour, MaxBatch: 2})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := c.Acquire(closeDuringAdmission{ctx, c}, "m"); err != nil {
+		t.Fatal(err)
+	}
+	if waiting, released := c.Stats(); waiting != 0 || released != 0 || len(c.groups) != 0 {
+		t.Fatalf("post-close batch: waiting=%d released=%d", waiting, released)
 	}
 }
 
@@ -268,6 +317,9 @@ func TestCloseIsIdempotentAndStopsTimers(t *testing.T) {
 
 	c.Close()
 	c.Close() // 幂等
+	if waiting, released := c.Stats(); waiting != 0 || released != 0 {
+		t.Fatalf("关闭后计数未清理: waiting=%d released=%d", waiting, released)
+	}
 
 	select {
 	case err := <-done:

@@ -4,10 +4,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ProjectSpacesPanel, ProjectAutomationsPanel, ProjectArtifactsPanel } from '../src/client/project-resources-panel.tsx'
 
 afterEach(cleanup)
-function shared() { return { request: vi.fn().mockResolvedValue({}), projectID: 'p/1', editable: true, refresh: vi.fn().mockResolvedValue(undefined) } }
+function shared() { return { request: vi.fn().mockResolvedValue({ items: [], flows: [] }), projectID: 'p/1', editable: true, refresh: vi.fn().mockResolvedValue(undefined) } }
 const space = { spaceId: 'space/1', name: 'Before' }
 const automation = { automationId: 'auto/1', triggerKind: 'event', triggerSpec: 'task.done', flowRef: 'flow', enabled: false, revision: 3 }
 const artifact = { kind: 'skill', name: 'review', version: '1' }
+function mutations(request: ReturnType<typeof vi.fn>) { return request.mock.calls.filter(call => call[1]?.method && !call[0].endsWith('/cron/preview')) }
+function automationRequest(mutation: ReturnType<typeof vi.fn>) { return vi.fn((path: string, init?: RequestInit) => init?.method ? mutation(path, init) : Promise.resolve({ items: [], flows: [] })) }
 
 describe('project resource lifecycle panels', () => {
  it('renames a space using the name read and confirms detachment without deleting knowledge', async () => {
@@ -52,14 +54,14 @@ describe('project resource lifecycle panels', () => {
   expect(p.request).toHaveBeenLastCalledWith('/lumo/api/projects/p%2F1/artifacts/skill/review', { method: 'DELETE', body: '{"expectedVersion":"1"}' })
  })
  it('preserves a stale automation edit and exposes a refresh instruction on conflict', async () => {
-  const p = { ...shared(), request: vi.fn().mockRejectedValue(Object.assign(new Error('changed'), { status: 409 })) }
+  const p = { ...shared(), request: automationRequest(vi.fn().mockRejectedValue(Object.assign(new Error('changed'), { status: 409 }))) }
   const f = render(<ProjectAutomationsPanel {...p} automations={[automation]} />)
   fireEvent.click(screen.getByRole('button', { name: '编辑自动化 auto/1' }))
   fireEvent.change(screen.getByRole('textbox', { name: '自动化触发规则' }), { target: { value: 'my draft' } })
   f.rerender(<ProjectAutomationsPanel {...p} automations={[{ ...automation, revision: 4 }]} />)
   fireEvent.click(screen.getByRole('button', { name: '保存自动化修改' }))
   expect((await screen.findByRole('alert')).textContent).toContain('请刷新数据后重新编辑')
-  expect(JSON.parse(p.request.mock.calls[0]![1].body).expectedRevision).toBe(3)
+  expect(JSON.parse(mutations(p.request)[0]![1].body).expectedRevision).toBe(3)
   expect((screen.getByRole('textbox', { name: '自动化触发规则' }) as HTMLInputElement).value).toBe('my draft')
  })
  it('shows read-only lists for viewers or archived projects', () => {
@@ -72,14 +74,14 @@ describe('project resource lifecycle panels', () => {
   expect(screen.getByText('review')).toBeTruthy()
  })
  it('blocks stale submissions until resource reload and ends the obsolete edit explicitly', async () => {
-  const p = { ...shared(), request: vi.fn().mockRejectedValueOnce(Object.assign(new Error('changed'), { status: 409 })).mockResolvedValue({}) }
+  const p = { ...shared(), request: automationRequest(vi.fn().mockRejectedValueOnce(Object.assign(new Error('changed'), { status: 409 })).mockResolvedValue({})) }
   const f = render(<ProjectAutomationsPanel {...p} automations={[automation]} />)
   fireEvent.click(screen.getByRole('button', { name: '编辑自动化 auto/1' }))
   fireEvent.change(screen.getByRole('textbox', { name: '自动化触发规则' }), { target: { value: 'draft' } })
   fireEvent.click(screen.getByRole('button', { name: '保存自动化修改' }))
   await screen.findByRole('alert')
   fireEvent.submit(screen.getByRole('textbox', { name: '规则 ID' }).closest('form')!)
-  expect(p.request).toHaveBeenCalledOnce()
+  expect(mutations(p.request)).toHaveLength(1)
   expect((screen.getByRole('button', { name: '保存自动化修改' }) as HTMLButtonElement).disabled).toBe(true)
   f.rerender(<ProjectAutomationsPanel {...p} automations={[{ ...automation, revision: 4 }]} />)
   fireEvent.click(screen.getByRole('button', { name: '重新读取资源并结束编辑' }))
@@ -88,7 +90,7 @@ describe('project resource lifecycle panels', () => {
   fireEvent.click(screen.getByRole('button', { name: '编辑自动化 auto/1' }))
   fireEvent.click(screen.getByRole('button', { name: '保存自动化修改' }))
   await screen.findByText('自动化规则已保存。')
-  expect(JSON.parse(p.request.mock.calls[1]![1].body).expectedRevision).toBe(4)
+  expect(JSON.parse(mutations(p.request)[1]![1].body).expectedRevision).toBe(4)
  })
  it('isolates resource drafts and never refreshes a new project after an old save finishes', async () => {
   let finish!: (value: unknown) => void
@@ -160,7 +162,7 @@ describe('project resource lifecycle panels', () => {
   const toggle = screen.getByRole('button', { name: '启用自动化 auto/1' }) as HTMLButtonElement
   expect(toggle.disabled).toBe(true)
   fireEvent.click(toggle)
-  expect(p.request).not.toHaveBeenCalled()
+  expect(mutations(p.request)).toHaveLength(0)
   expect((screen.getByRole('textbox', { name: '自动化触发规则' }) as HTMLInputElement).value).toBe('pending edits')
   fireEvent.click(screen.getByRole('checkbox', { name: '规则启用状态' }))
   expect((screen.getByRole('checkbox', { name: '规则启用状态' }) as HTMLInputElement).checked).toBe(true)

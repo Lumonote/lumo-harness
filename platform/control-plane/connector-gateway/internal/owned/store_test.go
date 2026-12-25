@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lumo-harness/platform/connector-gateway/internal/domain"
+	"github.com/lumo-harness/platform/connector-gateway/internal/effects"
 )
 
 func testStore(t *testing.T) (*Store, Scope) {
@@ -333,5 +334,78 @@ func TestReceiptCreationRechecksScopeAfterOwnerLock(t *testing.T) {
 	}
 	if err = <-result; !errors.Is(err, ErrDenied) {
 		t.Fatal("created receipt after execution expiry", err)
+	}
+}
+
+func TestUpgradeRecoversLegacyConsumedReceiptWithoutDispatchAuthority(t *testing.T) {
+	store, scope := testStore(t)
+	ctx := context.Background()
+	receipt, err := store.Create(ctx, scope, domain.Invocation{ConnectorID: "billing", Operation: "write", Body: json.RawMessage(`{"amount":12}`)}, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.pool.Exec(ctx, `UPDATE owned_connector_receipts SET status='unknown',payload='null' WHERE id=$1`, receipt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	linked, err := store.Get(ctx, scope, receipt.ID)
+	if err != nil || linked.ExecutionID == "" || linked.Status != "unknown" {
+		t.Fatal(linked, err)
+	}
+	caller := domain.Caller{Realm: "r", UserID: "alice", ProjectID: "p", SessionID: "s", AgentID: "lumo-user-session", ComponentID: "user-auth"}
+	records := effects.New(store.pool)
+	r, err := records.Get(ctx, caller, linked.ExecutionID)
+	if err != nil || r.State != "unknown" {
+		t.Fatal(r, err)
+	}
+	if _, owner, err := records.Claim(ctx, caller, domain.Connector{ID: "billing", Version: 3}, domain.Invocation{Operation: "write", IdempotencyKey: "owned:" + receipt.ID}); owner || !errors.Is(err, domain.ErrIdempotencyConflict) {
+		t.Fatal("legacy unknown regained dispatch", owner, err)
+	}
+	if err = store.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	again, err := store.Get(ctx, scope, receipt.ID)
+	if err != nil || again.ExecutionID != linked.ExecutionID {
+		t.Fatal("migration is not idempotent", again, err)
+	}
+	page, err := records.Unresolved(ctx, caller, "", 10)
+	if err != nil || len(page.Items) != 1 || page.Items[0].ID != linked.ExecutionID {
+		t.Fatal(page, err)
+	}
+}
+
+func TestUpgradePreservesExistingDurableResult(t *testing.T) {
+	store, scope := testStore(t)
+	ctx := context.Background()
+	inv := domain.Invocation{ConnectorID: "billing", Operation: "write", Body: json.RawMessage(`{"amount":12}`)}
+	receipt, err := store.Create(ctx, scope, inv, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller := domain.Caller{Realm: "r", UserID: "alice", ProjectID: "p", SessionID: "s", AgentID: "lumo-user-session", ComponentID: "user-auth"}
+	inv.IdempotencyKey = "owned:" + receipt.ID
+	records := effects.New(store.pool)
+	original, owner, err := records.Claim(ctx, caller, domain.Connector{ID: "billing", Version: 3}, inv)
+	if err != nil || !owner {
+		t.Fatal(original, owner, err)
+	}
+	if err = records.Finish(ctx, original.ID, "completed", &domain.Result{Status: 201, Body: json.RawMessage(`{"id":"existing"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.pool.Exec(ctx, `UPDATE owned_connector_receipts SET status='unknown',payload='null' WHERE id=$1`, receipt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	linked, err := store.Get(ctx, scope, receipt.ID)
+	if err != nil || linked.ExecutionID != original.ID {
+		t.Fatal(linked, err)
+	}
+	r, err := records.Get(ctx, caller, original.ID)
+	if err != nil || r.State != "completed" || r.Result == nil || r.Result.Status != 201 {
+		t.Fatal("migration rewrote existing result", r, err)
 	}
 }

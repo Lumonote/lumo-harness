@@ -1,10 +1,15 @@
 import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
-const stylesheet = readFileSync(fileURLToPath(new URL('../src/client/lumo.css', import.meta.url)), 'utf8')
+const stylesheet = ['lumo.css','workbench-collaboration.css','workbench-pages.css'].map(name => readFileSync(new URL('../src/client/' + name, import.meta.url), 'utf8')).join('\n')
 
 describe('Lumo plugin theme contract', () => {
+  it('resolves host colors inside the native room panel and conversation list, below body', () => {
+    const colorRule = stylesheet.split('--lumo-bg: var(--dsw-alias-bg-base')[0]!.split('}').at(-1)!
+    expect(colorRule).toContain('.lumo-native-agent-panel')
+    expect(colorRule).toContain('.lumo-conversation-catalog')
+  })
+
   it('consumes shared DSW tokens with a safe neutral fallback', () => {
     expect(stylesheet).toContain('--dsw-alias-brand-primary')
     expect(stylesheet).toContain('--dsw-specific-sidebar-fill')

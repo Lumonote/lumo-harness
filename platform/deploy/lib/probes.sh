@@ -23,23 +23,21 @@
 # 「cluster acceptance passed」。同一件事在 `preflight-deployment.sh` 也发生过一次
 # （那里的注释自己记着「名单腐烂的方向恰是它唯一要防的方向」），说明靠人记住不管用。
 #
-# 所以这里换成派生：新增一个控制面服务会自动多一条探针，**漏掉它反而会红**。
+# 因此拓扑中的每个控制面 HTTP 目标都通过 `lumo.probe.targets` 显式声明。新增服务时
+# 若忘记声明，静态期望值检查会红，而 RocketMQ 之类非控制面 HTTP 端口不会被误纳入。
 #
-# ## 约定（一条约定，不是一个可推导的事实）
+# ## 探针资格显式声明
 #
-# 判据是「容器端口落在 `[LUMO_CONTROL_PLANE_PORT_LO, LUMO_CONTROL_PLANE_PORT_HI]`」。
-# 这条边界必须写死在这里，理由要讲清楚：拓扑只能告诉我们「端口是多少」，**不能**告诉
-# 我们「哪些端口后面应该有一个 /healthz」。上界/下界是一条团队约定（控制面 HTTP 面用
-# 8080-8099），把它伪装成从拓扑推出来会让下一个人以为它自动跟着拓扑走。
+# Compose 服务用 `lumo.probe.targets` 标签列出逻辑服务名和容器端口，例如
+# `edge-gateway:8080,flows:8087`。端口号本身不代表它应该有 HTTP `/healthz`：Standalone
+# 的 RocketMQ HTTP Proxy 也监听 8081，但它不是控制面探针。Compose 标签把资格与实际
+# 端口发布分开声明，静态派生会验证声明的目标确实有对应端口映射。
 #
-# ## 为什么不用 `docker compose config`
+# ## 静态与运行时派生
 #
-# 渲染结果确实更准（能看到 overlay 合并、变量插值后的真值），但它要求 docker 守护进程
-# 可用 —— 而本函数同时被 CI 门禁调用，CI 里没有守护进程。所以这里解析的是**未渲染的
-# 原始文本**，与 `compose-ports-check.py` 同一口径（那个门禁的存在理由之一正是「这件事
-# 没有任何静态检查会拦住」）。代价是带 `:-默认值` 的宿主端口只能取默认值那一支：这与
-# `compose-ports-check.py` 对「动态端口」的处理一致，且方向是安全的——取到默认值说明
-# 有人显式写了默认，运行时若走另一支，探针会连不上并**报出**连不上。
+# `derive_probe_targets` 解析原始 Compose 文本，供没有 Docker 守护进程的静态门禁使用。
+# 运行时 smoke 脚本改用 `docker compose config --format json` 和 `probe-targets.py`，以拿到
+# overlay 合并和变量插值后的实际宿主端口。Compose `config` 本身不连接守护进程。
 #
 # ## 用法
 #
@@ -58,15 +56,9 @@
 # ## profile 感知
 #
 # 派生默认**采集全部服务**（含带 `profiles:` 的），这样既有调用方的行为不变。
-# 但合并拓扑文件时，不同形态的服务会一起进来：`compose.cluster.yml` 里
-# `scheduler-0`（cluster-full 的独立容器）与 compact overlay 里 api-bundle 内的
-# 8083 是**同一个逻辑实例的两套宿主端口**，派生就会给出两条探针目标。
-# 断言某个形态时用 `LUMO_PROBE_PROFILES` 限定（如 `cluster-compact`），
+# 合并拓扑文件时，不同形态的 profile 服务会一起进来。断言某个形态时用
+# `LUMO_PROBE_PROFILES` 限定（如 `cluster-compact`），
 # 语义与 `docker compose --profile` 一致：无 `profiles:` 键的服务恒启用。
-
-# 控制面 HTTP 段的边界（见上：这是约定，不是推导出来的事实）。
-LUMO_CONTROL_PLANE_PORT_LO="${LUMO_CONTROL_PLANE_PORT_LO:-8080}"
-LUMO_CONTROL_PLANE_PORT_HI="${LUMO_CONTROL_PLANE_PORT_HI:-8099}"
 
 # awk 程序用**引号 heredoc** 读进来，而不是写成单引号字符串。
 # 理由是一个具体的坑：程序里需要匹配 `'`（YAML 允许单引号字符串），而单引号字符串
@@ -77,26 +69,6 @@ LUMO_CONTROL_PLANE_PORT_HI="${LUMO_CONTROL_PLANE_PORT_HI:-8099}"
 # `IFS= read -r -d ''` 在读到 EOF 时必然返回非零，所以这里必须吞掉那个状态：
 # 调用方普遍开着 `set -e`。
 if ! IFS= read -r -d '' LUMO_PROBE_TARGETS_AWK <<'AWK'
-function logical_service(svc, cont) {
-  if (svc == "api-bundle") {
-    if (cont == 8081) return "collaborator-0"
-    if (cont == 8080) return "edge-gateway"
-    if (cont == 8082) return "connector-gateway"
-    if (cont == 8083) return "scheduler-0"
-    if (cont == 8084) return "registry"
-    if (cont == 8085) return "usage-ledger"
-    if (cont == 8086) return "projects"
-    if (cont == 8087) return "flows"
-    if (cont == 8088) return "llm-gateway"
-    if (cont == 8089) return "governance"
-    if (cont == 8090) return "terminal-gateway"
-    if (cont == 8092) return "session-control"
-  }
-  if (svc == "cluster-a-bundle") return "scheduler-cluster-a"
-  if (svc == "cluster-b-bundle") return "scheduler-cluster-b"
-  return svc
-}
-
 # 某服务在本次启用的 profile 下是否参与。PROFILE_ACTIVATED 为空 → 全采集（默认行为）。
 function service_active(svc,   n, items, i, item, hit) {
   if (PROFILE_ACTIVATED == "") return 1
@@ -113,25 +85,59 @@ function service_active(svc,   n, items, i, item, hit) {
   return 0
 }
 
-function emit(svc, raw,   e, parts, n, last, cont, host, hp, logical) {
+function declare_probe_targets(svc, raw,   list, n, i, entry, parts, fields, name, port) {
+  gsub(/["']/ , "", raw)
+  n = split(raw, list, ",")
+  for (i = 1; i <= n; i++) {
+    entry = list[i]
+    gsub(/^[ \t]+|[ \t]+$/, "", entry)
+    fields = split(entry, parts, ":")
+    name = parts[1]
+    port = parts[2]
+    if (fields != 2 || name !~ /^[A-Za-z0-9][A-Za-z0-9_.-]*$/ || port !~ /^[0-9]+$/ || port < 1 || port > 65535) {
+      print "probe-targets: invalid probe target '" entry "' on service " svc > "/dev/stderr"
+      BAD_PROBE_TARGETS = 1
+      continue
+    }
+    if ((svc SUBSEP port) in DECLARED_PROBES && DECLARED_PROBES[svc, port] != name) {
+      print "probe-targets: duplicate declared container port " port " on service " svc > "/dev/stderr"
+      BAD_PROBE_TARGETS = 1
+      continue
+    }
+    DECLARED_PROBES[svc, port] = name
+  }
+}
+
+function emit(svc, raw) {
+  PORT_COUNT++
+  PORT_SERVICES[PORT_COUNT] = svc
+  PORT_RAW[PORT_COUNT] = raw
+}
+
+function emit_port(svc, raw,   e, parts, n, last, cont, host, hp, logical) {
   if (!service_active(svc)) return
   e = raw
   gsub(/["' \t]/, "", e)             # 去掉引号与空白
   sub(/\/[a-z]+$/, "", e)            # /tcp /udp
+  # Compose 的 `${VAR:-default}` 在短语法里含一个额外冒号；先保护这个分隔符，
+  # 再去掉插值括号，让默认宿主端口仍作为倒数第二段解析。否则 `parts[n-1]`
+  # 会变成 `${VAR` 或 `-18080}`，开发/部署拓扑里覆盖默认端口的变量会被误报成不可判定。
+  gsub(/:-/, "#", e)
+  gsub(/[{}]/, "", e)
   if (e == "") return
   n = split(e, parts, ":")
   if (n < 2) return                  # `- 8090`：只写容器端口、不绑宿主，不产生探针面
   last = parts[n]
   if (last !~ /^[0-9]+$/) return     # 末段不是端口号（长语法 `target:` 等）→ 不猜
   cont = last + 0
-  if (cont < LO || cont > HI) return
+  if (!((svc SUBSEP cont) in DECLARED_PROBES)) return
   host = ""
   hp = parts[n - 1]
-  if (hp ~ /[0-9]+$/) {              # 含 `:-18080}` 这类默认值形态
+  if (hp ~ /[0-9]+$/) {              # 含 `$VAR#18080` 这类已保护的 Compose 默认值形态
     host = hp
     sub(/^.*[^0-9]/, "", host)
   }
-  logical = logical_service(svc, cont)
+  logical = DECLARED_PROBES[svc, cont]
   print logical "\t" host "\t" cont
 }
 
@@ -169,6 +175,15 @@ BEGIN { svc = ""; inports = 0; PROFILE_ACTIVATED = ENVIRON["LUMO_PROBE_PROFILES"
 {
   if (svc == "") next
 
+  # Probe eligibility is explicit metadata, not inferred from the numeric port.
+  if ($0 ~ /^      lumo\.probe\.targets:[[:space:]]*/) {
+    rest = $0
+    sub(/^      lumo\.probe\.targets:[[:space:]]*/, "", rest)
+    sub(/[[:space:]]+#.*$/, "", rest)
+    declare_probe_targets(svc, rest)
+    next
+  }
+
   # ports: 键。两种写法都要认：
   #   ports: ["18080:8080"]        （cluster 拓扑的写法）
   #   ports:\n  - "18080:8080"     （standalone 拓扑的写法）
@@ -198,6 +213,13 @@ BEGIN { svc = ""; inports = 0; PROFILE_ACTIVATED = ENVIRON["LUMO_PROBE_PROFILES"
     inports = 0
   }
 }
+
+END {
+  if (BAD_PROBE_TARGETS) exit 42
+  for (port_index = 1; port_index <= PORT_COUNT; port_index++) {
+    emit_port(PORT_SERVICES[port_index], PORT_RAW[port_index])
+  }
+}
 AWK
 then :; fi
 
@@ -218,8 +240,11 @@ derive_probe_targets() {
       echo "probe-targets: 读不到拓扑文件 $file" >&2
       return 1
     fi
-    raw+="$(awk -v LO="$LUMO_CONTROL_PLANE_PORT_LO" -v HI="$LUMO_CONTROL_PLANE_PORT_HI" \
-      "$LUMO_PROBE_TARGETS_AWK" "$file")"$'\n'
+    local file_targets
+    if ! file_targets="$(awk "$LUMO_PROBE_TARGETS_AWK" "$file")"; then
+      return 1
+    fi
+    raw+="$file_targets"$'\n'
   done
 
   local derived
@@ -232,8 +257,8 @@ derive_probe_targets() {
     END { for (k in seen) print seen[k] }' | LC_ALL=C sort)"
 
   if [[ -z "$derived" ]]; then
-    echo "probe-targets: probe-targets-not-derived —— 在 $* 里一个控制面服务都没有派生出来" \
-      "（判据是容器端口落在 ${LUMO_CONTROL_PLANE_PORT_LO}-${LUMO_CONTROL_PLANE_PORT_HI}）。" \
+    echo "probe-targets: probe-targets-not-derived —— 在 $* 里一个显式声明的控制面服务都没有派生出来" \
+      "（服务需通过 lumo.probe.targets 标签声明探针目标）。" \
       "「解析器失效」与「拓扑本来就没有控制面服务」在退出码上必须分得开，所以这里直接失败。" >&2
     return 1
   fi

@@ -23,7 +23,9 @@ import { SessionModelPolicy, SessionTurnModelGuard, modelSelection, type Session
 import type { Principal } from './client.ts'
 import { installSessionKnowledge, USER_SESSION_KNOWLEDGE_TOOL, validateSessionKnowledge, type SessionKnowledgeConfig } from './session-knowledge.ts'
 import { SessionConnectorTools, USER_CONNECTOR_TOOLS, validateSessionConnectors, type SessionConnectorConfig } from './session-connectors.ts'
+import { SessionQuestionAsks, connectorAsksOf, isSessionAskAnswer } from './session-asks.ts'
 import { OwnedSessionMigration, SessionMigrationError, migrationActions } from './session-migration.ts'
+import { bindToolCaller } from '../../../shared/seam-contracts/tool-caller.ts'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface PrincipalMap { 'lumo-user': { readonly kind: 'lumo-user'; readonly realm: string; readonly userId: string; readonly requestId: string } }
@@ -46,6 +48,9 @@ export interface SessionTransportConfig {
   /** Explicit bounded checkpoint/import; requires all nodes to mount the same
    * absolute workspaceRoot. Connector effects are excluded from this profile. */
   migration?: { enabled: true }
+  /** P0-1：显式开启后，Agent 的 ask_user_question 提问登记为统一 Ask（question/choice），
+   * 经 interactionList / interactionAnswer 回答并回传给会话。缺省关闭，行为与旧版一致。 */
+  questions?: { enabled: true }
   routing?: { routes: Record<string, string>; transportSecurity: 'tls' | 'mesh-mtls' | 'development'; nodeIdFromEnvironment?: boolean }
 }
 export type SessionAuthority = (() => Promise<Principal | void>) & { credential?: string }
@@ -129,6 +134,7 @@ export function createSessionTransport(ctx: Context, config: SessionTransportCon
   const pendingInputs = new Set<string>()
   const prepared = new WeakSet<Agent>()
   const authorities = new Map<string, SessionAuthority>()
+  let closed = false
   const attachmentAdmissions = new Set<string>()
   const polls = new Map<string, ReturnType<typeof setInterval>>()
   const handles = new Set<AgentHandle>()
@@ -170,10 +176,50 @@ export function createSessionTransport(ctx: Context, config: SessionTransportCon
     async execution() { return runtime!.identity(agent.id) },
     signal: runtime!.signal,
   }), fetcher) : undefined
+  const questionAsks = config.questions?.enabled === true ? new SessionQuestionAsks(agent => {
+    const owner = known.get(agent.id)
+    return { realm: owner?.realm ?? '', owner: owner?.owner_user_id ?? '' }
+  }) : undefined
   const releasePolicy = access.registerPolicy('lumo-user', { bindings: p => grants.get(p.requestId) ?? [] })
   const remember = (ref: string, owner: SessionOwner): void => {
-    if (!known.has(ref) && known.size >= 512) throw new Error('Authenticated Session identity capacity reached')
+    if (known.has(ref)) {
+      known.delete(ref)
+      known.set(ref, owner)
+      return
+    }
+    while (known.size >= 512) {
+      let evicted = false
+      for (const candidate of known.keys()) {
+        if (!ctx.agents.get(SessionId(candidate)) && !resuming.has(candidate) && !authorities.has(candidate)) {
+          known.delete(candidate)
+          pendingInputs.delete(candidate)
+          evicted = true
+          break
+        }
+      }
+      if (!evicted) throw new Error('Authenticated Session identity capacity reached')
+    }
     known.set(ref, owner)
+  }
+  const trackHandle = (handle: AgentHandle): void => {
+    handles.add(handle)
+    const agent = handle.agent
+    if (agent?.ctx?.effect) {
+      agent.ctx.effect(() => () => { handles.delete(handle) }, 'lumo-user: release session handle')
+    }
+  }
+  const evictIdleHandle = async (): Promise<boolean> => {
+    for (const candidate of handles) {
+      const agent = candidate.agent
+      if (!agent) { handles.delete(candidate); return true }
+      if (ctx.agents.get(SessionId(agent.id)) !== agent) { handles.delete(candidate); return true }
+      if (agent.status === 'idle' && !agent.inbox.nextTurn.length && !agent.inbox.nextStep.length) {
+        handles.delete(candidate)
+        await candidate.dispose().catch(() => {})
+        return true
+      }
+    }
+    return false
   }
   const prepare = (agent: Agent, owner: SessionOwner): void => {
     if (prepared.has(agent)) return
@@ -185,9 +231,10 @@ export function createSessionTransport(ctx: Context, config: SessionTransportCon
     }
     pendingInputs.delete(owner.session_ref)
     if (ctx.agents.list().filter(current => prepared.has(current)).length >= 64) throw new Error('Authenticated Session active capacity reached')
-    agent.ctx.tools.restrict({ allow: [] })
-    agent.ctx.tools.guard(exec => (config.knowledge && exec.name === USER_SESSION_KNOWLEDGE_TOOL || attachments && exec.name === USER_SESSION_ATTACHMENT_TOOL || connectors && USER_CONNECTOR_TOOLS.some(name => name === exec.name)) ? undefined : 'Authenticated Session execution does not grant this tool access')
+    agent.ctx.tools.restrict({ allow: questionAsks ? ['ask_user_question'] : [] })
+    agent.ctx.tools.guard(exec => (questionAsks && exec.name === 'ask_user_question' || config.knowledge && exec.name === USER_SESSION_KNOWLEDGE_TOOL || attachments && exec.name === USER_SESSION_ATTACHMENT_TOOL || connectors && USER_CONNECTOR_TOOLS.some(name => name === exec.name)) ? undefined : 'Authenticated Session execution does not grant this tool access')
     connectors?.install(agent)
+    questionAsks?.install(agent)
     if (config.knowledge && knowledge) installSessionKnowledge(agent, knowledge, config.knowledge, config.projectId, async () => {
       const authority = authorities.get(owner.session_ref)
       if (!authority) throw new Error('Knowledge query requires current login authority')
@@ -220,13 +267,27 @@ export function createSessionTransport(ctx: Context, config: SessionTransportCon
       ...(models.dynamic ? { modelRoutes: models.billingRoutes() } : {}) })
     agent.ctx.effect(() => release, 'lumo-user: meter attribution')
     prepared.add(agent)
+    const releaseCaller = bindToolCaller(agent, async () => {
+      const authority = authorities.get(owner.session_ref)
+      const checkLive = () => {
+        if (closed || !authority || authorities.get(owner.session_ref) !== authority || !prepared.has(agent) || ctx.agents.get(SessionId(owner.session_ref)) !== agent) throw new Error('Tool call requires the exact live authenticated Session Agent')
+      }
+      checkLive()
+      const principal = await authority!()
+      if (!principal || principal.user_id !== owner.owner_user_id || principal.realm !== owner.realm) throw new Error('Tool call requires the current authenticated Session owner')
+      await authorizeProject(principal)
+      await own(principal, owner.session_ref)
+      checkLive()
+      return { realm: principal.realm, userId: principal.user_id, projectId: owner.project_id }
+    })
+    agent.ctx.effect(() => releaseCaller, 'lumo-user: tool caller identity')
   }
   ctx.on('agent/created', ({ agent }) => {
     const owner = known.get(agent.id)
     if (owner) prepare(agent, owner)
     return undefined
   })
-  ctx.effect(() => async () => { releasePolicy(); grants.clear(); known.clear(); pendingInputs.clear(); authorities.clear(); for (const timer of polls.values()) clearInterval(timer); polls.clear(); await Promise.allSettled([...handles].map(h => h.dispose())); await runtime?.dispose() }, 'lumo-user: Session transport')
+  ctx.effect(() => async () => { closed = true; releasePolicy(); grants.clear(); known.clear(); pendingInputs.clear(); authorities.clear(); for (const timer of polls.values()) clearInterval(timer); polls.clear(); await Promise.allSettled([...handles].map(h => h.dispose())); await runtime?.dispose() }, 'lumo-user: Session transport')
   async function own(principal: Principal, ref: string): Promise<SessionOwner> {
     migration?.assert(ref)
     const owner = await owners.get(principal.realm, ref)
@@ -247,7 +308,7 @@ export function createSessionTransport(ctx: Context, config: SessionTransportCon
     return { peer, close: async () => { grants.delete(requestId); signal.removeEventListener('abort', abort); await peer.dispose() } }
   }
   async function create(principal: Principal, signal: AbortSignal, authority?: SessionAuthority, parent = '', seed?: SessionEvent[], inheritedEventCount?: SessionLogOffset): Promise<unknown> {
-    if (handles.size >= 64) throw new Error('Authenticated Session active capacity reached')
+    if (handles.size >= 64 && !await evictIdleHandle()) throw new Error('Authenticated Session active capacity reached')
     if (!authority) throw new Error('Authenticated creation requires a current login authority')
     await authority()
     const reserved = await owners.reserve({ realm: principal.realm, owner_user_id: principal.user_id, project_id: config.projectId, node_id: config.nodeId, parent_session_ref: parent })
@@ -260,7 +321,7 @@ export function createSessionTransport(ctx: Context, config: SessionTransportCon
     const handle = await ctx.agents.create({ sessionId: id, meta: { cwd, ...(seed === undefined ? {} : { isSeeded: true }) },
       ...(seed === undefined ? {} : { seed }), ...(inheritedEventCount === undefined ? {} : { inheritedEventCount }),
       signal, agentOptions: { provider: config.provider, model: config.model }, setup: (_scope, agent) => { prepare(agent, owner) } })
-    handles.add(handle)
+    trackHandle(handle)
     try {
       await persistence!.flush()
       signal.throwIfAborted()
@@ -284,7 +345,7 @@ export function createSessionTransport(ctx: Context, config: SessionTransportCon
         const owner = known.get(ref)!
         pending = ctx.agents.resume({ resumeSessionId: SessionId(ref), signal: runtime ? AbortSignal.any([signal, runtime.signal]) : signal,
           agentOptions: { provider: config.provider, model: config.model }, setup: (_scope, current) => prepare(current, owner) })
-          .then(handle => { handles.add(handle) }).finally(() => { resuming.delete(ref) })
+          .then(handle => { trackHandle(handle) }).finally(() => { resuming.delete(ref) })
         resuming.set(ref, pending)
       }
       await pending; agent = ctx.agents.get(SessionId(ref))
@@ -296,11 +357,13 @@ export function createSessionTransport(ctx: Context, config: SessionTransportCon
     ...(runtime ? { runtime } : {}),
     ...(attachments ? {
       async uploadAttachment(principal: Principal, ref: string, metadata: SessionAttachmentUpload, source: AsyncIterable<Uint8Array>, signal: AbortSignal, authority?: SessionAuthority) {
+        await migration?.beforeAccess(principal, ref, signal, authority)
         const leave = migration?.enter(ref)
         const authorize = async () => { signal.throwIfAborted(); if (!authority) throw new Error('Attachment upload requires current login'); await authority(); await authorizeProject(principal); await own(principal, ref) }
         try { return await attachments.upload(principal, ref, metadata, source, signal, authorize) } finally { leave?.() }
       },
       async readAttachment(principal: Principal, ref: string, receiptID: string, signal: AbortSignal, authority?: SessionAuthority) {
+        await migration?.beforeAccess(principal, ref, signal, authority)
         const authorize = async () => { signal.throwIfAborted(); if (!authority) throw new Error('Attachment read requires current login'); await authority(); await authorizeProject(principal); await own(principal, ref) }
         return attachments.download(principal, ref, receiptID, signal, authorize)
       },
@@ -315,7 +378,9 @@ export function createSessionTransport(ctx: Context, config: SessionTransportCon
         }
         return migration.execute(principal, action, request, signal, authority)
       }
-      const leave = migration && action !== 'create' && action !== 'list' ? migration.enter(target(request)) : undefined
+      const managed = migration && action !== 'create' && action !== 'list' ? target(request) : undefined
+      if (managed) await migration!.beforeAccess(principal, managed, signal, authority)
+      const leave = managed ? migration!.enter(managed) : undefined
       let admittedAttachment: string | undefined
       try {
       if (attachments && (action === 'prompt' || action === 'retireAttachment')) {
@@ -348,9 +413,30 @@ export function createSessionTransport(ctx: Context, config: SessionTransportCon
         const page = await owners.list(principal.realm, principal.user_id, config.nodeId, request.after as string | undefined)
         return { ...page, owners: page.owners.filter(owner => owner.project_id === config.projectId) }
       }
-      if (!unary.has(action) && !['models', 'selectModel', 'interactionList', 'interactionAnswer', 'attachmentList', 'attachmentInventory', 'retireAttachment'].includes(action)) throw new Error('Session action is not available in the authenticated text profile')
+      if (!unary.has(action) && !['models', 'selectModel', 'interactionList', 'interactionAnswer', 'connectorInspect', 'connectorQuery', 'connectorInvestigate', 'attachmentList', 'attachmentInventory', 'retireAttachment'].includes(action)) throw new Error('Session action is not available in the authenticated text profile')
       const ref = target(request)
+      await migration?.beforeAccess(principal, ref, signal, authority)
       await own(principal, ref)
+      if (action === 'connectorInspect' || action === 'connectorQuery' || action === 'connectorInvestigate') {
+        if (!authority?.credential || !connectors || !runtime) throw new SessionRequestError('session_connector_denied')
+        if (Object.keys(request).some(key => !['sessionId', 'receiptId', ...(action === 'connectorInvestigate' ? ['investigation'] : [])].includes(key))) throw new SessionRequestError('session_connector_denied')
+        await authority()
+        const agent = await activeAgent(ref, signal)
+        const access = {
+          async principal() {
+            signal.throwIfAborted()
+            const current = await authority()
+            if (!current || current.realm !== principal.realm || current.user_id !== principal.user_id || !prepared.has(agent) || ctx.agents.get(SessionId(ref)) !== agent) throw new SessionRequestError('session_connector_denied')
+            await authorizeProject(current); await own(current, ref)
+            return current
+          },
+          credential: () => authority.credential,
+          execution: () => runtime.identity(ref),
+          signal: AbortSignal.any([signal, runtime.signal]),
+        }
+        const input = { receiptId: request.receiptId, ...(action === 'connectorInvestigate' ? { investigation: request.investigation } : {}) }
+        return action === 'connectorInspect' ? connectors.inspect(agent, input, signal, access) : action === 'connectorQuery' ? connectors.query(agent, input, signal, access) : connectors.investigate(agent, input, signal, access)
+      }
       if (action === 'attachmentList' || action === 'attachmentInventory' || action === 'retireAttachment') {
         if (!attachments || !authority) throw new SessionRequestError('session_attachment_denied')
         if (Object.keys(request).some(key => key !== 'sessionId' && !(action === 'retireAttachment' && key === 'receipt_id') && !(action === 'attachmentInventory' && ['after','status','limit'].includes(key)))) throw new SessionRequestError('session_attachment_invalid')
@@ -363,9 +449,19 @@ export function createSessionTransport(ctx: Context, config: SessionTransportCon
         await authority()
         if (Object.keys(request).some(key => key !== 'sessionId' && !(action === 'interactionAnswer' && key === 'answer'))) throw new Error('Invalid owned Session interaction request')
         const agent = ctx.agents.get(SessionId(ref))
-        if (action === 'interactionList' && (!connectors || !agent)) return { questions: [] }
+        // P0-1：统一 Ask。旧响应字段 questions 不变，新增 asks（连接器确认的只读投影 + 会话提问）。
+        if (action === 'interactionList' && ((!connectors && !questionAsks) || !agent)) return { questions: [], asks: [] }
+        if (action === 'interactionAnswer' && isSessionAskAnswer(request.answer)) {
+          if (!questionAsks || !agent || !prepared.has(agent)) throw new Error('Owned Session interaction is unavailable')
+          return questionAsks.answer(agent, request.answer, principal.user_id)
+        }
+        if (action === 'interactionList' && agent && prepared.has(agent) && !connectors) return { questions: [], asks: questionAsks!.list(agent) }
         if (!connectors || !agent || !prepared.has(agent)) throw new Error('Owned Session interaction is unavailable')
-        return action === 'interactionList' ? connectors.list(agent) : connectors.answer(agent, request.answer)
+        if (action === 'interactionList') {
+          const listed = await connectors.list(agent)
+          return { ...listed, asks: [...connectorAsksOf(ref, principal.realm, principal.user_id, listed.questions), ...(questionAsks?.list(agent) ?? [])] }
+        }
+        return connectors.answer(agent, request.answer)
       }
       if (action === 'models' || action === 'selectModel') {
         if (!authority) throw new Error('Authenticated model selection requires current login authority')
@@ -418,6 +514,7 @@ export function createSessionTransport(ctx: Context, config: SessionTransportCon
       await authorizeProject(principal)
       if (!streams.has(action)) throw new Error('Session stream is not available')
       const ref = target(request)
+      await migration?.beforeAccess(principal, ref, signal, authority)
       await own(principal, ref)
       if (authority) await authority()
       signal = runtime ? AbortSignal.any([signal, runtime.signal]) : signal

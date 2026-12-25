@@ -21,10 +21,10 @@ function fixture() {
 import { dirname, join } from 'node:path';
 const keys = ${JSON.stringify([...signingKeys, 'APPLE_SIGNING_IDENTITY', 'LUMO_CUA_SIGNING_IDENTITY', 'LUMO_RELEASE_SIGNING_REQUIRED'])};
 appendFileSync(process.env.LUMO_SIGNING_TEST_EVIDENCE, JSON.stringify({ stage: process.argv[2], env: Object.fromEntries(keys.map(key => [key, process.env[key] ?? null])) }) + '\\n');
-const node = join(process.env.LUMO_SIGNING_TEST_ROOT, 'platform/desktop/target/release/bundle/macos/DeepSeek Harness.app/Contents/Resources/runtime/node');
+const node = join(process.env.LUMO_SIGNING_TEST_ROOT, 'platform/desktop/target/release/bundle/macos/Lumo.app/Contents/Resources/runtime/node');
 mkdirSync(dirname(node), { recursive: true }); writeFileSync(node, 'fixture');
 if (process.argv[2] === 'dmg') {
- const dmg = join(process.env.LUMO_SIGNING_TEST_ROOT, 'platform/desktop/target/release/bundle/dmg/DeepSeek-Harness_1.2.1_aarch64.dmg');
+ const dmg = join(process.env.LUMO_SIGNING_TEST_ROOT, 'platform/desktop/target/release/bundle/dmg/Lumo_1.2.1_aarch64.dmg');
  mkdirSync(dirname(dmg), { recursive: true }); writeFileSync(dmg, 'fixture');
 }
 `)

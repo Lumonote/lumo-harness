@@ -2,7 +2,7 @@
 
 服务端入口为 flows 的 `POST /v1/bot/events/{channel}`。通用渠道适配器把消息转为 JSON，签名后发送到此入口。消息进入现有 PG outbox，由 TriggerBus 匹配已发布流程与启用的 event/webhook 自动化。团队委派要求 v2 签名绑定外部 subject，并以映射的平台发送者身份执行；每个节点检查发送者、Flow 作者、团队 owner、项目和 Agent 的当前授权交集。
 
-这是通用接入协议。飞书、企业微信、Slack、Telegram 等厂商的挑战验证、原生签名转换、可信发送者提取和消息回复仍需对应适配器；当前没有声明支持 A2A 协议。治理服务已有 channel/subject→平台用户映射及团队 capability grant。消息中的 `realm`、`roles`、`user_id` 仅是数据，不能改变流程执行权限。
+通用渠道使用下述 Lumo 签名协议；Slack 和 GitHub 已内置原生签名及可信发送者提取，配置见 [Orca 实现记录](./orca-implementation-2026-12-08.md#slack--github-接入)。飞书、企业微信、Telegram 等厂商仍需对应适配器，消息回复也需单独接线；当前没有声明支持 A2A 协议。治理服务已有 channel/subject→平台用户映射及团队 capability grant。消息中的 `realm`、`roles`、`user_id` 仅是数据，不能改变流程执行权限。
 
 ## 启用与部署
 
@@ -11,13 +11,15 @@
 Compose 的 Standalone、Cluster compact/full 都通过 `api-bundle` 启动 flows。使用可选覆盖文件：
 
 ```sh
-# 先在部署环境设置 LUMO_BOT_ALERTS_KEY，并准备真实 realm 的配置文件。
+# 先设置配置文件内所选渠道的密钥，并准备真实 realm 的配置文件。
+# 通用 alerts 使用 LUMO_BOT_ALERTS_KEY；Slack/GitHub 分别使用
+# SLACK_SIGNING_SECRET / GITHUB_WEBHOOK_SECRET，无须设置未启用渠道的密钥。
 export LUMO_BOT_CHANNELS_PATH=/absolute/path/channels.json
 LUMO_COMPOSE_EXTRA_FILES="$PWD/platform/deploy/compose.bot.yml" \
   ./platform/deploy/up.sh cluster -d --build
 ```
 
-`LUMO_BOT_CHANNELS_PATH` 使用绝对路径。示例文件固定绑定 `dev` realm。bundle 子进程只接收带服务前缀的环境变量，因此覆盖文件使用 `LUMO_BUNDLE_FLOWS_LUMO_BOT_CHANNELS_FILE` 和 `LUMO_BUNDLE_FLOWS_LUMO_BOT_ALERTS_KEY`；增加其他渠道时也要增加对应的前缀密钥变量。
+`LUMO_BOT_CHANNELS_PATH` 使用绝对路径。示例文件固定绑定 `dev` realm，启用其中的 alerts 才需设置 `LUMO_BOT_ALERTS_KEY`。覆盖文件把宿主的 `LUMO_BOT_ALERTS_KEY`、`SLACK_SIGNING_SECRET`、`GITHUB_WEBHOOK_SECRET` 分别映射为带 `LUMO_BUNDLE_FLOWS_` 前缀的环境变量，bundle 再去掉前缀交给 Flows；未设置的变量默认为空，只有配置文件引用的密钥才接受至少 32 字节的严格校验。自定义 `secret_env` 名称时也要在覆盖文件增加同样前缀的映射。`LUMO_COMPOSE_EXTRA_FILES` 接受冒号分隔的多个覆盖文件。
 
 Kubernetes 独立 flows Deployment 使用无 bundle 前缀的上述变量：配置文件挂载 ConfigMap，密钥从 Secret 的 `secretKeyRef` 注入。当前 Helm 默认值不启用或公开此入口。对外代理应把该精确路径转发到 flows 并终止 HTTPS；普通控制面 API 继续要求 Bearer 认证。不要把渠道密钥设为控制面令牌。
 

@@ -41,16 +41,22 @@ export function validateRepositorySnapshot(value: RepositorySnapshot): void {
         seen.add(file.path.toLowerCase());
     }
 }
-export async function loadRepositorySnapshot(source: RepositorySource | undefined, signal: AbortSignal): Promise<RepositorySnapshot> {
-    if (!source || !isAbsolute(source.root) || !Array.isArray(source.paths))
-        throw new Error('Deployment repository snapshot source is unavailable');
-    const initial: RepositorySnapshot = { repository: source.repository, base_commit: source.baseCommit, base_branch: source.baseBranch, files: source.paths.map(path => ({ path, text: '' })) };
-    validateRepositorySnapshot(initial);
+/** Shared deployment-owned Git identity check for governed snapshots and remote workspaces. */
+export async function openApprovedRepository(source: Pick<RepositorySource, 'root' | 'baseCommit'>, signal: AbortSignal) {
+    if (!isAbsolute(source.root) || !/^[a-f0-9]{40}$/u.test(source.baseCommit)) throw new Error('Approved repository root and full commit are required');
     const root = await realpath(source.root), active = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
     const git = async (args: string[], maxBuffer = 8192) => { active.throwIfAborted(); const result = await exec('git', ['--no-pager', '-c', `core.hooksPath=${devNull}`, '-c', 'core.fsmonitor=false', ...args], { cwd: root, shell: false, encoding: 'buffer', maxBuffer, signal: active, timeout: 5000, env: { PATH: process.env['PATH'], GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull, GIT_OPTIONAL_LOCKS: '0', GIT_NO_REPLACE_OBJECTS: '1', LC_ALL: 'C' } }); return result.stdout; };
     const commit = (await git(['rev-parse', '--verify', `${source.baseCommit}^{commit}`])).toString('ascii').trim();
     if (commit !== source.baseCommit)
         throw new Error('Approved repository commit is unavailable');
+    return { root, git, active };
+}
+export async function loadRepositorySnapshot(source: RepositorySource | undefined, signal: AbortSignal): Promise<RepositorySnapshot> {
+    if (!source || !isAbsolute(source.root) || !Array.isArray(source.paths))
+        throw new Error('Deployment repository snapshot source is unavailable');
+    const initial: RepositorySnapshot = { repository: source.repository, base_commit: source.baseCommit, base_branch: source.baseBranch, files: source.paths.map(path => ({ path, text: '' })) };
+    validateRepositorySnapshot(initial);
+    const { git, active } = await openApprovedRepository(source, signal);
     for (const file of initial.files) {
         const entry = (await git(['ls-tree', '-z', source.baseCommit, '--', file.path])).toString('utf8');
         if (!/^100644 blob [a-f0-9]{40}\t/u.test(entry) || entry.split('\t')[1] !== file.path + '\0')

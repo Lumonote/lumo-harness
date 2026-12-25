@@ -330,14 +330,14 @@ build_desktop() {
       # 唯一能证明「x64 包真是 x64 包」的检查。
       local arch="${target#darwin-}" lipo_arch="x86_64"
       [[ "$arch" == "arm64" ]] && lipo_arch="arm64"
-      local node_bin="$platform_root/desktop/target/release/bundle/macos/DeepSeek Harness.app/Contents/Resources/runtime/node"
+      local node_bin="$platform_root/desktop/target/release/bundle/macos/Lumo.app/Contents/Resources/runtime/node"
       if [[ $dry_run -eq 1 ]]; then
         printf '+ lipo -archs %q  # 断言 == %s\n' "$node_bin" "$lipo_arch"
       else
         local archs; archs="$(lipo -archs "$node_bin")"
         [[ "$archs" == "$lipo_arch" ]] || die "打包 Node 架构为 [$archs]，期望 ${lipo_arch}：$node_bin"
         echo "桌面包 Node 架构校验通过：$archs"
-        ls "$platform_root"/desktop/target/release/bundle/dmg/DeepSeek-Harness_*_*.dmg
+        ls "$platform_root"/desktop/target/release/bundle/dmg/Lumo_*_*.dmg
       fi
       ;;
     win-x64)

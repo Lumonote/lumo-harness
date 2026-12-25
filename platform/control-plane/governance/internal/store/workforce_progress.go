@@ -24,7 +24,7 @@ type WorkforceProgressPage struct {
 // All rows and their latest run/checkpoint are read from one repeatable-read
 // snapshot. Supervisory scope never replaces task ACLs. The server's normal
 // project/OPA decision may further narrow this set, before summary or pagination.
-func (s *Store) WorkforceProgressSnapshot(ctx context.Context, realm, userID string, all, department, admin bool) ([]domain.WorkforceProgressItem, error) {
+func (s *Store) WorkforceProgressSnapshot(ctx context.Context, realm, userID string, all, department, admin bool, project ...string) ([]domain.WorkforceProgressItem, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
@@ -34,12 +34,16 @@ func (s *Store) WorkforceProgressSnapshot(ctx context.Context, realm, userID str
 	if err := tx.QueryRow(ctx, `SELECT CURRENT_TIMESTAMP`).Scan(&now); err != nil {
 		return nil, err
 	}
-	// The department candidate query is mine OR department. Intersecting that
-	// with task ACLs for a non-admin is exactly the mine visibility query.
+	// Non-admin callers cannot request realm-wide "all", while dept_manager
+	// keeps department visibility across their managed department subtree.
 	if !admin {
-		all, department = false, false
+		all = false
 	}
 	query, args := delegationVisibilityQuery(realm, userID, all, department)
+	if len(project) > 0 && project[0] != "" {
+		args = append(args, project[0])
+		query += fmt.Sprintf(" AND t.project_id=$%d", len(args))
+	}
 	rows, err := tx.Query(ctx, query+` ORDER BY t.created_at DESC,t.id DESC`, args...)
 	if err != nil {
 		return nil, err
@@ -67,9 +71,23 @@ func (s *Store) WorkforceProgressSnapshot(ctx context.Context, realm, userID str
 // Cursor identity includes normalized predicates. The cursor never conveys
 // authority: every request rebuilds current authorized rows and scope totals.
 func WorkforceProgressCursor(realm, userID, scope string, filter domain.WorkforceProgressFilter, cursor string) (func(domain.DelegatedTask) bool, func(domain.DelegatedTask) string, error) {
+	boundary, identity, err := workforceBoundary(realm, userID, scope, filter, cursor)
+	if err != nil {
+		return nil, nil, err
+	}
+	after := func(task domain.DelegatedTask) bool {
+		return cursor == "" || task.CreatedAt.Before(boundary.Created) || task.CreatedAt.Equal(boundary.Created) && task.ID < boundary.ID
+	}
+	encode := func(task domain.DelegatedTask) string {
+		return encodeWorkforceCursor(identity, task.CreatedAt, task.ID)
+	}
+	return after, encode, nil
+}
+
+func workforceBoundary(realm, userID, scope string, filter domain.WorkforceProgressFilter, cursor string) (delegationCursor, string, error) {
 	filter.Normalize()
 	if err := filter.Validate(); err != nil {
-		return nil, nil, fmt.Errorf("%w: %v", ErrBadRequest, err)
+		return delegationCursor{}, "", fmt.Errorf("%w: %v", ErrBadRequest, err)
 	}
 	raw, _ := json.Marshal([]any{realm, userID, scope, filter})
 	hash := sha256.Sum256(raw)
@@ -77,50 +95,47 @@ func WorkforceProgressCursor(realm, userID, scope string, filter domain.Workforc
 	var boundary delegationCursor
 	if cursor != "" {
 		if len(cursor) > 4096 {
-			return nil, nil, fmt.Errorf("%w: invalid workforce cursor", ErrBadRequest)
+			return delegationCursor{}, "", fmt.Errorf("%w: invalid workforce cursor", ErrBadRequest)
 		}
 		decoded, err := base64.RawURLEncoding.DecodeString(cursor)
 		if err != nil || json.Unmarshal(decoded, &boundary) != nil || boundary.Version != 2 || boundary.Scope != identity || boundary.Created.IsZero() || boundary.ID == "" || len(boundary.ID) > 200 {
-			return nil, nil, fmt.Errorf("%w: invalid workforce cursor or changed filters", ErrBadRequest)
+			return delegationCursor{}, "", fmt.Errorf("%w: invalid workforce cursor or changed filters", ErrBadRequest)
 		}
 	}
-	after := func(task domain.DelegatedTask) bool {
-		return cursor == "" || task.CreatedAt.Before(boundary.Created) || task.CreatedAt.Equal(boundary.Created) && task.ID < boundary.ID
-	}
-	encode := func(task domain.DelegatedTask) string {
-		data, _ := json.Marshal(delegationCursor{Version: 2, Scope: identity, Created: task.CreatedAt, ID: task.ID})
-		return base64.RawURLEncoding.EncodeToString(data)
-	}
-	return after, encode, nil
+	return boundary, identity, nil
+}
+
+func encodeWorkforceCursor(identity string, created time.Time, id string) string {
+	data, _ := json.Marshal(delegationCursor{Version: 2, Scope: identity, Created: created, ID: id})
+	return base64.RawURLEncoding.EncodeToString(data)
 }
 
 // BuildWorkforceProgressPage receives only authorized snapshot rows. Filtering,
 // complete-scope counts and groups precede the cursor/limit, including on the
 // last or empty continuation page. No percentage implies task completion.
 func BuildWorkforceProgressPage(items []domain.WorkforceProgressItem, filter domain.WorkforceProgressFilter, limit int, after func(domain.DelegatedTask) bool, encode func(domain.DelegatedTask) string) WorkforceProgressPage {
-	filtered := make([]domain.WorkforceProgressItem, 0, len(items))
-	groups := map[string][]domain.WorkforceProgressItem{"employee": {}, "agent": {}, "unassigned": {}}
-	for _, item := range items {
-		if !filter.Matches(item) {
+	page := WorkforceProgressPage{Items: make([]domain.WorkforceProgressItem, 0, min(len(items), limit)), SummaryScope: "filtered_scope",
+		ByWorkerKind: map[string]domain.WorkforceProgressSummary{"employee": {}, "agent": {}, "unassigned": {}}}
+	for i := range items {
+		item := &items[i]
+		if !filter.Matches(*item) {
 			continue
 		}
-		filtered = append(filtered, item)
+		page.Summary.Add(item)
 		kind := domain.WorkforceWorkerKind(item.Task)
-		groups[kind] = append(groups[kind], item)
-	}
-	page := WorkforceProgressPage{Items: []domain.WorkforceProgressItem{}, Summary: domain.SummarizeWorkforce(filtered), SummaryScope: "filtered_scope", ByWorkerKind: map[string]domain.WorkforceProgressSummary{}}
-	for kind, rows := range groups {
-		page.ByWorkerKind[kind] = domain.SummarizeWorkforce(rows)
-	}
-	for _, item := range filtered {
-		if !after(item.Task) {
+		group := page.ByWorkerKind[kind]
+		group.Add(item)
+		page.ByWorkerKind[kind] = group
+		// Count the remaining authorized rows after the page fills, without
+		// retaining copies of the entire snapshot for each worker group.
+		if page.NextCursor != "" || !after(item.Task) {
 			continue
 		}
 		if len(page.Items) == limit {
 			page.NextCursor = encode(page.Items[len(page.Items)-1].Task)
-			break
+			continue
 		}
-		page.Items = append(page.Items, item)
+		page.Items = append(page.Items, *item)
 	}
 	return page
 }

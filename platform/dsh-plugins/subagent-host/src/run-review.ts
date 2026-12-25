@@ -1,10 +1,15 @@
 import type { GovernedExecution } from './governed-dispatch.ts';
+import { authorityJSON } from './authority-request.ts'
+import { ClarifiedTurn, clarificationRequested, CLARIFIED_TEXT_PROFILE } from './runtime-question.ts'
 import type { RuntimeReportConfig } from './runtime-report.ts';
 import { createHash } from 'node:crypto'
 import { CLOSED_FILES_PROFILE,CLOSED_TEXT_PROFILE,validateControlledFile } from './controlled-files.ts'
 import { CLOSED_REPOSITORY_PROFILE,loadRepositorySnapshot,validateRepositorySnapshot,type RepositorySnapshot } from './controlled-repository.ts'
+import { agentDeliveryContext, externalCapabilities, TrustedDeliveryJournal, validateAgentDelivery, type AgentDeliveryPreparation } from './trusted-delivery.ts'
 export interface ReviewFileEntry {id:string;name:string;media_type:string;bytes:number;sha256:string}
 export interface PreparedRun {
+    clarification?: ClarifiedTurn
+    trustedDelivery?: TrustedDeliveryJournal
     snapshot: {
         realm: string;
         task_id: string;
@@ -16,7 +21,7 @@ export interface PreparedRun {
         preset_revision: number;
         provider: string;
         model: string;
-        output_profile: 'platform-closed-text-v1' | 'platform-closed-text-files-v1' | 'platform-closed-repository-v1' | 'unknown';
+        output_profile: 'platform-closed-text-v1' | 'platform-closed-text-files-v1' | 'platform-closed-repository-v1' | typeof CLARIFIED_TEXT_PROFILE | 'unknown';
     };
     review?: {
         producer_task_id: string;
@@ -47,50 +52,12 @@ export interface PreparedRun {
 const REVIEW_FILE_CONCURRENCY = 4
 const REVIEW_PREPARE_TIMEOUT_MS = 30_000
 
-function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-    if (signal.aborted) { void promise.catch(() => {}); return Promise.reject(signal.reason) }
-    return new Promise<T>((resolve, reject) => {
-        const abort = () => reject(signal.reason)
-        signal.addEventListener('abort', abort, { once: true })
-        promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
-    })
-}
-async function boundedJSON(response: Response, maxBytes: number, signal: AbortSignal): Promise<unknown> {
-    const reader = response.body?.getReader()
-    if (!reader) throw new Error('Missing authority response body')
-    const parts: Uint8Array[] = []
-    let bytes = 0
-    try {
-        for (;;) {
-            const next = await abortable(reader.read(), signal)
-            if (next.done) break
-            bytes += next.value.byteLength
-            if (bytes > maxBytes) throw new Error('Authority response exceeds bound')
-            parts.push(next.value)
-        }
-    } finally { void reader.cancel().catch(() => {}); reader.releaseLock() }
-    signal.throwIfAborted()
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts)))
-}
-async function authorityJSON(fetcher: typeof fetch, url: string, init: RequestInit, active: AbortSignal, maxBytes: number, failure: string): Promise<unknown> {
-    const signal = AbortSignal.any([active, AbortSignal.timeout(5000)])
-    signal.throwIfAborted()
-    const pending = fetcher(url, { ...init, redirect: 'error', signal }).then(response => {
-        if (signal.aborted) void response.body?.cancel().catch(() => {})
-        return response
-    })
-    const response = await abortable(pending, signal)
-    if (!response.ok) {
-        void response.body?.cancel().catch(() => {})
-        throw new Error(`${failure}: HTTP ${response.status}`)
-    }
-    return boundedJSON(response, maxBytes, signal)
-}
 /** Called before creating the Agent. All independent file reads must finish
  * and match the frozen manifest before any review evidence becomes usable. */
 export async function prepareGovernedRun(config: RuntimeReportConfig, execution: GovernedExecution,
     fetcher: typeof fetch = fetch, stop?: AbortSignal): Promise<PreparedRun> {
-    const remaining = Math.min(REVIEW_PREPARE_TIMEOUT_MS, execution.preset.timeout_seconds * 1000,
+    const question = clarificationRequested(execution)
+    const remaining = Math.min(question ? Infinity : REVIEW_PREPARE_TIMEOUT_MS, execution.preset.timeout_seconds * 1000,
         execution.deadlineMS > 0 ? execution.deadlineMS - Date.now() : Infinity)
     if (execution.cancelled || remaining <= 0 || !Number.isFinite(remaining)) throw new Error('Execution preparation cancelled or timed out')
     const cancel = new AbortController()
@@ -98,6 +65,25 @@ export async function prepareGovernedRun(config: RuntimeReportConfig, execution:
     try {
         active.throwIfAborted()
         const b = config.binding
+        if (question) {
+            // ask freezes its own non-delivery profile. Never prepare a closed
+            // or independently reviewable run before/after this handshake.
+            const clarification = await ClarifiedTurn.open(config, execution, fetcher, active)
+            return { clarification, snapshot: { realm: config.realm, task_id: execution.task.id, run_id: execution.runId,
+                worker_id: `agent:${b.agentId}`, node_id: config.nodeId, session_ref: execution.sessionRef, preset_id: b.agentId,
+                preset_revision: b.presetRevision, provider: b.provider, model: b.model, output_profile: CLARIFIED_TEXT_PROFILE } }
+        }
+        if (externalCapabilities(execution).length) {
+            const value = await authorityJSON(fetcher, `${config.governanceUrl.replace(/\/+$/u, '')}/v1/runtime/task-runs/${encodeURIComponent(execution.runId)}/trusted-delivery/prepare`, {
+                method: 'PUT', headers: { authorization: `Bearer ${config.token}`, 'x-lumo-realm': config.realm, 'content-type': 'application/json' },
+                body: JSON.stringify({ kind: 'agent', node_id: config.nodeId, session_ref: execution.sessionRef, preset_revision: b.presetRevision, execution_context: agentDeliveryContext(execution) }),
+            }, active, 1_000_000, 'Trusted execution refused') as AgentDeliveryPreparation
+            validateAgentDelivery(value, config, execution)
+            active.throwIfAborted()
+            return { snapshot: { realm: config.realm, task_id: execution.task.id, run_id: execution.runId, worker_id: `agent:${b.agentId}`,
+                node_id: config.nodeId, session_ref: execution.sessionRef, preset_id: b.agentId, preset_revision: b.presetRevision, provider: b.provider, model: b.model, output_profile: 'unknown' },
+                trustedDelivery: new TrustedDeliveryJournal(config, execution, value.contract_digest, fetcher) }
+        }
         const repository=execution.preset.output_profile===CLOSED_REPOSITORY_PROFILE?await loadRepositorySnapshot(config.repositorySource,active):undefined
         const base = `${config.governanceUrl.replace(/\/+$/u, '')}/v1/runtime/task-runs/${encodeURIComponent(execution.runId)}`
         const value = await authorityJSON(fetcher, `${base}/prepare`, {
@@ -106,6 +92,8 @@ export async function prepareGovernedRun(config: RuntimeReportConfig, execution:
         }, active, 1_000_000, 'Execution snapshot refused') as PreparedRun
         // The authority cannot pre-populate executor-only read evidence.
         delete value.reviewFileReceipts
+        delete value.trustedDelivery
+        delete value.clarification
         const s = value?.snapshot
         for (const [key, expected] of Object.entries({ realm: config.realm, task_id: execution.task.id, run_id: execution.runId, worker_id: `agent:${b.agentId}`, node_id: config.nodeId, session_ref: execution.sessionRef, preset_id: b.agentId, preset_revision: b.presetRevision, provider: b.provider, model: b.model }))
             if (s?.[key as keyof typeof s] !== expected) throw new Error(`Execution snapshot ${key} mismatch`)

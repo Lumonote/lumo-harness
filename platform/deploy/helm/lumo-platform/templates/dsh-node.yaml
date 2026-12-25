@@ -77,6 +77,7 @@ spec:
             - secretRef: { name: {{ .Values.dshNode.harness.credentialsSecret | quote }}, optional: false }
             {{- end }}
           env:
+            {{- include "lumo-platform.execution-env" . | nindent 12 }}
             - name: DSH_HOME
               value: /root/.dsh
             - name: LUMO_SEAM_MODE
@@ -513,6 +514,7 @@ spec:
             - { name: web, containerPort: {{ .Values.dshWeb.port }} }
             - { name: subagent-callback, containerPort: {{ .Values.dshWeb.callbackPort }} }
           env:
+            {{- include "lumo-platform.execution-env" . | nindent 12 }}
             - name: DSH_HOME
               value: /root/.dsh
             - name: LUMO_SEAM_MODE

@@ -96,6 +96,7 @@ export function unitFor(t: string): string {
  * 删了就破坏了 §6.4 的 append-only 承诺。
  */
 export function assertCostEvent(e: CostEvent): void {
+  if (e.context.realm !== undefined && (typeof e.context.realm !== 'string' || !e.context.realm.trim() || e.context.realm.trim() !== e.context.realm)) throw new Error('无效的计量租户')
   const expected = unitFor(e.costType)
   if (e.unit !== expected) {
     throw new Error(

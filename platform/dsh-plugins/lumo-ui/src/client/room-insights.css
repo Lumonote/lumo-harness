@@ -1,0 +1,75 @@
+.lumo-role-conversation > .lumo-chat-header { flex-wrap: wrap; gap: 8px 12px; }
+.lumo-role-conversation > .lumo-chat-header > div { flex: 1 1 125px; }
+.lumo-room-views { display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 10px; background: var(--lumo-accent-8); }
+.lumo-room-views .lumo-native-button { color: var(--lumo-muted); height: 27px; padding: 0 11px; font-size: 12px; }
+.lumo-room-views .lumo-native-button[aria-pressed=true] { background: var(--lumo-bg); color: var(--lumo-ink); font-weight: 600; box-shadow: 0 1px 3px var(--lumo-line); }
+.lumo-room-insights { flex: 1; min-height: 0; overflow: auto; padding: 0 max(16px,calc((100% - 780px)/2)) 24px; color: var(--lumo-ink); overflow-wrap: anywhere; }
+.lumo-room-insights small, .lumo-trace-list time { font-size: 12px; font-weight: 400; color: var(--lumo-muted); }
+.lumo-trace-controls { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 10px; padding-block: 16px; background: var(--lumo-bg); }
+.lumo-trace-controls input { flex: 1; min-width: 0; }
+.lumo-trace-controls select { width: auto; max-width: 36%; text-overflow: ellipsis; }
+.lumo-trace-controls .lumo-native-button { display: inline-flex; gap: 4px; color: var(--lumo-muted); flex: none; }
+.lumo-trace-controls [aria-expanded=true] svg, .lumo-trace-more[open] > summary svg { transform: rotate(180deg); }
+.lumo-trace-list { font-variant-numeric: tabular-nums; }
+.lumo-trace-entry { position: relative; min-width: 0; }
+.lumo-trace-list button { display: grid; grid-template-columns: 38px 9px minmax(0,1fr) auto 14px; align-items: center; gap: 10px; text-align: left; width: calc(100% - 32px); min-height: 44px; border: 0; padding: 10px 6px; background: none; }
+.lumo-trace-list > details > summary { padding: 9px 8px; margin-top: 8px; border-top: 1px solid var(--lumo-line); cursor: pointer; font-weight: 600; }
+.lumo-trace-more > summary { position: absolute; top: 5px; right: 0; display: grid; place-items: center; cursor: pointer; color: var(--lumo-muted); width: 32px; height: 34px; border-radius: 6px; }
+.lumo-trace-more > summary:hover, .lumo-trace-more[open] > summary { background: var(--lumo-accent-8); color: var(--lumo-ink); }
+.lumo-trace-more > div { margin: 0 4px 8px; padding: 10px 12px; border-left: 2px solid var(--lumo-accent-36); background: var(--lumo-accent-6); }
+.lumo-trace-more p { white-space: pre-wrap; margin: 4px 0; line-height: 1.6; overflow-wrap: anywhere; }
+.lumo-trace-list summary small { margin-inline-start: 8px; }
+.lumo-trace-list button > span { min-width: 0; }
+.lumo-trace-list button > small { max-width: 110px; text-align: end; }
+.lumo-role-log [data-activity-id] { scroll-margin-block: 12px; }
+.lumo-role-log [data-activity-id]:focus { outline: 2px solid var(--lumo-accent-58); outline-offset: 2px; }
+.lumo-role-log .lumo-workflow-checks { min-width: 0; overflow-wrap: anywhere; }
+.lumo-role-log .lumo-workflow-checks h4 { margin: 0 0 6px; }
+.lumo-role-log .lumo-workflow-checks summary { cursor: pointer; padding: 5px 0; }
+.lumo-trace-list button > span > span, .lumo-trace-list strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lumo-trace-list strong > span { display: inline-block; max-width: 48%; vertical-align: bottom; overflow: hidden; text-overflow: ellipsis; }
+.lumo-trace-list button > span > span { color: var(--lumo-muted); margin-top: 3px; font-size: 12px; }
+.lumo-trace-dot { position: relative; width: 8px; height: 8px; border-radius: 50%; corner-shape: round; background: var(--lumo-faint); }
+.lumo-trace-list :is([data-state=completed],[data-state=passed],[data-state=approved]) .lumo-trace-dot { background: var(--lumo-cyan); }
+.lumo-trace-list :is([data-state=failed],[data-state=changes_requested]) .lumo-trace-dot { background: var(--lumo-danger); }
+.lumo-trace-list :is([data-state=running],[data-state=in_progress]) .lumo-trace-dot { background: var(--lumo-mint); }
+.lumo-room-context h3 { margin: 24px 0 8px; font-size: 14px; font-weight: 600; }
+.lumo-room-context h3 small { padding-inline-start: 6px; }
+.lumo-member-usage > div { display: grid; grid-template-columns: minmax(0,1fr) auto 90px 44px; align-items: center; gap: 4px 10px; padding-block: 6px; font-variant-numeric: tabular-nums; }
+.lumo-member-usage > div > small:last-child { grid-column: 2 / -1; text-align: end; }
+.lumo-member-usage meter { width: 100%; height: 12px; }
+.lumo-member-usage meter::-webkit-meter-bar { background: var(--lumo-accent-8); border: none; }
+.lumo-member-usage meter::-webkit-meter-optimum-value { background: var(--lumo-mint); }
+.lumo-member-usage meter + span { text-align: end; font-size: 12px; }
+.lumo-room-context p { white-space: pre-wrap; font-size: 13px; line-height: 1.75; margin: 6px 0; }
+.lumo-room-context details { border-bottom: 1px solid var(--lumo-line); padding: 10px 0; }
+.lumo-room-context summary { cursor: pointer; }
+.lumo-room-context .lumo-engine-logo { vertical-align: middle; margin-right: 4px; }
+.lumo-room-context summary small { margin-inline-start: 6px; }
+.lumo-role-log[hidden] { display: none; }
+.lumo-role-log .lumo-role-round { grid-template-columns: minmax(0, 1fr); gap: 4px; margin-bottom: 26px; }
+.lumo-chat-thread .lumo-chat-user { min-width: 0; flex-direction: column; align-items: flex-end; gap: 4px; overflow-wrap: anywhere; }
+.lumo-chat-thread .lumo-chat-user > :empty { display: none; }
+.lumo-role-log .lumo-role-reply { padding-block: 12px; }
+.lumo-role-log .lumo-role-reply > header, .lumo-acp-transcript .lumo-role-reply > header { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 6px; }
+.lumo-role-log .lumo-role-reply > header > small { padding: 0; }
+.lumo-role-log .lumo-role-reply > header > strong, .lumo-acp-transcript .lumo-role-reply > header > strong { min-width: 0; overflow-wrap: anywhere; }
+.lumo-chat-thread .lumo-tool-group { min-width: 0; margin: 8px 0; padding: 0; border: 1px solid var(--lumo-line); border-radius: 9px; background: var(--lumo-panel); }
+.lumo-chat-thread .lumo-tool-group-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; padding: 8px 12px; font-size: 12px; cursor: pointer; }
+.lumo-chat-thread .lumo-tool-group-counts { margin-inline-start: auto; flex-wrap: wrap; }
+.lumo-chat-thread :is(.lumo-room-tools,.lumo-tool-group-body) { margin: 0; padding: 5px 10px; border: 0; border-top: 1px solid var(--lumo-line); grid-template-columns: minmax(0,1fr); }
+.lumo-chat-thread :is(.lumo-room-tool,.lumo-tool-summary) { align-items: center; min-width: 0; min-height: 28px; font-size: 12px; }
+.lumo-chat-thread :is(.lumo-room-tool-meta,.lumo-tool-meta) { font-variant-numeric: tabular-nums; }
+.lumo-chat-thread .lumo-agent-markdown { overflow-wrap: anywhere; }
+@container lumo-room-thread (max-width: 480px) {
+  .lumo-trace-list button { grid-template-columns: 8px minmax(0,1fr) auto; gap: 7px; }
+  .lumo-trace-list button :is(time,svg), .lumo-trace-controls small, .lumo-trace-controls .lumo-native-button span { display: none; }
+  .lumo-trace-controls { gap: 6px; }
+  .lumo-trace-controls .lumo-native-button { width: 32px; padding: 0; }
+  .lumo-member-usage > div { grid-template-columns: minmax(0,1fr) 42px; gap: 2px 8px; }
+  .lumo-member-usage small:not(:last-child) { grid-area: 2 / 1; }
+  .lumo-member-usage meter { grid-area: 3 / 1 / 4 / -1; }
+  .lumo-member-usage meter + span { grid-area: 1 / 2; }
+  .lumo-role-log .lumo-role-reply > header > small { flex-basis: 100%; padding-left: 32px; }
+  .lumo-chat-thread :is(.lumo-room-tool,.lumo-tool-summary) { gap: 5px; }
+}

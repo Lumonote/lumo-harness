@@ -119,6 +119,7 @@ export function defineGraphRagTool(
       const k = Math.min(Math.max(topK ?? config.defaultTopK, 1), config.defaultTopK * 4)
       const factor = config.rerank ? Math.max(config.overfetchFactor ?? DEFAULT_OVERFETCH_FACTOR, 1) : 1
       const userId = sessionUserId(exec)
+      const allowedSpaces = sessionSpaces(exec)
       const candidates = await vector.query({
         realm: config.realm,
         roles: config.roles,
@@ -126,7 +127,7 @@ export function defineGraphRagTool(
         text: question,
         topK: k * factor,
         scope: 'published',
-        spaces: sessionSpaces(exec),
+        spaces: allowedSpaces,
       })
 
       // 阶段 1.5：重排必须在扩图之前 —— origins 由 hits 派生，拿未重排的 factor 倍候选
@@ -135,7 +136,7 @@ export function defineGraphRagTool(
         ctx.logger.warn('knowledge: 重排降级为向量原序: %s', reason),
       )
 
-      // 阶段 2：图邻域扩展（以重排后的 docId 为起点）
+      // 阶段 2：图邻域扩展（以重排后的 docId 为起点，携带与向量同源的 spaces 收窄）
       const origins = [...new Set(hits.map((h) => h.docId))]
       const hood = origins.length === 0
         ? { nodes: [], edges: [], truncated: false, origin: '', depth: 0 }
@@ -145,27 +146,40 @@ export function defineGraphRagTool(
             origins,
             depth: Math.min(Math.max(depth ?? config.graphDepth, 1), 3),
             maxNodes: config.graphMaxNodes,
+            ...(allowedSpaces === undefined ? {} : { spaces: allowedSpaces }),
           })
 
-      // 图谱邻域可能从可访问来源走到单独授权的文件。对可识别为资料文件但当前用户无权查看的
-      // 节点，屏蔽它在本次邻域中的整个连通片段，避免经共享实体间接泄露文件标题或关系。
+      // 图谱邻域可能从可访问来源走到未授权空间文档或单独授权的文件。
+      // 对越权节点屏蔽它在本次邻域中的整个连通片段，避免经共享实体间接泄露文件标题或关系。
       const library = vector as KnowledgeSeam & Partial<{
         canAccessLibraryFile(input: { docId: string; realm: string; userId: string; roles: string[]; isAdmin: boolean }): Promise<boolean>
       }>
+      const allowedSpaceSet = allowedSpaces === undefined ? undefined : new Set(allowedSpaces)
       const blocked = new Set<string>()
-      if (typeof library.canAccessLibraryFile === 'function') {
-        for (const node of hood.nodes) {
-          if (node.kind !== 'document' || origins.includes(node.id) || node.properties?.['libraryFile'] !== true) continue
-          if (!await library.canAccessLibraryFile({
-            docId: node.id, realm: config.realm, userId: userId ?? '', roles: config.roles, isAdmin: false,
-          })) blocked.add(node.id)
+      for (const node of hood.nodes) {
+        if (node.kind !== 'document' || origins.includes(node.id)) continue
+        if (allowedSpaceSet !== undefined) {
+          const space = typeof node.properties?.['space'] === 'string' ? node.properties['space'] : undefined
+          if (!space || !allowedSpaceSet.has(space)) {
+            blocked.add(node.id)
+            continue
+          }
         }
+        if (node.properties?.['libraryFile'] === true) {
+          if (typeof library.canAccessLibraryFile !== 'function' || !await library.canAccessLibraryFile({
+            docId: node.id, realm: config.realm, userId: userId ?? '', roles: config.roles, isAdmin: false,
+          })) {
+            blocked.add(node.id)
+          }
+        }
+      }
+      if (blocked.size > 0) {
         let changed = true
         while (changed) {
           changed = false
           for (const edge of hood.edges) {
-            if (blocked.has(edge.from) && !blocked.has(edge.to)) { blocked.add(edge.to); changed = true }
-            if (blocked.has(edge.to) && !blocked.has(edge.from)) { blocked.add(edge.from); changed = true }
+            if (blocked.has(edge.from) && !blocked.has(edge.to) && !origins.includes(edge.to)) { blocked.add(edge.to); changed = true }
+            if (blocked.has(edge.to) && !blocked.has(edge.from) && !origins.includes(edge.from)) { blocked.add(edge.from); changed = true }
           }
         }
       }

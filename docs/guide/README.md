@@ -1,9 +1,10 @@
-# 产品导览与物料
+# 工作台指南与产品导览
 
-本目录收录产品导览《单机版 DeepSeek-Harness：把「一切皆插件」装进一台电脑》及其配套资源，供仓库内引用与二次分发。
+首次使用请先读工作台指南。下方产品导览和配图保留了早期版本的界面示例，目录数量会随版本和安装状态变化。
 
 | 路径 | 说明 |
 | --- | --- |
+| [本地工作台指南](./local-agent-workbench.md) | 聊天与终端、工具和模型、历史恢复、群组用量、项目与任务来源 |
 | [`2026-single-node-deepseek-harness.md`](./2026-single-node-deepseek-harness.md) | 导览正文（Markdown，图片指向 `assets/article/`） |
 | [`assets/article/`](./assets/article/) | 正文内嵌截图（`01.jpg` … `11.jpg`） |
 | [`assets/standalone-dsh/`](./assets/standalone-dsh/) | 高清原图（设置、技能市场、专家包、PPT、开放设计、会话日志、插件市场、更新检查、创造模式、知识库阅读器） |

@@ -47,7 +47,8 @@ func (s *Store) PrepareTriggerBindings(ctx context.Context, id uint64, realm str
 			_, err = tx.Exec(ctx, `INSERT INTO flow_trigger_bindings (trigger_id, automation_id, flow_id, flow_version)
 			  SELECT t.id, a.automation_id, f.id, f.version
 			  FROM flow_trigger_outbox t
-			  JOIN project_automations a ON a.enabled AND (
+			  JOIN project_automations a ON a.enabled
+			    AND ((to_jsonb(a)->>'stop_at') IS NULL OR (to_jsonb(a)->>'stop_at')::timestamptz > now()) AND (
 			       (t.source = 'event' AND a.trigger_kind IN ('event','webhook') AND a.trigger_spec = t.event_name)
 			    OR (t.source = 'cron' AND a.trigger_kind = 'cron' AND a.automation_id = t.cron_automation_id)
 			  )

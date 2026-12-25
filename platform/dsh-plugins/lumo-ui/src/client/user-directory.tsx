@@ -29,7 +29,7 @@ export function UserDirectoryPagination({ total, limit, offset, hasMore, loading
   const range = total > offset ? `第 ${offset + 1}–${Math.min(offset + limit, total)} 位` : '当前页为空'
   return <nav className="lumo-user-form-actions lumo-user-pagination" aria-label="用户列表分页" aria-busy={loading}>
     <span className="lumo-section-note" role="status">共 {total} 位用户 · {range}</span>
-    <button type="button" className="lumo-secondary" disabled={loading || offset <= 0} onClick={() => onOffsetChange(Math.max(0, offset - limit))}>上一页</button>
-    <button type="button" className="lumo-secondary" disabled={loading || !hasMore} onClick={() => onOffsetChange(offset + limit)}>下一页</button>
+    <button type="button" className="lumo-button lumo-secondary" disabled={loading || offset <= 0} onClick={() => onOffsetChange(Math.max(0, offset - limit))}>上一页</button>
+    <button type="button" className="lumo-button lumo-secondary" disabled={loading || !hasMore} onClick={() => onOffsetChange(offset + limit)}>下一页</button>
   </nav>
 }

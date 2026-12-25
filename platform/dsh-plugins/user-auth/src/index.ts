@@ -1,7 +1,7 @@
 /** First-party Web authentication backed by the governance user authority. */
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import type {} from '@deepseek-ai/dsh-host-webserver'
+import type { WebEntryUrl } from '@deepseek-ai/dsh-host-webserver'
 
 import { createSessionTransport, type SessionTransportConfig } from './session-transport.ts'
 import { validateSessionAttachments } from './session-attachments.ts'
@@ -16,11 +16,6 @@ import { closeAuthProxy, createAuthProxy, listenAuthProxy } from './proxy.ts'
 
 export const name = 'lumo-user-auth'
 export const inject = ['webServer']
-
-/** `connection` 服务里本插件用到的那一个方法（结构类型，不引入跨包依赖）。 */
-interface ConnectionLike {
-  authenticatedUrl(baseUrl: string): string
-}
 
 export interface Config {
   host: string
@@ -74,14 +69,23 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     throw new Error('lumo-user-auth: controlPlaneToken is required')
   }
   const client = new GovernanceAuthClient(config.governanceUrl, config.controlPlaneToken, config.timeoutMs ?? 5000)
-  // carrier 的会话交接（见 carrier-session.ts）。`connection` 用 `ctx.get` 取而不是写进
-  // `inject`：它是**可选能力**——没有 carrier 的装配里插件仍应正常认证浏览器，只是转发时
-  // 不带 carrier cookie（写进 inject 会让插件在那里整块不挂载，那是一次静默的鉴权消失）。
+  // 按请求收集当前 WebServer 的公开入口，允许认证提供者晚于本插件装配。
+  // 没有 token 提供者时仍保留平台认证；内部服务自行决定是否接受不带 cookie 的请求。
   const carrier = new CarrierSession({
     authenticatedUrl: () => {
-      const connection = ctx.get('connection') as ConnectionLike | undefined
-      if (connection === undefined) return undefined
-      return connection.authenticatedUrl(`http://127.0.0.1:${String(upstreamPort)}`)
+      const base = new URL(`http://127.0.0.1:${String(upstreamPort)}`)
+      const entries: WebEntryUrl[] = []
+      ctx.emit(ctx.webServer, 'webserver/entry-url', base.origin, entries)
+      return entries.find(entry => {
+        try {
+          const url = new URL(entry.url)
+          return url.origin === base.origin && url.pathname === base.pathname
+            && url.searchParams.getAll('token').length === 1
+            && Boolean(url.searchParams.get('token'))
+        } catch {
+          return false
+        }
+      })?.url
     },
     logger: { warn: (format, ...args) => ctx.logger.warn(format, ...args) },
   })

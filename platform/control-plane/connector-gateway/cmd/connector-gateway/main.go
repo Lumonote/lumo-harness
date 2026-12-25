@@ -31,6 +31,7 @@ import (
 	"github.com/lumo-harness/platform/connector-gateway/internal/breaker"
 	"github.com/lumo-harness/platform/connector-gateway/internal/credentials"
 	"github.com/lumo-harness/platform/connector-gateway/internal/domain"
+	"github.com/lumo-harness/platform/connector-gateway/internal/effects"
 	"github.com/lumo-harness/platform/connector-gateway/internal/gateway"
 	"github.com/lumo-harness/platform/connector-gateway/internal/oauth"
 	"github.com/lumo-harness/platform/connector-gateway/internal/owned"
@@ -139,6 +140,11 @@ func main() {
 		os.Exit(1)
 	}
 	var ownedAuthority *owned.Authority
+	executions := effects.New(pool)
+	if err := executions.Init(ctx); err != nil {
+		log.Error("初始化连接器执行记录失败", "err", err)
+		os.Exit(1)
+	}
 	if raw := os.Getenv("LUMO_OWNED_SESSION_CONNECTORS"); raw != "" {
 		var grants []owned.Grant
 		decoder := json.NewDecoder(strings.NewReader(raw))
@@ -212,6 +218,7 @@ func main() {
 
 	gw := gateway.New(gateway.Options{
 		Registry: reg,
+		Effects:  executions,
 		Creds:    creds,
 		OAuth:    managedTokens,
 		Policy:   policyImpl,

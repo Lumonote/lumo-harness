@@ -7,7 +7,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools, { type ToolDefinition, type ToolExecutionInput } from '@deepseek-ai/dsh-tools'
-import * as NativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import * as ComputerUse from '../src/index.ts'
@@ -31,7 +31,7 @@ async function fixture(body: ToolDefinition['execute'] = async () => ({ ok: true
   ctx.provide('sessionProjections', { register: async () => ({ stateOf: () => undefined }) } as never)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(Tools)
-  await ctx.plugin(NativeExecutor)
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(ComputerUse, { lockFile: join(folder, 'desktop') })
   const backend = vi.fn(body)
   for (const name of ['cua', 'cua_driver_native__click', 'mcp__cua-driver-mcp__click']) {

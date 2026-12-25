@@ -1,12 +1,13 @@
-# DeepSeek Harness 分布式智能体平台 · 设计文档
+# Lumo Harness 文档
 
-> **一句话**：在开源 [`dsh`](https://github.com/deepseek-ai/deepseek-harness)（Cordis 驱动的「一切皆插件」智能体框架）之上，**零侵入地**构建组件化、可分发、多智能体协同的分布式平台（Agent Capability PaaS）。
+| 使用场景 | 推荐阅读 |
+| --- | --- |
+| 安装或升级 | [快速开始](../README.md#快速开始) · [更新日志](../CHANGELOG.md) · [升级与回滚](./release-rollback.md) |
+| 在项目中聊天、打开终端或继续历史会话 | [本地工作台指南](./guide/local-agent-workbench.md) · [产品导览](./guide/README.md) |
+| 构建、诊断或部署 | [桌面构建](../platform/desktop/README.md) · [环境诊断](./doctor.md) · [服务器部署](../platform/deploy/README.md) |
+| 维护上游兼容性与发布 | [兼容矩阵](./dsh-compat.md) · [CI 与正式发布](./ci-release-contract.md) |
 
-> ## ⛔ 第一铁律
-> **严格不改 dsh 源码。** 全部能力只经 dsh 原生扩展点实现：Cordis plugin / bundle / `cordis.patch.yml` / seam / event / profile。dsh 始终以 npm 依赖引入，**绝不 fork / vendor / monkey-patch**。
-> **验证判据**：升级 dsh 版本无需 rebase 任何补丁；删除本平台全部代码后，dsh 仍可原样独立运行。
-
----
+Lumo 的普通对话由 DeepSeek Harness 提供。平台插件、服务及[构建覆盖层](../platform/dsh-overrides/README.md)放在 `platform/`，上游源码目录保持只读。正式构建使用[固定提交](../platform/dsh-pin.json)，在隔离副本应用覆盖层。历史设计和测试记录描述各自日期的版本，升级时请优先核对当前发布说明和兼容矩阵。
 
 ## 一、核心文档地图（共 3 篇）
 
@@ -17,6 +18,34 @@
 | **[`design-review.md`](./design-review.md)** | 独立评审意见：架构 / 技术选型 / 业务产品三维度，**5 条 P0 风险** + 对新增章节的评审 + 替代落地顺序 + 待补章节 | **实施前必读** |
 
 ### 最新续开发记录
+
+- [2026-12-22 升级换机验收 Checklist](./upgrade-checklist-2026-12-22.md) 按源码交接、Docker 本地回归、平台专项和 11 项发布证据分层。[12 月 25 日单机回归记录](./review-evidence/2026-12-25-docker.md)已按环境区分本地验证和发布复核。
+- [2026-12-22 Lumo 升级开发与验证记录](./orca-upgrade-implementation-2026-12-22.md) 对照[原升级方案](./orca-upgrade-plan-2026-12-22.md)逐项列出交付范围、使用入口、部署顺序、测试与未验证项。另见[回执故障修复前后对照](./review-evidence/2026-12-22-thread-dispatch.md)、[多仓任务与工作树](./project-repositories-2026-12-22.md)和[升级验收门禁](../platform/deploy/upgrade-acceptance.md)。
+- [2026-12-19 工作台、项目交付与运行恢复](./workbench-and-recovery-2026-12-19.md) 包含功能入口、费用口径、分包与升级顺序。
+- [2026-12-18 项目工作台与运行升级说明](./project-operations-2026-12-18.md) 涵盖排期、交付、站内报告、恢复审批、迁移和上线前验证。
+
+- [2026-12-15 分布式项目管理交付说明](./distributed-project-management-delivery-2026-12-15.md)：群组移交、计划审批与派单、跨节点轨迹、项目配置、迁移和验证范围。
+- [2026-12-15 分布式项目管理缺口与交付顺序](./distributed-project-management-review-2026-12-15.md)：群组计划转入项目、跨节点恢复、交付验收与工作台联动的优先级，附双账号双节点验收剧本。
+- [2026-12-10 当前完成状态与发布验收清单](./current-readiness-2026-12-10.md)：当前工作区回归、固定版本构建、Diff 评论数据库迁移，以及 GitHub、ACP、群组、多节点、PITR 和跨平台桌面实机验收步骤。
+- [2026-12-09 审阅评论处理流程](./orca-review-lifecycle-2026-12-09.md)：标记已处理/重新打开、版本绑定与处理历史、并发和幂等；116 项相关回归及真实数据库/全量门禁阻塞记录。
+- [2026-12-09 群组与待补功能续开发验证](./continuation-verification-2026-12-09.md)：创作成果、群组能力匹配、远程 ACP 续跑与权限修复；固定版本全量回归、真实 PostgreSQL、Go 门禁及剩余验收边界。
+- [2026-12-11 本轮闭环验收记录](./verification-2026-12-11.md)：部署前置检查修复、全量回归结果、环境阻塞和仍需真实验收的边界。
+- [2026-12-08 自动化管理、CI 诊断与 Bot 记忆](./automation-gap-completion-2026-12-08.md)、[工作区成果与代码审阅](./worktree-review-completion-2026-12-08.md)、[共享容量](./shared-capacity-completion-2026-12-08.md)：各功能的实现、配置与范围。
+- [2026-12-08 当前开发完成度与补充功能复核](./current-development-gap-review-2026-12-08.md)：对照最近 Orca 和场景交付核对实际代码，列出成果审阅交付、自动化运维、CI 上下文、创作成果登记等后续功能，以及本轮群组布局修复与验证边界。
+- [2026-12-08 Orca 借鉴分析](./orca-reference-analysis.md)：stablyai/orca（ADE，~30 种 CLI agent 并发）与 Lumo 的架构对比、7 项可借鉴机制（worktree lease、adapter manifest、Bot 持久记忆、CI 反馈回路、hang-watchdog、check:changed 工程门禁等）及 P1–P4 落地优先级。
+- [2026-12-08 Orca 功能交付（P1–P4）](./orca-implementation-2026-12-08.md)：统一门禁、CI/Bot 持久触发、Adapter 调度执行、worktree、watchdog/休眠和 Diff 归因审阅的配置与验证边界。
+- [2026-12-08 桌面构建与验收](./desktop-acceptance-2026-12-08.md)：macOS Intel 验收包、实际运行证据、255 项工作台检查及可选组件限制；[复现方法](./desktop-packaged-acceptance.md)。
+
+- [2026-12-02 团队执行正确性与技能对话入口修复](./collaboration-correctness-delivery-2026-12-02.md)：F02/F03/F04/F07 的交付、取消确认、耐久恢复、授权版本冲突，以及专家/技能图标与”用于对话”修复。
+
+- [2026-12-01 多用户、多智能体 AI 自动化功能差距复核](./ai-automation-collaboration-gap-review-2026-12-01.md)：当前代码的 22 项补充任务、六项 P0、三个行为复现、232 项定向回归，以及分阶段交付和真实业务验收条件。
+- [未完成任务（2026-11-29 历史基线）](./unfinished-tasks.md)：保留旧任务编号和验收定义；当前执行状态以 2026-12-10 发布验收清单为准，未复核条目不推断为已完成或仍需开发。
+- [2026-11-29 单机与服务器协作修复实施记录](./distributed-collaboration-implementation-2026-11-28.md)：D1–D7 修复、项目绑定、本机执行审批、产物/记忆链路、数据库迁移和正式验收边界。
+- [2026-11-28 单机接入正式分布式服务器审计](./distributed-collaboration-audit-2026-11-28.md)：组织/个人、项目、角色与 Agent 协作链路；记忆隔离和并发、远端取消/失联、安装回滚的复现，以及分阶段开发和验收条件。
+- [2026-11-28 项目到工具到多 Bot 全链路实测](./project-tool-bot-chain-acceptance-2026-11-28.md)：真实并行开发、独立评审、显式合并、重启恢复，三处兼容修复及跨工具账号限制。
+- [2026-11-28 原生工作台融合与样式修复](./native-integration-acceptance-2026-11-28.md)：统一会话目录、共享工具与审批、多引擎群组、侧栏样式、回归证据和完整壳验收边界。
+- [2026-11-24 大文件拆分](./large-file-refactor-2026-11-24.md)：三处入口的前后大小、收紧后的基线和回归命令。
+- [2026-11-24 工具权限判定](./tool-permission-decision-2026-11-24.md)：Governance 服务间接口、两个只读工具的授权条件及撤权测试。
 
 - [2026-11-10 发布、附件、评测与生产验收能力](./platform-development-delivery-2026-11-09.md)：八项开发、迁移045–046、正式发行门禁、恢复参考 Provider、UI 验收、最终验证清单和真实环境边界。
 

@@ -148,7 +148,7 @@ describe('装配', () => {
   it('只有 tools 也能装起来：工具面注册齐全，能力画像为「不能派发」', async () => {
     const { ctx, tools, service } = boot()
     // 11 个团队工具 + 7 个线程工具（含持久轮次执行）。
-    expect(tools.names).toHaveLength(20)
+    expect(tools.names).toHaveLength(21)
     expect(tools.names.filter(name => name.startsWith('agent_threads_'))).toEqual([
       'agent_threads_create', 'agent_threads_status', 'agent_threads_advance',
       'agent_threads_pause', 'agent_threads_await', 'agent_threads_reassign', 'agent_threads_run', 'agent_threads_schedule', 'agent_threads_signal',
@@ -346,7 +346,7 @@ describe('装配', () => {
     const { ctx, tools, service } = boot({}, { subagents: ['spawn'] })
     await flush()
     await service().create({ id: 'demo', name: '演示', topology: 'pipeline', subjects: ['a'], captainSessionId: 's' })
-    expect(tools.live()).toBe(20)
+    expect(tools.live()).toBe(21)
 
     await ctx.fiber.dispose()
 

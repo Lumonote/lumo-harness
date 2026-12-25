@@ -5,7 +5,6 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"sort"
 
@@ -15,6 +14,7 @@ import (
 type Operator func(context.Context, any) (any, error)
 
 type Engine struct {
+	runtime     RuntimeConfig
 	operators   map[string]Operator
 	unavailable map[string]string
 }
@@ -22,6 +22,14 @@ type Engine struct {
 type Result struct {
 	Outputs map[string]any `json:"outputs"`
 	Order   []string       `json:"order"`
+}
+
+// NodeRecorder must durably acknowledge a node before execution and before its
+// dependants can start. Finished must be able to record an expired execution's
+// outcome, using an independently bounded context where necessary.
+type NodeRecorder interface {
+	Started(context.Context, domain.FlowNode) error
+	Finished(context.Context, domain.FlowNode, any, error) error
 }
 
 func New(configs ...RuntimeConfig) *Engine {
@@ -33,6 +41,7 @@ func New(configs ...RuntimeConfig) *Engine {
 		config = configs[0]
 	}
 	e.registerRuntime(config)
+	e.registerControl()
 	return e
 }
 
@@ -44,75 +53,11 @@ func (e *Engine) Register(name string, op Operator) {
 }
 
 func (e *Engine) Run(ctx context.Context, def *domain.Definition, input any) (*Result, error) {
-	if err := e.Validate(def); err != nil {
-		return nil, err
-	}
-	if raw, ok := input.(json.RawMessage); ok {
-		if err := json.Unmarshal(raw, &input); err != nil {
-			return nil, fmt.Errorf("flow engine: invalid event payload: %w", err)
-		}
-	}
-	nodes := make(map[string]domain.FlowNode, len(def.Nodes))
-	indeg := make(map[string]int, len(def.Nodes))
-	incoming := make(map[string][]string, len(def.Nodes))
-	adj := make(map[string][]string, len(def.Nodes))
-	for _, node := range def.Nodes {
-		nodes[node.ID] = node
-		indeg[node.ID] = 0
-	}
-	for _, edge := range def.Edges {
-		indeg[edge.To]++
-		adj[edge.From] = append(adj[edge.From], edge.To)
-		incoming[edge.To] = append(incoming[edge.To], edge.From)
-	}
-	ready := make([]string, 0)
-	for id, degree := range indeg {
-		if degree == 0 {
-			ready = append(ready, id)
-		}
-	}
-	sort.Strings(ready)
-	result := &Result{Outputs: map[string]any{}, Order: make([]string, 0, len(nodes))}
-	for len(ready) > 0 {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		id := ready[0]
-		ready = ready[1:]
-		operator, ok := e.operators[nodes[id].Operator]
-		if !ok {
-			return nil, fmt.Errorf("flow engine: 未注册算子 %q（节点 %s）", nodes[id].Operator, id)
-		}
-		var nodeInput any = input
-		parents := incoming[id]
-		if len(parents) == 1 {
-			nodeInput = result.Outputs[parents[0]]
-		}
-		if len(parents) > 1 {
-			values := map[string]any{}
-			for _, parent := range parents {
-				values[parent] = result.Outputs[parent]
-			}
-			nodeInput = values
-		}
-		output, err := operator(context.WithValue(ctx, nodeKey{}, nodes[id]), nodeInput)
-		if err != nil {
-			return nil, fmt.Errorf("flow engine: 节点 %s 执行失败: %w", id, err)
-		}
-		result.Outputs[id] = output
-		result.Order = append(result.Order, id)
-		for _, next := range adj[id] {
-			indeg[next]--
-			if indeg[next] == 0 {
-				ready = append(ready, next)
-			}
-		}
-		sort.Strings(ready)
-	}
-	if len(result.Order) != len(nodes) {
-		return nil, fmt.Errorf("flow engine: DAG 执行未收敛")
-	}
-	return result, nil
+	return e.RunWithRecorder(ctx, def, input, nil)
+}
+
+func (e *Engine) RunWithRecorder(ctx context.Context, def *domain.Definition, input any, recorder NodeRecorder) (*Result, error) {
+	return e.runControlled(ctx, def, input, recorder)
 }
 
 func (e *Engine) Validate(def *domain.Definition) error {
@@ -120,6 +65,15 @@ func (e *Engine) Validate(def *domain.Definition) error {
 		return err
 	}
 	for _, node := range def.Nodes {
+		if node.Operator == "subflow" {
+			if err := e.Validate(node.Subflow); err != nil {
+				return err
+			}
+			continue
+		}
+		if node.Retry != nil && node.Retry.MaxAttempts > 1 && !RetrySafe(node.Operator) {
+			return fmt.Errorf("operator %q is not safe for retry", node.Operator)
+		}
 		if _, ok := e.operators[node.Operator]; !ok {
 			return fmt.Errorf("unregistered operator %q at node %s", node.Operator, node.ID)
 		}
@@ -134,12 +88,14 @@ type OperatorInfo struct {
 	Name      string `json:"name"`
 	Available bool   `json:"available"`
 	Reason    string `json:"reason,omitempty"`
+	RetrySafe bool   `json:"retrySafe"`
+	Effect    string `json:"effect"`
 }
 
 func (e *Engine) Catalog() []OperatorInfo {
 	result := make([]OperatorInfo, 0, len(e.operators))
 	for name := range e.operators {
-		result = append(result, OperatorInfo{Name: name, Available: e.unavailable[name] == "", Reason: e.unavailable[name]})
+		result = append(result, OperatorInfo{Name: name, Available: e.unavailable[name] == "", Reason: e.unavailable[name], RetrySafe: RetrySafe(name), Effect: OperatorEffect(name)})
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Name < result[j].Name })
 	return result

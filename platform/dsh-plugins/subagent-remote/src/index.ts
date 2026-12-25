@@ -11,6 +11,7 @@
  * (disposable)听 `callbackPort`;无认证(只受进程外网络形态约束 —— 生产经边缘
  * 网关 mTLS,§6.3);回执校验在 callback.ts(契约 `assertChildResultBody`)。
  */
+import { ADAPTER_CAPABILITIES } from '../../../shared/seam-contracts/adapter-manifest.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import pg from 'pg'
@@ -19,20 +20,26 @@ import { assembleRemote } from './provider.ts'
 import type { RemoteConfig } from './provider.ts'
 import { PgSubagentReceipts } from '../../../shared/subagent-receipts.ts'
 import { PgPlacementRecovery } from './placement-recovery.ts'
-import type { SubagentRun } from '@deepseek-ai/dsh-subagent'
+import type { ResolvedSubagentStartRequest, SubagentRun } from '@deepseek-ai/dsh-subagent'
 import { RemoteSubagentError } from './error.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { SessionMeterScope } from '../../../shared/seam-contracts/meter-attribution.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
     /** Explicit parent-restart reattachment; never reexecutes the child. */
-    remoteSubagentRuns: { recover(childId: string, parent: Agent): Promise<SubagentRun> }
+    remoteSubagentRuns: { recover(childId: string, parent: Agent): Promise<SubagentRun>; continue(childId: string, request: ResolvedSubagentStartRequest): Promise<SubagentRun> }
   }
 }
 
 /** Schemastery validation for {@link RemoteConfig}(仅加载器形态;程序化调用走 assembleRemote)。 */
 export const Config: z<RemoteConfig> = z.object({
   schedulerUrl: z.string().required(),
+  isolation: z.union(['worktree'] as const),
+  hungRetryLimit: z.number(),
+  adapterId: z.string(),
+  adapterContinuable: z.boolean(),
+  requiredAdapterCapabilities: z.array(z.union(ADAPTER_CAPABILITIES)),
   connectionString: z.string(),
   controlPlaneToken: z.string(),
   nodeUrls: z.dict(z.string()).required(),
@@ -47,6 +54,8 @@ export const Config: z<RemoteConfig> = z.object({
   callbackPort: z.number().required(),
   callbackHost: z.string(),
   callbackBindHost: z.string(),
+  reconciliationIntervalMs: z.number(),
+  projectBindings: z.array(z.object({ realm: z.string(), projectId: z.string(), repository: z.string(), revision: z.string(), workspaceRoot: z.string() })),
   placementTimeoutMs: z.number(),
   placementPollIntervalMs: z.number(),
 })
@@ -59,7 +68,7 @@ export async function registerSubagentRemote(ctx: Context, config: RemoteConfig)
   const receipts = pool ? new PgSubagentReceipts(pool) : undefined
   const recovery = pool ? new PgPlacementRecovery(pool, { base: config.schedulerUrl.replace(/\/+$/, ''), realm: config.realm, controlPlaneToken: config.controlPlaneToken }) : undefined
   try { await receipts?.init(); await recovery?.init() } catch (error) { await pool?.end(); throw error }
-  const assembly = assembleRemote({ ...config, jobControl: ctx.jobControl, placementRecovery: recovery }, receipts)
+  const assembly = assembleRemote({ ...config, jobControl: ctx.jobControl, getMeteringScope: () => ctx.get('meteringScope') as SessionMeterScope | undefined, placementRecovery: recovery }, receipts)
   const host = config.callbackBindHost ?? config.callbackHost ?? '127.0.0.1'
 
   // EADDRINUSE 等监听失败必须 fail-fast:apply 拒绝 = 节点装配失败。只 log 的形态
@@ -96,6 +105,7 @@ export async function registerSubagentRemote(ctx: Context, config: RemoteConfig)
     return async () => {
       clearInterval(timer)
       await sweeping
+      await assembly.provider.close()
       assembly.server.closeAllConnections?.()
       assembly.server.close()
       await pool?.end()
@@ -107,6 +117,10 @@ export async function registerSubagentRemote(ctx: Context, config: RemoteConfig)
   // subagent/start,后续结集发布 subagent/end —— 本插件不重复发布。
   ctx.subagents.registerProvider(assembly.provider)
   ctx.provide('remoteSubagentRuns', {
+    continue: (childId, request) => {
+      if (ctx.agents.get(request.parent.session.header.id) !== request.parent) throw new RemoteSubagentError('Continuation requires this runtime’s live parent Agent', 'REMOTE_PARENT_NOT_OWNED')
+      return assembly.provider.continueAdapter(childId, request)
+    },
     recover: (childId, parent) => {
       if (ctx.agents.get(parent.session.header.id) !== parent) throw new RemoteSubagentError('Recovery requires this runtime’s live parent Agent', 'REMOTE_PARENT_NOT_OWNED')
       return assembly.provider.recover(childId, parent)

@@ -30,3 +30,7 @@ require (
 require github.com/lumo-harness/platform/ratelimit v0.0.0
 
 replace github.com/lumo-harness/platform/ratelimit => ../ratelimit
+
+require github.com/lumo-harness/platform/connector-gateway/contract v0.0.0
+
+replace github.com/lumo-harness/platform/connector-gateway/contract => ./contract

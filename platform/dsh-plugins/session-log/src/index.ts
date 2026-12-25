@@ -17,6 +17,7 @@
  * 日志已经写不进去了（fencing 拦着），继续执行也只是产生一段没人认的历史。
  */
 import { Context } from '@deepseek-ai/cordis'
+import { installDiffAnnotator } from './diff-annotator.ts'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-tools'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
@@ -106,6 +107,7 @@ export async function apply(ctx: Context, config: SessionLogConfig): Promise<voi
   const holder = config.holder
 
   try { await log.init() } catch (error) { await log.close(); throw error }
+  installDiffAnnotator(ctx, log.diffComments)
 
   // 热层：每会话 Redis LIST 尾部窗口（§4.2 热 Redis）。配置了才启用。
   // 真相源始终是 PG——热层故障绝不放大为日志故障（fail-open / D-Continue）。
@@ -252,6 +254,13 @@ export async function apply(ctx: Context, config: SessionLogConfig): Promise<voi
       const failure = renewalError ?? fenced.values().next().value
       if (failure) throw new Error(failure)
     },
+    clearQuarantine: (sessionRef: string) => {
+      replication.clearQuarantine(sessionRef)
+      fenced.delete(sessionRef)
+      tokens.delete(sessionRef)
+      sightSeen.delete(sessionRef)
+      observedHeads.delete(sessionRef)
+    },
   })
 
   const stage = (sessionRef: string, events: readonly SessionEvent[]): void => {
@@ -297,7 +306,18 @@ export async function apply(ctx: Context, config: SessionLogConfig): Promise<voi
   })
   ctx.on('session/disposed', session => {
     const sessionRef = String(session.id)
-    if (fenced.has(sessionRef)) return
+    if (fenced.has(sessionRef)) {
+      // Session was already fenced (e.g. taken over by another node). Once disposed
+      // locally, quarantine is cleared so this worker node returns to healthy admission
+      // instead of staying permanently bricked in Nacos.
+      ctx.logger.warn('session-log: clearing disposed fenced session %s so node can resume admission', sessionRef)
+      replication.clearQuarantine(sessionRef)
+      fenced.delete(sessionRef)
+      tokens.delete(sessionRef)
+      sightSeen.delete(sessionRef)
+      observedHeads.delete(sessionRef)
+      return
+    }
     void replication.flushSession(sessionRef).then(() => log.release(sessionRef, holder)).then(() => {
       tokens.delete(sessionRef)
       fenced.delete(sessionRef)

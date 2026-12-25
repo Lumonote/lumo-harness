@@ -6,6 +6,8 @@
 import type { BudgetLimits, BudgetState } from './budget-policy.ts'
 
 export interface MeterContext {
+  /** Authenticated billing realm. Unattributed legacy events remain platform-only. */
+  realm?: string
   userId: string
   deptId: string
   role: string
@@ -14,6 +16,8 @@ export interface MeterContext {
   componentId: string
   feature: string
   sessionRef: string
+  /** Trusted task pool inherited by child executions; never accepted from request headers. */
+  budgetScopeRef?: string
 }
 
 export interface MeterResult {
@@ -355,4 +359,28 @@ export async function assertCostEventDrainContract(
     (await env.ledgerRows()) === events.length,
     'D2：重放后台账行数不变——一次事件一账（event_key 去重）',
   )
+}
+
+/** Durable pre-dispatch liability shared by the Go gateway and native llm/stream. */
+export interface MeterIntentInput {
+  context: MeterContext
+  traceId: string
+  logicalModel: string
+  actualModel: string
+  deploymentId: string
+  rateIn?: number
+  rateOut?: number
+  strict?: boolean
+  /** Enforced upper bound for input + output; required by strict reservation. */
+  maxTokens?: number
+}
+export interface MeterObservation {
+  state: 'known' | 'estimated' | 'unknown'
+  inputTokens?: number
+  outputTokens?: number
+  actualModel?: string
+  upstreamRequestId?: string
+  /** Evidence-backed reconciliation may fill missing rates; admitted quotes cannot change. */
+  rateIn?: number
+  rateOut?: number
 }

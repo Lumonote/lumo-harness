@@ -29,7 +29,7 @@ export interface JobsLike {
 }
 
 type LocalEntry = { owner: JobOwner; snapshot: JobSnapshotLike }
-type ExternalEntry = { cancel: (reason?: string) => void }
+type ExternalEntry = { cancel: (reason?: string) => void | Promise<void> }
 
 /**
  * Mirrors only session-owned local jobs into the global event/control plane.
@@ -55,12 +55,20 @@ export class JobControlExecutor {
   async register(
     partial: Omit<JobRef, 'node'>,
     snapshot: LocalJobRegistration,
-    cancel: (reason?: string) => void,
+    cancel: (reason?: string) => void | Promise<void>,
   ): Promise<JobRef> {
     const ref: JobRef = { ...partial, node: this.nodeId }
-    this.external.set(formatJobRef(ref), { cancel })
-    await this.inbox.record({ ref, ...snapshot })
-    return ref
+    const key = formatJobRef(ref)
+    if (this.external.has(key)) throw new Error('job-control: job is already registered')
+    const entry = { cancel }
+    this.external.set(key, entry)
+    try {
+      await this.inbox.record({ ref, ...snapshot })
+      return ref
+    } catch (error) {
+      if (this.external.get(key) === entry) this.external.delete(key)
+      throw error
+    }
   }
 
   async settle(ref: JobRef, snapshot: LocalJobRegistration): Promise<void> {
@@ -105,7 +113,7 @@ export class JobControlExecutor {
   private async apply(command: PendingJobControl): Promise<void> {
     const external = this.external.get(formatJobRef(command.ref))
     if (external) {
-      external.cancel(command.reason)
+      await external.cancel(command.reason)
       await this.inbox.ack(command.correlationId)
       return
     }

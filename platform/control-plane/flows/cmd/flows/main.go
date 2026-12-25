@@ -78,10 +78,23 @@ func main() {
 		os.Exit(1)
 	}
 
+	agentTriggerTimeout, err := time.ParseDuration(envOr("LUMO_AGENT_TRIGGER_TIMEOUT", "10m"))
+	if err != nil || agentTriggerTimeout <= 0 || agentTriggerTimeout > 30*time.Minute {
+		log.Error("LUMO_AGENT_TRIGGER_TIMEOUT must be positive and at most 30m")
+		os.Exit(2)
+	}
 	bus := trigger.New()
+	capacity, err := observability.NewCapacityPolicy(os.Getenv("LUMO_LLM_CAPACITY_MODE"), os.Getenv("LUMO_LLM_CAPACITY_SECRET"), os.Getenv("LUMO_CONTROL_PLANE_TOKEN"))
+	if err != nil {
+		log.Error("invalid scheduled answer policy", "err", err)
+		os.Exit(2)
+	}
 	flowEngine := engine.New(engine.RuntimeConfig{
-		RemoteComputerUse: os.Getenv("LUMO_REMOTE_COMPUTER_USE") == "true",
-		LLMURL:            os.Getenv("LUMO_LLM_GATEWAY_URL"), ConnectorURL: os.Getenv("LUMO_CONNECTOR_GATEWAY_URL"),
+		Capacity:            capacity,
+		AgentTeamsURL:       os.Getenv("LUMO_AGENT_TEAMS_URL"),
+		AgentTriggerTimeout: agentTriggerTimeout,
+		RemoteComputerUse:   os.Getenv("LUMO_REMOTE_COMPUTER_USE") == "true",
+		LLMURL:              os.Getenv("LUMO_LLM_GATEWAY_URL"), ConnectorURL: os.Getenv("LUMO_CONNECTOR_GATEWAY_URL"),
 		KnowledgeURL: os.Getenv("LUMO_KNOWLEDGE_SEAM_URL"),
 		// 决策固化算子（§24.4 第 5 条）的上游。未配置即该算子 unavailable，用它的流程
 		// 连发布都过不去（ValidateDefinition 拒绝）——默认关闭落在配置上，不落在默认频率上。
@@ -113,52 +126,43 @@ func main() {
 			if !shouldRun {
 				continue
 			}
+			run, err := st.TriggerRun(runCtx, event.ID, binding.AutomationID)
+			if err != nil {
+				return err
+			}
 			identity, identityErr := st.AutomationIdentity(runCtx, event.Realm, binding.FlowID)
-			var result *engine.Result
+			executionCtx, cancel := context.WithTimeout(runCtx, store.RunTimeout)
+			executionCtx, scopeErr := engine.WithBotScope(executionCtx, event.BotScope, binding.FlowID, binding.FlowVersion)
 			if identityErr != nil {
 				err = identityErr
 			} else {
-				executionCtx, cancel := context.WithTimeout(runCtx, store.RunTimeout)
-				executionCtx, err = engine.WithBotScope(executionCtx, event.BotScope, binding.FlowID, binding.FlowVersion)
-				if err == nil {
-					executionScope, _ := json.Marshal([]any{"trigger", event.ID, binding.AutomationID, binding.FlowID, binding.FlowVersion})
-					// 这次执行是**被事件叫醒的**，唤醒源就是触发本身（event.ID）。把它交给
-					// 执行面，算子出站时带上 X-Lumo-Trace，网关据此写 usage_ledger.trace_id，
-					// 于是「这次唤醒烧了多少钱」可用一条等值查询回答（§24.9 第 1 条、
-					// domain.WakeTrace 的注释给出查询形状）。
-					result, err = flowEngine.Run(
-						engine.WithExecutionKey(engine.WithWakeTrace(engine.WithIdentity(executionCtx, identity), domain.WakeTrace(event.ID)),
-							string(executionScope)),
-						&def, event.Payload)
-				}
-				cancel()
+				err = scopeErr
 			}
-			if err != nil {
-				if finishErr := st.FinishTriggerRun(runCtx, event.ID, binding.AutomationID, "failed", nil, err); finishErr != nil {
-					return finishErr
-				}
-				// Execution failure is a terminal ledger entry, not a delivery error.
-				// Ack the source event so only an authorized explicit replay creates a
-				// new business attempt; continue independent bindings on this event.
-				log.Warn("flow trigger failed", "trigger_id", event.ID, "automation_id", binding.AutomationID,
-					"flow_id", binding.FlowID, "replay_of_run_id", event.ReplayOfRunID, "err", err)
-				continue
+			var finished store.ManualRun
+			if err == nil {
+				finished, err = flowEngine.RunDurable(engine.WithWakeTrace(engine.WithIdentity(executionCtx, identity), domain.WakeTrace(event.ID)), st, run, &def, event.Payload)
+			} else {
+				finalCtx, finalCancel := context.WithTimeout(context.WithoutCancel(runCtx), 10*time.Second)
+				finished, err = st.FinishRun(finalCtx, run.ID, run.Generation, "failed", err)
+				finalCancel()
 			}
-			output, err := json.Marshal(result)
+			cancel()
 			if err != nil {
 				return err
 			}
-			if err := st.FinishTriggerRun(runCtx, event.ID, binding.AutomationID, "succeeded", output, nil); err != nil {
-				return err
-			}
-			log.Info("flow trigger executed", "trigger_id", event.ID, "automation_id", binding.AutomationID,
-				"flow_id", binding.FlowID, "event", event.Name, "replay_of_run_id", event.ReplayOfRunID)
+			// Waiting is durable. Acknowledge the trigger and release the worker;
+			// explicit resume uses the same frozen version and node ledger.
+			log.Info("flow trigger recorded", "trigger_id", event.ID, "run_id", run.ID, "flow_id", binding.FlowID, "status", finished.Status)
+
 		}
 		return nil
 	})
 	worker := trigger.NewWorker(st, bus, envOr("LUMO_FLOW_WORKER_ID", "flows-worker"))
 	worker.SetErrorHandler(func(err error) { log.Error("flow trigger worker error", "err", err) })
 	go worker.Run(ctx)
+	if capacity.Mode == "auto" {
+		go flowEngine.RecoverAnswerWaits(ctx, st, log)
+	}
 
 	// cron 调度生产者：把 project_automations 里到期的 cron 自动化变成持久触发。
 	// 多个副本同时跑是安全的——推进游标用的是 CAS，抢先的赢、后到的什么都不做，

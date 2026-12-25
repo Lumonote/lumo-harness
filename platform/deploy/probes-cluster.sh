@@ -27,10 +27,8 @@
 #   ② **探针目标从拓扑派生**，不手写端口：`lib/probes.sh`。服务被改名或从拓扑里
 #      删掉时，`probe-target-port-absent` 会让这条探针红，而不是静默少跑一条。
 #
-# 探针 1 刻意是**一条链**（客户端 → edge-gateway → terminal-gateway），因为它一次
-# 同时证明四件事：边缘加载了路由表、反向代理真的转发、容器名解析得通、
-# terminal-gateway 的行为是它该有的那一种（未配事件源=诚实 503 / 已配=握手处 400，
-# 见该探针自己的注释：**「正确」不止一种形状**）。任何一环坏掉，文案会指出是哪一环。
+# 探针 1 默认验证 Edge 拒绝未登录请求；提供用户会话和所属会话 ID 后验证完整转发。
+# 探针 3 验证控制面令牌不能替代终端用户身份。
 #
 # ## 一条自己踩过的坑（写在这里，因为下一个人会踩同一处）
 #
@@ -43,26 +41,42 @@
 # 用法：
 #   LUMO_ENV_FILE=platform/deploy/.env platform/deploy/probes-cluster.sh
 #
-# 依赖：bash、curl。不需要 python / docker / node。
+# 依赖：bash、curl、python3、Docker Compose。运行目标会从与部署相同的渲染拓扑读取。
 
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "$script_dir/lib/probe-profiles.sh"
 topology_label="${LUMO_PROBE_TOPOLOGY:-shared + control-plane bundle + cluster}"
 if [[ -n "${LUMO_PROBE_TOPOLOGY:-}" ]]; then
   topology_files=("$LUMO_PROBE_TOPOLOGY")
 else
+  cluster_topology="${LUMO_CLUSTER_TOPOLOGY:-compact}"
+  export LUMO_PROBE_PROFILES="$(cluster_probe_profile "$cluster_topology")"
   topology_files=(
     "$script_dir/compose.shared.yml"
     "$script_dir/compose.control-plane.bundle.yml"
     "$script_dir/compose.cluster.yml"
   )
-  if [[ "${LUMO_CLUSTER_TOPOLOGY:-compact}" == "compact" ]]; then
+  if [[ "$cluster_topology" == "compact" ]]; then
     topology_files+=("$script_dir/compose.cluster.compact.yml")
     topology_label+=" + compact overlay"
-  elif [[ "${LUMO_CLUSTER_TOPOLOGY:-compact}" != "full" ]]; then
-    echo "probes: LUMO_CLUSTER_TOPOLOGY must be compact or full" >&2
-    exit 64
+  elif [[ "$cluster_topology" == "single" ]]; then
+    topology_files+=("$script_dir/compose.cluster.single.yml")
+    topology_label+=" + single overlay"
+  fi
+  if [[ -z "${LUMO_MINIO_IMAGE:-}" ]]; then
+    topology_files+=("$script_dir/compose.minio-source.yml")
+  fi
+  if [[ -n "${LUMO_COMPOSE_EXTRA_FILES:-}" ]]; then
+    IFS=':' read -r -a extra_files <<< "$LUMO_COMPOSE_EXTRA_FILES"
+    for extra_file in "${extra_files[@]}"; do
+      [[ -r "$extra_file" ]] || {
+        echo "probes: LUMO_COMPOSE_EXTRA_FILES contains an unreadable file: $extra_file" >&2
+        exit 66
+      }
+      topology_files+=("$extra_file")
+    done
   fi
 fi
 env_file="${LUMO_ENV_FILE:-$script_dir/.env}"
@@ -91,7 +105,18 @@ if [[ -z "$control_plane_token" ]]; then
   exit 64
 fi
 
-targets="$(derive_probe_targets "${topology_files[@]}")"
+if [[ -n "${LUMO_PROBE_TOPOLOGY:-}" ]]; then
+  targets="$(derive_probe_targets "${topology_files[@]}")"
+else
+  command -v docker >/dev/null 2>&1 || { echo "probes: 需要命令 docker" >&2; exit 127; }
+  command -v python3 >/dev/null 2>&1 || { echo "probes: 需要命令 python3" >&2; exit 127; }
+  compose=(docker compose)
+  if [[ -r "$env_file" ]]; then compose+=(--env-file "$env_file"); fi
+  for file in "${topology_files[@]}"; do compose+=(-f "$file"); done
+  compose+=(--profile "$LUMO_PROBE_PROFILES")
+  rendered_compose="$("${compose[@]}" config --format json)"
+  targets="$(printf '%s' "$rendered_compose" | python3 "$script_dir/probe-targets.py")"
+fi
 
 passed=0
 failed=0
@@ -134,27 +159,7 @@ transport_detail() {
 # 探针 1：端到端链 edge-gateway → terminal-gateway（C3 + C4）
 # ---------------------------------------------------------------------------
 #
-# 这条链的每一环都有一个**只看静态配置看不出来**的失效形态：
-#   * edge 没起来              → transport
-#   * 令牌两边不一致           → 401
-#   * 路由表加载了但为空       → 404
-#   * 路由表里上游名字写错     → 502（DNS 解析不到兄弟容器）
-#   * terminal 没起来          → 502（上游拒绝连接）
-#   * terminal 在但伪造空历史  → 2xx（本探针要抓的最贵的一种：静默的错）
-#
-# **探的是普通 GET，所以「正确」不止一种形状。** 这一点值得写清楚，因为如实写死
-# 一种会让这条探针在**接线推进的那一刻**变成假警报：`handleWS` 的判断顺序是
-# 「先看事件源、再看握手」——事件源为 nil 时回 503（`server.go:106-113`），
-# 事件源配好之后普通 GET 会在 `ws.ValidateUpgrade` 上被拒、回 **400**（`server.go:124-127`），
-# 只有带 Upgrade 头的真握手才走 101。于是：
-#
-#   503 + no_event_source → 诚实：这个部署没配事件源，它没有假装自己配了
-#   400                   → 常态：这个部署配了事件源，普通 GET 在握手处被正确拒绝
-#   2xx                   → **伪造**：一个非 WS 请求拿到了成功响应（见下）
-#
-# 判据因此写成「上面两种形状都算通过」，而不是「必须是 503」。反过来说，这条探针
-# 抓的仍然是 §8.2 禁止的那件事：终端把「我们没在采集」渲染成「这个会话本来就没有事件」。
-# 2xx 是唯一能把这两件事混起来的形状，所以它单独被判失败。
+# 无用户会话时不把控制面令牌作为用户令牌发给治理服务。
 probe_edge_to_terminal() {
   local edge result code body url
   if ! edge="$(resolve_host edge-gateway)"; then
@@ -163,7 +168,17 @@ probe_edge_to_terminal() {
   fi
   url="http://127.0.0.1:${edge}/v1/terminals/lumo-probe-ref"
 
-  result="$(probe_once_body "$url" -H "Authorization: Bearer $control_plane_token")" || true
+  local token="${LUMO_PROBE_SESSION_TOKEN:-}" ref="${LUMO_PROBE_SESSION_REF:-}"
+  if [[ -n "$token" || -n "$ref" ]]; then
+    if [[ -z "$token" || ! "$ref" =~ ^[a-zA-Z0-9_.-]+$ || "$ref" == . || "$ref" == .. ]]; then
+      fail "probe-terminal-input: 请同时提供用户会话令牌和所属会话 ID"
+      return 0
+    fi
+    url="http://127.0.0.1:${edge}/v1/terminals/${ref}/presence"
+    result="$(probe_once_body "$url" -H "Authorization: Bearer $token")" || true
+  else
+    result="$(probe_once_body "$url")" || true
+  fi
   code="${result%%$'\t'*}"
   body="${result#*$'\t'}"
 
@@ -173,40 +188,33 @@ probe_edge_to_terminal() {
         "（南北向入口没起来，本探针无法继续）"
       return 0 ;;
     ok:401)
-      fail "probe-gateway-token-mismatch: edge-gateway 回了 401 —— 控制面令牌与网关的不一致" \
-        "（probes 用的是环境变量或 ${env_file} 里的 LUMO_CONTROL_PLANE_TOKEN）"
+      if [[ -z "$token" && "$body" == *'"edge_identity"'* ]]; then
+        pass "探针 1：Edge 已拒绝未登录终端请求，未验证登录后的转发"
+      else
+        fail "probe-gateway-token-mismatch: 终端路由身份策略或用户会话无效"
+      fi
       return 0 ;;
     ok:404)
       fail "probe-edge-route-missing: edge-gateway 回了 404 —— 已加载的路由表里没有 /v1/terminals/" \
         "（表没加载 / 挂载目录为空 / 前缀被改过）。这与「服务在不在」无关，是配置问题"
-      return 0 ;;
-    ok:503)
-      # 503 有两种含义，靠响应体区分：terminal 自己的诚实 503 带 no_event_source；
-      # 而「edge 报上游不可达」也可能是 503。先认响应体的原义。
-      if [[ "$body" == *no_event_source* ]]; then
-        pass "探针 1：edge → terminal 全链路通，且 terminal 对「未配历史事件源」回了诚实的 503"
-        return 0
-      fi
-      fail "probe-edge-unexpected: 整条链回了 503 但响应体不是 terminal 的诚实原因" \
-        "（no_event_source）—— 可能是边缘到上游这段坏了。响应体: ${body:0:200}"
-      return 0 ;;
-    ok:400)
-      # 配好事件源的部署在这里的正确形状：普通 GET 不是合法握手，被 ValidateUpgrade 拒。
-      # 「事件源没配」应当是 503 而不是 400（两者都能到达这里，说明 Source 不为 nil）。
-      pass "探针 1：edge → terminal 全链路通，terminal 已配事件源（普通 GET 在握手处被正确拒绝）"
       return 0 ;;
     ok:502|ok:504)
       fail "probe-edge-upstream-unreachable: edge-gateway 回了 ${code#ok:} —— 上游 terminal-gateway" \
         "不可达（容器名/端口写错？容器没起来？）响应体: ${body:0:200}"
       return 0 ;;
     ok:2*)
-      fail "probe-terminal-fabricates-history: 整条链答了 ${code#ok:} —— terminal-gateway" \
-        "在**未配置历史事件源**的部署里返回了成功。这正是 §8.2 禁止的「伪造空历史」：" \
-        "终端会把「我们没在采集」读成「这个会话本来就没有事件」。响应体: ${body:0:200}"
+      if [[ -z "$token" ]]; then
+        fail "probe-terminal-fabricates-history: 未登录的终端请求获得成功响应"
+      elif [[ "$code" == ok:200 ]] && python3 -c 'import json,sys
+v=json.load(sys.stdin)
+sys.exit(0 if v.get("session_ref")==sys.argv[1] and isinstance(v.get("presence"),list) else 1)' "$ref" <<<"$body"; then
+        pass "探针 1：用户会话经 Edge 取得所属终端在线列表"
+      else
+        fail "probe-terminal-presence-shape: 已登录用户未取得正确会话的在线列表"
+      fi
       return 0 ;;
     *)
-      fail "probe-edge-unexpected: 整条链答了 ${code#ok:}（既不是诚实的 503、也不是「已配事件源」的 400）" \
-        "响应体: ${body:0:200}"
+      fail "probe-edge-unexpected: 终端请求返回 ${code#ok:}"
       return 0 ;;
   esac
 }
@@ -282,13 +290,15 @@ probe_terminal_presence_face() {
       fail "probe-terminal-presence-route: terminal-gateway 的 presence 面回了 404 ——" \
         "「/<session_ref>/presence」这条路由形状变了（handleTerminal 的后缀判定被改过？）"
       return 0 ;;
-    ok:200)
-      if [[ "$body" != *'"presence"'* ]]; then
-        fail "probe-terminal-presence-shape: presence 面回了 200，但响应体里没有 \"presence\" 键" \
-          "—— 形状变了，调用方（终端 UI）会静默拿到空列表。响应体: ${body:0:200}"
-        return 0
+    ok:403)
+      if [[ "$body" == terminal_identity_required ]]; then
+        pass "探针 3：terminal-gateway 拒绝仅有控制面令牌的在线列表请求"
+      else
+        fail "probe-terminal-presence-shape: 缺少用户身份时的错误响应不符"
       fi
-      pass "探针 3：terminal-gateway 的 presence 只读面正常（返回体带 presence 字段）"
+      return 0 ;;
+    ok:2*)
+      fail "probe-terminal-presence-shape: 缺少用户身份仍可读取在线列表"
       return 0 ;;
     *)
       fail "probe-terminal-unexpected: presence 面答了 ${code#ok:} 响应体: ${body:0:200}"

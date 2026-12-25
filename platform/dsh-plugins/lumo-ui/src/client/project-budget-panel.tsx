@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 
+import { BudgetForecast } from './budget-forecast.tsx'
+
 interface Budget {
   projectId: string; unit: 'tokens'; remaining: number | null; total: number | null
   softLimit: number | null; overdraft: number; revision: number
@@ -72,18 +74,19 @@ function ProjectBudgetEditor({ request, projectID, editable }: Props) {
     } finally { if (current === sequence.current) { pending.current = false; setBusy(false) } }
   }
   return <section className="lumo-section lumo-cluster-panel" aria-label="项目预算">
-    <div className="lumo-section-title"><div><h4>项目预算</h4><p className="lumo-section-note">额度单位为 tokens；期中调整保留已用额度，重置用于开始新的预算周期。</p></div><button type="button" className="lumo-secondary" disabled={busy} onClick={() => { setNotice(''); void load() }}>重新读取预算</button></div>
+    <div className="lumo-section-title"><div><h4>项目预算</h4><p className="lumo-section-note">额度单位为 tokens；期中调整保留已用额度，重置用于开始新的预算周期。</p></div><button type="button" className="lumo-button lumo-secondary" disabled={busy} onClick={() => { setNotice(''); void load() }}>重新读取预算</button></div>
     {error ? <p role="alert" className="lumo-cluster-feedback error">{error}</p> : null}
     {notice ? <p role="status" className="lumo-cluster-feedback">{notice}</p> : null}
     {busy && !budget ? <p className="lumo-section-note" role="status">正在读取预算…</p> : null}
     {budget ? <div className="lumo-fact-grid"><div><small>本期总额</small><b>{budget.total?.toLocaleString() ?? '未配置'}</b></div><div><small>当前剩余</small><b>{budget.remaining?.toLocaleString() ?? '未配置'}</b></div><div><small>额度状态</small><b>{({ within: '预算内', soft: '软限额', overdraft: '透支中', hard: '已达硬上限', unconfigured: '尚未配置总额' } as Record<string,string>)[budget.state] ?? budget.state}</b></div></div> : null}
-    {editable && budget ? <form className="lumo-governance-form lumo-cluster-form" aria-label="预算配置" onSubmit={submit}>
+    {budget?.remaining != null && budget.total != null ? <BudgetForecast total={budget.total} remaining={budget.remaining} overdraft={budget.overdraft} softLimit={budget.softLimit} /> : null}
+    {editable && budget ? <form className="lumo-governance-form lumo-cluster-form lumo-budget-form" aria-label="预算配置" onSubmit={submit}>
       <label>预算操作<select aria-label="预算操作" value={mode} disabled={busy || conflict} onChange={event => { setMode(event.target.value as 'adjust' | 'reset'); setConfirm(false) }}><option value="adjust" disabled={budget.total === null}>期中调整</option><option value="reset">重置本期预算</option></select></label>
       <label>总额（tokens）<input aria-label="预算总额" type="number" min="0" step="1" value={total} required disabled={busy || conflict} onChange={event => setTotal(event.target.value)} /></label>
       <label>软限额（tokens）<input aria-label="预算软限额" type="number" min="0" step="1" value={soft} required disabled={busy || conflict} onChange={event => setSoft(event.target.value)} /></label>
       <label>透支额度（tokens）<input aria-label="预算透支额度" type="number" min="0" step="1" value={overdraft} required disabled={busy || conflict} onChange={event => setOverdraft(event.target.value)} /></label>
       {mode === 'reset' ? <label className="lumo-cluster-checkbox"><input type="checkbox" checked={confirm} disabled={busy || conflict} onChange={event => setConfirm(event.target.checked)} />确认重置本期剩余额度</label> : null}
-      <div className="lumo-form-actions"><button type="submit" className="lumo-primary" disabled={busy || conflict || mode === 'reset' && !confirm}>{busy ? '处理中…' : '保存预算'}</button></div>
+      <div className="lumo-form-actions"><button type="submit" className="lumo-button lumo-primary" disabled={busy || conflict || mode === 'reset' && !confirm}>{busy ? '处理中…' : '保存预算'}</button></div>
     </form> : null}
   </section>
 }

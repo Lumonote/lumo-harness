@@ -1,0 +1,7 @@
+.lumo-run-tree>.lumo-list-window,.lumo-run-history,.lumo-run-history-summary,.lumo-run-tree>.lumo-diff-review{grid-column:1/-1;min-width:0}
+.lumo-run-history,.lumo-run-tree-detail>.lumo-run-history-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.lumo-run-history input,.lumo-run-history select{min-width:0;max-width:100%;padding:6px 8px;font:inherit;color:var(--lumo-ink);background:var(--lumo-panel);border:1px solid var(--lumo-line);border-radius:var(--lumo-radius-sm)}
+.lumo-run-history input{flex:1 1 160px}
+.lumo-run-history select{flex:0 1 auto}
+.lumo-run-history-summary{margin:0;color:var(--lumo-muted);line-height:1.5}
+.lumo-run-tree-detail .lumo-run-parent{padding:0;border:none;color:var(--lumo-cyan);background:none;text-decoration:underline;cursor:pointer;overflow-wrap:anywhere;text-align:left}

@@ -24,13 +24,75 @@ Istio SDS 管理，不应创建或挂载通用私钥 Secret。上线前还应启
 | `compose.minio-source.yml` | 服务器单例 / 集群 | Docker Compose 构建覆盖文件 | 未指定 `LUMO_MINIO_IMAGE` 时，从固定 MinIO 源码版本构建本地镜像 |
 | `compose.control-plane.bundle.yml` | 服务器单例 / 集群 | Docker Compose 基础文件 | 10 个控制面 API 进程共用一个 `api-bundle` 容器和镜像 |
 | `compose.standalone.yml` | 服务器单例 | Docker Compose 形态覆盖 | 将 10 个 API、单实例调度与协作进程合并到 `api-bundle`，另运行 DSH Web |
+| `dev-stack.sh` | 服务器开发 | 本地 Docker Compose 项目 | 以独立项目名、凭据文件和宿主端口运行 Standalone 开发栈 |
 | `compose.cluster.yml` | 服务器集群 | Docker Compose 形态覆盖 | 声明集群专属中间件、DSH Web、策略与模型服务；共享组件只覆盖差异项 |
 | `compose.cluster.compact.yml` | Cluster 默认开发 | Compose 叠加文件 | `api-bundle` 内运行 `scheduler-0` 和 `collaborator-0`，每个执行集群的 DSH bundle 另运行一个 Scheduler |
+| `compose.cluster.single.yml` | Cluster 单执行节点体验 | Compose 叠加文件 | 10 个容器；一个调度器、一个协作进程、一个 Web、一个执行节点，知识向量存入 PostgreSQL |
 | `compose.models.standalone.yml` / `compose.models.cluster.yml` / `compose.models.cluster.compact.yml` | 原生模型配置 | Compose 可选叠加文件 | 按形态挂载官方 home patch，并注入原生供应商凭据环境文件 |
 | `compose.cluster.devices.yml` | Cluster 设备接入 | Compose 叠加文件 | 独立设备 TLS 监听、服务端证书和设备签发 CA 挂载 |
 | `helm/` | Cluster | 生产 | 控制面服务 Helm chart、健康探针和依赖配置 |
 | `compose.local.yml` | Legacy Local-lite | 本地 | 仅开发/CI：PG + Redis + Embedding，不作为产品发行包 |
 | `migrations/` + `migrate.sh` | — | — | 版本化平台迁移记录与执行入口 |
+
+## 隔离的服务器开发栈
+
+`dev-stack.sh` 用独立的 `lumo-platform-dev` Compose 项目启动 Standalone 服务端开发拓扑，
+因此可以和常规 `lumo-platform` 部署并行运行；本地桌面单机仍使用 SQLite，不需要 Docker。
+从仓库根目录运行：
+
+```sh
+./platform/deploy/dev-stack.sh up -d --build
+./platform/deploy/dev-stack.sh ps
+./platform/deploy/dev-stack.sh logs -f dsh-node
+./platform/deploy/dev-stack.sh config
+./platform/deploy/dev-stack.sh smoke
+./platform/deploy/dev-stack.sh down
+```
+
+首次运行会在 `platform/deploy/.env.dev.local` 创建仅当前用户可读写的随机开发凭据文件，
+该文件受 `.gitignore` 忽略。可用 `LUMO_ENV_FILE=/绝对路径/dev.env` 指定已有文件；
+相对路径按当前工作目录解析。`LUMO_COMPOSE_EXTRA_FILES` 与 `up.sh` 一样接受冒号分隔的
+Compose 覆盖文件，并会在 `ps`、`logs`、`config` 和 `down` 时复用。
+
+开发栈默认使用单独的宿主端口：Web `14173`，控制面 `28080` 起，PostgreSQL `25432`、
+Redis `26379`、MinIO `29000/29001`、RocketMQ `29876` 和 Nacos `28848`。可在启动前通过
+`compose.standalone.yml` 中相应的 `LUMO_STANDALONE_*_HOST_PORT` 变量或
+`LUMO_CONSOLE_PORT` / `LUMO_PROMETHEUS_PORT` 调整端口。
+
+`down` 默认保留此开发项目的数据卷；只有显式运行 `./platform/deploy/dev-stack.sh down --volumes`
+才会删除该项目的卷和本地数据。
+
+`smoke` 适用于已经启动的开发栈：等待当前 Compose 项目的服务进入 running/healthy，再从渲染后
+的配置读取实际发布端口并逐个请求控制面 `/healthz`。因此自定义 `LUMO_STANDALONE_*_HOST_PORT`
+覆盖值会被真实使用。
+
+## 单节点 Docker 功能体验
+
+```sh
+LUMO_CLUSTER_TOPOLOGY=single ./platform/deploy/up.sh cluster -d --build
+LUMO_CLUSTER_TOPOLOGY=single ./platform/deploy/smoke-cluster.sh
+LUMO_CLUSTER_TOPOLOGY=single ./platform/deploy/probes-cluster.sh
+```
+
+需要 Docker Compose 2.24.4 或更新版本。可通过 `LUMO_ENV_FILE=/绝对路径/runtime.env`
+给上述命令指定同一份环境文件，避免把令牌写入命令行或提交到仓库。
+入口为 `http://127.0.0.1:4173/auth/login`；开发默认账号 `admin`，密码
+`lumo-admin-123`。模型供应商仍需在原生 Settings 配置。
+服务器 Web 统一使用 Lumo 平台登录和用户中心；启动配置关闭 Harness 账号界面、
+账号通知和自动凭据引导，模型设置仍可用。内部 Host 认证由平台代理在服务端完成会话交接。
+
+此拓扑保持 `cluster` 产品形态，所有服务单实例，API 容器内包含 10 个 API、1 个
+Scheduler 和 1 个 Collaborator；Web 负责入口与路由，`cluster-a-dsh-1` 负责执行。
+保留 PG/pgvector、Redis、MinIO、RocketMQ、Nacos、OPA、TEI embedding；关闭
+Milvus、etcd、TEI rerank、Vault、Prometheus，向量检索使用 PG，OAuth 连接器关闭。
+仍可体验集群功能，但没有多节点故障切换和独立重排。首次启动 TEI 需要下载模型，
+健康检查通过前知识检索尚不可用。本机 TEI 默认每批最多 1024 tokens，超长输入自动
+截断，避免 bge-m3 的默认大批次预热耗尽 8 GiB Docker VM；长文档应先切块。
+切换已有 full/compact 拓扑前先停止旧容器；
+本档不激活旧副本，命名数据卷继续保留。完整跨集群故障演练使用 full 拓扑。
+
+`python3 platform/deploy/tests/test_single_cluster_deployment.py -v` 验证实际渲染的
+服务集合、依赖闭包、执行节点与权限配置。
 
 ## 桌面设备 TLS 接入
 
@@ -114,6 +176,11 @@ LUMO_COMPOSE_EXTRA_FILES=platform/deploy/compose.models.cluster.compact.yml \
 
 # 集群 full：Web 和四个独立 DSH 容器
 LUMO_CLUSTER_TOPOLOGY=full \
+  LUMO_COMPOSE_EXTRA_FILES=platform/deploy/compose.models.cluster.yml \
+  ./platform/deploy/up.sh cluster -d
+
+# 集群 single：同一模型 overlay，仅 Web 和唯一执行节点会启动
+LUMO_CLUSTER_TOPOLOGY=single \
   LUMO_COMPOSE_EXTRA_FILES=platform/deploy/compose.models.cluster.yml \
   ./platform/deploy/up.sh cluster -d
 ```
@@ -239,6 +306,17 @@ Docker daemon 可达性、Compose 渲染、必需拓扑、控制面令牌和 Reg
 `smoke-cluster.sh` 会自动运行基础预检。因此没有 Docker socket 权限或缺失部署变量时，会在
 读取容器状态之前以具体的前置条件失败，而不是将其误报为应用故障。
 
+Standalone 启动后可运行服务器单例验收：
+
+```sh
+bash ./platform/deploy/smoke-standalone.sh
+```
+
+该脚本使用与 `up.sh standalone` 相同的 Compose 文件和可选覆盖，检查容器健康状态以及控制面
+HTTP `/healthz`。Cluster smoke 与行为探针也从 `docker compose config --format json` 读取渲染后的
+宿主端口。探针服务资格由各 Compose 服务的 `lumo.probe.targets` 标签显式声明；不能仅凭端口号
+推断控制面身份（例如 RocketMQ HTTP Proxy 的容器端口也是 8081）。
+
 ### 启动前自动确保 DSH 源码
 
 优先使用包装脚本启动。根目录不存在 `deepseek-harness/` 时，它会从
@@ -295,30 +373,24 @@ Cluster 全部容器启动后执行统一冒烟验收；脚本会等待全部服
 ./platform/deploy/probes-cluster.sh
 ```
 
-- **目标端从拓扑派生，不写名单。** 探针集合来自共享文件、API bundle、cluster 形态和
-  compact overlay 中容器端口落在控制面段（默认 `8080-8099`）的逻辑服务。脚本会将物理
-  bundle 端口映射回 edge-gateway、Scheduler 等逻辑名。新增一个控制面服务会自动多一条探针，删掉/改名会
-  报 `probe-targets-not-derived` 而不是静默少跑一条。`probes-cluster-verify.sh` 会用
-  写死的期望条数（cluster compact 14 / standalone 12）与它对照，并验证「容器端口挪出控制面段
-  就跟着少一条」。
+- **目标端从拓扑派生，不写运行时端口名单。** Compose 服务通过 `lumo.probe.targets` 标签
+  声明需要检查的逻辑服务名和容器端口；实际宿主端口从 profile 过滤后的 Compose 合并渲染结果
+  读取。探针资格不再靠端口范围猜测，因此 RocketMQ HTTP Proxy 的 8081 不会误入控制面探针。
+  新增控制面服务时应同步添加标签；`probes-cluster-verify.sh` 和渲染模型测试以写死的期望集合
+  拦截漏配、误配或拓扑漂移。缺少所有探针声明时会报
+  `probe-targets-not-derived`，而不是静默少跑一条。`probes-cluster-verify.sh` 会用
+  写死的期望集合（cluster compact 14 / standalone 12）与它对照，并验证更改声明目标的容器端口
+  会使对应探针消失。
 - **区分「服务没起来」与「服务起来了但行为不对」。** 前者是 curl 传输错误
   （exit 7/28/6），后者是 HTTP 2xx/4xx/5xx。两者退出码都非零，所以报出来的是**分类文案**
   而不是状态码本身——这是「容器 up 但接口答得不对」这类故障唯一能被看见的地方。
-- **探的是行为，不是存在性。** `edge-gateway → terminal-gateway` 端到端链路、
-  `/v1/routes` 路由表非空、`/v1/terminals/<ref>/presence` 返回 `presence` 键、以及
+- **探的是行为，不是存在性。** 终端路由的用户会话校验、
+  `/v1/routes` 路由表非空、`/v1/terminals/<ref>/presence` 拒绝缺少身份的请求、以及
   三个「装配证据」指标（`lumo_flow_lineage_projector_enabled` /
   `lumo_scheduler_task_migrations_total` / `lumo_session_control_forced_releases_total`）。
   指标要断言的是**序列存在**而不是取值——取值为 0 也可能是装配好了但还没触发，而不存在
   只可能是这份二进制没带上这个特性。
-- **「正确」可能不止一种形状，判据要写全。** 端到端链的终态取决于 terminal-gateway
-  有没有事件源：未配时回 `503 no_event_source`（诚实，不伪造空历史），已配时普通 GET
-  在 WebSocket 握手处被正确地拒为 `400`。两种都算通过；真正要抓的是**非 WS 请求拿到
-  2xx**——那才是 §8.2 禁止的「伪造空历史」。把判据写成「必须是 503」会让探针在**接线
-  推进的那一刻**对着一个正确的部署报红，而下一个人通常会把探针改坏而不是去查接线。
-
-  同一类「诚实不可用不算缺陷」还出现在 flows：未配血缘时读查询面回
-  `503 lineage_not_configured` 而不是用空列表冒充「没有血缘」——探针对此查的是
-  `/metrics` 里那条投影器序列在不在，而不是去要求它可用。
+- 默认探针要求 Edge 返回 `401 edge_identity`，直连终端服务仅携带控制面令牌时返回 `403 terminal_identity_required`。提供 `LUMO_PROBE_SESSION_TOKEN` 和 `LUMO_PROBE_SESSION_REF` 后，探针 1 会通过 Edge 查询该用户拥有的活动会话，核对会话 ID 和在线列表。默认结果不包含登录后的转发验收。
 
 可用 `LUMO_PROBE_TOPOLOGY` / `LUMO_PROBE_TIMEOUT_SECONDS` / `LUMO_PROBE_METRIC_ATTEMPTS`
 调整被测拓扑与等待。缺 `LUMO_CONTROL_PLANE_TOKEN` 时以退出码 64 点名缺失变量。
@@ -402,16 +474,20 @@ OpenDesign 提供 artifact-first 的设计/原型工作流；Archify 提供可�
 `platform/upstream/skill-sources.json`。这些适配器不会运行 `ruflo init`、修改仓库级指令文件，
 也不会在服务启动时下载上游代码。
 
+Edge 默认用直连地址限流和转发。经过反向代理时可将 `LUMO_TRUSTED_PROXIES` 设置为逗号分隔的代理 CIDR。网关从右向左核对转发链，遇到首个非代理地址即停止，格式错误时使用直连地址。
+
 ### 终端订阅、重连与在线心跳
 
-连接 `GET /v1/terminals/{session}` 并完成 WebSocket 升级后，终端先发送能力声明。
+通过 Edge 提交用户会话，网关按 `session_owners` 的活动状态、用户和租户校验事件流与在线列表。连接 `GET /v1/terminals/{session}` 并完成 WebSocket 升级后，终端先发送能力声明。
 在 `capability_negotiated` 响应中读取 `presence_heartbeat_ms`。默认在线有效期 30 秒，建议心跳间隔 10 秒。
 空闲的浏览器客户端可定期发送 `{"action":"heartbeat"}`。网关回复 `heartbeat_ack`，其中
 `presence_active` 表示当前连接是否仍持有这条在线记录。使用原生 WebSocket Ping 的客户端也可以续期。
-同一网关上，同一会话中的相同 `terminal_id` 以最后注册的连接为准。在线列表按网关实例维护。
+多个网关共用 PostgreSQL 在线列表，同一会话中相同 `terminal_id` 以最后注册的连接为准。过期或被替换的连接必须重新登记。分片消息的累计大小受 `LUMO_WS_MAX_FRAME` 限制，默认 1 MiB。
+
+`claim_control` 携带协商响应中的一次性 `control_challenge`、`terminal_id`、Unix 秒 `issued_at` 及原有身份和签名字段。每次尝试后使用 `control_claim_result` 返回的新挑战值，重连后重新协商。签名方按 `policy.Sign` 的 v2 JSON 数组顺序计算 HMAC-SHA256。签发时间最多早于网关 60 秒或晚 5 秒。声明人必须是该连接的会话所有者，角色须来自可信身份，OPA 仍须允许操作。
 
 客户端在处理完每条 `session_event` 后，按会话保存外层 `cursor` 字符串，重连时原样传入 `?cursor=`。
-`cursor` 是 `event.seq` 的精确十进制表示，浏览器可用它保存完整的 64 位序号。首次连接省略游标即可。
+`cursor` 是 `event.seq` 的精确十进制表示，浏览器可用它保存完整的 64 位序号。首次连接省略游标将包含序号 0，显式 `cursor=0` 只补发序号大于 0 的历史。
 生产网关从 PostgreSQL 按每页 256 条补发历史，直至订阅建立时已落盘的最大序号。
 超过 50,000 条的积压也能使用原游标恢复。回放期间可继续发心跳，新追加的事件在回放结束后按序推送。
 滚动重启时，网关停止接受新升级并关闭当前连接；排空期间发起的握手可能收到 HTTP 503。

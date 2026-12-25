@@ -37,3 +37,12 @@ describe('seam identity assertion', () => {
     expect(() => issueIdentityAssertion(claims, { ...config, secret: 'too-short' }, 1_000)).toThrow('at least 32 bytes')
   })
 })
+
+it('retires the old HMAC key and rejects ambiguous rotation configuration', () => {
+  const next = { ...config, kid: 'new', secret: 'c'.repeat(32) }
+  const old = issueIdentityAssertion(claims, config, 100)
+  expect(verifyIdentityAssertion(old, { ...next, previous: { secret: config.secret } }, 102)).toEqual(claims)
+  expect(() => verifyIdentityAssertion(old, next, 102)).toThrow('signature')
+  expect(() => verifyIdentityAssertion(old, { ...next, previous: { kid: 'new', secret: config.secret } }, 102)).toThrow('distinct')
+  expect(() => verifyIdentityAssertion(old, { ...next, previous: { secret: 'weak' } }, 102)).toThrow('32 bytes')
+})

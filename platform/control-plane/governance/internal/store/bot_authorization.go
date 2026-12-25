@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS governance_bot_grants (
  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(realm,channel,subject,team_id,project_id,agent_id,capability)
 );
 ALTER TABLE governance_bot_grants DROP CONSTRAINT IF EXISTS governance_bot_grants_capability_check;
-ALTER TABLE governance_bot_grants ADD CONSTRAINT governance_bot_grants_capability_check CHECK(capability IN ('delegation.create','computer-use.request'));
+ALTER TABLE governance_bot_grants ADD CONSTRAINT governance_bot_grants_capability_check CHECK(capability IN ('delegation.create','computer-use.request','agent.trigger','agent.ci-repair','agent.ci-result'));
 `
 
 type BotSubject struct {
@@ -70,7 +70,7 @@ func (s *Store) UpsertBotGrant(ctx context.Context, value BotGrant) (BotGrant, e
 			return BotGrant{}, fmt.Errorf("invalid Bot team grant")
 		}
 	}
-	if (value.Capability != "delegation.create" && value.Capability != "computer-use.request") || value.SubjectRevision < 1 || value.PresetRevision < 1 || (value.Status != "active" && value.Status != "revoked") {
+	if !ValidBotCapability(value.Capability) || value.SubjectRevision < 1 || value.PresetRevision < 1 || (value.Status != "active" && value.Status != "revoked") {
 		return BotGrant{}, fmt.Errorf("invalid Bot capability")
 	}
 	err := s.pool.QueryRow(ctx, `INSERT INTO governance_bot_grants(realm,channel,subject,team_id,captain_session_ref,team_revision,team_owner_user_id,project_id,agent_id,capability,status,subject_user_id,subject_revision,preset_revision)

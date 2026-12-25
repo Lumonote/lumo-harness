@@ -12,6 +12,7 @@
  *    端口的人（§5.4.1 的强制过滤在 Provider 侧只过滤「传进来的 realm」）。
  */
 import { capabilityUnavailable, invalid } from '../../../shared/seam-contracts/errors.ts'
+import { assertMemoryRankRequest, type KnowledgeMemoryRanker, type MemoryRankRequest } from '../../../shared/seam-contracts/knowledge-memory.ts'
 import type {
   KnowledgeIngest,
   KnowledgeLibraryManager,
@@ -40,6 +41,14 @@ export interface MethodSpec {
 }
 
 const KNOWLEDGE_METHODS: Record<string, MethodSpec> = {
+  rankMemoryCandidates: {
+    arity: 1,
+    realms(args) {
+      try { assertMemoryRankRequest(args[0]) } catch { throw invalid('invalid memory rank request') }
+      return [args[0].realm]
+    },
+    roles(args) { return (args[0] as MemoryRankRequest).roles },
+  },
   ingest: {
     arity: 1,
     realms(args) {
@@ -175,6 +184,11 @@ export function methodSpec(seam: SeamName, method: string): MethodSpec {
 /** 显式派发（白名单的实现面）。参数已由 {@link methodSpec} 校验过结构。 */
 export function callKnowledge(seam: KnowledgeSeam, method: string, args: unknown[]): Promise<unknown> {
   switch (method) {
+    case 'rankMemoryCandidates': {
+      const ranker = seam as KnowledgeSeam & Partial<KnowledgeMemoryRanker>
+      if (typeof ranker.rankMemoryCandidates !== 'function') throw capabilityUnavailable('本节点未挂载记忆候选语义排序')
+      return ranker.rankMemoryCandidates(args[0] as MemoryRankRequest)
+    }
     case 'ingest': return seam.ingest(args[0] as KnowledgeIngest)
     case 'query': return seam.query(args[0] as KnowledgeQuery)
     case 'remove': return seam.remove(args[0] as string, args[1] as string)

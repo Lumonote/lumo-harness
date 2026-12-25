@@ -1,3 +1,4 @@
+import { PgQualityEvidence } from './quality-evidence.ts'
 /**
  * MeteringSeam 的 PostgreSQL 实现（§6.4 + 评审 N3 并行预算树）。
  * 语义与契约（shared/seam-contracts/metering.ts）一致：
@@ -7,6 +8,8 @@
  * 树扣减原子性：本实现以 PG 事务完成；分布式的 RocketMQ 事务消息在 P2 接入（铁律 5）。
  */
 import pg from 'pg'
+import { DurableMeter, SETTLEMENT_DDL } from './settlement.ts'
+import { PgMeterDelegations } from './delegations.ts'
 import type { ModelRateQuote, SessionModelBillingRoute } from '../../../shared/seam-contracts/model-billing.ts'
 import { configureProjectBudget, readProjectBudget, PROJECT_BUDGET_DDL } from './project-budget.ts'
 import type { ProjectBudgetChange, ProjectBudgetIdentity } from '../../../shared/seam-contracts/project-budget.ts'
@@ -127,6 +130,14 @@ ALTER TABLE budget_trees ADD COLUMN IF NOT EXISTS budget_total BIGINT;
 ALTER TABLE budget_trees ADD COLUMN IF NOT EXISTS soft_limit   BIGINT;
 ALTER TABLE budget_trees ADD COLUMN IF NOT EXISTS overdraft    BIGINT;
 
+ALTER TABLE IF EXISTS usage_ledger ADD COLUMN IF NOT EXISTS realm TEXT;
+DO $$
+BEGIN
+  IF to_regclass('usage_ledger') IS NOT NULL THEN
+    CREATE INDEX IF NOT EXISTS usage_ledger_realm_tokens_ts_idx
+      ON usage_ledger (realm, ts DESC) WHERE cost_type = 'llm.tokens';
+  END IF;
+END $$;
 -- 事件幂等键（设计说明 2026-08-26 §2）：存量行 NULL 不迁移——历史行不用假数据回填；
 -- UNIQUE 允许多个 NULL，既有行不受约束。unique index 而非列级 UNIQUE，便于
 -- ON CONFLICT (event_key) 唯一地命中。
@@ -144,6 +155,9 @@ CREATE INDEX IF NOT EXISTS idx_usage_outbox_unpublished
 
 export class PgMeteringSeam implements MeteringSeam, ScopeCapSeam {
   private pool: pg.Pool
+  readonly qualityEvidence: PgQualityEvidence
+  readonly durable: DurableMeter
+  readonly delegations: PgMeterDelegations
   /** drainOnce 单实例内不并发重入（定时间隔小于一轮搬运时长时的压车），同 GraphProjector */
   private running = false
   /**
@@ -159,6 +173,9 @@ export class PgMeteringSeam implements MeteringSeam, ScopeCapSeam {
 
   constructor(connectionString: string) {
     this.pool = new pg.Pool({ connectionString })
+    this.durable = new DurableMeter(this.pool, stateOfTree)
+    this.qualityEvidence = new PgQualityEvidence(this.pool)
+    this.delegations = new PgMeterDelegations(this.pool)
   }
 
   /** Explicit dynamic routes fail closed. Read a fresh quote from the gateway's
@@ -172,6 +189,34 @@ export class PgMeteringSeam implements MeteringSeam, ScopeCapSeam {
     const inputPerMtok = Number(row.price_in_per_mtok), outputPerMtok = Number(row.price_out_per_mtok)
     if (![inputPerMtok, outputPerMtok].every(value => Number.isFinite(value) && value >= 0)) throw new Error('metering: approved model rate is invalid')
     return Object.freeze({ ...route, inputPerMtok, outputPerMtok })
+  }
+
+  async nativeAvailable(id: string): Promise<boolean> {
+    const row = (await this.pool.query('SELECT circuit_until IS NULL OR circuit_until<=now() available FROM llm_native_circuits WHERE id=$1', [id])).rows[0]
+    return row?.available !== false
+  }
+  async nativeOutcome(id: string, failed: boolean, latencyMs?: number): Promise<void> {
+    await this.pool.query(`INSERT INTO llm_native_circuits(id,failures,latency_ms) VALUES($1,$2,CASE WHEN $2=0 THEN $3::double precision ELSE NULL END)
+      ON CONFLICT(id) DO UPDATE SET failures=CASE WHEN $2=0 THEN 0 ELSE llm_native_circuits.failures+1 END,
+      circuit_until=CASE WHEN $2=0 THEN NULL WHEN llm_native_circuits.failures+1>=3 THEN now()+interval '30 seconds' ELSE llm_native_circuits.circuit_until END,
+      latency_ms=CASE WHEN $2=0 AND $3::double precision IS NOT NULL THEN coalesce(llm_native_circuits.latency_ms*0.8+$3*0.2,$3) ELSE llm_native_circuits.latency_ms END`, [id, failed ? 1 : 0, latencyMs ?? null])
+  }
+
+  async nativeLatency(id: string): Promise<number> {
+    const row = (await this.pool.query('SELECT latency_ms FROM llm_native_circuits WHERE id=$1', [id])).rows[0]
+    return row?.latency_ms == null ? Number.POSITIVE_INFINITY : Number(row.latency_ms)
+  }
+
+  async dispatchRates(model: string): Promise<{ rateIn: number; rateOut: number } | undefined> {
+    try {
+      const row = (await this.pool.query('SELECT price_in_per_mtok,price_out_per_mtok FROM llm_providers WHERE model=$1 AND enabled', [model])).rows[0]
+      if (!row) return undefined
+      const rateIn = Number(row.price_in_per_mtok), rateOut = Number(row.price_out_per_mtok)
+      return [rateIn, rateOut].every(n => Number.isFinite(n) && n >= 0) ? { rateIn, rateOut } : undefined
+    } catch (e) {
+      if ((e as { code?: string }).code === '42P01') return undefined
+      throw e
+    }
   }
 
   /**
@@ -205,8 +250,8 @@ export class PgMeteringSeam implements MeteringSeam, ScopeCapSeam {
     if (value === null && !this.warnedModels.has(model)) {
       this.warnedModels.add(model)
       // eslint-disable-next-line no-console
-      console.warn(`metering: llm_providers 里没有模型 ${model} 的费率，agent 发起的调用成本将记为 0；` +
-        '补一行费率即可让历史之后的调用恢复计量（已入账的行不改写——台账是 append-only）')
+      console.warn(`metering: llm_providers 里没有模型 ${model} 的费率，调用将保留待结算记录；` +
+        '补充费率与账单证据后由授权核对入口结算')
     }
     return value ?? undefined
   }
@@ -214,6 +259,7 @@ export class PgMeteringSeam implements MeteringSeam, ScopeCapSeam {
   async init(): Promise<void> {
     await this.pool.query(METERING_DDL)
     await this.pool.query(METERING_MIGRATIONS)
+    await this.pool.query(SETTLEMENT_DDL)
     await this.pool.query(PROJECT_BUDGET_DDL)
   }
 
@@ -307,12 +353,12 @@ export class PgMeteringSeam implements MeteringSeam, ScopeCapSeam {
    * 成本会**静默分叉**（同一笔调用在网关侧与节点侧报出不同的价）。各自的测试钉住自己的
    * 结果，所以这条注释的作用是让人在改任一处时想到另一处。
    *
-   * 拿不到费率时返回 0，**不猜价**：编一个默认费率会让成本看起来有了，而它是错的，
+   * 拿不到费率时返回 undefined 并持久化待结算，**不猜价**：编一个默认费率会让成本看起来有了，而它是错的，
    * 且错得没有任何痕迹。「为什么是 0」由 `ratesFor` 只抱怨一次。
    */
-  private async costOf(record: MeterRecord): Promise<number> {
+  private async costOf(record: MeterRecord): Promise<number | undefined> {
     const rates = await this.ratesFor(record.model)
-    if (!rates) return 0
+    if (!rates) return undefined
     const input = record.inputTokens
     const output = record.outputTokens
     let cost: number
@@ -336,6 +382,7 @@ export class PgMeteringSeam implements MeteringSeam, ScopeCapSeam {
     // 合并两者的后果是「没人算过价的账」在台账里与「价格真的是零的账」长得一样，
     // 而前者需要有人去补费率。
     const costUsd = record.costUsd ?? await this.costOf(record)
+    if (costUsd === undefined) { await this.durable.importUnpriced(record); return }
     const client = await this.pool.connect()
     try {
       await client.query('BEGIN')
@@ -630,7 +677,7 @@ export class PgMeteringSeam implements MeteringSeam, ScopeCapSeam {
 
 /** `usage_ledger` 的原始行形状。 */
 interface LedgerRow {
-  user_id: string; dept_id: string; role: string; project_id: string
+  realm: string | null; user_id: string; dept_id: string; role: string; project_id: string
   agent_id: string; component_id: string; feature: string; session_ref: string
   model: string | null; tokens: number | string | null
   cost_type: string; cost_usd: number | string
@@ -658,16 +705,7 @@ async function batchInsertLedger(
   const values: string[] = []
   const params: unknown[] = []
   for (const { e, eventKey, ts } of rows) {
-    values.push(
-      `($${params.length + 1},$${params.length + 2},$${params.length + 3},$${params.length + 4},` +
-      `$${params.length + 5},$${params.length + 6},$${params.length + 7},$${params.length + 8},` +
-      `$${params.length + 9},$${params.length + 10},$${params.length + 11},$${params.length + 12},` +
-      `$${params.length + 13},$${params.length + 14},$${params.length + 15},$${params.length + 16},` +
-      `$${params.length + 17},$${params.length + 18})`,
-    )
-    // 每一行固定 18 个参数：列数每变一次，这里必须有意识改一次（生成列数与
-    // this push 数不符会在插入时以「参数数量不匹配」响亮失败——不会被静默错过）
-    params.push(
+    const row = [
       ts,   // 事件时刻（outbox.ts），不是投影时刻（不变式②）
       e.context.userId, e.context.deptId, e.context.role, e.context.projectId,
       e.context.agentId, e.context.componentId, e.context.feature, e.context.sessionRef,
@@ -675,8 +713,11 @@ async function batchInsertLedger(
       // 非 token 类型的 tokens 列写 0 而不是 NULL：既有的 SUM(tokens) 报表遇到 NULL
       // 会得到 NULL 而不是原来的数，那是一次静默的报表回归
       e.tokens ?? 0,
-      e.costType, e.costUsd, e.traceId, e.emitter, e.qty, e.unit, eventKey,
-    )
+      e.costType, e.costUsd, e.traceId, e.emitter, e.qty, e.unit, eventKey, e.context.realm ?? null,
+    ]
+    if (row.length !== USAGE_LEDGER_COLUMNS.length - 1) throw new Error('用量台账列与参数数量不一致')
+    values.push('(' + row.map((_, i) => '$' + (params.length + i + 1)).join(',') + ')')
+    params.push(...row)
   }
   await client.query(
     `INSERT INTO usage_ledger
@@ -744,6 +785,7 @@ function rowToEvent(r: LedgerRow): CostEvent {
   }
   const e: CostEvent = {
     context: {
+      ...(r.realm ? { realm: r.realm } : {}),
       userId: r.user_id, deptId: r.dept_id, role: r.role, projectId: r.project_id,
       agentId: r.agent_id, componentId: r.component_id, feature: r.feature,
       sessionRef: r.session_ref,

@@ -29,6 +29,37 @@ CREATE INDEX IF NOT EXISTS session_owners_owner_idx ON session_owners (realm, ow
 CREATE INDEX IF NOT EXISTS session_owners_project_idx ON session_owners(realm,owner_user_id,project_id,session_ref) WHERE state='active';
 `
 
+const sessionControllerDDL = `
+CREATE TABLE IF NOT EXISTS session_controllers (
+ session_ref TEXT NOT NULL, user_id TEXT NOT NULL, commands TEXT[] NOT NULL,
+ PRIMARY KEY(session_ref,user_id)
+);
+`
+
+// ControlActors returns the active owner plus explicitly delegated actors for
+// this command. Every grant is scoped through the active session owner row.
+func (s *Store) ControlActors(ctx context.Context, ref, realm, command string) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `
+ SELECT owner_user_id FROM session_owners WHERE session_ref=$1 AND realm=$2 AND state='active'
+ UNION
+ SELECT c.user_id FROM session_controllers c JOIN session_owners o ON o.session_ref=c.session_ref
+ WHERE c.session_ref=$1 AND o.realm=$2 AND o.state='active' AND $3=ANY(c.commands)
+ ORDER BY 1`, ref, realm, command)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	actors := make([]string, 0, 4)
+	for rows.Next() {
+		var actor string
+		if err := rows.Scan(&actor); err != nil {
+			return nil, err
+		}
+		actors = append(actors, actor)
+	}
+	return actors, rows.Err()
+}
+
 var ErrOwnerConflict = errors.New("session owner creation conflict")
 var ErrOwnerInvalid = errors.New("invalid session owner request")
 

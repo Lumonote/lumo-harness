@@ -302,3 +302,41 @@ func TestAggregateHandlerOmitsProjectID(t *testing.T) {
 		t.Errorf("未指定 project_id 时透传了 %q，期望空串（全部项目）", src.proj)
 	}
 }
+
+type scopedLedger struct {
+	fakeSource
+	scope string
+}
+
+func (l *scopedLedger) AggregateTokens(_ context.Context, _, _, realm string) (TokenUsageAggregates, error) {
+	l.calls++
+	l.scope = realm
+	return TokenUsageAggregates{Daily: []DailyTokenUsage{{Day: "2026-03-01", TokenUsageTotals: TokenUsageTotals{Tokens: 3}}}}, nil
+}
+
+func TestTokenUsageBoundToAccount(t *testing.T) {
+	for _, tc := range []struct {
+		role, realm, extra, want string
+		status                   int
+	}{
+		{"realm_admin", "r1", "", "r1", 200}, {"viewer,admin", "r2", "", "r2", 200},
+		{"realm_admin,platform_admin", "r1", "", "", 200}, {"viewer", "r1", "", "", 403},
+		{"realm_admin", "", "", "", 403}, {"realm_admin", "r1", "&realm=r2", "", 400},
+		{"platform_admin", "r1", "&from=2026-03-02", "", 400},
+	} {
+		src := &scopedLedger{}
+		req := httptest.NewRequest(http.MethodGet, "/v1/usage/tokens?from=2026-03-01&to=2026-03-01"+tc.extra, nil)
+		req.Header.Set("X-Lumo-User", "user")
+		req.Header.Set("X-Lumo-Realm", tc.realm)
+		req.Header.Set("X-Lumo-Roles", tc.role)
+		w := httptest.NewRecorder()
+		mustService(t, src).TokenUsageHandler()(w, req)
+		if w.Code != tc.status || src.scope != tc.want || (src.calls == 1) != (tc.status == 200) || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%+v: status %d scope %q calls %d", tc, w.Code, src.scope, src.calls)
+		}
+		var body TokenUsageResponse
+		if tc.status == 200 && (json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Realm != tc.want || body.Totals.Tokens != 3) {
+			t.Fatalf("unexpected report: %v", w.Body)
+		}
+	}
+}

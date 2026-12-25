@@ -30,6 +30,16 @@ function mount(status = disabled, selected = true, strict = false) {
 async function settled() { await act(async () => {}) }
 
 describe('computer operation panel', () => {
+  it('authorizes an explicitly selected group member instead of the retained native conversation', async () => {
+    const test = mount()
+    test.view.rerender(<ComputerUsePanel onClose={test.onClose} member={{ id: 'acp-member', title: '群组 · 执行成员' }} />)
+    await settled()
+    expect(screen.getByText('群组 · 执行成员')).toBeTruthy()
+    test.fetchMock.mockResolvedValueOnce(Response.json({ ...ready, authorizedSessionId: 'acp-member' }))
+    fireEvent.click(screen.getByRole('button', { name: '允许当前对话操作电脑' }))
+    await settled()
+    expect(test.fetchMock).toHaveBeenLastCalledWith('/lumo/api/computer-use/enable', expect.objectContaining({ body: JSON.stringify({ sessionId: 'acp-member', controlRevision: 0 }) }))
+  })
   it('rejects malformed status instead of offering authorization', async () => {
     mount({ ...disabled, phase: 'unknown' } as unknown as ComputerUseStatus)
     await settled()

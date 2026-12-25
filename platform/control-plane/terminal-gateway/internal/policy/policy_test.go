@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeEvaluator 是 Evaluator 的测试替身：allow / err 由构造参数决定，不发真实网络请求。
@@ -24,8 +25,9 @@ func signedClaim(secret string, c ControlClaim) ControlClaim {
 
 func baseClaim() ControlClaim {
 	return ControlClaim{
-		SessionRef:    "s1",
-		Claimant:      "u1",
+		SessionRef: "s1",
+		Claimant:   "u1",
+		TerminalID: "tty", Challenge: "test", IssuedAt: time.Now().Unix(),
 		CredentialKey: CredentialKey{Realm: "r1", Role: "operator", User: "u1"},
 	}
 }
@@ -126,5 +128,30 @@ func TestOPAClient_UnconfiguredReturnsError(t *testing.T) {
 	c := NewOPAClient("", "lumo/terminal_control")
 	if _, err := c.Evaluate(context.Background(), map[string]any{}); err == nil {
 		t.Fatalf("空 baseURL 应返回错误")
+	}
+}
+
+func TestClaimTimeAndBinding(t *testing.T) {
+	a := &Authorizer{secret: "k", eval: fakeEvaluator{allow: true}}
+	for _, delta := range []int64{-100, 100} {
+		c := baseClaim()
+		c.IssuedAt += delta
+		if dec, _ := a.AuthorizeControlClaim(context.Background(), signedClaim("k", c)); dec.Allow {
+			t.Fatal(delta)
+		}
+	}
+	c := signedClaim("k", baseClaim())
+	c.Challenge = "other"
+	if dec, _ := a.AuthorizeControlClaim(context.Background(), c); dec.Allow {
+		t.Fatal("challenge substitution")
+	}
+	c = baseClaim()
+	c.Claimant = "a|b"
+	c.Realm = "c"
+	d := c
+	d.Claimant = "a"
+	d.Realm = "b|c"
+	if Sign("k", c) == Sign("k", d) {
+		t.Fatal("ambiguous signed identity")
 	}
 }

@@ -72,13 +72,15 @@ type Space struct {
 
 // Automation 项目绑定的触发器与流程。
 type Automation struct {
-	ID          string `json:"automationId"`
-	ProjectID   string `json:"projectId"`
-	TriggerKind string `json:"triggerKind"`
-	TriggerSpec string `json:"triggerSpec"`
-	FlowRef     string `json:"flowRef"`
-	Enabled     bool   `json:"enabled"`
-	Revision    int64  `json:"revision"`
+	ID                 string     `json:"automationId"`
+	ProjectID          string     `json:"projectId"`
+	TriggerKind        string     `json:"triggerKind"`
+	TriggerSpec        string     `json:"triggerSpec"`
+	FlowRef            string     `json:"flowRef"`
+	Enabled            bool       `json:"enabled"`
+	Revision           int64      `json:"revision"`
+	StopAt             *time.Time `json:"stopAt,omitempty"`
+	NotificationPolicy string     `json:"notificationPolicy,omitempty"`
 }
 
 // UsageItem 项目用量聚合的一行（usage_ledger 按 cost_type 聚合，仪表板最小后端）。

@@ -43,6 +43,7 @@ func New(s *store.Store, ts *trust.Store, objs objstore.Store) http.Handler {
 	mux.HandleFunc("/healthz", a.healthz)
 	mux.HandleFunc("/metrics", metrics)
 	mux.HandleFunc("/v1/artifacts", a.artifacts)
+	mux.HandleFunc("/v1/adapters", a.adapters)
 	mux.HandleFunc("/v1/artifacts/", a.artifactPath)
 	mux.HandleFunc("/v1/blobs", a.blobs)
 	mux.HandleFunc("/v1/blobs/", a.blob)
@@ -361,11 +362,11 @@ func requireRolloutAdmin(w http.ResponseWriter, r *http.Request) bool {
 	}
 	for _, role := range strings.Split(r.Header.Get("X-Lumo-Roles"), ",") {
 		switch strings.TrimSpace(role) {
-		case "platform_admin", "realm_admin", "admin":
+		case "platform_admin":
 			return true
 		}
 	}
-	writeErr(w, http.StatusForbidden, "registry: 只有 realm_admin 可以修改期望状态")
+	writeErr(w, http.StatusForbidden, "registry: 修改全局发布通道期望状态需要 platform_admin 权限")
 	return false
 }
 

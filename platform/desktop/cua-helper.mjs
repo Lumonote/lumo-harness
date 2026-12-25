@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 export const cuaProviderPackage = '@deepseek-ai/dsh-cua-macos'
@@ -30,6 +30,19 @@ function regularFile(path) {
 function checkArchitecture(targetArch) {
   if (targetArch !== 'arm64' && targetArch !== 'x64') throw fail(`不支持的 macOS 架构 ${targetArch}`)
   return targetArch === 'x64' ? 'x86_64' : 'arm64'
+}
+
+// The macOS 15 runners default to Xcode 16.4, which rejects AXWorker.swift
+// under Swift 6.1. Select an installed stable Xcode 26 for the helper only.
+// Never switch the system toolchain or weaken Swift concurrency diagnostics.
+export function cuaDeveloperDirectory({ override = process.env.LUMO_CUA_DEVELOPER_DIR, applications = '/Applications' } = {}) {
+  if (override) return override
+  if (!existsSync(applications)) return undefined
+  return readdirSync(applications)
+    .filter(name => /^Xcode_26(?:\.\d+){0,2}\.app$/u.test(name))
+    .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))
+    .map(name => join(applications, name, 'Contents/Developer'))
+    .find(directory => existsSync(join(directory, 'usr/bin/xcodebuild')))
 }
 
 function runChecked(run, command, args, label, options = {}) {
@@ -100,6 +113,7 @@ export function stageCuaHelper({
   hostPlatform = process.platform,
   signingIdentity = process.env.LUMO_CUA_SIGNING_IDENTITY ?? '-',
   signingKeychain = process.env.LUMO_CUA_SIGNING_KEYCHAIN,
+  developerDirectory,
   run = spawnSync,
 }) {
   if (targetPlatform !== 'darwin') return { available: false, reason: 'macOS-only' }
@@ -124,6 +138,19 @@ export function stageCuaHelper({
   if (signingKeychain !== undefined && (typeof signingKeychain !== 'string' || !isAbsolute(signingKeychain) || signingIdentity === '-')) {
     throw fail('签名 keychain 必须为绝对路径，且需要非 ad-hoc identity')
   }
+  const compileOptions = { cwd: packageRoot, stdio: 'inherit' }
+  let xcode
+  if (developerDirectory !== undefined) {
+    if (!isAbsolute(developerDirectory)) throw fail('CUA Developer 目录必须为绝对路径')
+    regularFile(join(developerDirectory, 'usr/bin/xcodebuild'))
+    const env = { ...process.env, DEVELOPER_DIR: developerDirectory }
+    // Do not mix the parent Tauri build's SDK or compiler with this Xcode.
+    for (const key of ['SDKROOT', 'TOOLCHAINS', 'SWIFT_EXEC', 'SWIFT_DRIVER_SWIFT_FRONTEND_EXEC']) delete env[key]
+    const version = runChecked(run, '/usr/bin/xcrun', ['xcodebuild', '-version'], 'Xcode 版本检测', { env }).stdout
+    xcode = /^Xcode (\d+(?:\.\d+)*)$/mu.exec(version)?.[1]
+    if (!xcode) throw fail('无法识别 CUA Xcode 版本')
+    compileOptions.env = env
+  }
   // Source packages can contain ignored development builds from another host.
   // Only this target's freshly signed, complete release bundle may enter the app.
   rmSync(join(nativeRoot, '.build'), { recursive: true, force: true })
@@ -133,7 +160,7 @@ export function stageCuaHelper({
   const args = ['python3', builder, '--scratch-path', scratchPath, '--output-directory', directory,
     '--arch', architecture, '--variant', 'release', '--identity', signingIdentity]
   if (signingKeychain !== undefined) args.push('--keychain', signingKeychain)
-  runChecked(run, '/usr/bin/xcrun', args, '官方 helper 编译', { cwd: packageRoot, stdio: 'inherit' })
+  runChecked(run, '/usr/bin/xcrun', args, '官方 helper 编译', compileOptions)
   const verified = verifyCuaHelper({ packageRoot, targetArch, run })
   // Receipts and manifest paths remain valid when the enclosing .app moves.
   return {
@@ -141,6 +168,7 @@ export function stageCuaHelper({
     provider,
     target: `darwin-${targetArch}`,
     variant: 'release',
+    ...(xcode ? { xcode } : {}),
     signing: signingIdentity === '-' ? 'ad-hoc' : 'certificate',
     digest: verified.digest,
     executable: relative(packageRoot, verified.executable).split(sep).join('/'),

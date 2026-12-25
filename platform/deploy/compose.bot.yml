@@ -3,8 +3,14 @@
 services:
   api-bundle:
     environment:
+      LUMO_BUNDLE_FLOWS_LUMO_AGENT_TEAMS_URL: "${LUMO_AGENT_TEAMS_URL:-}"
+      LUMO_BUNDLE_FLOWS_LUMO_AGENT_TRIGGER_TIMEOUT: "${LUMO_AGENT_TRIGGER_TIMEOUT:-10m}"
       LUMO_BUNDLE_FLOWS_LUMO_BOT_CHANNELS_FILE: /etc/lumo/bot/channels.json
-      LUMO_BUNDLE_FLOWS_LUMO_BOT_ALERTS_KEY: "${LUMO_BOT_ALERTS_KEY:?set a random Bot channel secret of at least 32 bytes}"
+      # Only selected channels require a secret; Flows ParseConfig validates
+      # their secret_env values before connecting to the database.
+      LUMO_BUNDLE_FLOWS_LUMO_BOT_ALERTS_KEY: "${LUMO_BOT_ALERTS_KEY:-}"
+      LUMO_BUNDLE_FLOWS_SLACK_SIGNING_SECRET: "${SLACK_SIGNING_SECRET:-}"
+      LUMO_BUNDLE_FLOWS_GITHUB_WEBHOOK_SECRET: "${GITHUB_WEBHOOK_SECRET:-}"
     volumes:
       - type: bind
         source: "${LUMO_BOT_CHANNELS_PATH:-./bot/channels.example.json}"

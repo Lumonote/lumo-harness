@@ -1,7 +1,12 @@
+import { visiblePoll } from './visible-poll.ts'
+export { TaskCollaboratorsPanel } from './task-collaborators-panel.tsx'
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { deriveThreadBoard, type ThreadFacts } from './thread-board.ts'
 import { downloadFile } from './download-file.ts'
 import { DirectoryUserPicker } from './directory-user-picker.tsx'
+import { TrustedDeliveryPanel } from './trusted-delivery-panel.tsx'
+import { FlowDraftEditor } from './flow-draft-editor.tsx'
+import { FlowCreatePanel } from './flow-create-panel.tsx'
 
 type Request = <T>(path: string, init?: RequestInit) => Promise<T>
 type Capability = { clusterReady: boolean; organization: boolean }
@@ -102,11 +107,7 @@ export function SchedulerClustersPanel({ request }: { request: Request }) {
       setLoading(false)
     }
   }, [request])
-  useEffect(() => {
-    void load()
-    const timer = window.setInterval(() => void load(), 15_000)
-    return () => window.clearInterval(timer)
-  }, [load])
+  useEffect(() => visiblePoll(load, 15_000), [load])
 
   const clusters = snapshot?.clusters ?? []
   const versionDeclared = snapshot?.version_declared_clusters ?? 0
@@ -206,7 +207,7 @@ export function ClusterNodesPanel({ request }: { request: Request }) {
       if (current === listSequence.current) { setNodes([]); setConfirmation(''); setError(message(reason)) }
     } finally { if (current === listSequence.current) setLoading(false) }
   }, [request])
-  useEffect(() => { void load(); const timer = window.setInterval(() => void load(), 30000); return () => { listSequence.current++; window.clearInterval(timer) } }, [load])
+  useEffect(() => { const stop = visiblePoll(load, 30_000); return () => { listSequence.current++; stop() } }, [load])
   const action = useAction(load)
   const visible = nodes.filter(node => (status === 'all' || node.status === status) && `${node.id} ${node.display_name} ${node.cluster_id} ${node.owner_user_id}`.toLowerCase().includes(filter.toLowerCase()))
   const update = async (id: string, state: string) => {
@@ -629,7 +630,7 @@ export interface TaskIntentFacts {
   score_weights?: Record<string, number>; schedule?: unknown
   scheduler_task_id?: string; assigned_node_id?: string; last_error?: string
 }
-export interface TaskRunFacts { id: string; attempt: number; state: string; worker_id?: string; assigned_node_id?: string; last_error?: string }
+export interface TaskRunFacts { id: string; attempt: number; state: string; worker_id?: string; assigned_node_id?: string; session_ref?: string; last_error?: string }
 export interface TaskResultFacts {
   task_id?: string; run_id: string; state: string; session_ref?: string; node_id?: string
   summary?: string; output?: unknown; created_at?: string
@@ -784,67 +785,7 @@ export function readTaskOutput(output: unknown): { present: boolean; text: strin
   return { present: true, text: JSON.stringify(output, null, 2) ?? '' }
 }
 
-interface TaskCollaboratorFact { subject_type: 'user' | 'department'; subject_id: string; access: 'viewer' | 'contributor'; include_children?: boolean; created_by?: string }
 interface TaskArtifactFact { id: string; name: string; content_type: string; size_bytes: number; sha256: string; created_by: string; created_at: string; can_withdraw?: boolean }
-
-export function TaskCollaboratorsPanel({ request, taskID }: { request: Request; taskID: string }) {
-  const [grants, setGrants] = useState<TaskCollaboratorFact[]>([])
-  const [users, setUsers] = useState<Choice[]>([])
-  const [departments, setDepartments] = useState<Choice[]>([])
-  const [subject, setSubject] = useState('')
-  const [access, setAccess] = useState<'viewer' | 'contributor'>('viewer')
-  const [includeChildren, setIncludeChildren] = useState(false)
-  const [loading, setLoading] = useState(false)
-  const [saving, setSaving] = useState(false)
-  const [canManage, setCanManage] = useState(false)
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
-  const load = useCallback(async () => {
-    setLoading(true); setCanManage(false)
-    try {
-      const share = await request<{ collaborators?: TaskCollaboratorFact[]; can_manage?: boolean }>(`/lumo/api/tasks/${encodeURIComponent(taskID)}/collaborators`)
-      setGrants(share.collaborators ?? [])
-      if (share.can_manage) {
-        const [directory, org] = await Promise.all([
-          request<{ users?: Array<{ id: string; display_name?: string; status?: string }> }>('/lumo/api/users'),
-          request<{ departments?: Array<{ id: string; name?: string; status?: string; children?: Array<{ id: string; name?: string; status?: string }> }> }>('/lumo/api/departments'),
-        ])
-        setUsers((directory.users ?? []).filter(item => item.status !== 'disabled' && item.status !== 'suspended').map(item => ({ id: item.id, name: item.display_name ?? item.id })))
-        const flat: Choice[] = []
-        const visit = (rows: Array<{ id: string; name?: string; status?: string; children?: Array<{ id: string; name?: string; status?: string }> }>) => rows.forEach(item => { if (item.status !== 'disabled') flat.push({ id: item.id, name: item.name ?? item.id }); if (item.children) visit(item.children) })
-        visit(org.departments ?? [])
-        setDepartments(flat)
-      } else {
-        setUsers([]); setDepartments([])
-      }
-      setCanManage(share.can_manage === true)
-      setError('')
-    } catch (reason) { setError(message(reason)) }
-    finally { setLoading(false) }
-  }, [request, taskID])
-  useEffect(() => { void load() }, [load])
-  const save = async (next: TaskCollaboratorFact[]) => {
-    setSaving(true); setError(''); setNotice('')
-    try {
-      const result = await request<{ collaborators?: TaskCollaboratorFact[]; can_manage?: boolean }>(`/lumo/api/tasks/${encodeURIComponent(taskID)}/collaborators`, { method: 'PUT', body: JSON.stringify({ collaborators: next }) })
-      setGrants(result.collaborators ?? next); setNotice('任务协作者已更新。')
-      setCanManage(result.can_manage === true)
-    } catch (reason) { setError(message(reason)) }
-    finally { setSaving(false) }
-  }
-  const add = () => {
-    const [subjectType, subjectID] = subject.split(':', 2)
-    if ((subjectType !== 'user' && subjectType !== 'department') || !subjectID || grants.some(item => item.subject_type === subjectType && item.subject_id === subjectID)) return
-    void save([...grants, { subject_type: subjectType, subject_id: subjectID, access, ...(subjectType === 'department' ? { include_children: includeChildren } : {}) }])
-    setSubject(''); setIncludeChildren(false)
-  }
-  return <section className="lumo-section lumo-cluster-panel"><div className="lumo-section-title"><div><b>任务协作者</b><span>{loading ? '正在同步' : `${grants.length} 项用户或部门授权`}</span></div><Button disabled={loading || saving} onClick={() => void load()}>刷新</Button></div>
-    <Feedback error={error} notice={notice} />
-    {canManage ? <div className="lumo-cluster-toolbar"><label>添加用户或部门<select value={subject} onChange={event => setSubject(event.target.value)}><option value="">选择授权对象</option><optgroup label="用户">{users.map(item => <option key={`user:${item.id}`} value={`user:${item.id}`}>{item.name} · {item.id}</option>)}</optgroup><optgroup label="部门">{departments.map(item => <option key={`department:${item.id}`} value={`department:${item.id}`}>{item.name} · {item.id}</option>)}</optgroup></select></label><label>权限<select value={access} onChange={event => setAccess(event.target.value as 'viewer' | 'contributor')}><option value="viewer">查看</option><option value="contributor">协作编辑</option></select></label>{subject.startsWith('department:') ? <label className="lumo-checkbox"><input type="checkbox" checked={includeChildren} onChange={event => setIncludeChildren(event.target.checked)} />包含下级部门</label> : null}<Button disabled={saving || !subject} onClick={add}>添加</Button></div> : null}
-    <div className="lumo-compact-list">{grants.length ? grants.map(item => { const key = `${item.subject_type}:${item.subject_id}`; const label = (item.subject_type === 'user' ? users : departments).find(value => value.id === item.subject_id)?.name ?? item.subject_id; return <div key={key}><span><b>{label}</b><small>{item.subject_type === 'user' ? '用户' : item.include_children ? '部门及下级部门' : '部门'} · {item.access === 'contributor' ? '协作编辑' : '查看'}</small></span>{canManage ? <>{item.subject_type === 'department' ? <label className="lumo-checkbox"><input type="checkbox" checked={!!item.include_children} disabled={saving} onChange={event => void save(grants.map(grant => grant === item ? { ...grant, include_children: event.target.checked } : grant))} />包含下级</label> : null}<select aria-label={`${label} 权限`} value={item.access} disabled={saving} onChange={event => void save(grants.map(grant => grant === item ? { ...grant, access: event.target.value as 'viewer' | 'contributor' } : grant))}><option value="viewer">查看</option><option value="contributor">协作编辑</option></select><Button danger disabled={saving} onClick={() => void save(grants.filter(grant => grant !== item))}>移除</Button></> : null}</div> }) : <p className="lumo-inline-empty">尚未添加协作者。查看权限可读取任务记录与产物；协作编辑可上传产物并创建子任务。</p>}</div>
-    <small className="lumo-form-note">部门授权按用户当前主部门实时计算，并沿任务父子树继承。只有任务发起人或 Realm 管理员可以维护授权。</small>
-  </section>
-}
 
 function TaskArtifactsPanel({ request, taskID, runID }: { request: Request; taskID: string; runID: string }) {
   const [artifacts, setArtifacts] = useState<TaskArtifactFact[]>([])
@@ -867,14 +808,11 @@ function TaskArtifactsPanel({ request, taskID, runID }: { request: Request; task
     if (!file) return
     setBusy(true); setError(''); setNotice('')
     try {
-      const response = await fetch(`/lumo/api/tasks/${encodeURIComponent(taskID)}/runs/${encodeURIComponent(runID)}/artifacts`, { method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-Lumo-File-Name': encodeURIComponent(file.name) }, body: file })
-      const text = await response.text(); let body: unknown = null
-      try { body = text ? JSON.parse(text) as unknown : null } catch { body = text }
-      if (!response.ok) {
-        const detail = typeof body === 'object' && body !== null && typeof (body as { error?: unknown }).error === 'string'
-          ? (body as { error: string }).error : `上传失败 (${response.status})`
-        throw new Error(detail)
-      }
+      await request(`/lumo/api/tasks/${encodeURIComponent(taskID)}/runs/${encodeURIComponent(runID)}/artifacts`, {
+        method: 'POST',
+        headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-Lumo-File-Name': encodeURIComponent(file.name) },
+        body: file,
+      })
       setNotice(`已保存产物「${file.name}」。`); await load()
     } catch (reason) { setError(message(reason)) }
     finally { setBusy(false) }
@@ -938,9 +876,14 @@ function EvidenceFile({ file }: { file: NonNullable<TaskResultFacts['files']>[nu
   </details>
 }
 
-export function TaskEvidencePanel({ taskID, request, runID, result, error, busy, label, close }: {
+export function TaskEvidencePanel({ taskID, request, runID, result, error, busy, label, close, actor, run }: {
   taskID: string; request: Request; runID: string; result: TaskResultFacts | null; error: string; busy: boolean; label: (state: string) => string; close: () => void
+  actor?: { realm: string; userId: string } | null
+  run?: TaskRunFacts | undefined
 }) {
+  const [reviewOpen, setReviewOpen] = useState(false), [artifactRevision, setArtifactRevision] = useState(0)
+  const reviewSession = result?.session_ref || run?.session_ref
+  useEffect(() => { setReviewOpen(false); setArtifactRevision(0) }, [taskID, runID])
   const { present: hasOutput, text: output } = readTaskOutput(result?.output)
   const[publicationBusy,setPublicationBusy]=useState(false),[publicationError,setPublicationError]=useState(''),[publicationURL,setPublicationURL]=useState('')
   const[publicationStatus,setPublicationStatus]=useState('loading'),[publicationReconciliation,setPublicationReconciliation]=useState(''),[publicationAction,setPublicationAction]=useState('')
@@ -1000,7 +943,9 @@ export function TaskEvidencePanel({ taskID, request, runID, result, error, busy,
       </section> : null}
       <small className="lumo-form-note">{`上报时间 ${result.created_at ? new Date(result.created_at).toLocaleString('zh-CN') : '未记录'} · 结果行不可变，重放不会覆盖`}</small>
     </> : null}
-    <TaskArtifactsPanel request={request} taskID={taskID} runID={runID} />
+    {actor ? <TrustedDeliveryPanel key={`${actor.realm}:${actor.userId}:${taskID}:${runID}`} request={request} actor={actor} taskID={taskID} runID={runID} run={run} /> : null}
+    {reviewSession ? <><Button onClick={() => setReviewOpen(value => !value)}>{reviewOpen ? '收起代码审阅' : '查看代码变更与工作区成果'}</Button>{reviewOpen ? <div key={reviewSession}><DiffReviewPanel request={request} initialSession={reviewSession} /><WorktreeReviewPanel request={request} session={reviewSession} taskID={taskID} runID={runID} archived={() => setArtifactRevision(value => value + 1)} /></div> : null}</> : null}
+    <TaskArtifactsPanel key={`${taskID}:${runID}:${artifactRevision}`} request={request} taskID={taskID} runID={runID} />
   </div>
 }
 
@@ -1045,6 +990,7 @@ export function FlowManagementPanel({ request, projects, refresh }: { request: R
     <div className="lumo-section-title"><div><b>流程编辑与审核</b><span>{loading ? '正在同步' : `${flows.length} 条项目流程`}</span></div><Button disabled={loading} onClick={() => void load()}>刷新目录</Button></div>
     <Feedback error={error} />
     <div className="lumo-cluster-toolbar"><label>项目<select value={projectID} onChange={event => { setProjectID(event.target.value); setFlowID(''); setFlows([]) }}><option value="">选择项目</option>{projects.filter(project => project.id).map(project => <option key={project.id} value={project.id}>{project.name ?? project.id}</option>)}</select></label><label>流程<select value={flowID} disabled={loading} onChange={event => setFlowID(event.target.value)}><option value="">选择流程</option>{flows.map(flow => <option key={flow.id} value={flow.id}>{flow.name} · {flowStatus[flow.status] ?? flow.status}{changes[flow.id] ? ` · 修订${flowStatus[changes[flow.id]!] ?? changes[flow.id]}` : ''}</option>)}</select></label></div>
+    {projectID ? <FlowCreatePanel key={projectID} projectID={projectID} request={request} onCreated={async id => { const project = projectID; await reload(); if (project === currentProjectID.current) setFlowID(id) }} /> : null}
     {flowID ? <FlowManagementEditor key={flowID} request={request} flowID={flowID} refresh={reload} /> : <p className="lumo-inline-empty">{loading ? '正在读取项目流程。' : error ? '流程目录读取失败。' : '暂无可管理的项目流程。'}</p>}
   </section>
 }
@@ -1100,6 +1046,7 @@ function FlowManagementEditor({ request, flowID, refresh }: { request: Request; 
       <div className="lumo-section-title"><div><b>{data.flow.name}</b><span>{flowStatus[data.flow.status] ?? data.flow.status} · v{data.flow.version} · {data.flow.author}{data.change ? ` · 修订${flowStatus[data.change.status] ?? data.change.status} (${data.change.revision})` : ''}</span></div><div className="lumo-form-actions"><Button disabled={loading || action.busy} onClick={() => void load()}>重新读取</Button>{data.capabilities.createChange ? <Button disabled={loading || action.busy} onClick={() => void change('create', '修订草稿已创建，当前发布版本继续生效。')}>创建修订</Button> : null}{data.capabilities.discardChange ? <Button danger disabled={loading || action.busy} onClick={() => void change('discard', '修订草稿已撤回。')}>撤回修订</Button> : null}</div></div>
       {(data.change?.reviewComment || data.flow.reviewComment) ? <div className="lumo-cluster-feedback error">审核意见：{data.change?.reviewComment || data.flow.reviewComment}</div> : null}
       {baseChanged ? <div className="lumo-cluster-feedback error" role="alert">发布版本已变更，此修订基于 v{data.change?.baseVersion}，当前为 v{data.flow.version}。需撤回后基于当前版本重新修订。</div> : null}
+      <FlowDraftEditor request={request} flowID={flowID} source={source} onChange={setSource} editable={data.capabilities.edit && !loading && !action.busy} />
       <form className="lumo-governance-form lumo-cluster-form" onSubmit={save}>
         <label className="wide">流程名称<input required maxLength={160} value={name} disabled={loading || action.busy} readOnly={!data.capabilities.edit || Boolean(data.change)} onChange={event => setName(event.target.value)} /></label>
         <label className="wide">流程定义<textarea required rows={12} maxLength={900000} spellCheck={false} value={source} disabled={loading || action.busy} readOnly={!data.capabilities.edit} onChange={event => setSource(event.target.value)} /></label>
@@ -1309,3 +1256,5 @@ export function SessionControlPanel({ request, sessionRef, close }: { request: R
     </>}
   </section>
 }
+import { DiffReviewPanel } from './diff-review-panel.tsx'
+import { WorktreeReviewPanel } from './worktree-review-panel.tsx'

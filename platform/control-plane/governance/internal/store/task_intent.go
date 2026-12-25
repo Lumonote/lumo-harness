@@ -29,8 +29,17 @@ func prepareTaskIntent(ctx context.Context, tx pgx.Tx, task *domain.DelegatedTas
 		if err != nil {
 			return err
 		}
-		if parent.ProjectID != task.ProjectID || (parent.RequesterUserID != task.RequesterUserID && parent.AssigneeUserID != task.RequesterUserID) {
+		if parent.ProjectID != task.ProjectID {
 			return ErrForbidden
+		}
+		if parent.RequesterUserID != task.RequesterUserID && parent.AssigneeUserID != task.RequesterUserID {
+			access, err := taskAccess(ctx, tx, task.Realm, parent.ID, task.RequesterUserID)
+			if err != nil {
+				return err
+			}
+			if access != "contributor" {
+				return ErrForbidden
+			}
 		}
 		if !domain.DelegationStateActive(parent.State) || parent.BusinessState == domain.BusinessDone || parent.BusinessState == domain.BusinessRejected || parent.BusinessState == domain.BusinessArchived {
 			return fmt.Errorf("%w: parent is no longer accepting delegated work", ErrConflict)
