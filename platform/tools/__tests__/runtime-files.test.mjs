@@ -15,6 +15,13 @@ const excluded = [
   'tools/fixtures/browser.ts', 'vitest.web.perf.config.ts', 'native/tests/swift/WorkerTests.swift',
   'node_modules/agentic-flow/dist/router/test-onnx.js', 'node_modules/agentdb/dist/src/db-test.js',
   'node_modules/@claude-flow/cli/dist/src/transfer/test-seraphine.js', 'src/test-events.spec.ts',
+  'deepseek-harness/snapshots/session/record/session.v4.jsonl', 'deepseek-harness/benchmarks/stream/run.bench.client.ts',
+  'deepseek-harness/scripts/snapshots/python/result.json', 'deepseek-harness/scripts/session-snapshot-corpus.corpus.ts',
+  'deepseek-harness/scripts/desktop-archive-workflow-test.ts', 'deepseek-harness/scripts/web-snapshot-slice.setup.ts',
+  'node_modules/@deepseek-ai/dsh-web-frontend/stress-tests/reasoning-chunks.stress.ts',
+  'platform/desktop/tauri.test.conf.json', 'platform/tools/ui-acceptance-fixture.mjs',
+  'platform/tools/macos-cua-fixture.swift', 'platform/dsh-plugins/subagent-remote/smoke-node.ts',
+  'src/testSetup/jest.js', 'types/index.test-d.ts', 'scripts/setups/vitest-setup-client.ts',
 ]
 const retained = [
   'node_modules/@standard-schema/spec/dist/index.js', 'node_modules/@playwright/test/package.json',
@@ -25,6 +32,8 @@ const retained = [
   'node_modules/yaml/dist/doc/directives.js', 'node_modules/zod/v4/core/index.js',
   'node_modules/yaml/dist/test-events.js', 'node_modules/react-dom/test-utils.js', 'node_modules/node-gyp-build/build-test.js',
   'dsh-node/src/spec.ts', 'src/latest.ts', 'python/lib/unittest/case.py', 'skills/templates/test-plan.md',
+  'deepseek-harness/packages/session/src/snapshots/storage.ts', 'node_modules/cli/dist/benchmarks/index.js',
+  'platform/dsh-plugins/agent-teams/src/acceptance.ts', 'platform/upstream/skills/snapshots/manifest.json',
 ]
 
 test('classifies POSIX and Windows test paths without dropping runtime modules with similar names', () => {
