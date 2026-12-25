@@ -3,7 +3,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 const testDirectories = new Set([
   'test', 'tests', '__tests__', '__test__', '__fixtures__', '__mocks__', '__snapshots__',
-  'spec', 'specs', 'e2e', 'testdata', 'fixtures', 'test-support',
+  'spec', 'specs', 'e2e', 'testdata', 'fixtures', 'test-support', 'stress-tests', 'testSetup',
 ])
 
 // Public modules whose names overlap with test conventions. Check the path
@@ -26,12 +26,19 @@ export function isTestPath(relativePath) {
     if (runtimeDirectories.some(suffix => directory.endsWith(suffix))) continue
     return true
   }
+  const path = parts.join('/')
+  const file = parts.at(-1)
+  // DSH keeps replay sessions, expected workspaces and benchmarks outside
+  // tests/. Only match those checkout roots, never a runtime's snapshots.
+  if (/^deepseek-harness\/(?:snapshots|benchmarks|scripts\/snapshots)(?:\/|$)/u.test(path)) return true
+  if (/^deepseek-harness\/(?:scripts|apps\/desktop\/scripts)\//u.test(path)
+    && /(?:^|[.-])(?:bench|benchmark|fixtures?|smoke|snapshots?|test|vitest)[.-]/u.test(file)) return true
+  if (path === 'platform/desktop/tauri.test.conf.json') return true
+  if (/^platform\/tools\/(?:[\w-]+-(?:acceptance(?:-[\w-]+)?|fixture|smoke)|verify-[\w-]+-test-report)\.(?:mjs|swift)$/u.test(path)) return true
+  if (/^platform\/dsh-plugins\/[^/]+\/(?:smoke(?:-[\w-]+)?\.ts|tools\/claude-local-smoke\.mjs)$/u.test(path)) return true
   // Zod's development benchmarks import ../tests/Mocker.js. Exclude both
   // together, keeping other packages' runtime benchmark commands intact.
-  const path = parts.join('/')
   if (/(?:^|\/)zod\/(?:src\/v3|lib)\/benchmarks(?:\/|$)/u.test(path)) return true
-
-  const file = parts.at(-1)
   if (file === 'es.regexp.test.js' || /(?:^|\/)(?:playwright|npm\/lib\/commands)\/test\.[cm]?js$/u.test(path)) return false
   // These packages publish standalone test scripts beside their actual JS.
   // A global test-* glob would also remove react-dom/test-utils and YAML's
@@ -41,7 +48,8 @@ export function isTestPath(relativePath) {
     if (parts.at(-2) === 'scripts' || path.endsWith('/transfer/test-seraphine.js')) return true
     if (modules >= 0 && ['agentic-flow', 'ruflo', 'pump', 'object-inspect', 'node-domexception'].includes(parts[modules + 1])) return true
   }
-  return /\.(?:test|spec|e2e|bench)\.(?:d\.)?(?:[cm]?[jt]sx?|vue|svelte|py|sh|swift)(?:\.map|\.snap)?$/u.test(file)
+  return /\.(?:test|test-d|spec|e2e|bench)\.(?:d\.)?(?:[cm]?[jt]sx?|vue|svelte|py|sh|swift)(?:\.map|\.snap)?$/u.test(file)
+    || /^(?:vitest|jest)-setup(?:-[\w-]+)?\.[cm]?[jt]s$/u.test(file)
     || /^(?:vitest|jest|playwright)\.(?:[\w-]+\.)*(?:config|setup|shared)\.[cm]?[jt]s$/u.test(file)
     || /^(?:conftest|test_.+|.+_test)(?:\.cpython-\d+)?\.pyc?$/u.test(file)
     || /(?:^|_)tests?\.(?:go|rs|rego)$/u.test(file)

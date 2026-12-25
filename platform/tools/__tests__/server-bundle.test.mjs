@@ -58,6 +58,10 @@ test('pack produces tarball, sidecar sha256, manifest and SHA256SUMS', ctx => {
   ctx.after(() => { for (const dir of [t, out]) rmSync(dir, { recursive: true, force: true }) })
   const tests = [
     'deepseek-harness/packages/core/__tests__/fixture.json',
+    'deepseek-harness/snapshots/web/send/session.v4.jsonl',
+    'deepseek-harness/benchmarks/active-stream/reconnect.bench.client.ts',
+    'deepseek-harness/scripts/snapshots/python-sdk-single-exe/request.json',
+    'deepseek-harness/apps/web/stress-tests/reasoning-chunks.stress.ts',
     'platform/data-plane/dsh-node/src/index.spec.ts',
     'platform/node_modules/dep/lib/api.test.mjs',
     'platform/control-plane/scheduler/main_test.go',
