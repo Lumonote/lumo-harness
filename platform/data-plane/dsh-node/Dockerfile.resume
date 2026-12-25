@@ -93,6 +93,7 @@ RUN cd /workspace/platform && pnpm --filter @lumo/dsh-platform-ui run bundle
 # 退出——`dsh plugin add` 失败、dsh-node exit 1、容器无限重启。`install --global`
 # 才真正写默认版本（同时同样预热缓存），使解析结果恒等于工作区 pin。
 RUN corepack install --global pnpm@11.7.0
+RUN node --input-type=module -e "import { pruneRuntimeTests } from '/workspace/platform/tools/runtime-files.mjs'; pruneRuntimeTests('/workspace')"
 
 WORKDIR /workspace/platform
 ENV NODE_ENV=production

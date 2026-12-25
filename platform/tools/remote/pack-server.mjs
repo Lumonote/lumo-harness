@@ -21,6 +21,7 @@ import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, read
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { isTestPath, linksToTestPath } from '../runtime-files.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const platformRoot = resolve(here, '..', '..')
@@ -148,7 +149,15 @@ export function pack({ tree, runtime, os, arch, out, version, dshSha, dshTag, ro
   mkdirSync(join(stage, name, 'bin'), { recursive: true })
   const pkgRoot = join(stage, name)
   const source = runtime ?? tree
-  cpSync(source, join(pkgRoot, runtime ? 'app/runtime' : 'app'), { recursive: true, verbatimSymlinks: true, filter: s => !/(^|[/\\])\.git([/\\]|$)/u.test(relative(source, s)) })
+  cpSync(source, join(pkgRoot, runtime ? 'app/runtime' : 'app'), {
+    recursive: true,
+    verbatimSymlinks: true,
+    filter(path) {
+      const rel = relative(source, path)
+      return !/(^|[/\\])\.git([/\\]|$)/u.test(rel) && !isTestPath(rel)
+        && !(lstatSync(path).isSymbolicLink() && linksToTestPath(source, path))
+    },
+  })
   cpSync(join(here, 'lumo-node.sh'), join(pkgRoot, 'bin', 'lumo-node'))
   chmodSync(join(pkgRoot, 'bin', 'lumo-node'), 0o755)
   mkdirSync(join(pkgRoot, 'systemd'))

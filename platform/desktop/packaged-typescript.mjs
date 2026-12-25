@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
+import { isTestPath } from '../tools/runtime-files.mjs'
 
 // One list drives both dependency-closure roots and compilation. A source
 // plugin cannot be compiled unless its runtime dependencies were staged too.
@@ -19,6 +20,7 @@ function emittedExtension(path) {
 function listTypeScriptSources(directory) {
   const sources = []
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (isTestPath(entry.name)) continue
     const entryPath = resolve(directory, entry.name)
     if (entry.isDirectory()) sources.push(...listTypeScriptSources(entryPath))
     else if (/\.tsx?$/.test(entry.name) && !entry.name.endsWith('.d.ts')) sources.push(entryPath)
@@ -84,6 +86,9 @@ export function compilePackagedTypeScriptPlugin({ typescript, packageName, packa
     if (outputs.has(sourcePath)) return outputs.get(sourcePath)
     if (!isWithin(dependencyRoot, sourcePath) || /\.d\.[cm]?ts$/.test(sourcePath)) {
       throw new Error(`无法构建桌面 runtime：${packageName} 的运行依赖不在可打包源码内：${sourcePath}`)
+    }
+    if (isTestPath(relative(dependencyRoot, sourcePath))) {
+      throw new Error(`无法构建桌面 runtime：${packageName} 运行代码依赖测试文件 ${sourcePath}`)
     }
     // Keep src/ entry locations stable (some plugins use import.meta.url).
     // Cross-root modules live inside this plugin's ESM/dependency scope, with

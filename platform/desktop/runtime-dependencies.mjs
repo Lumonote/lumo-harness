@@ -1,5 +1,6 @@
 import { cpSync, existsSync, readdirSync, realpathSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { isTestPath } from '../tools/runtime-files.mjs'
 
 // npm's os/cpu/libc fields are package eligibility constraints, not a list of
 // files that can be removed after copying. Keep the check here so the build
@@ -171,7 +172,11 @@ export function copyRuntimePackage(packageRoot, destination, { exclude = [] } = 
     filter(source) {
       const rel = relative(packageRoot, source)
       if (rel === '') return true
-      return !['node_modules', 'tests', '__tests__', '.git'].includes(rel.split(sep)[0])
+      const top = rel.split(sep)[0]
+      // SwiftPM validates native/tests/swift even for a release product.
+      // Native build inputs are filtered once the helper has been built.
+      return top !== 'node_modules' && top !== '.git'
+        && (top === 'native' || !isTestPath(join('node_modules', basename(packageRoot), rel)))
         && !exclude.some((path) => rel === path || rel.startsWith(`${path}${sep}`))
     },
   })

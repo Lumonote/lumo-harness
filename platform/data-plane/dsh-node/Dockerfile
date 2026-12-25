@@ -116,6 +116,10 @@ RUN cd /workspace/platform && pnpm --filter @lumo/dsh-platform-ui run bundle
 # 才真正写默认版本（同时同样预热缓存），使解析结果恒等于工作区 pin。
 RUN corepack install --global pnpm@11.7.0
 
+# Build tools need the test workspaces. Filter the completed trees before they
+# enter the runtime image, leaving the source checkout and build inputs intact.
+RUN node --input-type=module -e "import { pruneRuntimeTests } from './platform/tools/runtime-files.mjs'; pruneRuntimeTests('/workspace'); pruneRuntimeTests('/opt/lumo-ppt')"
+
 # Keep fetch stores, compiler caches and intermediate build layers out of the
 # runtime. Workspace node_modules contains the installed packages and keeps
 # its relative workspace links when the complete /workspace tree is copied.

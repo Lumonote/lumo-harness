@@ -25,6 +25,7 @@ import { resolveWorkspaceNodeTool } from './node-tools.mjs'
 import { prepareSkillHubArchive, stageSkillHub } from './skillhub-tooling.mjs'
 import { acquireBuildLock } from './build-lock.mjs'
 import { prepareSourcePlugins } from '../tools/prepare-source-plugins.mjs'
+import { isTestPath, pruneRuntimeTests } from '../tools/runtime-files.mjs'
 import { assertRuntimePackageTargets, assertTargetNativePayload, assertWindowsRuntimePaths, copyRuntimePackage, isOptionalRuntimeDependency, planRuntimePackages, resolveInstalledPackage, shouldStageRuntimeDependency } from './runtime-dependencies.mjs'
 import { compilePackagedTypeScriptPlugin, packagedTypeScriptPluginDirectories } from './packaged-typescript.mjs'
 import { stageDshNode } from './stage-dsh-node.mjs'
@@ -125,12 +126,7 @@ const packagedTypeScriptPlugins = new Set(packagedTypeScriptPluginRoots.map(root
 const gracefullyOptionalDependencyPrefixes = ['@metaharness/']
 const gracefullyOptionalDependencyNames = new Set(['metaharness'])
 // 裁剪规则见下方 pruneStagedRuntime；目录名单提前到常量区，避免顶层调用时撞上 TDZ。
-const PRUNE_DIRECTORY_NAMES = new Set(['test', 'tests', '__tests__', 'docs', 'doc', 'example', 'examples', '.github'])
-// 这两个名字不会出现在可 require 的路径里，任意深度都可裁；其余只裁包根一层（见 pruneDeadWeight）。
-// `tests` 不能升到「任意深度」：zod/src/v3/benchmarks/primitives.ts 就 import 了
-// ../tests/Mocker.js，全深度裁剪会删掉被引用的文件。嵌套 tests 目录的处置见
-// stagingRoot 的说明——靠把载荷挪出 cargo target 目录解决，而不是删文件。
-const PRUNE_ANYWHERE_DIRECTORY_NAMES = new Set(['__tests__', '.github'])
+const PRUNE_DIRECTORY_NAMES = new Set(['docs', 'doc', 'example', 'examples'])
 // 基线插件 pin 名单的唯一真相源：platform/shared/manifests/plugin-baseline.manifest.json。
 // 本脚本在构建期、在仓库内运行，直接读原件即可——不复制、不生成，因此结构上不可能与
 // dsh-node 侧的生成物漂移（那边因运行期读不到仓库文件才需要生成 + 漂移锁）。
@@ -528,7 +524,7 @@ cpSync(bundledSkillsRoot, resolve(stagingRoot, 'skills'), {
   filter(source) {
     const rel = relative(bundledSkillsRoot, source)
     if (rel === '') return true
-    return !rel.split(sep).some((part) => part === '.git' || part.startsWith('.venv') || part === '__pycache__')
+    return !isTestPath(rel) && !rel.split(sep).some((part) => part === '.git' || part.startsWith('.venv') || part === '__pycache__')
   },
 })
 const pptPython = bundlePptPython()
@@ -540,13 +536,6 @@ for (const { manifest, destination } of runtimePackages) {
   })
 }
 const prunedBytes = pruneStagedRuntime()
-assertWebRuntimeEntryPoints(stagingRoot)
-assertTargetNativePayload(modulesRoot, { platform: targetPlatform, arch: targetArch })
-// Bundle bytes are content-addressed and signed. Generic pruning must not alter them.
-if (computerUse.available) {
-  if (targetPlatform === 'win32') verifyWindowsCua({ packageRoot: windowsCuaPackageRoot, targetArch, modulesRoot })
-  else verifyCuaHelper({ packageRoot: cuaPackageRoot, targetArch })
-}
 
 const runtimeNode = resolve(stagingRoot, targetPlatform === 'win32' ? 'node.exe' : 'node')
 cpSync(nodeSource, runtimeNode)
@@ -576,6 +565,15 @@ const launcherSource = resolve(desktopRoot, launcherName)
 const launcherDestination = resolve(stagingRoot, launcherName)
 cpSync(launcherSource, launcherDestination)
 if (targetPlatform !== 'win32') chmodSync(launcherDestination, 0o755)
+// Finish native builds and staging first. Validate and measure exactly the tree
+// handed to Tauri, including generated code, tooling and extracted skill files.
+pruneRuntimeTests(stagingRoot)
+assertWebRuntimeEntryPoints(stagingRoot)
+assertTargetNativePayload(modulesRoot, { platform: targetPlatform, arch: targetArch })
+if (computerUse.available) {
+  if (targetPlatform === 'win32') verifyWindowsCua({ packageRoot: windowsCuaPackageRoot, targetArch, modulesRoot })
+  else verifyCuaHelper({ packageRoot: cuaPackageRoot, targetArch })
+}
 if (targetPlatform === 'win32') assertWindowsRuntimePaths(stagingRoot)
 
 const workbenchClient = verifyWorkbenchClient(resolve(modulesRoot, '@lumo', 'dsh-platform-ui'))
@@ -653,7 +651,7 @@ function bundlePptPython() {
       if (rel === '') return true
       if (isDanglingSymlink(source)) return false
       if (source === baseSitePackages || source.startsWith(`${baseSitePackages}${sep}`)) return false
-      return !rel.split(sep).some((part) => part === '__pycache__')
+      return !isTestPath(rel) && !rel.split(sep).includes('__pycache__')
     },
   })
   const runtimeSitePackages = windows
@@ -663,7 +661,8 @@ function bundlePptPython() {
     preserveLinks: targetPlatform === 'darwin',
     filter(source) {
       if (isDanglingSymlink(source)) return false
-      return !relative(sitePackages, source).split(sep).some((part) => part === '__pycache__')
+      const rel = relative(sitePackages, source)
+      return !isTestPath(rel) && !rel.split(sep).includes('__pycache__')
     },
   })
   const runtimePython = windows
@@ -740,7 +739,7 @@ function pruneStagedRuntime() {
   if (!computerUse.available) {
     removeTree(join(modulesRoot, '@trycua'))
   }
-  // 3) 全树死重：sourcemap、测试/文档/示例目录。
+  // 3) sourcemap、文档和示例目录。测试路径统一由 runtime-files.mjs 判断。
   pruneDeadWeight(modulesRoot, removeTree, removeFile, { isPackageRoot: false })
   // 4) Python：密封运行时里用不到 pip/ensurepip/idle/turtle 和解释器自带的单元测试。
   const pythonLibRoot = resolve(stagingRoot, 'python', targetPlatform === 'win32' ? 'Lib' : 'lib')
@@ -781,18 +780,18 @@ function keepOnly(directory, keep, removeTree) {
   }
 }
 
-// 测试/文档/示例目录只在“包根目录”这一层裁：dist/lib 里同名目录往往是真代码——
+// 文档和示例目录只在“包根目录”这一层裁：dist/lib 里同名目录往往是真代码——
 // yaml/dist/doc 是 Document 实现（被 compose/composer.js require），agentic-flow、fastmcp
 // 的 dist/examples 也会被同包引用。之前全树裁剪把 yaml/dist/doc 删掉，直接让
 // @deepseek-ai/dsh-settings-file 在启动时报 Cannot find module '../doc/directives.js'。
 // 包根的判定：该目录自带 package.json（npm 包）或它就是扫描起点（python site-packages）。
 // `scope`：'package-root' 用于 node_modules；'anywhere' 用于 Python site-packages——
-// Python 包没有 package.json 可判包根，而其 tests 目录从不被 import，沿用全树裁剪。
+// Python 包没有 package.json 可判包根，沿用全树裁剪。
 function pruneDeadWeight(directory, removeTree, removeFile, { scope = 'package-root', isPackageRoot = true } = {}) {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name)
     if (entry.isDirectory()) {
-      const prunable = PRUNE_ANYWHERE_DIRECTORY_NAMES.has(entry.name)
+      const prunable = entry.name === '.github'
         || ((scope === 'anywhere' || isPackageRoot) && PRUNE_DIRECTORY_NAMES.has(entry.name))
       if (prunable) removeTree(path)
       else pruneDeadWeight(path, removeTree, removeFile, { scope, isPackageRoot: existsSync(join(path, 'package.json')) })
