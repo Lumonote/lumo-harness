@@ -62,27 +62,20 @@ export function Notice({ error, children, close }: { error?: boolean; children: 
 export function formatSync(value: string): string { return value ? new Date(value).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '尚未同步' }
 
 export function WorkspaceHero({
-  surface, onClose, statement, description, children,
+  surface, onClose, children,
 }: {
   surface: 'operations' | 'market' | 'knowledge' | 'skillhub' | 'account' | 'skills' | 'connectors' | 'design' | 'presentation' | 'agents'
   onClose: () => void
-  statement: string
-  description: string
   children: ReactNode
 }) {
   const meta = surfaceMeta[surface]
   return <header className={`lumo-workspace-hero ${surface}`}>
     <div className="lumo-workspace-hero-copy">
-      <div className="lumo-workspace-hero-topline">
-        <button type="button" className="lumo-workspace-back" onClick={onClose} aria-label="返回对话">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12.5 4.5-5.5 5.5 5.5 5.5" /><path d="M7.5 10H17" /></svg>
-          返回对话
-        </button>
-        <span className="lumo-workspace-kicker"><i aria-hidden="true" />{meta.eyebrow}</span>
-      </div>
+      <button type="button" className="lumo-workspace-back" onClick={onClose} aria-label="返回对话">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12.5 4.5-5.5 5.5 5.5 5.5" /><path d="M7.5 10H17" /></svg>
+        返回对话
+      </button>
       <h1>{meta.label}</h1>
-      <strong>{statement}</strong>
-      <p>{description}</p>
     </div>
     <aside className="lumo-workspace-hero-panel">{children}</aside>
   </header>

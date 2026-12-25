@@ -93,8 +93,8 @@ export function ConnectorsSurface({ onClose }: { onClose: () => void }) {
     finally { setProbeBusy(false) }
   }
   return <div className="lumo-surface lumo-connectors-surface lumo-workspace-page">
-    <WorkspaceHero surface="connectors" onClose={onClose} statement="管理连接器能力与受控调用。" description="查看已登记能力、审批状态和 Web 出站策略。">
-      <div className={'lumo-workspace-status' + (!loading && (error || !data.services.connector?.ok) ? ' degraded' : '')}><span>网关状态</span><b><i aria-hidden="true" />{loading ? '正在同步' : error ? '目录不可用' : data.services.connector?.ok ? '网关已就绪' : '等待网关'}</b><dl><div><dt>连接器</dt><dd>{data.connectors.length}</dd></div><div><dt>操作</dt><dd>{data.connectors.reduce((count, connector) => count + (connector.operations?.length ?? 0), 0)}</dd></div><div><dt>审批</dt><dd>{approvals.length}</dd></div></dl><small>{data.deployment.clusterReady ? '集群配置入口已开放' : '配置入口需要集群模式'}</small></div>
+    <WorkspaceHero surface="connectors" onClose={onClose}>
+      <div className={'lumo-workspace-status' + (!loading && (error || !data.services.connector?.ok) ? ' degraded' : '')}><b title="网关状态"><i aria-hidden="true" />{loading ? '正在同步' : error ? '目录不可用' : data.services.connector?.ok ? '网关已就绪' : '等待网关'}</b><dl><div><dt>连接器</dt><dd>{data.connectors.length}</dd></div><div><dt>操作</dt><dd>{data.connectors.reduce((count, connector) => count + (connector.operations?.length ?? 0), 0)}</dd></div><div><dt>审批</dt><dd>{approvals.length}</dd></div></dl><small>{data.deployment.clusterReady ? '集群配置入口已开放' : '配置入口需要集群模式'}</small></div>
     </WorkspaceHero>
     {error ? <Notice error>{error}</Notice> : null}{notice ? <Notice close={() => setNotice('')}>{notice}</Notice> : null}
     <Section title="连接器目录" meta={`${connectors.length} 个可见能力`} actions={<label className="lumo-filter"><span>搜索</span><input value={filter} onChange={event => setFilter(event.target.value)} placeholder="连接器名称、协议或 ID" /></label>}>

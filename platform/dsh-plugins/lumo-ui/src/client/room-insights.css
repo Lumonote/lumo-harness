@@ -48,20 +48,15 @@
 .lumo-room-context summary small { margin-inline-start: 6px; }
 .lumo-role-log[hidden] { display: none; }
 .lumo-role-log .lumo-role-round { grid-template-columns: minmax(0, 1fr); gap: 4px; margin-bottom: 26px; }
-.lumo-round-divider { display: flex; align-items: center; gap: 8px; color: var(--lumo-muted); margin: 0 0 8px; font-size: 11px; font-variant-numeric: tabular-nums; }
-.lumo-round-divider::before, .lumo-round-divider::after { content: ''; flex: 1; height: 1px; background: var(--lumo-line); }
 .lumo-chat-thread .lumo-chat-user { min-width: 0; flex-direction: column; align-items: flex-end; gap: 4px; overflow-wrap: anywhere; }
 .lumo-chat-thread .lumo-chat-user > :empty { display: none; }
 .lumo-role-log .lumo-role-reply { padding-block: 12px; }
-.lumo-role-log .lumo-role-reply + .lumo-role-reply { border-top: 1px solid var(--lumo-line); padding-top: 16px; }
 .lumo-role-log .lumo-role-reply > header, .lumo-acp-transcript .lumo-role-reply > header { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 6px; }
 .lumo-role-log .lumo-role-reply > header > small { padding: 0; }
 .lumo-role-log .lumo-role-reply > header > strong, .lumo-acp-transcript .lumo-role-reply > header > strong { min-width: 0; overflow-wrap: anywhere; }
-.lumo-chat-thread :is(.lumo-tool-group, .lumo-room-tool-group) { min-width: 0; margin: 8px 0; padding: 0; border: 1px solid var(--lumo-line); border-radius: 9px; background: var(--lumo-panel); }
-.lumo-chat-thread :is(.lumo-room-tool-group > summary, .lumo-tool-group-head) { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; padding: 8px 12px; font-size: 12px; cursor: pointer; }
-.lumo-chat-thread .lumo-room-tool-group > summary::before { content: '›'; font-size: 16px; line-height: 1; }
-.lumo-chat-thread .lumo-room-tool-group[open] > summary::before { transform: rotate(90deg); }
-.lumo-chat-thread :is(.lumo-room-tool-counts,.lumo-tool-group-counts) { margin-inline-start: auto; flex-wrap: wrap; }
+.lumo-chat-thread .lumo-tool-group { min-width: 0; margin: 8px 0; padding: 0; border: 1px solid var(--lumo-line); border-radius: 9px; background: var(--lumo-panel); }
+.lumo-chat-thread .lumo-tool-group-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; padding: 8px 12px; font-size: 12px; cursor: pointer; }
+.lumo-chat-thread .lumo-tool-group-counts { margin-inline-start: auto; flex-wrap: wrap; }
 .lumo-chat-thread :is(.lumo-room-tools,.lumo-tool-group-body) { margin: 0; padding: 5px 10px; border: 0; border-top: 1px solid var(--lumo-line); grid-template-columns: minmax(0,1fr); }
 .lumo-chat-thread :is(.lumo-room-tool,.lumo-tool-summary) { align-items: center; min-width: 0; min-height: 28px; font-size: 12px; }
 .lumo-chat-thread :is(.lumo-room-tool-meta,.lumo-tool-meta) { font-variant-numeric: tabular-nums; }

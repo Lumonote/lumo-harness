@@ -46,6 +46,11 @@ describe('project and recent conversation navigation', () => {
     await act(async () => project('/work/app').click()); expect(container.querySelector('[aria-label="/work/app 的对话"]')).toBeNull()
     await act(async () => render('/work/app'))
     expect(container.querySelector('[aria-label="/work/app 的对话"]')).not.toBeNull(); expect(container.textContent).not.toContain('当前任务')
+    await act(async () => project('/work/app').click())
+    expect(project('/work/app').getAttribute('aria-expanded')).toBe('false')
+    await act(async () => project('/work/app').click())
+    await act(async () => render())
+    expect(project('/work/app').getAttribute('aria-expanded')).toBe('false')
   })
   it('ignores a late session list after switching identity', async () => {
     let done!: (value: Response) => void

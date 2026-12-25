@@ -11,7 +11,7 @@ export const RoomDelegation = ({ room, turn, inspect, toolConfig }: { room: Room
   if (turn.steps.length < 2) return null
   const members = turn.steps.map(step => ({ step, role: room.roles.find(role => role.id === step.roleId) }))
   const completed = turn.steps.filter(step => step.state === 'completed').length
-  return <details className="lumo-room-delegation" aria-label="委派智能体" open={turn.state !== 'completed'}>
+  return <details className="lumo-room-delegation" aria-label="委派智能体" open={turn.state === 'failed'}>
     <summary><strong>委派智能体</strong><small>{members.length} 位成员 · {completed}/{members.length} 已完成{turn.state !== 'completed' ? ` · ${roomStateLabel(turn.state)}` : ''}</small></summary>
     <div className="lumo-room-delegation-body">
       <div className="lumo-room-delegation-origin"><span className="lumo-room-delegation-dot" aria-hidden="true" /><strong>主会话</strong><small>{clockTime(turn.createdAt)} · {roomStateLabel(turn.state)}</small></div>

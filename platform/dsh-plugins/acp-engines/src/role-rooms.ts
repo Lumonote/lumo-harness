@@ -473,7 +473,7 @@ export class RoleRooms {
           touch()
         }, undefined,
           turn.attachments?.length || skillText || fileBlocks.length ? { text: turn.text, attachments: turn.attachments ?? [], ...(turn.skills ? { skills: turn.skills } : {}), ...(turn.files ? { files: turn.files } : {}) } : undefined, `room:${room.id}`,
-          patch => { step.tools = mergeRoomTool(step.tools, patch); touch() },
+          patch => { step.tools = mergeRoomTool(step.tools, patch, step.text.length); touch() },
           usage => { step.contextUsage = usage; touch() })
         step.state = 'completed'; step.endedAt = new Date().toISOString(); this.save(room)
       }

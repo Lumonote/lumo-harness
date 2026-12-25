@@ -1,0 +1,37 @@
+.lumo-directory { display: grid; grid-template-columns: minmax(0,1fr); gap: 22px; }
+.lumo-directory > header, .lumo-directory > section > header {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+}
+.lumo-directory h2 { margin: 0; font-size: 18px; }
+.lumo-directory h3 { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.lumo-directory h3 small, .lumo-directory .lumo-member-info small, .lumo-directory > section > p {
+  color: var(--lumo-muted); font-size: 12px; font-weight: 400; line-height: 1.6;
+}
+.lumo-directory > .lumo-role-toolbar { margin: -6px 0 0; }
+.lumo-directory > .lumo-role-toolbar input { flex: 1 1 190px; }
+.lumo-directory > section > h3 { margin-bottom: 10px; }
+.lumo-directory > section > p { margin: 8px 0 0; }
+.lumo-directory-member {
+  display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: start;
+  padding: 16px 0; gap: 10px 14px; border-top: 1px solid var(--lumo-line);
+}
+.lumo-directory-member:last-child { border-bottom: 1px solid var(--lumo-line); }
+.lumo-directory-member > button { margin-top: 2px; }
+.lumo-member-info { display: grid; min-width: 0; gap: 3px; overflow-wrap: anywhere; }
+.lumo-member-info > div { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 9px; }
+.lumo-member-info strong { font-size: 14px; font-weight: 600; }
+.lumo-member-info span { color: var(--lumo-muted); font-size: 11px; line-height: 1.6; padding-inline: 6px; background: var(--lumo-panel-raised); border-radius: 5px; }
+.lumo-member-info summary { width: fit-content; cursor: pointer; color: var(--lumo-muted); font-size: 12px; padding-top: 3px; }
+.lumo-member-info summary:hover, .lumo-member-info details[open] summary { color: var(--lumo-ink); }
+.lumo-member-info p { margin: 7px 0 0; line-height: 1.7; white-space: pre-wrap; }
+.lumo-directory .lumo-role-roster { margin: 12px 0 0; gap: 10px; }
+.lumo-directory .lumo-role-roster:empty { display: none; }
+.lumo-directory .lumo-role-roster article { gap: 8px; font-size: 12px; }
+.lumo-directory .lumo-role-roster article[data-selected=true] { border-color: var(--lumo-mint); }
+.lumo-directory .lumo-role-roster .lumo-role-toolbar { margin: 4px 0 0; }
+.lumo-directory .lumo-directory-empty { padding: 16px; background: var(--lumo-panel); border-radius: 10px; }
+@container agent-page (max-width: 440px) {
+  .lumo-directory-member { grid-template-columns: auto minmax(0,1fr); }
+  .lumo-directory-member > button { grid-column: 2; justify-self: start; }
+  .lumo-directory-member > .lumo-engine-logo { width: 32px; height: 32px; padding: 5px; }
+}

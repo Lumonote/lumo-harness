@@ -6,6 +6,13 @@ const scope = { realm: 'local', userId: 'me', projectId: 'project' }
 const at = (second: number) => `2026-12-04T07:00:0${second}.000Z`
 
 describe('tool activity is reduced to one renderable row per call', () => {
+  it('keeps each tool at its first position when later status patches arrive', () => {
+    let calls = mergeRoomTool(undefined, { id: 'a', status: 'running' }, 5)
+    calls = mergeRoomTool(calls, { id: 'b', status: 'running' }, 10)
+    calls = mergeRoomTool(calls, { id: 'a', status: 'completed' }, 12)
+    expect(calls.map(tool => tool.textOffset)).toEqual([5, 10])
+  })
+
   it('keeps action, path, diff counts, exit code and result summary from real engine events', () => {
     const patch = roomToolFrom({ toolCallId: 't1', title: '编辑 src/export/orders.ts', kind: 'edit', status: 'completed', at: at(2),
       locations: [{ path: '/w/src/export/orders.ts', line: 38 }],

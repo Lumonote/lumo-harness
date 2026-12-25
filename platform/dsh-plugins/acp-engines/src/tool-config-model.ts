@@ -12,11 +12,11 @@
  * 另外导出 `toolConfigEnv`：把工具配置里「选模型」相关的键交给引擎子进程。
  * 实测 Claude Code 的 ACP 适配器**不读** settings.json 里的 `env` 块（cc-switch 正是写在
  * 那里），只认进程环境变量与顶层 `model` 键；不注入的话会话会跑在 `model` 键的旧别名上，
- * 与 cc-switch 当前选择不一致。注入的只有模型选择键，不碰鉴权与网关地址。
+ * 与 cc-switch 当前选择不一致。WorkBuddy 则需要桌面端生成的产品快照路径来加载同一份模型目录。
  */
 import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { workBuddyModel } from './workbuddy-model.ts'
+import { workBuddyModel, workBuddyProductEnv } from './workbuddy-model.ts'
 import { validModelId } from './session-models.ts'
 
 export interface ToolConfigModel {
@@ -135,10 +135,11 @@ export const toolConfigModel = (engineId: string, home: string | undefined = pro
 /**
  * 交给引擎子进程的「选模型」环境变量，取自工具自己的配置。
  *
- * 只在工具确实声明了这些键时返回；鉴权、网关地址等键一律不碰（工具自己会读）。
- * 目前只有 Claude Code 需要：Codex 读自己的 config.toml、Gemini CLI 读自己的 `.env`。
+ * WorkBuddy 由 CLI 自行读取产品快照，Claude Code 只注入模型选择键。
+ * Codex 读自己的 config.toml、Gemini CLI 读自己的 `.env`。
  */
 export const toolConfigEnv = (engineId: string, home: string | undefined = process.env.HOME): Record<string, string> => {
+  if (home && engineId === 'workbuddy') return workBuddyProductEnv(home)
   if (engineId !== 'claude-code' || !home) return {}
   const file = read(join(home, '.claude/settings.json'))
   if (!file) return {}

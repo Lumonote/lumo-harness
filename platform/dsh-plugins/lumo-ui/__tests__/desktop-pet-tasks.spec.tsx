@@ -102,6 +102,16 @@ describe('本机对话任务', () => {
     expect(openSession).toHaveBeenCalledWith('history')
   })
 
+  it('同名工作区在筛选器中保留路径，列表中相同目录只显示一次', () => {
+    const { workspaces } = mount()
+    act(() => workspaces.set({ phase: 'ready', items: [
+      { workspaceId: 'one', title: '笔记', path: '/work/notes', createdAt: '', sessionIds: ['stopped'] },
+      { workspaceId: 'two', title: '笔记', path: '/other/notes', createdAt: '', sessionIds: [] },
+    ] }))
+    expect(screen.getByRole('option', { name: '笔记 · /work/notes' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /整理笔记/ }).textContent?.split('/work/notes')).toHaveLength(2)
+  })
+
   it('更换工作区重置分页，选中的工作区被移除时恢复全部对话', () => {
     const { sessions, workspaces } = mount()
     const ids = Array.from({ length: 32 }, (_, i) => `task-${i}`)

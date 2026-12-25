@@ -380,17 +380,17 @@ export function SkillHubSurface({ onClose }: { onClose: () => void }) {
   }
 
   return <div className="lumo-surface lumo-skillhub-surface lumo-workspace-page">
-    <WorkspaceHero surface="skillhub" onClose={onClose} statement="找到合适的专家，按需补齐技能。" description="先选专家或单项技能，再按领域与关键词收窄目录。安装状态来自当前工作区，不把目录收录误作已可用。">
+    <WorkspaceHero surface="skillhub" onClose={onClose}>
       <div className={'lumo-workspace-status' + (error ? ' degraded' : '')}>
-        <span>目录状态</span><b><i aria-hidden="true" />{sourceLabel}</b>
-        <dl><div><dt>模板</dt><dd>{catalog ? metricValue(catalog.counts.packs) : '—'}</dd></div><div><dt>技能</dt><dd>{catalog ? metricValue(catalog.counts.skills) : '—'}</dd></div><div><dt>已安装</dt><dd>{installedCount}</dd></div></dl>
-        <small>{syncedAt ? `${syncedAt} 同步 · ` : ''}专属专家目录{expertDirectoryState === 'ok' ? '已连接' : '未连接'}</small>
+        <b title={syncedAt ? `${syncedAt} 同步` : undefined}><i aria-hidden="true" />{sourceLabel}</b>
+        <dl><div><dt>已安装</dt><dd>{installedCount}</dd></div></dl>
+        {expertDirectoryState !== 'ok' ? <small>专属专家目录未连接</small> : null}
       </div>
     </WorkspaceHero>
     {error ? <Notice error>{error}<BusyButton busy={loading} onClick={refresh}>重新读取目录</BusyButton></Notice> : null}
-    {notice ? <Notice close={() => setNotice('')}>{notice}</Notice> : null}
-
-    <SkillHubLifecyclePanel request={api} revision={catalog?.generatedAt ?? ''} onChanged={refresh} />
+    {notice ? <Notice close={() => setNotice('')}>
+      {notice.length > 70 ? <details key={notice}><summary>{notice.includes('专家入口暂不可用') ? '部分专家暂不可用，查看详情' : '查看完整提示'}</summary>{notice}</details> : notice}
+    </Notice> : null}
 
     <div className="lumo-skillhub-modebar">
       <div className="lumo-skillhub-tabs" role="tablist" aria-label="技能中心目录" onKeyDown={event => {
@@ -399,7 +399,8 @@ export function SkillHubSurface({ onClose }: { onClose: () => void }) {
         if (next < 0) return
         event.preventDefault(); switchTab(SKILLHUB_TABS[next]!)
         event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus()
-      }}>{SKILLHUB_TABS.map(item => <button type="button" role="tab" id={`${tabsId}-${item}`} aria-controls={`${tabsId}-results`} tabIndex={item === tab ? 0 : -1} aria-label={item} aria-selected={item === tab} key={item} className={item === tab ? 'active' : ''} onClick={() => switchTab(item)}><b><Glyph surface={item === '专家' ? 'agents' : 'skills'} />{item}<span>{catalog ? metricValue(item === '技能' ? catalog.counts.skills : catalog.counts.packs + experts.length) : '–'}</span></b><small>{item === '专家' ? '组合多个技能，处理完整任务' : '按需安装，交给当前对话调用'}</small></button>)}</div>
+      }}>{SKILLHUB_TABS.map(item => <button type="button" role="tab" id={`${tabsId}-${item}`} aria-controls={`${tabsId}-results`} tabIndex={item === tab ? 0 : -1} aria-label={item} aria-selected={item === tab} key={item} className={item === tab ? 'active' : ''} onClick={() => switchTab(item)}><b><Glyph surface={item === '专家' ? 'agents' : 'skills'} />{item}<span>{catalog ? metricValue(item === '技能' ? catalog.counts.skills : catalog.counts.packs + experts.length) : '–'}</span></b></button>)}</div>
+      <SkillHubLifecyclePanel request={api} revision={catalog?.generatedAt ?? ''} onChanged={refresh} />
       <div className="lumo-skillhub-mode-actions">{tab === '专家' ? <button type="button" className="lumo-button lumo-primary lumo-new-expert-button" disabled={expertDirectoryState !== 'ok' || savingExpert} title={expertDirectoryState === 'ok' ? undefined : expertDirectoryMessage} onClick={() => { setEditingExpert(null); setCreateExpertOpen(open => !open) }}>{createExpertOpen ? '收起创建' : '＋ 新建专家'}</button> : <button type="button" className="lumo-button lumo-secondary" onClick={() => openSurface('skills')}>管理已安装技能</button>}<BusyButton className="lumo-secondary" busy={loading || searching} onClick={refresh}>刷新</BusyButton></div>
     </div>
 

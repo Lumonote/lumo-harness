@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RoomToolRows, toolAction } from '../src/client/room-tool-rows.tsx'
+import { RoomStepStream, roomStreamParts } from '../src/client/room-step-stream.tsx'
 import { RoomDelegation } from '../src/client/room-delegation.tsx'
 import type { RoomTool } from '../../acp-engines/src/room-tools.ts'
 import type { RoomTurn, RoomView } from '../../acp-engines/src/role-room-model.ts'
@@ -49,7 +50,7 @@ describe('group conversation tool rows', () => {
     await act(async () => root.render(<RoomToolRows tools={completed} cwd="/workspace" />))
     const group = container.querySelector('details')!
     expect(group.open).toBe(false)
-    expect(group.querySelector('summary')!.textContent).toContain('4 已完成')
+    expect(group.querySelector('summary')!.textContent).toContain('已完成 4 项工具调用')
     await act(async () => group.querySelector('summary')!.click())
     expect(group.open).toBe(true)
     expect(group.querySelectorAll('.lumo-room-tool')).toHaveLength(4)
@@ -66,10 +67,10 @@ describe('group conversation tool rows', () => {
     for (const value of ['7 项工具调用', '3 已完成', '1 执行中', '1 等待中', '1 失败', '1 已停止']) expect(summary).toContain(value)
   })
 
-  it.each(['running', 'awaiting_confirmation'])('does not hide unfinished tools with status %s', async status => {
+  it.each(['running', 'awaiting_confirmation'])('keeps state %s in the summary and expands unknown actions', async status => {
     await act(async () => root.render(<RoomToolRows tools={[...tools.map(tool => ({ ...tool, status: 'completed' })), { id: 'unfinished', title: '运行检查', status, startedAt: at(9) }]} cwd="/workspace" />))
     const group = container.querySelector('details')!
-    expect(group.open).toBe(true)
+    expect(group.open).toBe(status !== 'running')
     expect(group.querySelector('summary')!.textContent).toContain(status === 'running' ? '1 执行中' : '1 状态待确认')
   })
 })
@@ -111,5 +112,27 @@ describe('delegation overview for relay and discussion turns', () => {
     await act(async () => root.render(<RoomDelegation room={room} turn={{ ...turn(steps), state: 'running', steps: [steps[0]!, { ...steps[1]!, state: 'running' }] }} />))
     expect(group.open).toBe(true)
     expect(group.querySelector('summary')!.textContent).toContain('1/2 已完成 · 执行中')
+  })
+})
+
+describe('群组回复与工具时间线', () => {
+  it('groups adjacent operations between the actual text blocks and preserves expansion', async () => {
+    const text = '先检查。再测试。已通过。'
+    const step = { roleId: 'r', purpose: 'reply' as const, state: 'completed' as const, text,
+      tools: tools.slice(0, 3).map((tool, i) => ({ ...tool, textOffset: i === 2 ? 8 : 4 })) }
+    await act(async () => root.render(<RoomStepStream step={step} jump="" cwd="/workspace" activityId={id => id} />))
+    expect([...container.children].map(node => node.tagName === 'DETAILS' ? '工具' : node.textContent)).toEqual(['先检查。', '工具', '再测试。', '工具', '已通过。'])
+    const details = container.querySelectorAll('details')
+    expect(details[0]!.open).toBe(false)
+    expect(details[0]!.querySelectorAll('li')).toHaveLength(2)
+    await act(async () => details[0]!.querySelector('summary')!.click())
+    expect(details[0]!.open).toBe(true)
+    expect(details[1]!.open).toBe(false)
+  })
+
+  it('keeps old tool lists intact and never splits a fenced code block', () => {
+    expect(roomStreamParts('历史回复', tools)).toEqual([{ offset: 0, tools }])
+    const code = '~~~ts\nconst a = 1\n~~~'
+    expect(roomStreamParts(code, [{ ...tools[0]!, textOffset: 9 }])[0]?.offset).toBe(0)
   })
 })

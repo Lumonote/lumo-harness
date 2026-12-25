@@ -16,6 +16,8 @@ export interface RoomTool {
   exitCode?: number
   /** 从工具输出里摘出的结果摘要，例如「24 passed」 */
   result?: string
+  /** 首次收到此调用时的回复长度，旧记录没有此字段。 */
+  textOffset?: number
   startedAt: string
   endedAt?: string
 }
@@ -89,10 +91,10 @@ export const roomToolFrom = (event: ToolEventLike): RoomToolPatch | undefined =>
 }
 
 /** 首次出现建条目，后续按 id 合并；起始时间以第一次事件为准，超出上限只留最近的。 */
-export const mergeRoomTool = (tools: readonly RoomTool[] | undefined, patch: RoomToolPatch): RoomTool[] => {
+export const mergeRoomTool = (tools: readonly RoomTool[] | undefined, patch: RoomToolPatch, textOffset?: number): RoomTool[] => {
   const list = tools ?? [], index = list.findIndex(tool => tool.id === patch.id)
   if (index < 0) {
-    const created: RoomTool = { title: '工具调用', status: 'pending', startedAt: new Date().toISOString(), ...patch }
+    const created: RoomTool = { title: '工具调用', status: 'pending', startedAt: new Date().toISOString(), ...patch, ...(textOffset === undefined ? {} : { textOffset }) }
     const next = [...list, created]
     return next.length > ROOM_TOOL_LIMIT ? next.slice(next.length - ROOM_TOOL_LIMIT) : next
   }

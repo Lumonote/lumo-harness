@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { lstatSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { validModelId } from './session-models.ts'
 import type { ToolConfigModel } from './tool-config-model.ts'
@@ -108,12 +108,43 @@ function *journal(data: Buffer, target: Buffer) {
   }
 }
 
+function activeAccount(base: string): string | undefined {
+  const account = join(base, 'storage/skeleton/account-snapshot.json')
+  if (statSync(account).size > 65536) return undefined
+  const uid: unknown = JSON.parse(readFileSync(account, 'utf8'))?.primary?.uid
+  return typeof uid === 'string' && /^[\w-]{1,128}$/u.test(uid) ? uid : undefined
+}
+
+// The bundled CLI starts with its own product.json and may finish the ACP
+// handshake from an older disk cache before applying the desktop snapshot.
+// Pass only the native file reference. WorkBuddy owns the product configuration,
+// including its agent definitions, and ACP remains the authority on usable IDs.
+export function workBuddyProductEnv(home: string): Record<string, string> {
+  const fresh = { CODEBUDDY_DISABLE_PRODUCT_CACHE: '1' }
+  if (['ACC_PRODUCT_CONFIG_PATH', 'ACC_PRODUCT_CONFIG_V3', 'ACC_PRODUCT_CONFIG_V2', 'ACC_PRODUCT_CONFIG'].some(key => process.env[key])) return fresh
+  try {
+    const base = join(home, '.workbuddy'), dir = join(base, 'product-snapshots')
+    if (!activeAccount(base) || !lstatSync(dir).isDirectory()) return {}
+    let latest: { path: string; time: number } | undefined
+    for (const name of readdirSync(dir)) {
+      if (!/^acc-product-config-v3-[\w-]+\.json$/u.test(name)) continue
+      const path = join(dir, name), info = lstatSync(path)
+      if (!info.isFile() || info.size > maxBytes || (info.mode & 0o022) || info.uid !== process.getuid?.()) continue
+      if (!latest || info.mtimeMs > latest.time) latest = { path, time: info.mtimeMs }
+    }
+    if (!latest) return {}
+    const product = JSON.parse(readFileSync(latest.path, 'utf8'))
+    if (product?.productName !== 'WorkBuddy' || product.platform !== 'CLI' || !Array.isArray(product.models)
+      || !Array.isArray(product.agents) || !product.agents.some((agent: { name?: string; models?: unknown }) =>
+        agent?.name === 'cli' && Array.isArray(agent.models) && agent.models.some(validModelId))) return {}
+    return { ...fresh, ACC_PRODUCT_CONFIG_PATH: latest.path }
+  } catch { return {} } // Absent or mid-write: retain the CLI's own discovery.
+}
+
 export function workBuddyModel(home: string): ToolConfigModel | undefined {
   try {
-    const base = join(home, '.workbuddy'), account = join(base, 'storage/skeleton/account-snapshot.json')
-    if (statSync(account).size > 65536) return undefined
-    const uid: unknown = JSON.parse(readFileSync(account, 'utf8'))?.primary?.uid
-    if (typeof uid !== 'string' || !/^[\w-]{1,128}$/u.test(uid)) return undefined
+    const base = join(home, '.workbuddy'), uid = activeAccount(base)
+    if (!uid) return undefined
     const path = join(base, 'app/session/Local Storage/leveldb'), field = 'cb-newtask:model'
     const target = Buffer.from(`_file://\0\x01${field}:${uid}`)
     let latest = -1n, model: Buffer | undefined, updatedAt: string | undefined, remaining = maxBytes

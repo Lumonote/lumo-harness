@@ -15,6 +15,23 @@ const engines: EngineProbeView[] = [
 const selected = () => [1, 2, 3].map(index => (screen.getByLabelText(`角色 ${index} 引擎`) as HTMLSelectElement).value)
 
 describe('group engine discovery', () => {
+  it('keeps the ordered member preview and the create button hint in sync with edits', () => {
+    render(<RoleRoomCreate engines={engines} busy={false} create={vi.fn()} />)
+    const preview = within(screen.getByRole('list', { name: '群组成员预览' }))
+    const members = preview.getAllByRole('listitem')
+    expect(members.map(member => member.querySelector('small')?.textContent)).toEqual(['OpenCode', 'Qwen Code', 'WorkBuddy'])
+    expect(within(members[0]!).getByText('主导')).toBeTruthy()
+    const hint = screen.getByRole('button', { name: '创建协作房间' }).getAttribute('aria-describedby')!
+    expect(document.getElementById(hint)?.textContent).toBe('请选择协作工作区目录')
+    fireEvent.change(screen.getByLabelText('协作工作区目录'), { target: { value: '/workspace' } })
+    expect(document.getElementById(hint)?.textContent).toBe('请填写协作目标和交付要求')
+    fireEvent.click(screen.getByText('高级配置：成员、工具与外观'))
+    fireEvent.change(screen.getByLabelText('角色 2 名称'), { target: { value: '测试负责人' } })
+    fireEvent.change(screen.getByLabelText('协调助理'), { target: { value: 'engineer' } })
+    expect(within(members[1]!).getByText('测试负责人')).toBeTruthy()
+    expect(within(members[1]!).getByText('主导')).toBeTruthy()
+    expect(preview.getAllByText('主导')).toHaveLength(1)
+  })
   it('creates a group using detected tools beyond Claude and Codex and shows unavailable reasons', async () => {
     const create = vi.fn(async (_config: RoomConfig) => true), refreshEngines = vi.fn(), manageTools = vi.fn()
     render(<RoleRoomCreate engines={engines} busy={false} create={create} refreshEngines={refreshEngines} manageTools={manageTools} />)

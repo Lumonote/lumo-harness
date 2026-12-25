@@ -94,3 +94,31 @@ it('does not automatically repeat failed discovery on the same scope', async () 
   expect(request).toHaveBeenCalledTimes(1)
   expect((screen.getByRole('button', { name: '选择模型' }) as HTMLButtonElement).disabled).toBe(false)
 })
+
+it('shows the confirmed WorkBuddy default without pinning it and reads the latest desktop preference on refresh', async () => {
+  const config = { modelId: 'fast', field: 'cb-newtask:model', path: '/profile' }
+  const choose = vi.fn()
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(Response.json({ identity, models, configModel: config }))
+    .mockResolvedValueOnce(Response.json({ identity, models: { ...models, currentModelId: 'large' }, configModel: { ...config, modelId: 'large' } })))
+  render(<EngineModelPicker {...props} engineId="workbuddy" configModel={config} setModelId={choose} />)
+  fireEvent.click(screen.getByRole('button', { name: '选择模型' }))
+  const select = await screen.findByRole('combobox', { name: '模型' }) as HTMLSelectElement
+  expect(select.selectedOptions[0]?.textContent).toBe('跟随 WorkBuddy · fast')
+  fireEvent.click(screen.getByRole('button', { name: '重新读取模型' }))
+  await screen.findByRole('option', { name: '跟随 WorkBuddy · large' })
+  expect(select.value).toBe('')
+  expect(choose).not.toHaveBeenCalled()
+  expect(screen.getByText('large', { selector: 'code' })).toBeTruthy()
+})
+
+it('distinguishes the WorkBuddy desktop preference from the actual fallback when unavailable', async () => {
+  const configModel = { modelId: 'desktop-only', field: 'cb-newtask:model', path: '/profile' }
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ identity, models, configModel })))
+  render(<EngineModelPicker {...props} engineId="workbuddy" configModel={configModel} />)
+  fireEvent.click(screen.getByRole('button', { name: '选择模型' }))
+  const select = await screen.findByRole('combobox', { name: '模型' }) as HTMLSelectElement
+  expect(select.selectedOptions[0]?.textContent).toBe('会话默认 · fast')
+  expect(Array.from(select.options, item => item.value)).toEqual(['', 'fast', 'large'])
+  expect(screen.getByText(/当前连接未采用该选择/)).toBeTruthy()
+})

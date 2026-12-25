@@ -112,8 +112,8 @@ export function SkillsSurface({ onClose }: { onClose: () => void }) {
   const filteredSkills = useMemo(() => skills.filter(skill => `${localizedSkillName(skill.name)} ${localizedSkillDescription(skill)} ${localizedProvider(skill.provider)}`.toLowerCase().includes(filter.toLowerCase())), [filter, skills])
   const selected = skills.find(skill => skill.name === selectedName) ?? filteredSkills[0]
   return <div className="lumo-surface lumo-skills-surface lumo-workspace-page">
-    <WorkspaceHero surface="skills" onClose={onClose} statement="查看运行时技能，管理可用版本。" description="技能目录、调用策略和治理版本集中在此处。">
-      <div className={'lumo-workspace-status' + (error ? ' degraded' : '')}><span>技能状态</span><b><i aria-hidden="true" />{loading ? '正在同步' : error ? '目录不可用' : '目录已同步'}</b><dl><div><dt>运行时</dt><dd>{skills.length}</dd></div><div><dt>模型可调用</dt><dd>{skills.filter(skill => skill.invocation.modelInvocable).length}</dd></div><div><dt>治理目录</dt><dd>{governed.length}</dd></div></dl><small>{governance?.local ? '本地技能管理' : governance?.catalog.ok ? '治理服务已连接' : '当前部署无治理目录'}</small></div>
+    <WorkspaceHero surface="skills" onClose={onClose}>
+      <div className={'lumo-workspace-status' + (error ? ' degraded' : '')}><b title="技能状态"><i aria-hidden="true" />{loading ? '正在同步' : error ? '目录不可用' : '目录已同步'}</b><dl><div><dt>运行时</dt><dd>{skills.length}</dd></div><div><dt>模型可调用</dt><dd>{skills.filter(skill => skill.invocation.modelInvocable).length}</dd></div><div><dt>治理目录</dt><dd>{governed.length}</dd></div></dl><small>{governance?.local ? '本地技能管理' : governance?.catalog.ok ? '治理服务已连接' : '当前部署无治理目录'}</small></div>
     </WorkspaceHero>
     <div className="lumo-workspace-toolbar"><button type="button" className="lumo-button lumo-secondary" onClick={() => openSurface('connectors')}>连接器管理</button><BusyButton className="lumo-secondary" busy={loading} onClick={() => void load()}>重新同步</BusyButton></div>
     {error ? <Notice error>{error}</Notice> : null}{notice ? <Notice close={() => setNotice('')}>{notice}</Notice> : null}

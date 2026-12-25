@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { toolConfigModel } from '../src/tool-config-model.ts'
+import { toolConfigEnv, toolConfigModel } from '../src/tool-config-model.ts'
 import { EngineHost } from '../src/engine-host.ts'
 import { EngineRegistry } from '../src/registry.ts'
 import { SessionAskBroker } from '../src/permission-asks.ts'
@@ -20,6 +20,7 @@ function log(seq: number, uid: string, id?: string) {
   return record
 }
 beforeEach(() => {
+  for (const key of ['ACC_PRODUCT_CONFIG_PATH', 'ACC_PRODUCT_CONFIG_V3', 'ACC_PRODUCT_CONFIG_V2', 'ACC_PRODUCT_CONFIG']) vi.stubEnv(key, undefined)
   home = mkdtempSync(join(tmpdir(), 'lumo-workbuddy-'))
   db = join(home, '.workbuddy/app/session/Local Storage/leveldb')
   mkdirSync(db, { recursive: true }); mkdirSync(join(home, '.workbuddy/storage/skeleton'), { recursive: true })
@@ -28,6 +29,25 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); rmSync(home, { recursive: true, force: true }) })
 
 describe('WorkBuddy new task preference', () => {
+  it('refreshes only WorkBuddy from the newest desktop snapshot, never the old bootstrap cache', () => {
+    const dir = join(home, '.workbuddy/product-snapshots')
+    mkdirSync(dir)
+    const old = join(dir, 'acc-product-config-v3-9-old.json'), current = join(dir, 'acc-product-config-v3-1-new.json')
+    const product = { productName: 'WorkBuddy', platform: 'CLI', agents: [{ name: 'cli', models: ['current'] }], models: [{ id: 'current' }] }
+    writeFileSync(old, JSON.stringify(product)); utimesSync(old, 1, 1)
+    expect(toolConfigEnv('workbuddy', home)).toEqual({ ACC_PRODUCT_CONFIG_PATH: old, CODEBUDDY_DISABLE_PRODUCT_CACHE: '1' })
+    writeFileSync(current, JSON.stringify(product))
+    writeFileSync(join(dir, 'other.json'), '{}')
+    symlinkSync(old, join(dir, 'acc-product-config-v3-link.json'))
+    expect(toolConfigEnv('workbuddy', home)).toEqual({ ACC_PRODUCT_CONFIG_PATH: current, CODEBUDDY_DISABLE_PRODUCT_CACHE: '1' })
+    expect(toolConfigEnv('codebuddy', home)).toEqual({})
+    writeFileSync(current, '{')
+    expect(toolConfigEnv('workbuddy', home)).toEqual({})
+    writeFileSync(current, JSON.stringify({ ...product, productName: 'Other' }))
+    expect(toolConfigEnv('workbuddy', home)).toEqual({})
+    vi.stubEnv('ACC_PRODUCT_CONFIG_PATH', '/explicit/config.json')
+    expect(toolConfigEnv('workbuddy', home)).toEqual({ CODEBUDDY_DISABLE_PRODUCT_CACHE: '1' })
+  })
   it('reads only the active account, respects deletion and never uses file order', () => {
     writeFileSync(join(db, '000002.log'), log(2, 'me', 'old'))
     writeFileSync(join(db, '000001.log'), Buffer.concat([log(4, 'me', 'current'), log(7, 'other', 'foreign')]))

@@ -48,9 +48,9 @@ export function SkillHubLifecyclePanel({ request, revision = '', onChanged }: { 
     const next = inventory(await request<Inventory>(`${base}/${action}`, { method: 'POST', body: JSON.stringify(body) }))
     if (current()) { setItems(next.items); setPlan(null); setNotice(action === 'apply-upgrade' ? '已应用批准的内容版本。' : action === 'uninstall' ? '已卸载所选技能。' : '已撤销该内容版本，新任务将拒绝使用。'); await onChanged?.() }
   })
-  return <section className="lumo-section" aria-label="技能安装版本" aria-busy={busy}>
+  return <section className="lumo-skillhub-versions" aria-label="技能安装版本" aria-busy={busy}>
     <button className="lumo-button lumo-secondary" aria-expanded={opened} onClick={() => setOpened(value => !value)}>{opened ? '收起安装版本' : '管理安装版本'}</button>
-    {opened ? <>
+    {opened ? <div className="lumo-section lumo-skillhub-version-list">
       <p>内容摘要标识批准版本。升级前可核对本机变化、可用命令和依赖；外部目录认证不代表平台签名认证。</p>
       {error ? <p role="alert">{error}</p> : null}{notice ? <p role="status">{notice}</p> : null}
       <button className="lumo-button lumo-secondary" disabled={busy} onClick={() => void load()}>重新读取安装版本</button>
@@ -68,6 +68,6 @@ export function SkillHubLifecyclePanel({ request, revision = '', onChanged }: { 
         <button className="lumo-button lumo-primary" disabled={busy || !canManage} onClick={() => void mutate('apply-upgrade', { planId: plan.planId, expectedDigest: plan.targetDigest, baseDigest: plan.baseDigest })}>批准并应用此摘要</button>
         <button className="lumo-button lumo-secondary" disabled={busy} onClick={() => setPlan(null)}>取消升级预览</button>
       </div> : null}
-    </> : null}
+    </div> : null}
   </section>
 }
