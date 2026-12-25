@@ -1,12 +1,13 @@
-# DeepSeek Harness 分布式智能体平台 · 设计文档
+# Lumo Harness 文档
 
-> **一句话**：在开源 [`dsh`](https://github.com/deepseek-ai/deepseek-harness)（Cordis 驱动的「一切皆插件」智能体框架）之上，**零侵入地**构建组件化、可分发、多智能体协同的分布式平台（Agent Capability PaaS）。
+| 使用场景 | 推荐阅读 |
+| --- | --- |
+| 安装或升级 | [快速开始](../README.md#快速开始) · [更新日志](../CHANGELOG.md) · [升级与回滚](./release-rollback.md) |
+| 在项目中聊天、打开终端或继续历史会话 | [本地工作台指南](./guide/local-agent-workbench.md) · [产品导览](./guide/README.md) |
+| 构建、诊断或部署 | [桌面构建](../platform/desktop/README.md) · [环境诊断](./doctor.md) · [服务器部署](../platform/deploy/README.md) |
+| 维护上游兼容性与发布 | [兼容矩阵](./dsh-compat.md) · [CI 与正式发布](./ci-release-contract.md) |
 
-> ## ⛔ 第一铁律
-> **严格不改 dsh 源码。** 全部能力只经 dsh 原生扩展点实现：Cordis plugin / bundle / `cordis.patch.yml` / seam / event / profile。dsh 始终以 npm 依赖引入，**绝不 fork / vendor / monkey-patch**。
-> **验证判据**：升级 dsh 版本无需 rebase 任何补丁；删除本平台全部代码后，dsh 仍可原样独立运行。
-
----
+Lumo 的普通对话由 DeepSeek Harness 提供。平台插件、服务及[构建覆盖层](../platform/dsh-overrides/README.md)放在 `platform/`，上游源码目录保持只读。正式构建使用[固定提交](../platform/dsh-pin.json)，在隔离副本应用覆盖层。历史设计和测试记录描述各自日期的版本，升级时请优先核对当前发布说明和兼容矩阵。
 
 ## 一、核心文档地图（共 3 篇）
 

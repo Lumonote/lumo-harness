@@ -1,7 +1,7 @@
 # Lumo Harness
 
 <div align="center">
-  <p><strong>在 DeepSeek Harness 之上零侵入生长的智能体平台</strong></p>
+  <p><strong>基于 DeepSeek Harness 的本地工作台与多智能体协作平台</strong></p>
   <p>本地单机 · 服务器单例 · 服务器集群</p>
 
   <p>
@@ -20,18 +20,19 @@
   <img src="./docs/guide/assets/promo/promo-2350x1000.png" alt="Lumo Harness：把「一切皆插件」的智能体内核装进一台电脑" width="100%">
 </p>
 
-> **上游源码保持只读。** 平台业务能力通过 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（下称 dsh）的 Cordis plugin / bundle、`ctx.*`、seam / event / profile 扩展。当前构建还在隔离副本应用 [界面覆盖层](platform/dsh-overrides/README.md)，其中包含源码锚点替换；上游升级需要验证这些锚点，不能将工作区干净等同于没有兼容维护成本。
+Lumo 把普通对话、本机命令行工具和多成员协作放在同一个工作台里。普通对话使用内置的 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)，无需另装。桌面版在本机保存数据，团队可用服务器单例或集群集中管理任务、权限和执行节点。
 
-Lumo Harness 在开源 dsh（Cordis 驱动的「一切皆插件」智能体框架）之上，补上分布式平台缺的那一层：**控制面**（调度、注册表、网关、治理、计量）、**数据面**（dsh 承载节点）、**协同面**（复制的 SessionEvent 日志 + 事件总线）。业务能力以 Cordis 插件形态挂载，基础设施是独立的 Go 服务——两者不互相塞进对方的进程。
+[下载桌面版](https://github.com/Lumonote/lumo-harness/releases) · [本地工作台指南](./docs/guide/local-agent-workbench.md) · [版本变化与升级说明](./CHANGELOG.md) · [服务器部署](./platform/deploy/README.md)
 
-同一份内核也有本地形态：桌面**单机版**（`platform/desktop`）用 Tauri 2（Rust）壳拉起一个本机 DSH Web worker，把自包含的 Node、DSH CLI、Web 前端、SQLite 与 Lumo 插件全部打进应用 runtime，工作台跑在 `127.0.0.1:3080`，并显式置 `LUMO_DEPLOYMENT_MODE=local`。技能市场、插件市场、PPT、开放设计都是挂在这个内核上的插件 / 技能——不是「给 dsh 套壳」，而是长在它上面。
+| 我想做什么 | 在 Lumo 中打开 |
+| --- | --- |
+| 开始普通对话 | 侧栏的 **新会话** |
+| 在项目中使用 Codex、Claude Code 等工具 | **对话与群组 → 新建对话**，选择 **聊天** 或 **终端** |
+| 接着上次的工作 | 左侧 **项目** 或 **最近对话**，打开可恢复的记录，发送时重新连接 |
+| 让多个 Agent 协作 | **对话与群组 → 新建群组**，检查成员与首轮任务后发送 |
+| 从 GitHub、GitLab、Linear 或 Jira 引入工单 | **设置 → 管理工作台 → 项目与任务来源**，选择工单并写入草稿 |
 
-**验证判据**：上游 checkout 无本地源码修改，删除本平台后可独立运行。发布与 CI 使用 `platform/dsh-pin.json` 固定提交，覆盖层在隔离副本通过兼容检查后进入构建。
-
-```sh
-git -C deepseek-harness describe --tags --dirty   # 不得以 -dirty 结尾
-git -C deepseek-harness status --porcelain -uno   # 必须无输出
-```
+聊天和终端可以随时切换。聊天保留未发的草稿，终端保留仍在运行的进程。两者各自管理上下文，切换时不会自动把消息发给命令行工具。
 
 ## 为什么使用 Lumo Harness
 
@@ -187,82 +188,33 @@ Lumo Harness
 
 ### 1. 下载安装包（推荐）
 
-前往 [GitHub Releases](https://github.com/Lumonote/lumo-harness/releases) 下载对应平台的安装包：
+在 [GitHub Releases](https://github.com/Lumonote/lumo-harness/releases) 选择有安装包的版本。macOS 根据芯片选择 Apple Silicon（arm64）或 Intel（x64）的 `.dmg`，打开后将 `Lumo.app` 拖入「应用程序」。Windows x64 使用 NSIS `.exe` 安装器。
 
-| 平台 | 安装包 | 说明 |
-| --- | --- | --- |
-| macOS · Apple Silicon | `DeepSeek-Harness_*_aarch64.dmg` | M 系列芯片 |
-| macOS · Intel | `DeepSeek-Harness_*_x64.dmg` | Intel 芯片 |
-| Windows | `*.exe`（NSIS） | x64 |
+下载后将安装包的 SHA-256 与同版 `LUMO-SHA256SUMS` 核对。`lumo-release.json` 记录发布清单，安装器旁的 `*.release.json` 记录签名状态。名称带 `unsigned` 的安装包未使用发行证书，详见[签名与发布说明](./docs/ci-release-contract.md)。
 
-安装包里已经内置本地 runtime（自包含 Node、DSH CLI、Web 前端、SQLite 与 Lumo 插件），**不需要**单独安装 Node.js、Rust 或 Python，装完双击即用。
-
-> 打包**只支持手动触发**：在 Actions 页面运行 `release` workflow，再选择要构建的分支或 tag。选择 `main` 或 tag `v*` 产出正式产物，其他分支产出带 `-test` 后缀的桌面测试包；只有 tag `v*` 会把安装包附到 GitHub Release，平时推送到分支的产物只留在 Actions Artifacts 中（保留期有限）。
-
-#### macOS：安装后第一次打不开怎么办
-
-社区构建没有购买 Apple 开发者证书，安装包使用 **ad-hoc 签名**（等同于未签名），也没有送给 Apple 做公证（notarization）。所以 Gatekeeper **必然会拦一次**，你看到的多半是下面几种提示之一：
-
-- 「"DeepSeek Harness" 无法打开，因为 Apple 无法检查其是否包含恶意软件。」
-- 「"DeepSeek Harness" 无法打开，因为无法验证开发者。」
-- 「"DeepSeek Harness" 已损坏，无法打开。你应该将它移到废纸篓。」
-
-这三种提示说的是同一件事：**系统无法验证开发者身份**，而不是安装包真的损坏或下载失败。按下面的顺序处理，第 1 步不行再往下走：
-
-1. **拖入「应用程序」**：打开 dmg，把 App 拖进「应用程序」。
-2. **右键打开**：在「应用程序」里 **按住 Control 点击（或右键）** App → 选「打开」→ 在弹窗里再点一次「打开」。注意：直接双击只会出现「移到废纸篓 / 完成」，不会给你「打开」按钮。
-3. **在系统设置里放行**：「系统设置 → 隐私与安全性」，滚到底部「安全性」区域，会看到被拦截的提示，点「仍要打开」并输入登录密码确认。（macOS 15 起弹窗不再提供「打开」，只能走这里。）
-4. **移除隔离属性**（提示「已损坏」或前几步都无效时最有效）：
-
-   ```bash
-   xattr -dr com.apple.quarantine "/Applications/DeepSeek Harness.app"
-   open "/Applications/DeepSeek Harness.app"
-   ```
-
-   若直接从 dmg 挂载卷里运行，把路径换成挂载卷下的 App，例如
-   `xattr -dr com.apple.quarantine "/Volumes/DeepSeek Harness/DeepSeek Harness.app"`。
-5. **仍然打不开**：先确认安装包与芯片架构匹配（Apple Silicon 用 `aarch64` 包，Intel 用 `x64` 包），或改用下面的「从源码运行」。
-
-几点补充：
-
-- **只从本仓库 Releases 下载。** 第三方转发的包无法核对来源，也不要为了省掉一次弹窗就全局关闭 Gatekeeper。
-- 放行只需要做一次，之后系统会记住这个选择。
-- 想彻底消除弹窗，需要 Apple Developer Program 会员（99 美元/年）做 Developer ID 签名 + 公证；社区构建不做这件事，属于预期行为，不是本项目可以「修好」的缺陷。
-
-#### Windows：SmartScreen 提示
-
-Windows 安装包同样未做代码签名，SmartScreen 会提示「Windows 已保护你的电脑」。点「更多信息」→「仍要运行」即可继续安装。
-
-#### 卸载与本地数据
-
-应用数据不在 App 包内部，卸载应用后仍然保留：
-
-| 平台 | 数据目录 |
-| --- | --- |
-| macOS | `~/Library/Application Support/Lumo/` |
-| Windows | `%LOCALAPPDATA%\Lumo\` |
-
-其中 `lumo.sqlite` 保存平台状态，`dsh/sessions` 保存对话日志，`runtime/skills` 保存已安装的技能。需要彻底清理时，先把应用拖入废纸篓，再删除上面的目录（**删除前请先备份**）。
+**升级前**先保存终端中的工作并退出 Lumo，备份系统应用数据目录中的 `lumo.sqlite`、`dsh/` 和 `runtime/`。macOS 默认目录为 `~/Library/Application Support/io.lumo.desktop/`。服务器升级另见[迁移与回滚](./docs/release-rollback.md)。
 
 ### 2. 从源码运行（本地单机）
 
-当前固定的 [DSH 版本](./platform/dsh-pin.json) 使用 Node `24.22.3` 和 pnpm `11.28.5`。平台工作区使用 pnpm `11.7.0`。桌面构建还需要 Rust stable 和 Tauri 对应平台的系统依赖。完整构建请使用同时满足两个工作区的 Node 版本，详见[兼容矩阵](./docs/dsh-compat.md)。
-
-先在仓库根目录运行 `node platform/tools/doctor.mjs`，检查版本、上游提交、端口、磁盘与依赖服务。运行 `node platform/tools/doctor.mjs --cache` 查看本地缓存占用。[诊断与清理说明](./docs/doctor.md)列出了可以选择清理的范围。
+macOS 示例从仓库根目录开始。准备 Node `24.22.3`、上游 pnpm `11.28.5`、平台 pnpm `11.7.0`、Rust stable、Tauri CLI 2、Xcode、Go 和 uv。首次构建需要安装[桌面构建依赖](./platform/desktop/README.md)并准备[固定版本的上游源码](./docs/dsh-compat.md)。
 
 ```sh
-cd platform/upstream && ./install-components.sh   # 安装固定上游技能快照（缺失时按 pin 提交拉取）
-cd ../desktop && ./preview-local.sh               # 用仓库内的 DSH 运行时启动本地应用
-```
+# 仅在没有 deepseek-harness 目录时执行这两行
+git clone https://github.com/deepseek-ai/deepseek-harness.git deepseek-harness
+git -C deepseek-harness checkout --detach "$(node -p "require('./platform/dsh-pin.json').sha")"
 
-`preview-local.sh` 会把 SQLite 写到 `~/Library/Application Support/Lumo/lumo.sqlite`；如果 Web 前端产物不存在，它会先自动构建。只想产出应用包：
-
-```sh
+node platform/tools/doctor.mjs
+pnpm --dir deepseek-harness install --frozen-lockfile
+pnpm --dir platform install --frozen-lockfile
+uv python install 3.13
+export LUMO_PPT_BOOTSTRAP_PYTHON="$(uv python find 3.13)"
+(cd platform/upstream && ./install-components.sh)
 cd platform/desktop
 cargo tauri build --debug --bundles app
+./preview-local.sh
 ```
 
-Windows（Git Bash）拉取上游快照时需要指定目标：`./install-components.sh --target win-x64`。桌面打包边界与细节见 [`platform/desktop/README.md`](./platform/desktop/README.md)。
+已有上游目录时，请先核对提交与工作区状态，保留未提交的修改。`preview-local.sh` 使用已构建的调试应用。诊断端口、版本和缓存见[开发环境检查](./docs/doctor.md)。Windows 在 Git Bash 中安装组件时需加 `--target win-x64`。
 
 ### 3. 服务器单例 / 集群
 
@@ -318,21 +270,15 @@ helm template lumo platform/deploy/helm/lumo-platform
 
 `--push` 需配合 `--registry`，推送前会校验 `platform/package.json`、`Chart.yaml`、`tauri.conf.json` 三处版本一致，不一致直接拒绝。桌面包必须在同平台同架构宿主上构建（native Python wheel 与 Rust 壳都不可跨架构）。Windows 只产出 NSIS 安装包：runtime 约 1.3GB，WiX `light.exe` 生成 CAB 会失败，NSIS 可正常打包同一份 payload。
 
-### 发布：`.github/workflows/release.yml`
+### 自动构建与正式发布
 
-**推送 `v*` tag 会自动打包**：macOS（arm64 / x64）与 Windows（x64）三个桌面包全部成功后，安装包附到同名 GitHub Release（fail-closed，任一平台失败则不发）。分支 push 不会触发。
-
-也可以在 Actions 页面选择 `release` → **Run workflow** 手动构建：
-
-| 选择的分支 / tag | 产物 |
+| 触发方式 | 结果 |
 | --- | --- |
-| tag `v*` | macOS / Windows 安装包，附到 GitHub Release（推送 tag 时自动执行） |
-| `main` | macOS / Windows 安装包上传为 Actions artifact |
-| 其他分支 | 桌面**测试包**（artifact 名带 `-test` 后缀） |
+| 推送 `v*` 标签 | 运行[发布工作流](./.github/workflows/release.yml)，通过检查并验证产物后公开同名 GitHub Release |
+| 手动在 `main` 运行 `release` | 桌面安装包保存为 Actions 构建产物 |
+| 推送 `dev` 或手动构建其他开发分支 | 生成名称带 `-test` 的桌面测试包 |
 
-门禁（typecheck / 测试 / `go vet` / 第一铁律校验）由 [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) 单独负责，与产物职责分离。发布前需保证 tag 名（如 `v0.1.0`）与 `platform/package.json`、`Chart.yaml`、`tauri.conf.json` 三处版本号一致。
-
-推送 `v*` tag 还会触发 [`.github/workflows/changelog-release.yml`](./.github/workflows/changelog-release.yml)：它把 [`CHANGELOG.md`](./CHANGELOG.md) 中对应版本的小节同步成 GitHub Release 正文（只改正文、不构建产物，秒级完成）。**因此发版前请先更新 `CHANGELOG.md`**；正文抽取由 [`.github/scripts/release-notes.sh`](./.github/scripts/release-notes.sh) 负责，上面两个 workflow 共用同一份逻辑，取不到对应小节时会回退为提交列表而不会让发布失败。
+发布前同步产品版本并在 [CHANGELOG](./CHANGELOG.md) 中写入对应版本的变更和升级说明。[正文同步工作流](./.github/workflows/changelog-release.yml)可以先创建草稿。正式发布还需要基础 CI、集群验收、服务端和桌面构建全部通过，详见[版本校验与发布流程](./docs/ci-release-contract.md)。
 
 ## 测试与质量检查
 
@@ -358,6 +304,7 @@ go build ./... && go vet ./... && go test ./...
 
 | 场景 | 使用说明 |
 | --- | --- |
+| 切换聊天与终端、恢复历史、选择工具模型、查看额度或引入工单 | [本地工作台指南](./docs/guide/local-agent-workbench.md) |
 | 排查服务、Agent 运行与浏览器验收问题 | [工作台诊断与验收](./docs/workbench-verification.md) |
 | 检查候选上游版本 | [检测、验收和回退补丁](./docs/upstream-candidate.md) |
 | 处理大文件、长对话和大型代码变更 | [编辑器与草稿恢复](./docs/editor-performance.md) · [历史记录基准](./docs/scale-performance.md) |
@@ -385,11 +332,11 @@ go build ./... && go vet ./... && go test ./...
 
 欢迎提交 Issue、改进文档和 Pull Request。动手之前请先读 [`platform/CONTRIBUTING.md`](./platform/CONTRIBUTING.md)（`platform/` 开发约定），并注意三条硬约束：
 
-1. **绝不修改 `deepseek-harness/` 源码（第一铁律）。** 全部能力只经 dsh 公开扩展面实现：Cordis 插件（独立包，import 公开 API）、`ctx.*` 注册 service / event / seam provider、`cordis.patch.yml` 配置覆盖、preset / `isolate` realm 组合、以依赖方式引入 dsh。若某个需求看起来必须改 dsh，那是设计错了——请开 Issue 讨论，而不是绕过这条规则。
+1. **保持 `deepseek-harness/` 源码只读。** 优先使用 Cordis 插件、配置和公开扩展点。构建使用 [dsh-pin.json](./platform/dsh-pin.json) 中的提交，[界面覆盖层](./platform/dsh-overrides/README.md)只在隔离副本应用。升级时需检查覆盖层锚点与上游的兼容性。
 2. **同引擎不同拓扑。** 业务代码禁止出现 `if (standalone)` 一类分支，差异只允许存在于装配层与部署清单；缺失能力显式拒绝（`CapabilityUnavailable`），严禁静默模拟。
 3. **每个 seam 必须配契约测试**，Local 与 Standalone Provider 双向通过。
 
-请保持改动聚焦（一个 PR 只做一件事），在描述里给出复现步骤与验证结果，并确认第一铁律的两条校验命令仍然通过。
+请保持改动聚焦（一个 PR 只做一件事），在描述里给出复现步骤与验证结果，并确认 `git -C deepseek-harness status --porcelain -uno` 无输出，`git -C deepseek-harness rev-parse HEAD` 与固定提交一致。
 
 ## 捐赠一点 token
 
