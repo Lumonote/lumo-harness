@@ -15,21 +15,13 @@
 #   `transport:0`），以及 `metric_value` 只认带标签的序列行（无标签的 gauge 一律被判成
 #   「没装配」）——两条都**只在假服务上才暴露得出来**，而两条都会让结论指向反方向。
 #
-# 覆盖：
-#   依赖 1 条 + 正向 2 条（全绿 / 「已配事件源」的 400 也算通过）
-#   + 反向 11 条（8 类行为错 + 2 条自身守卫 + 缺令牌）+ 派生对照 5 条
-#
-# 正向为什么要两条：**「正确」不止一种形状**。terminal-gateway 对普通 GET 的正确回答
-# 取决于事件源配没配（未配 503+no_event_source / 已配在握手处 400，见 `server.go:106-127`），
-# 而「已配事件源」正是 C4 清单上那条**排期中的**接线。只钉住 503 这一种，探针就会在
-# 接线推进的那一刻对着一个正确的部署报红——那比不报还坏：下一个人会把探针改坏。
-# 所以两个形状各有一条正向用例。
-#
+# 未登录请求只能得到明确的身份拒绝。另以用户会话校验完整的在线列表转发。
 # 依赖：bash、curl、python3（只用标准库）。**不需要** docker / 集群 / docker 守护进程。
 #
 # 用法：platform/deploy/probes-cluster-verify.sh
 
 set -euo pipefail
+unset LUMO_PROBE_SESSION_TOKEN LUMO_PROBE_SESSION_REF
 
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROBE="$HERE/probes-cluster.sh"
@@ -122,16 +114,15 @@ def handler_for(service):
                         return send(self, 401, {"error": "unauthorized"})
                     if SCENARIO == "terminal-fabricates":
                         return send(self, 200, {"session_ref": "x", "events": []})
-                    if SCENARIO == "terminal-configured":
-                        return send(self, 400, b"missing Sec-WebSocket-Key", "text/plain")
-                    return send(self, 503, {"error": "no_event_source",
-                                            "message": "终端网关未配置 session/event 历史源"})
+                    if self.headers.get("Authorization") == "Bearer test-session" and path == "/v1/terminals/s1/presence":
+                        return send(self, 200, {"session_ref": "s1", "presence": []})
+                    return send(self, 401, {"error": "edge_identity"})
                 return send(self, 404, {"error": "not found"})
             if service == "terminal":
                 if path.endswith("/presence"):
                     if SCENARIO == "presence-shape":
                         return send(self, 200, {"items": []})
-                    return send(self, 200, {"session_ref": "x", "presence": []})
+                    return send(self, 403, b"terminal_identity_required", "text/plain")
                 return send(self, 503, {"error": "no_event_source"})
             if path == "/metrics":
                 # 刻意两种序列形态各用一次：带标签（`name{...} 0`）与不带标签（`name 0`）。
@@ -173,14 +164,24 @@ write_topology() {
   cat >"$path" <<YAML
 services:
   edge-gateway:
+    labels:
+      lumo.probe.targets: "edge-gateway:8080"
     ports: ["${edge_port}:8080"]
   ${terminal_name}:
+    labels:
+      lumo.probe.targets: "${terminal_name}:8090"
     ports: ["${terminal_port}:8090"]
   flows:
+    labels:
+      lumo.probe.targets: "flows:8087"
     ports: ["${flows_port}:8087"]
   scheduler-0:
+    labels:
+      lumo.probe.targets: "scheduler-0:8083"
     ports: ["${scheduler_port}:8083"]
   session-control:
+    labels:
+      lumo.probe.targets: "session-control:8092"
     ports: ["${session_port}:8092"]
 YAML
 }
@@ -271,19 +272,7 @@ if start_server good; then
 fi
 
 if start_server terminal-configured; then
-  # 「正确」的第二种形状：事件源配好了的部署，普通 GET 在握手处被拒（400）。
-  # 这一条防的是探针**在接线推进之后变成假警报**——期望值写成「必须 503」时，
-  # 一个接线更完整的部署反而会红。
-  run_probe "$TOPOLOGY"
-  if [[ "$PROBE_RC" -ne 0 ]]; then
-    fail "terminal 已配事件源（400）：本该通过，实际退出码 ${PROBE_RC}"
-    sed 's/^/    /' "$WORK/probe.out" >&2
-  elif grep -qF "已配事件源" "$WORK/probe.out"; then
-    ok "terminal 已配事件源 → 400 也算通过（探针不把「接线更完整」报成故障）"
-  else
-    fail "terminal 已配事件源（400）：退出了 0，但输出里没有说明这是哪种形状"
-    sed 's/^/    /' "$WORK/probe.out" >&2
-  fi
+  LUMO_PROBE_SESSION_TOKEN=test-session LUMO_PROBE_SESSION_REF=s1 expect_pass "已登录终端转发" "用户会话经 Edge" "$TOPOLOGY"
 fi
 
 # ---------------------------------------------------------------------------
@@ -370,8 +359,8 @@ fi
 # 期望值**写死、不从派生结果反推**（同 helm-verify.sh / preflight-deployment.sh 的规矩）：
 # 反推会让检查恒真，而它唯一要防的就是「列表自己腐烂」。
 #
-# 反向用例同样是必需的：如果派生对端口段完全不敏感（例如正则失效、恒返回全部服务），
-# 那么正向的两条照样绿。所以下面把 edge-gateway 的容器端口挪出控制面段，断言派生**跟着变**。
+# 反向用例同样是必需的：如果派生忽略显式探针目标与端口的对应关系（例如恒返回全部服务），
+# 那么正向的两条照样绿。所以下面把 edge-gateway 的容器端口改掉，断言派生**跟着变**。
 DERIVED=""
 # 末尾可跟一个「启用的 Compose profile 名」（如 cluster-compact），据此限定采集范围。
 # 派生的输入是**未渲染文本**，它按文本采集所有 profile 下的服务，这本身是对的
@@ -423,7 +412,7 @@ expect_derivation_differs() {
     return
   fi
   if [[ "$DERIVED" == "$CLUSTER_PINNED" ]]; then
-    fail "${name}：派生结果与改动前完全一样 —— 派生对容器端口段**不敏感**，等于没在看"
+    fail "${name}：派生结果与改动前完全一样 —— 派生对显式目标与端口映射**不敏感**，等于没在看"
     return
   fi
   ok "${name}"
@@ -473,13 +462,13 @@ expect_derivation "Cluster compact bundle 的探针目标 == 写死的 14 条" "
 expect_derivation "Standalone 共用 bundle 的探针目标 == 写死的 12 条" "$STANDALONE_PINNED" \
   "${SHARED_FILES[@]}" "$HERE/compose.standalone.yml"
 
-# 反向 1：把 edge-gateway 的容器端口挪出控制面段（8080 → 9080）→ 派生必须跟着变。
+# 反向 1：把 edge-gateway 的容器端口改到非声明端口（8080 → 9080）→ 派生必须跟着变。
 sed 's/"18080:8080"/"18080:9080"/' "$HERE/compose.cluster.yml" >"$WORK/port-moved.yml"
 if grep -q '"18080:9080"' "$WORK/port-moved.yml"; then
   # 同上：这条反向用例比对的基线是 compact 形态的 14 条，因此也要限定 profile，
   # 否则它只是因为「多了 cluster-full 那两条」而不等于基线 —— 那样这条用例
   # 会在被测服务根本没变的情况下变绿，等于什么都没验。
-  expect_derivation_differs "容器端口挪出控制面段 → 派生跟着变（不是恒返回全部）" \
+  expect_derivation_differs "容器端口改到非声明端口 → 派生跟着变（不是恒返回全部）" \
     "${SHARED_FILES[@]}" "$WORK/port-moved.yml" "$HERE/compose.cluster.compact.yml" cluster-compact
 else
   fail "反向用例：无法把 edge-gateway 的容器端口挪出控制面段（锚点失效？拓扑被改过？）"
@@ -488,10 +477,8 @@ fi
 # 反向 2：新增一个控制面服务 → 派生必须**自动多一条**（这正是「派生」相对「手写名单」
 # 的全部意义：漏掉它反而会红，而不是静默少查一个）。
 #
-# 容器端口必须落在控制面段（8091）——第一次写成 8111 时这条用例红了，而**派生是对的**：
-# 8111 不在 8080-8099 里，被正确排除。用例写错与实现写错在输出上长得一样，这是本仓库
-# 反复出现的一类误判，所以这条注释留在原地。
-sed 's/^  api-bundle:/  brand-new-service:\n    ports: ["18111:8091"]\n  api-bundle:/' \
+# 新目标同时需要资格标签和实际端口映射；只改端口、不声明探针不应被意外纳入。
+sed 's/^  api-bundle:/  brand-new-service:\n    labels:\n      lumo.probe.targets: "brand-new-service:8091"\n    ports: ["18111:8091"]\n  api-bundle:/' \
   "$HERE/compose.cluster.yml" >"$WORK/new-service.yml"
 if grep -q '^  brand-new-service:' "$WORK/new-service.yml"; then
   if derive_of "$WORK/new-service.yml" && grep -qF "brand-new-service	18111	8091" <<<"$DERIVED"; then
@@ -509,6 +496,8 @@ fi
 cat >"$WORK/long-syntax.yml" <<'YAML'
 services:
   edge-gateway:
+    labels:
+      lumo.probe.targets: "edge-gateway:8080"
     ports:
       - target: 8080
         published: "18080"

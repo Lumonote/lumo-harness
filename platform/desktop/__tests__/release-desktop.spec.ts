@@ -175,9 +175,11 @@ describe('desktop installers without distribution certificates', () => {
 
   it.skipIf(process.platform === 'win32')('builds an unsigned DMG through the real script from another working directory and writes matching evidence', () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'lumo dmg (&) '))); roots.push(root)
-    const bin = join(root, 'tools'), app = join(root, 'target/release/bundle/macos/DeepSeek Harness.app')
+    const bin = join(root, 'tools'), app = join(root, 'target/release/bundle/macos/Lumo.app')
     mkdirSync(bin); mkdirSync(app, { recursive: true }); writeFileSync(join(app, 'payload.txt'), 'app')
-    for (const name of ['make-dmg.sh', 'release-desktop.mjs', 'cua-helper.mjs', 'runtime-size.mjs']) copyFileSync(fileURLToPath(new URL(`../${name}`, import.meta.url)), join(root, name))
+    for (const name of ['make-dmg.sh', 'release-desktop.mjs', 'cua-helper.mjs', 'runtime-size.mjs', 'runtime-target.mjs']) {
+      copyFileSync(fileURLToPath(new URL(`../${name}`, import.meta.url)), join(root, name))
+    }
     writeFileSync(join(root, 'tauri.conf.json'), '{\n  "version": "1.2.1"\n}\n')
     mkdirSync(join(root, 'lumo-runtime'), { recursive: true }); mkdirSync(join(root, 'target/runtime-size'), { recursive: true })
     writeFileSync(join(root, 'lumo-runtime/runtime-manifest.json'), JSON.stringify({ target: 'darwin-arm64', version: '1.2.1' }))
@@ -186,13 +188,18 @@ describe('desktop installers without distribution certificates', () => {
     writeFileSync(join(bin, 'node'), `#!${process.execPath}\nconst { spawnSync } = require('node:child_process');\nconst result = spawnSync(process.execPath, ['--import', ${JSON.stringify(join(root, 'darwin-fixture.mjs'))}, ...process.argv.slice(2)], { stdio: 'inherit' });\nprocess.exit(result.status ?? 1);\n`, { mode: 0o755 })
     writeFileSync(join(bin, 'cp'), `#!${process.execPath}\nrequire('node:fs').cpSync(process.argv.at(-2), process.argv.at(-1), { recursive: true });\n`, { mode: 0o755 })
     writeFileSync(join(bin, 'uname'), '#!/bin/sh\nprintf "arm64\\n"\n', { mode: 0o755 })
+    const signingCalls = join(root, 'codesign.jsonl')
+    writeFileSync(join(bin, 'codesign'), `#!${process.execPath}\nrequire('node:fs').appendFileSync(${JSON.stringify(signingCalls)}, JSON.stringify(process.argv.slice(2)) + '\\n');\n`, { mode: 0o755 })
     writeFileSync(join(bin, 'hdiutil'), '#!/bin/sh\nfor artifact do :; done\nprintf "disk image fixture" > "$artifact"\n', { mode: 0o755 })
     const result = spawnSync('bash', [join(root, 'make-dmg.sh')], { cwd: tmpdir(), encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`,
       LUMO_RELEASE_SIGNING_REQUIRED: '0', LUMO_RELEASE_SIGNING_MODE: 'unsigned' } })
     expect(result.status, result.stderr).toBe(0)
-    const artifact = join(root, 'target/release/bundle/dmg/DeepSeek-Harness_1.2.1_aarch64-unsigned.dmg')
+    expect(readFileSync(signingCalls, 'utf8').trim().split('\n').map(line => JSON.parse(line))).toEqual([
+      ['--force', '--sign', '-', app], ['--verify', '--strict', app],
+    ])
+    const artifact = join(root, 'target/release/bundle/dmg/Lumo_1.2.1_aarch64-unsigned.dmg')
     const evidence = JSON.parse(readFileSync(`${artifact}.release.json`, 'utf8'))
-    expect(evidence.artifact).toBe('DeepSeek-Harness_1.2.1_aarch64-unsigned.dmg')
+    expect(evidence.artifact).toBe('Lumo_1.2.1_aarch64-unsigned.dmg')
     expect(evidence.bytes).toBe(readFileSync(artifact).length)
     expect(evidence.notarization.status).toBe('not-performed')
   })

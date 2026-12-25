@@ -44,7 +44,7 @@ async function freshSeam(): Promise<PgMeteringSeam> {
   const seam = new PgMeteringSeam(await dsn())
   await seam.init()
   await seam.raw(providersDDL)
-  await seam.raw(`TRUNCATE budget_trees, usage_ledger, usage_event_outbox, llm_providers`)
+  await seam.raw(`TRUNCATE llm_meter_intents, budget_trees, usage_ledger, usage_event_outbox, llm_providers`)
   // 预算树给足，免得 reserve/扣减那一侧把用例绊倒——本文件测的是成本，不是预算。
   await seam.raw(`INSERT INTO budget_trees (kind, id, budget) VALUES ('user','u1',1000000), ('project','p1',1000000)`)
   return seam
@@ -111,12 +111,13 @@ describe('截面成本计价 —— 对真 PG', () => {
     } finally { await seam.close() }
   })
 
-  t(title('表里没有该模型时记 0 且不抛错，但要抱怨一次'), async () => {
+  t(title('表里没有该模型时保留待结算且不伪造零成本，但要抱怨一次'), async () => {
     const seam = await freshSeam()
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     try {
       await seam.commit({ context: ctx, tokens: 1000, model: 'unknown-model', costType: 'llm' })
-      expect((await lastEvent(seam))['costUsd']).toBe(0)
+      expect(await seam.raw('SELECT payload FROM usage_event_outbox')).toHaveLength(0)
+      expect(await seam.raw("SELECT id FROM llm_meter_intents WHERE actual_model='unknown-model' AND phase='pending'")).not.toHaveLength(0)
       // 「查不到费率」是一条需要有人去补费率的真实信号，不能静默；但也只该说一次——
       // 每次调用都刷屏会把真正的异常淹掉。
       expect(warn.mock.calls.filter(call => String(call[0]).includes('unknown-model')).length).toBe(1)

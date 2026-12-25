@@ -27,7 +27,7 @@ func (s *Store) WorkerNodes(ctx context.Context, realm, workerID, projectID stri
 		  JOIN governance_device_connections d ON d.realm=n.realm AND d.node_id=n.id
 		  WHERE n.realm=$1 AND n.owner_user_id=$2 AND u.status='active'
 		    AND n.status='ONLINE' AND n.scheduling_eligible AND n.last_seen_at >= now()-interval '30 seconds'
-		    AND d.revision>0 AND d.applied_revision=d.revision AND d.report_error=''
+		    AND d.revision>0 AND d.applied_revision=d.revision AND d.report_error='' AND d.task_runner_ready
 		    AND d.connection_id<>'' AND d.connection_expires>now() AND d.certificate_expires>now()
 		  ORDER BY n.id`, realm, id)
 	} else {

@@ -34,10 +34,20 @@ export interface ConnectorSummary {
     sensitivity?: string
     pathParams: string[] | null
     allowedQuery: string[] | null
+    inputSchema?: Record<string, unknown> | null
+    outputSchema?: Record<string, unknown> | null
+    compensates?: string
+    examples?: Array<{ input: unknown; output: unknown }>
+    errorSchemas?: Record<string, Record<string, unknown>>
+    roles?: string[]
+    retry?: 'never' | 'same_identity'
+    idempotency?: { header: 'Idempotency-Key' | 'X-Idempotency-Key'; retentionSeconds: number }
+    resultQuery?: { operation: string; keyParameter: string; resourceIdPointer: string }
   }>
 }
 
 export interface InvokeRequest {
+  expectedConnectorVersion?: number
   connectorId: string
   operation: string
   pathParams?: Record<string, string>
@@ -45,6 +55,10 @@ export interface InvokeRequest {
   headers?: Record<string, string>
   body?: unknown
   correlationId?: string
+  /** Durable execution key; reuse only for the exact same business request. */
+  idempotencyKey?: string
+  /** Original execution ID; compensation requires new identity and authorization. */
+  compensates?: string
   /** 一次性、精确绑定到本次调用的人工审批记录 ID。 */
   approvalId?: string
   /**
@@ -57,6 +71,7 @@ export interface InvokeRequest {
 }
 
 export interface InvokeResult {
+	operationContract?: { connectorId: string; operation: string; connectorVersion: number; effect: 'read' | 'write' }
   status: number
   headers?: Record<string, string>
   body?: unknown
@@ -64,10 +79,34 @@ export interface InvokeResult {
   contentType?: string
   durationMs: number
   redacted: boolean
+  execution?: ExecutionRef
+}
+
+export interface ExecutionRef { id: string; state: 'running' | 'completed' | 'unknown'; replayed: boolean }
+export interface Investigation { outcome: 'effect_confirmed' | 'effect_absent' | 'inconclusive'; evidence: string; note: string; resourceId?: string }
+export interface ExecutionRecord {
+  id: string
+  requestDigest: string
+  connectorId: string
+  connectorVersion: number
+  operation: string
+  state: ExecutionRef['state']
+  resolution?: Investigation['outcome']
+  resourceId?: string
+  compensates?: string
+  result?: InvokeResult
+  investigations: Array<Investigation & { actor: string; at: string }>
+  createdAt: string
+  deadline: string
 }
 
 /** 网关的闸门拒绝码 —— 与 server.classify 一一对应，调用方据此决定重试还是放弃 */
 export type GatewayCode =
+  | 'connector_outcome_unknown'
+  | 'execution_pending'
+  | 'idempotency_conflict'
+  | 'execution_unavailable'
+  | 'contract_invalid'
   | 'connector_not_found'
   | 'operation_invalid'
   | 'approval_required'
@@ -86,6 +125,8 @@ export class GatewayError extends Error {
     readonly code: GatewayCode,
     readonly status: number,
     message: string,
+    /** 网关错误体原文（例如 428 附带的 `approval` / `ask`），供 Ask 闸门使用。 */
+    readonly detail?: unknown,
   ) {
     super(message)
     this.name = 'GatewayError'
@@ -134,27 +175,69 @@ export class ConnectorClient {
     }
   }
 
-  async list(): Promise<ConnectorSummary[]> {
-    const res = await this.fetch('/connectors', { method: 'GET' })
+  matchesIdentity(caller: { realm: string; userId: string; projectId?: string | undefined }): boolean {
+    return caller.realm === this.identity['X-Lumo-Realm'] && caller.userId === this.identity['X-Lumo-User'] && (caller.projectId || undefined) === (this.identity['X-Lumo-Project'] || undefined)
+  }
+
+  async list(signal?: AbortSignal): Promise<ConnectorSummary[]> {
+    const res = await this.fetch('/connectors', { method: 'GET' }, signal)
     const json = (await res.json()) as { connectors?: ConnectorSummary[] }
     return json.connectors ?? []
   }
 
-  async invoke(req: InvokeRequest): Promise<InvokeResult> {
+  /** 统一 Ask 列表（GET /asks，P0-1）。非管理员只返回本人发起的。 */
+  async listAsks(status?: string, signal?: AbortSignal): Promise<Array<import('../../../shared/seam-contracts/asks.ts').Ask>> {
+    const res = await this.fetch(`/asks${status ? `?status=${encodeURIComponent(status)}` : ''}`, { method: 'GET' }, signal)
+    const json = (await res.json()) as { asks?: Array<import('../../../shared/seam-contracts/asks.ts').Ask> }
+    return json.asks ?? []
+  }
+
+  async answerAsk(id: string, value: string): Promise<unknown> {
+    const res = await this.fetch(`/asks/${encodeURIComponent(id)}/answer`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ value }) })
+    return res.json()
+  }
+
+  async invoke(req: InvokeRequest, signal?: AbortSignal): Promise<InvokeResult> {
     const res = await this.fetch(`/connectors/${encodeURIComponent(req.connectorId)}/invoke`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...sessionHeader(req.sessionRef) },
       body: JSON.stringify({
         operation: req.operation,
+        expectedConnectorVersion: req.expectedConnectorVersion,
         pathParams: req.pathParams,
         query: req.query,
         headers: req.headers,
         body: req.body,
         correlationId: req.correlationId,
+        idempotencyKey: req.idempotencyKey,
+        compensates: req.compensates,
         approvalId: req.approvalId,
       }),
-    })
+    }, signal)
     return (await res.json()) as InvokeResult
+  }
+
+  async execution(id: string, sessionRef?: string, signal?: AbortSignal): Promise<ExecutionRecord> {
+    const res = await this.fetch(`/executions/${encodeURIComponent(id)}`, { method: 'GET', headers: sessionHeader(sessionRef) }, signal)
+    return await res.json() as ExecutionRecord
+  }
+
+  async unresolved(cursor?: string, sessionRef?: string, signal?: AbortSignal): Promise<{ items: ExecutionRecord[]; nextCursor?: string }> {
+    const params = new URLSearchParams({ limit: '50', ...(cursor ? { cursor } : {}) })
+    const res = await this.fetch(`/executions?${params}`, { method: 'GET', headers: sessionHeader(sessionRef) }, signal)
+    return await res.json() as { items: ExecutionRecord[]; nextCursor?: string }
+  }
+
+  async investigate(id: string, evidence: Investigation, sessionRef?: string, signal?: AbortSignal): Promise<ExecutionRecord> {
+    const res = await this.fetch(`/executions/${encodeURIComponent(id)}/investigate`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...sessionHeader(sessionRef) }, body: JSON.stringify(evidence),
+    }, signal)
+    return await res.json() as ExecutionRecord
+  }
+
+  async queryExecution(id: string, sessionRef?: string, signal?: AbortSignal): Promise<ExecutionRecord> {
+    const res = await this.fetch(`/executions/${encodeURIComponent(id)}/query`, { method: 'POST', headers: sessionHeader(sessionRef) }, signal)
+    return res.json() as Promise<ExecutionRecord>
   }
 
   /**
@@ -194,14 +277,16 @@ export class ConnectorClient {
       // 网关的拒绝携带结构化 code；解析失败也不能吞掉状态码
       let code: GatewayCode = 'internal_error'
       let message = `连接器网关返回 ${res.status}`
+      let detail: unknown
       try {
         const body = (await res.json()) as { error?: string; code?: GatewayCode }
+        detail = body
         if (body.code) code = body.code
         if (body.error) message = body.error
       } catch {
         /* 非 JSON 响应：保留默认信息 */
       }
-      throw new GatewayError(code, res.status, message)
+      throw new GatewayError(code, res.status, message, detail)
     }
     return res
   }

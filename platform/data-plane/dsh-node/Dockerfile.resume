@@ -56,23 +56,10 @@ RUN set -eu; \
 
 # --- second half, identical to the canonical Dockerfile ---
 
-# Build the untouched official host/client packages and Web static assets in
-# the image. Some lib directories are intentionally ignored build artifacts in
-# the source checkout and are not guaranteed to exist in a clean context.
-# 清理「没有 package.json 的残留包目录」。canonical 把这一步放在第一半（COPY 之后、
-# install 之前），由它产出的 stage-deps 本来就干净；但本文件允许在
-# `DSH_SRC_FINGERPRINT` 为空时跳过漂移校验（见上），也就是它可能跑在一个**陈旧**的
-# stage-deps 上——那种快照里残骸还在，紧接着的 `pnpm build` 会以
-# `[@deepseek-ai/dsh-root] Cannot find entry` 或 `[UNRESOLVED_ENTRY] Cannot resolve
-# entry module lib/types/index.js` 失败。清理幂等、代价是一层极薄的 RUN，留在这里
-# 堵住这条路径。
-RUN cd /workspace/deepseek-harness \
-    && for d in vendor/* packages/*/* apps/*; do \
-         if [ -d "$d" ] && [ ! -f "$d/package.json" ]; then \
-           echo "移除无 package.json 的残留包目录: $d" >&2; \
-           rm -rf "$d"; \
-         fi; \
-       done
+# Keep workspace groups such as vendor/im intact. Only generated leftovers
+# from deleted packages should be removed before the upstream build.
+COPY platform/data-plane/dsh-node/prune-workspace.mjs /tmp/prune-workspace.mjs
+RUN cd /workspace/deepseek-harness && node /tmp/prune-workspace.mjs
 RUN cd /workspace/deepseek-harness \
     && if grep -q '^ref: ' .git/HEAD; then \
          dsh_commit_ref="$(sed 's/^ref: //' .git/HEAD)"; \
@@ -106,6 +93,7 @@ RUN cd /workspace/platform && pnpm --filter @lumo/dsh-platform-ui run bundle
 # 退出——`dsh plugin add` 失败、dsh-node exit 1、容器无限重启。`install --global`
 # 才真正写默认版本（同时同样预热缓存），使解析结果恒等于工作区 pin。
 RUN corepack install --global pnpm@11.7.0
+RUN node --input-type=module -e "import { pruneRuntimeTests } from '/workspace/platform/tools/runtime-files.mjs'; pruneRuntimeTests('/workspace')"
 
 WORKDIR /workspace/platform
 ENV NODE_ENV=production

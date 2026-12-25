@@ -18,6 +18,11 @@
       @keyframes slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }
       body.failed .bar { display: none; }
       .status { display: flex; justify-content: space-between; color: #74818b; font-size: 13px; font-variant-numeric: tabular-nums; }
+      #stages { display: grid; gap: 7px; padding: 0; margin: 18px 0 0; color: #a4b1bb; font-size: 13px; font-variant-numeric: tabular-nums; }
+      #stages:empty { display: none; }
+      #stages li { display: flex; justify-content: space-between; gap: 20px; }
+      #stages span { color: #eef3f6; }
+      @media (prefers-reduced-motion: reduce) { .bar::after { animation: none; } }
       code { display: none; margin: 24px 0; padding: 16px 18px; overflow: auto; white-space: pre-wrap; word-break: break-all; border: 1px solid #2f4656; border-radius: 12px; color: #ffcfad; background: #11161c; -webkit-user-select: text; user-select: text; }
       body.failed code { display: block; }
       .hint { display: none; }
@@ -36,21 +41,24 @@
       <div class="mark">L</div>
       <div class="eyebrow" id="eyebrow">本地优先运行时</div>
       <h1 id="title">正在启动 Lumo</h1>
-      <p class="booting" id="detail">正在加载内置的 DSH runtime。首次启动需要编译模块缓存，可能要等十几秒；之后会快很多。</p>
-      <p class="hint">桌面壳已启动，但内置的 DSH runtime 没有成功就绪。下面是本次失败的原因；完整输出在 runtime 日志里。</p>
+      <p class="booting" id="detail">正在加载本地 AI 引擎。首次启动需要准备模块缓存，可能需要几十秒。</p>
+      <p class="hint">可以重试启动本地引擎。若仍然失败，请打开运行时日志查看详细原因。</p>
       <div class="bar"></div>
-      <div class="status"><span id="phase">等待 127.0.0.1 端口就绪…</span><span id="elapsed">0 s</span></div>
+      <div class="status"><span id="phase" role="status">等待本地服务就绪…</span><span id="elapsed">0 s</span></div>
+      <ol id="stages" aria-label="各阶段耗时"></ol>
       <code id="message"></code>
       <div class="failure-actions">
+        <button id="retry" type="button">重试启动</button>
         <button id="open-log" type="button" disabled>runtime 日志</button>
         <span id="action-error" class="action-error" role="status" aria-live="polite"></span>
       </div>
     </main>
     <script>
-      const started = Date.now();
+      let started = Date.now();
       const $ = (id) => document.getElementById(id);
       let currentLogPath = '';
-      const tick = setInterval(() => { $('elapsed').textContent = `${Math.round((Date.now() - started) / 1000)} s`; }, 1000);
+      const updateElapsed = () => { $('elapsed').textContent = `${Math.round((Date.now() - started) / 1000)} s`; };
+      let tick = setInterval(updateElapsed, 1000);
       async function invokeDesktop(command) {
         const globalTauri = window.__TAURI__;
         if (globalTauri && globalTauri.core && typeof globalTauri.core.invoke === 'function') {
@@ -74,8 +82,39 @@
           error.textContent = cause && cause.message ? cause.message : String(cause);
         }
       });
+      $('retry').addEventListener('click', async () => {
+        $('retry').disabled = true;
+        $('action-error').textContent = '';
+        try {
+          await invokeDesktop('retry_runtime_boot');
+        } catch (cause) {
+          $('retry').disabled = false;
+          $('action-error').textContent = cause && cause.message ? cause.message : String(cause);
+        }
+      });
       // Rust 壳通过 webview.eval 更新这些钩子；日志按钮走 Tauri 的全局 core.invoke。
       window.__lumoBoot = {
+        progress({ stages, failure }) {
+          $('stages').replaceChildren(...stages.map(([name, ms]) => {
+            const row = document.createElement('li');
+            const duration = document.createElement('span');
+            duration.textContent = `${ms} ms`;
+            row.append(name, duration);
+            return row;
+          }));
+          if (failure) return this.fail(failure, currentLogPath);
+          if (document.body.classList.contains('failed')) {
+            document.body.classList.remove('failed');
+            $('eyebrow').textContent = '本地优先运行时';
+            document.title = 'Lumo';
+            $('title').textContent = '正在启动 Lumo';
+            $('phase').textContent = '正在重新启动本地服务…';
+            $('message').textContent = '';
+            started = Date.now();
+            updateElapsed();
+            tick = setInterval(updateElapsed, 1000);
+          }
+        },
         status(text) { $('phase').textContent = text; },
         logPath(path) {
           currentLogPath = path ? String(path) : '';
@@ -84,6 +123,7 @@
         },
         fail(message, logPath) {
           clearInterval(tick);
+          $('retry').disabled = false;
           document.body.classList.add('failed');
           document.title = 'Lumo — 本地运行时未启动';
           $('eyebrow').textContent = '本地运行时未启动';

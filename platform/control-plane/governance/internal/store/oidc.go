@@ -29,6 +29,14 @@ type OIDCLink struct {
 // SetOIDCProvider is called once during server construction, before serving requests.
 func (s *Store) SetOIDCProvider(issuer, realm string) {
 	s.oidcIssuer, s.oidcRealm = issuer, realm
+	if issuer == "" || realm == "" {
+		s.oidcProviders = map[string]string{}
+		return
+	}
+	if s.oidcProviders == nil {
+		s.oidcProviders = map[string]string{}
+	}
+	s.oidcProviders[realm] = issuer
 }
 
 func (s *Store) BeginOIDCLogin(ctx context.Context, browser, configHash string) (OIDCFlow, error) {
@@ -67,7 +75,7 @@ func (s *Store) ConsumeOIDCLogin(ctx context.Context, state, browser, configHash
 }
 
 func (s *Store) CompleteOIDCLogin(ctx context.Context, cfg authcrypto.OIDCConfig, identity authcrypto.OIDCIdentity, clientIP string, ttl time.Duration) (LoginResult, error) {
-	if cfg.Issuer == "" || cfg.Issuer != s.oidcIssuer || cfg.Realm != s.oidcRealm || identity.Subject == "" || len(identity.Subject) > 255 || strings.ContainsRune(identity.Subject, '\x00') {
+	if cfg.Issuer == "" || s.oidcProviders[cfg.Realm] != cfg.Issuer || identity.Subject == "" || len(identity.Subject) > 255 || strings.ContainsRune(identity.Subject, '\x00') {
 		return LoginResult{}, ErrInvalidLogin
 	}
 	if ttl <= 0 {
@@ -131,7 +139,7 @@ func (s *Store) CompleteOIDCLogin(ctx context.Context, cfg authcrypto.OIDCConfig
 	if _, err = tx.Exec(ctx, `UPDATE governance_auth_oidc_identities SET username=$4,last_login_at=now() WHERE realm=$1 AND issuer=$2 AND subject=$3`, cfg.Realm, cfg.Issuer, identity.Subject, identity.Username); err != nil {
 		return LoginResult{}, err
 	}
-	if _, err = tx.Exec(ctx, `DELETE FROM governance_auth_sessions WHERE expires_at<=now()`); err != nil {
+	if _, err = tx.Exec(ctx, `DELETE FROM governance_auth_sessions s WHERE expires_at<=now() AND NOT EXISTS(SELECT 1 FROM governance_native_sessions n WHERE n.session_id=s.session_id AND n.expires_at>now())`); err != nil {
 		return LoginResult{}, err
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO governance_auth_sessions (token_hash,realm,user_id,client_ip,expires_at,oidc_issuer) VALUES ($1,$2,$3,$4,$5,$6)`, authcrypto.TokenHash(token), cfg.Realm, userID, strings.TrimSpace(clientIP), expires, cfg.Issuer); err != nil {
@@ -152,7 +160,7 @@ func (s *Store) CompleteOIDCLogin(ctx context.Context, cfg authcrypto.OIDCConfig
 }
 
 func (s *Store) LinkOIDCUser(ctx context.Context, realm, userID, issuer, subject, actor string) error {
-	if issuer == "" || realm != s.oidcRealm || issuer != s.oidcIssuer || subject == "" || len(subject) > 255 || strings.ContainsRune(subject, '\x00') {
+	if issuer == "" || s.oidcProviders[realm] != issuer || subject == "" || len(subject) > 255 || strings.ContainsRune(subject, '\x00') {
 		return ErrBadRequest
 	}
 	tx, err := s.beginOrganizationChange(ctx, realm)
@@ -223,3 +231,5 @@ func (s *Store) UnlinkOIDCUser(ctx context.Context, realm, userID, actor string)
 	}
 	return tx.Commit(ctx)
 }
+
+func (s *Store) oidcProviderJSON() []byte { raw, _ := json.Marshal(s.oidcProviders); return raw }

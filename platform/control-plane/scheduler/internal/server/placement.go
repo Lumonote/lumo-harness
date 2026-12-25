@@ -74,7 +74,12 @@ func (s *Server) PreparePlacement(ctx context.Context, tasks []*domain.Task) {
 // 「drain 里漏掉了亲和输入」，症状是「同一批任务走 HTTP 有偏好、被 drain 接续时没有」，
 // 任何测试都很难发现。
 func (s *Server) PickPrepared(ctx context.Context, task domain.Task, nodes []domain.Node, active map[string]int) *domain.Node {
-	n := planner.PickWeighted(task, nodes, active, s.Weights())
+	eligible, err := s.store.AdapterEligibleNodes(ctx, task, planner.EligibleNodes(task, nodes))
+	if err != nil {
+		s.log.Warn("共享适配器容量不可用，保留排队任务", "task_id", task.TaskID)
+		return nil
+	}
+	n := planner.PickWeighted(task, eligible, active, s.Weights())
 	if n == nil {
 		s.reportVersionBlock(ctx, task, nodes)
 	}
@@ -208,7 +213,7 @@ const (
 func reservedView(task domain.Task, active map[string]int, reservations []store.SlotReservation, served map[string]struct{}) map[string]int {
 	var view map[string]int
 	for _, r := range reservations {
-		if r.WaiterTaskID == task.TaskID || task.Priority > r.WaiterPriority {
+		if r.Realm != task.Realm || r.WaiterTaskID == task.TaskID || task.Priority > r.WaiterPriority {
 			continue
 		}
 		if _, done := served[r.WaiterTaskID]; done {
@@ -263,6 +268,9 @@ func slotsReleased(prev, cur map[string]int) bool {
 //     排在前面的低优先级任务会先拿走这个槽（见 reservedView）；
 //   - **治理目录按 worker 记忆**：同一轮里同一 worker 只问一次。
 func (s *Server) Drain(ctx context.Context, lease *domain.Lease, opts DrainOptions) {
+	if lease == nil {
+		return
+	}
 	active, err := s.store.ActiveCounts(ctx)
 	if err != nil {
 		s.log.Error("活跃计数失败", "err", err)
@@ -275,7 +283,7 @@ func (s *Server) Drain(ctx context.Context, lease *domain.Lease, opts DrainOptio
 		s.drainActive[node] = n
 	}
 	s.drainMu.Unlock()
-	if released {
+	if released && lease.Scope == "" {
 		if err := s.store.WakeCapacityWaiters(ctx, opts.Batch); err != nil {
 			s.log.Warn("唤醒等容量任务失败", "err", err)
 		}
@@ -287,7 +295,7 @@ func (s *Server) Drain(ctx context.Context, lease *domain.Lease, opts DrainOptio
 	if err != nil {
 		s.log.Warn("读取槽位预留失败，本轮不做预留", "err", err)
 	}
-	if len(reservations) > 0 {
+	if len(reservations) > 0 && lease.Scope == "" {
 		waiters := make([]string, 0, len(reservations))
 		for _, r := range reservations {
 			waiters = append(waiters, r.WaiterTaskID)

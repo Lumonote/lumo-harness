@@ -4,6 +4,7 @@
 package domain
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
 )
@@ -125,9 +126,24 @@ func TransitionFlow(status, event string) (string, error) {
 
 // Definition DAG 形状（入库护栏的输入）。
 type FlowNode struct {
-	ID       string         `json:"id"`
-	Operator string         `json:"operator"`
-	Config   map[string]any `json:"config,omitempty"`
+	ID           string                  `json:"id"`
+	Operator     string                  `json:"operator"`
+	Config       map[string]any          `json:"config,omitempty"`
+	InputMapping map[string]InputBinding `json:"inputMapping,omitempty"`
+	InputSchema  json.RawMessage         `json:"inputSchema,omitempty"`
+	OutputSchema json.RawMessage         `json:"outputSchema,omitempty"`
+	TimeoutMS    int                     `json:"timeoutMs,omitempty"`
+	Retry        *RetryPolicy            `json:"retry,omitempty"`
+	Subflow      *Definition             `json:"subflow,omitempty"`
+}
+type InputBinding struct {
+	Source string `json:"source"`
+	Path   string `json:"path,omitempty"`
+}
+
+// Retry is an explicit recovery limit, never permission to repeat an uncertain effect.
+type RetryPolicy struct {
+	MaxAttempts int `json:"maxAttempts"`
 }
 
 // FlowEdge 是 DAG 中的一条有向边。Type 描述边的血缘语义（数据流 / 控制流，
@@ -137,18 +153,26 @@ type FlowEdge struct {
 	From string `json:"from"`
 	To   string `json:"to"`
 	Type string `json:"type,omitempty"`
+	When *bool  `json:"when,omitempty"`
 }
 
 type Definition struct {
-	Nodes []FlowNode `json:"nodes"`
-	Edges []FlowEdge `json:"edges"`
+	Nodes       []FlowNode `json:"nodes"`
+	Edges       []FlowEdge `json:"edges"`
+	Parallelism int        `json:"parallelism,omitempty"`
 }
 
 // ValidateDefinition 入库护栏：形状、节点唯一、算子非空、边引用存在、DAG 无环（Kahn）。
 // 环会让 FlowEngine 的断点续跑永不出活——入库前拦。
 func ValidateDefinition(def *Definition) error {
+	return validateDefinition(def, 0)
+}
+func validateDefinition(def *Definition, depth int) error {
 	if def == nil || len(def.Nodes) == 0 {
 		return fmt.Errorf("流程定义至少一个节点——空流程没有定义语义")
+	}
+	if depth > 3 || len(def.Nodes) > 256 || len(def.Edges) > 1024 || def.Parallelism < 0 || def.Parallelism > 8 {
+		return fmt.Errorf("流程规模或并行度超限")
 	}
 	adj := map[string][]string{}
 	indeg := map[string]int{}
@@ -162,9 +186,20 @@ func ValidateDefinition(def *Definition) error {
 		if n.Operator == "" {
 			return fmt.Errorf("节点 %s 缺算子（operator）——空算子是未完成的定义", n.ID)
 		}
+		if err := validateControlNode(n); err != nil {
+			return err
+		}
+		if n.Operator == "subflow" {
+			if err := validateDefinition(n.Subflow, depth+1); err != nil {
+				return err
+			}
+		} else if n.Subflow != nil {
+			return fmt.Errorf("节点 %s 不是子流程", n.ID)
+		}
 		adj[n.ID] = nil
 		indeg[n.ID] = 0
 	}
+	edges := map[string]bool{}
 	for _, e := range def.Edges {
 		if _, ok := adj[e.From]; !ok {
 			return fmt.Errorf("边 %s→%s 引用了不存在的节点", e.From, e.To)
@@ -172,8 +207,53 @@ func ValidateDefinition(def *Definition) error {
 		if _, ok := adj[e.To]; !ok {
 			return fmt.Errorf("边 %s→%s 引用了不存在的节点", e.From, e.To)
 		}
+		key := e.From + "\x00" + e.To
+		if edges[key] {
+			return fmt.Errorf("重复流程边")
+		}
+		edges[key] = true
+		if e.When != nil {
+			for _, n := range def.Nodes {
+				if n.ID == e.From && n.Operator != "condition" {
+					return fmt.Errorf("条件边必须来自 condition 节点")
+				}
+			}
+		}
 		adj[e.From] = append(adj[e.From], e.To)
 		indeg[e.To]++
+	}
+	for _, n := range def.Nodes {
+		if n.Operator == "connector.compensate" {
+			source, _ := n.Config["sourceNode"].(string)
+			sourceOK, approvalOK := false, false
+			for _, other := range def.Nodes {
+				if other.ID == source && (other.Operator == "connector.invoke" || other.Operator == "tool.invoke") {
+					sourceOK = ancestor(source, n.ID, adj, map[string]bool{})
+				}
+				if other.Operator == "human.approval" {
+					for _, edge := range def.Edges {
+						if edge.From == other.ID && edge.To == n.ID {
+							approvalOK = true
+						}
+					}
+				}
+			}
+			if !sourceOK || !approvalOK {
+				return fmt.Errorf("compensation requires an ancestor connector receipt and direct human approval")
+			}
+		}
+	}
+	for _, n := range def.Nodes {
+		for _, binding := range n.InputMapping {
+			if binding.Source != "input" {
+				if _, ok := adj[binding.Source]; !ok {
+					return fmt.Errorf("节点 %s 输入引用不存在", n.ID)
+				}
+				if !ancestor(binding.Source, n.ID, adj, map[string]bool{}) {
+					return fmt.Errorf("节点 %s 只能映射祖先节点输出", n.ID)
+				}
+			}
+		}
 	}
 	queue := make([]string, 0, len(adj))
 	for id, d := range indeg {

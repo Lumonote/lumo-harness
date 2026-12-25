@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -8,6 +9,28 @@ import (
 	"github.com/lumo-harness/platform/governance/internal/domain"
 	"github.com/lumo-harness/platform/governance/internal/store"
 )
+
+// Reuse only common facts within one read, never across requests. Task ACLs
+// were evaluated by the snapshot query; OPA still sees each individual ID.
+func (s *Server) taskPageAccess(ctx context.Context, c caller) (func(string, string) (bool, error), error) {
+	roles, err := s.resolveRolePolicy(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	projects := make(map[string]*bool)
+	return func(project, task string) (bool, error) {
+		if projects[project] == nil && strings.TrimSpace(project) != "" {
+			allowed, err := s.store.PermissionProjectAccess(ctx, c.realm, project, c.userID, isRealmAdmin(c))
+			if err != nil {
+				return false, err
+			}
+			projects[project] = &allowed
+		}
+		resource := domain.PermissionResource{Realm: c.realm, ProjectID: project, Kind: "task", ID: task}
+		decision, err := s.permissionWithFacts(ctx, c, actionDelegate, resource, roles, projects[project], nil)
+		return decision.Allowed, err
+	}, nil
+}
 
 func (s *Server) taskProgress(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCluster(w) {
@@ -81,7 +104,7 @@ func (s *Server) workforceProgress(w http.ResponseWriter, r *http.Request) {
 	if !ok || !s.requireDelegationAuthority(w, r, c) {
 		return
 	}
-	allowedParameters := map[string]bool{"scope": true, "limit": true, "cursor": true, "q": true, "risk": true, "worker_kind": true}
+	allowedParameters := map[string]bool{"scope": true, "limit": true, "cursor": true, "q": true, "risk": true, "worker_kind": true, "project_id": true}
 	for key, values := range r.URL.Query() {
 		if !allowedParameters[key] || len(values) != 1 {
 			writeError(w, http.StatusBadRequest, "invalid_filter", "unknown or repeated workforce parameter")
@@ -92,7 +115,6 @@ func (s *Server) workforceProgress(w http.ResponseWriter, r *http.Request) {
 	if scope == "" {
 		scope = "mine"
 	}
-	all, department := false, false
 	switch scope {
 	case "mine":
 	case "all":
@@ -100,13 +122,11 @@ func (s *Server) workforceProgress(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, "forbidden", "realm administration is required for all workforce tasks")
 			return
 		}
-		all = true
 	case "department":
 		if !c.roles["dept_manager"] && !isRealmAdmin(c) {
 			writeError(w, http.StatusForbidden, "forbidden", "department manager role required")
 			return
 		}
-		department = true
 	default:
 		writeError(w, http.StatusBadRequest, "invalid_scope", "scope must be mine, department or all")
 		return
@@ -120,34 +140,32 @@ func (s *Server) workforceProgress(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = parsed
 	}
-	filter := domain.WorkforceProgressFilter{Query: r.URL.Query().Get("q"), Risk: r.URL.Query().Get("risk"), WorkerKind: r.URL.Query().Get("worker_kind")}
-	filter.Normalize()
-	after, encode, err := store.WorkforceProgressCursor(c.realm, c.userID, scope, filter, r.URL.Query().Get("cursor"))
-	if err != nil {
-		s.respondStoreError(w, err)
-		return
-	}
-	items, err := s.store.WorkforceProgressSnapshot(r.Context(), c.realm, c.userID, all, department, isRealmAdmin(c))
-	if err != nil {
-		s.respondStoreError(w, err)
-		return
-	}
-	visible := make([]domain.WorkforceProgressItem, 0, len(items))
-	for _, item := range items {
-		if !filter.Matches(item) {
-			continue
-		}
-		task := item.Task
-		decision, err := s.permissionDecision(r.Context(), c, actionDelegate, domain.PermissionResource{Kind: "task", ID: task.ID, ProjectID: task.ProjectID})
+	filter := domain.WorkforceProgressFilter{Query: r.URL.Query().Get("q"), Risk: r.URL.Query().Get("risk"), WorkerKind: r.URL.Query().Get("worker_kind"), ProjectID: r.URL.Query().Get("project_id")}
+	query := store.WorkforceQuery{Realm: c.realm, UserID: c.userID, Scope: scope, Admin: isRealmAdmin(c), Filter: filter, Cursor: r.URL.Query().Get("cursor"), Limit: limit}
+	if s.cfg.PermissionPolicyURL != "" {
+		roles, err := s.resolveRolePolicy(r.Context(), c)
 		if err != nil {
 			s.respondStoreError(w, err)
 			return
 		}
-		if decision.Allowed {
-			visible = append(visible, item)
+		query.Authorize = func(project, task string) (bool, error) {
+			// Only rows already admitted by the project membership predicate arrive here.
+			var projectAllowed *bool
+			if project != "" {
+				ok := true
+				projectAllowed = &ok
+			}
+			resource := domain.PermissionResource{Realm: c.realm, ProjectID: project, Kind: "task", ID: task}
+			decision, err := s.permissionWithFacts(r.Context(), c, actionDelegate, resource, roles, projectAllowed, nil)
+			return decision.Allowed, err
 		}
 	}
-	writeJSON(w, http.StatusOK, store.BuildWorkforceProgressPage(visible, filter, limit, after, encode))
+	page, err := s.store.ReadWorkforcePage(r.Context(), query)
+	if err != nil {
+		s.respondStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
 }
 
 func (s *Server) runtimeTaskProgress(w http.ResponseWriter, r *http.Request) {

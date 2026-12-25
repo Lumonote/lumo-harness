@@ -15,6 +15,7 @@ TARGETS = {
     'darwin-arm64': ('darwin', 'arm64'),
     'darwin-x64': ('darwin', 'x64'),
     'win-x64': ('win32', 'x64'),
+    'linux-x64': ('linux', 'x64'),
 }
 
 
@@ -33,7 +34,7 @@ def matches(values, target):
 
 
 def locate_runtime(root):
-    for candidate in [root / 'Contents/Resources/runtime', root / 'resources/runtime', root / 'runtime', root]:
+    for candidate in [root / 'usr/lib/Lumo/runtime', root / 'Contents/Resources/runtime', root / 'resources/runtime', root / 'runtime', root]:
         if (candidate / 'runtime-manifest.json').is_file():
             return candidate
     raise ValueError('找不到 runtime-manifest.json；传入展开的 .app、安装目录或 runtime 目录')
@@ -90,7 +91,8 @@ def audit(runtime, target, hash_duplicates):
     if target:
         platform, arch = TARGETS[target]
         for directory, manifest in packages:
-            if matches(manifest.get('os'), platform) and matches(manifest.get('cpu'), arch):
+            if (matches(manifest.get('os'), platform) and matches(manifest.get('cpu'), arch)
+                    and (platform != 'linux' or matches(manifest.get('libc'), 'glibc'))):
                 continue
             # 这是清单不匹配的候选列表；通用 WASM fallback 等仍需单独验证。
             prefix = str(directory) + os.sep

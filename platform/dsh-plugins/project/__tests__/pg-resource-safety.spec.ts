@@ -101,6 +101,7 @@ describe('TS project shared-table safety (real PostgreSQL)', () => {
     expect(stale.rowCount).toBe(0)
     expect((await f.service.dashboard(f.id))?.automations).toEqual([{
       automationId: automation, triggerKind: 'webhook', triggerSpec: 'updated', flowRef: 'flow-2', enabled: false, revision: 2,
+      notificationPolicy: 'attention',
     }])
   })
 

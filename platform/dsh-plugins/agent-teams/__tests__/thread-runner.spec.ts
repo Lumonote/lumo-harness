@@ -28,10 +28,14 @@ afterEach(async () => {
 class RoundStore implements ThreadRoundStore {
   entries = new Map<string, { request: ThreadRoundAdmissionRequest; token: string; receipt?: ThreadRoundReceipt }>()
   failFinish = false
+  checkpoints = new Map<string, ThreadRoundReceipt>()
+  async checkpoint(request: ThreadRoundAdmissionRequest, _token: string, receipt: ThreadRoundReceipt) { this.checkpoints.set(request.runId, structuredClone(receipt)) }
+  async recover(request: ThreadRoundAdmissionRequest) { const receipt = this.checkpoints.get(request.runId)!; this.entries.get(request.runId)!.receipt = receipt; this.checkpoints.delete(request.runId); return receipt }
   async admit(request: ThreadRoundAdmissionRequest) {
     const previous = this.entries.get(request.runId)
     if (previous) {
       if (previous.request.requestHash !== request.requestHash) throw new Error('round input conflict')
+      if (this.checkpoints.has(request.runId)) return { kind: 'replay' as const, receipt: { ...this.checkpoints.get(request.runId)!, cleanupPending: true } }
       return { kind: 'replay' as const, receipt: previous.receipt ?? {
         runId: request.runId, state: 'uncertain' as const, summary: 'Previously admitted; no durable result. Not replayed.',
       } }
@@ -51,6 +55,7 @@ class RoundStore implements ThreadRoundStore {
     const entry = this.entries.get(request.runId)
     if (!entry || entry.token !== token) throw new Error('stale round token')
     entry.receipt = structuredClone(receipt)
+    this.checkpoints.delete(request.runId)
   }
 }
 
@@ -101,6 +106,33 @@ async function fixture(responses = ['first deliverable', 'second deliverable']) 
 }
 
 describe('fixed-node Thread execution through public Agent APIs', () => {
+  it('persists the result before failed meter cleanup and recovers without a second Agent turn', async () => {
+    const f = await fixture()
+    const release = vi.fn(async () => { throw new Error('durable revocation unavailable') })
+    const revoke = vi.fn(async () => {})
+    f.options.meterScope = { bind: () => release, resolve: () => undefined, revoke }
+    await expect(createLocalThreadRunner(f.options).start(input())).rejects.toMatchObject({ receipt: { state: 'completed', summary: 'first deliverable', cleanupPending: true } })
+    expect(f.store.checkpoints.size).toBe(1)
+    await expect(createLocalThreadRunner(f.options).start(input())).resolves.toMatchObject({ summary: 'first deliverable' })
+    expect(f.requests).toHaveLength(1)
+    expect(revoke).toHaveBeenCalledWith(initial.session_ref)
+  })
+  it('executes a fixed connector operation through the real Agent tool loop and rechecks authority', async () => {
+    const f = await fixture()
+    const invoke = vi.fn(async (_args, context) => { await context.authorize(); return { ok: true, execution: { id: 'effect-1', state: 'completed' } } })
+    const bind = vi.fn(async () => {}), clear = vi.fn()
+    f.ctx.provide('connectorScope' as never, { bind, clear } as never)
+    f.ctx.provide('connectorTools' as never, { invoke, inspect: vi.fn(), definitions: [{ name: 'connector_invoke', description: 'write', parameters: { type: 'object', properties: { connectorId: { type: 'string' }, operation: { type: 'string' }, body: {} } } }] } as never)
+    const adapter = new MockAdapter([toolCallResponse('write-1', 'thread_connector_invoke', { connectorId: 'crm', operation: 'create', body: { name: 'A' } }), textResponse('created')])
+    f.ctx.llm.registerAdapter(['tool-test'], adapter)
+    const authorize = vi.fn(async () => ({ ...authorization, provider: 'tool-test', toolActions: [{ connectorId: 'crm', operation: 'create', version: 7 }] }))
+    await createLocalThreadRunner({ ...f.options, authorize }).start(input())
+    expect(invoke).toHaveBeenCalledTimes(1)
+    expect(invoke.mock.calls[0]?.[1]).toMatchObject({ expectedConnectorVersion: 7, sessionRef: initial.session_ref })
+    expect(invoke.mock.calls[0]?.[0].idempotencyKey).toMatch(/^thread-/)
+    expect(authorize.mock.calls.length).toBeGreaterThanOrEqual(5)
+    expect(clear).toHaveBeenCalledWith(initial.session_ref)
+  })
   it('uses different deterministic run and trace identities for otherwise identical Threads in distinct realms', () => {
     const round = { task_id: initial.task_id, attempt: 1 }
     expect(threadRoundRunId(initial.id, round, initial.realm)).not.toBe(threadRoundRunId(initial.id, round, 'another-realm'))
@@ -167,7 +199,7 @@ describe('fixed-node Thread execution through public Agent APIs', () => {
     f.store.failFinish = true
     await expect(runner.start(input())).rejects.toThrow('receipt transport unavailable')
     f.store.failFinish = false
-    await expect(runner.start(input())).rejects.toMatchObject({ receipt: { state: 'uncertain' } })
+    await expect(runner.start(input())).resolves.toMatchObject({ summary: 'first deliverable' })
     expect(f.requests).toHaveLength(1)
   })
 
@@ -316,6 +348,7 @@ describe('fixed-node Thread execution through public Agent APIs', () => {
 
   it('waits for the in-flight authority read before accepting a completed model result', async () => {
     const f = await fixture()
+    let modelActive=false, checked=false
     let finishModel!: () => void
     let pendingCheck!: () => void
     let rejectCheck!: (error: Error) => void
@@ -323,14 +356,15 @@ describe('fixed-node Thread execution through public Agent APIs', () => {
     const modelFinished = new Promise<void>(resolve => { finishModel = resolve })
     f.ctx.llm.registerAdapter(['authority-race'], new (class extends LlmAdapter {
       override async *stream(): AsyncIterable<StreamChunk> {
+        modelActive=true
         await modelFinished
         yield { type: 'text-delta', index: 0, text: 'apparently complete' }
         yield { type: 'finish', reason: { kind: 'stop' } }
       }
     })())
-    let count = 0
     const authorize = async () => {
-      if (++count === 4) {
+      if (modelActive && !checked) {
+        checked=true
         pendingCheck()
         await new Promise<void>((_resolve, reject) => { rejectCheck = reject })
       }
@@ -346,4 +380,90 @@ describe('fixed-node Thread execution through public Agent APIs', () => {
     await rejected
     expect([...f.store.entries.values()][0]?.receipt?.state).toBe('cancelled')
   })
+})
+
+it('collects independent real Agent sessions without leaking the oracle and persists idempotent quality evidence', { timeout: 40_000 }, async () => {
+  const { AgentTeamsQuality } = await import('../src/quality.ts')
+  const { QualityStore } = await import('../src/quality-store.ts')
+  const { parseSuite, artifactDigest } = await import('../eval/schema.ts')
+  const f = await fixture(['plan from public evidence', '{"answer":"public"}', '{"decision":"approve","reason":"verified public evidence"}'])
+  const records = new Map<string, unknown>()
+  const facet = { kv: { open: async () => ({ getRecord: async (_t: string,k: string) => structuredClone(records.get(k)), compareAndSetRecord: async (_t: string,k: string,old: unknown,next: unknown) => { if(JSON.stringify(records.get(k))!==JSON.stringify(old))return false;records.set(k,structuredClone(next));return true },loadAll: async()=>({tables:{collections:Object.fromEntries(records)},global:null}),putRecord:async()=>{},deleteRecord:async()=>{},close:async()=>{} }) } }
+  const suite=parseSuite({schema_version:'lumo-team-quality-suite/v1',id:'test',revision:1,cases:[{id:'one',title:'one',category:'business',topology:'planner-worker',task:'Use public evidence',context:[{id:'s',text:'public'}],output_contract:'{"answer":string}',expected:{answer:'HIDDEN_ORACLE'}}]})
+  // The mock model is immediate, but each real session opens and flushes JSONL.
+  // This test asserts receipt isolation and idempotency, not a one-second latency budget.
+  const runtime={ctx:f.ctx,realm:'r',userId:'u',projectId:'p',timeoutMs:10_000,meterScope:f.meters,meterEvidence:{read:async(request:{sessionRef:string})=>({complete:true,microusd:5,refs:[`test-only:meter:${request.sessionRef}`]})},authorize:async()=>{}}
+  const service=new AgentTeamsQuality({runtime:()=>runtime,store:new QualityStore(()=>facet,{realm:'r',userId:'u',projectId:'p'}),scope:{realm:'r',ownerUserId:'u',projectId:'p'},available:()=>true,suites:[suite],configurations:[{id:'candidate',topology:'planner-worker',members:['planner','worker','reviewer'].map(role=>({role,provider:'mock',model:'mock',presetId:role,presetRevision:1,systemPrompt:`Role ${role}`,skills:[{id:'s',version:'1',content:'Read public evidence'}]}))}]})
+  const input={id:'11111111-1111-4111-8111-111111111111',suiteId:'test',configurationId:'candidate',repetitions:1}
+  const result=await service.collect(input)
+  expect(result.state,result.error??'').toBe('completed')
+  expect(result.sessions).toHaveLength(3)
+  expect(new Set(result.sessions.map(s=>s.sessionRef)).size).toBe(3)
+  expect(f.requests).toHaveLength(3)
+  expect(JSON.stringify(f.requests)).not.toContain('HIDDEN_ORACLE')
+  expect(result.results.runs[0]?.cost.microusd).toBe(15)
+  expect(result.memberVersions[0]?.skills[0]?.digest).toBe(artifactDigest('Read public evidence'))
+  await expect(service.collect(input)).resolves.toEqual(result)
+  expect(f.requests).toHaveLength(3)
+  const recommended=await service.recommend({candidateId:input.id,policy:{schema_version:'lumo-team-quality-policy/v1',suite_digest:result.suiteDigest,configuration_id:result.configuration.id,configuration_digest:artifactDigest(result.configuration),min_repetitions:1,min_success_rate:1,max_defective_approval_fraction:0,max_rework_rate:1,max_p95_ms:100000,max_microusd_per_success:100,baseline:null}})
+  expect(recommended.eligible).toBe(false)
+  expect(recommended.advisoryOnly).toBe(true)
+})
+
+it('creates a fresh local handoff session with no ambient parent input and preserves its root budget',async()=>{
+  const {startLocalHandoff}=await import('../src/local-handoff.ts')
+  const {createTeamHandoff}=await import('../src/handoff.ts')
+  const {createTeam,addMember,addTasks}=await import('../src/model.ts')
+  const f=await fixture(['handoff done'])
+  const parent=await f.ctx.agents.create({sessionId:SessionId('local-parent'),agentOptions:{provider:'mock',model:'mock'}})
+  const release=f.meters.bind('local-parent',{context:{userId:'owner',projectId:'project',agentId:'preset',componentId:'test',feature:'test'},traceId:'run',budgetScopeRef:'root-budget'})
+  f.ctx.provide('meteringScope' as never,f.meters as never)
+  const team={...addTasks(addMember(createTeam({id:'team',name:'team',topology:'pipeline',captainSessionId:'local-parent',now:Date.now()}),{name:'worker',provider:'spawn'},Date.now()),[{subject:'Local objective',acceptance:'Verified output'}],Date.now()).team,realm:'realm',ownerUserId:'owner'}
+  team.tasks[0]!.attempt=1
+  const handoff=createTeamHandoff(team,'t1',team.members[0]!,Date.now())
+  const bindings:unknown[]=[]
+  const original=f.meters.bind.bind(f.meters)
+  vi.spyOn(f.meters,'bind').mockImplementation((id,attribution)=>{bindings.push(attribution);return original(id,attribution)})
+  const run=await startLocalHandoff(f.ctx,{label:'local',parent:parent.agent,prompt:['AMBIENT_SECRET'],signal:new AbortController().signal},handoff)
+  await expect(run.result).resolves.toMatchObject({stopReason:'completed'})
+  expect(JSON.stringify(f.requests)).not.toContain('AMBIENT_SECRET')
+  expect(JSON.stringify(f.requests)).toContain('Verified output')
+  expect(bindings).toMatchObject([{budgetScopeRef:'root-budget'}])
+  await run.dispose();await parent.dispose();await release()
+})
+
+it('routes CI failure events through real durable Agent resume and approved repair tools without replaying delivery', async () => {
+  const { createAutomationTriggers } = await import('../src/automation-trigger.ts')
+  const { isDeepStrictEqual } = await import('node:util')
+  const { writeFile, readFile } = await import('node:fs/promises')
+  const f = await fixture()
+  const invoke = vi.fn(async (_args, context) => {
+    await context.authorize()
+    await writeFile(join(f.workspace, 'fixed.txt'), `repair ${invoke.mock.calls.length}`)
+    return { ok: true }
+  })
+  f.ctx.provide('connectorScope' as never, { bind: async () => {}, clear: () => {} } as never)
+  f.ctx.provide('connectorTools' as never, { invoke, inspect: vi.fn(), definitions: [{ name: 'connector_invoke' }] } as never)
+  f.ctx.llm.registerAdapter(['ci-fixture'], new MockAdapter([
+    toolCallResponse('fix1', 'thread_connector_invoke', { connectorId: 'repo', operation: 'repair' }), textResponse('first repair'),
+    toolCallResponse('fix2', 'thread_connector_invoke', { connectorId: 'repo', operation: 'repair' }), textResponse('second repair'),
+  ]))
+  let state: import('../src/automation-store.ts').AutomationState | undefined
+  let record: ((hash: string) => Promise<void>) | undefined
+  const runner = createLocalThreadRunner({ ...f.options, authorize: async () => ({ ...authorization, provider: 'ci-fixture', toolActions: [{ connectorId: 'repo', operation: 'repair', version: 1 }] }),
+    beforeAdmission: async request => { await record!(request.requestHash) } })
+  const service = createAutomationTriggers({ bindings: [{ id: 'ci', threadId: initial.id }],
+    store: () => ({ read: async () => structuredClone(state), compare: async (_id, before, after) => { if (!isDeepStrictEqual(state, before)) return false; state = structuredClone(after); return true } }),
+    thread: async () => initial, authorize: async () => {}, authorizeMemory: async () => {}, query: () => undefined,
+    run: async (thread, attempt, prompt, callback) => { record = callback; return runner.start(input(attempt, prompt, thread)) },
+  })
+  const trigger = { binding_id: 'ci', event_id: 'failure-1', kind: 'ci-failure', run_id: 'workflow-1', session_ref: initial.session_ref, text: 'build test failed' }
+  expect((await service.receive(trigger)).state).toBe('completed')
+  expect((await service.receive(trigger)).state).toBe('completed')
+  expect(invoke).toHaveBeenCalledTimes(1)
+  expect((await service.receive({ ...trigger, event_id: 'failure-2', text: 'remaining regression' })).attempt).toBe(2)
+  expect(await readFile(join(f.workspace, 'fixed.txt'), 'utf8')).toBe('repair 2')
+  expect((await service.receive({ ...trigger, event_id: 'success', kind: 'ci-success', text: '' })).state).toBe('ci-passed')
+  expect((await service.receive({ ...trigger, event_id: 'late-failure' })).state).toBe('ci-passed')
+  expect(invoke).toHaveBeenCalledTimes(2)
 })

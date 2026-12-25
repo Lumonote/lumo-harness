@@ -16,7 +16,11 @@ func TestTaskProgressHTTPPermissionsAndScope(t *testing.T) {
 	st, pool := receiptHTTPStore(t)
 	ctx := context.Background()
 	for _, id := range []string{"shared", "private"} {
-		_, _, err := st.CreateDelegatedTaskWithRun(ctx, domain.DelegatedTask{ID: id, Realm: "r1", Title: id, Intent: id, RequesterUserID: "u1", AssigneeUserID: "worker", AssigneeWorkerID: "user:worker", State: domain.DelegationRunning, BusinessState: domain.BusinessExecuting}, domain.TaskRun{ID: id + "-run", WorkerID: "user:worker", State: domain.DelegationRunning})
+		projectID := "project-a"
+		if id == "private" {
+			projectID = "project-b"
+		}
+		_, _, err := st.CreateDelegatedTaskWithRun(ctx, domain.DelegatedTask{ID: id, Realm: "r1", ProjectID: projectID, Title: id, Intent: id, RequesterUserID: "u1", AssigneeUserID: "worker", AssigneeWorkerID: "user:worker", State: domain.DelegationRunning, BusinessState: domain.BusinessExecuting}, domain.TaskRun{ID: id + "-run", WorkerID: "user:worker", State: domain.DelegationRunning})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -39,6 +43,16 @@ func TestTaskProgressHTTPPermissionsAndScope(t *testing.T) {
 		handler.ServeHTTP(w, r)
 		return w
 	}
+	// A task collaborator still needs a live membership in its owning project.
+	if got := request(http.MethodGet, "/v1/tasks/shared/progress", "u2", "r1", "manager", ""); got.Code != http.StatusForbidden {
+		t.Fatalf("missing project membership: %d", got.Code)
+	}
+	if _, err := pool.Exec(ctx, `CREATE TABLE projects(id text PRIMARY KEY,realm text,status text);
+ CREATE TABLE project_members(project_id text,user_id text,role text,PRIMARY KEY(project_id,user_id));
+ INSERT INTO projects VALUES ('project-a','r1','active'),('project-b','r1','active');
+ INSERT INTO project_members VALUES('project-a','u2','viewer'),('project-a','u1','owner'),('project-b','u1','owner')`); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		method, path, user, realm, role string
 		want                            int
@@ -52,6 +66,8 @@ func TestTaskProgressHTTPPermissionsAndScope(t *testing.T) {
 		{http.MethodGet, "/v1/workforce/progress?scope=all", "u2", "r1", "manager", http.StatusForbidden},
 		{http.MethodGet, "/v1/workforce/progress?scope=department", "u2", "r1", "manager", http.StatusForbidden},
 		{http.MethodGet, "/v1/workforce/progress?scope=bad", "u1", "r1", "platform_admin", http.StatusBadRequest},
+		{http.MethodGet, "/v1/workforce/progress?project_id=project-a&project_id=project-b", "u1", "r1", "platform_admin", http.StatusBadRequest},
+		{http.MethodGet, "/v1/workforce/progress?project_id=" + strings.Repeat("p", 201), "u1", "r1", "platform_admin", http.StatusBadRequest},
 		{http.MethodGet, "/v1/workforce/progress?limit=201", "u1", "r1", "platform_admin", http.StatusBadRequest},
 		{http.MethodGet, "/v1/workforce/progress?cursor=bad", "u1", "r1", "platform_admin", http.StatusBadRequest},
 	} {
@@ -81,6 +97,10 @@ func TestTaskProgressHTTPPermissionsAndScope(t *testing.T) {
 	got = request(http.MethodGet, "/v1/workforce/progress?scope=mine&limit=1&cursor="+url.QueryEscape(page.Next), "u1", "r1", "platform_admin", "")
 	if got.Code != http.StatusBadRequest {
 		t.Fatalf("cursor crossed scope: %d %s", got.Code, got.Body)
+	}
+	got = request(http.MethodGet, "/v1/workforce/progress?scope=all&project_id=project-a", "u1", "r1", "platform_admin", "")
+	if got.Code != http.StatusOK || json.Unmarshal(got.Body.Bytes(), &page) != nil || len(page.Items) != 1 || page.Items[0].Task.ID != "shared" || page.Summary.Total != 1 {
+		t.Fatalf("project-scoped summary leaked another project: %d %s", got.Code, got.Body)
 	}
 	if _, err := pool.Exec(ctx, `DELETE FROM governance_task_collaborators WHERE task_id='shared'`); err != nil {
 		t.Fatal(err)

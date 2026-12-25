@@ -5,51 +5,447 @@
   "description": "带类型化 I/O 服务契约的原子业务能力。判定测试：需要写新代码。",
   "type": "object",
   "additionalProperties": false,
-  "required": ["apiVersion", "kind", "name", "version", "publisher", "scopes"],
+  "required": [
+    "apiVersion",
+    "kind",
+    "name",
+    "version",
+    "publisher",
+    "scopes"
+  ],
   "properties": {
-    "apiVersion": { "const": "lumo.artifact/v1" },
-    "kind": { "const": "Component" },
-    "name": { "type": "string", "pattern": "^[a-z][a-z0-9-]{2,63}$" },
-    "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
-    "publisher": { "type": "string", "minLength": 1 },
+    "apiVersion": {
+      "const": "lumo.artifact/v1"
+    },
+    "kind": {
+      "const": "Component"
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{2,63}$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$"
+    },
+    "publisher": {
+      "type": "string",
+      "minLength": 1
+    },
     "scopes": {
-      "type": "array", "minItems": 1,
-      "items": { "type": "string", "pattern": "^[a-z][a-z0-9-]*(:[a-z0-9*-]+){1,2}$" }
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]*(:[a-z0-9*-]+){1,2}$"
+      }
     },
     "requires": {
-      "type": "object", "additionalProperties": false,
+      "type": "object",
+      "additionalProperties": false,
       "properties": {
-        "olap": { "type": "boolean" }, "graph": { "type": "boolean" },
-        "vector": { "type": "boolean" }, "object": { "type": "boolean" },
-        "gpu": { "type": "boolean" }
+        "olap": {
+          "type": "boolean"
+        },
+        "graph": {
+          "type": "boolean"
+        },
+        "vector": {
+          "type": "boolean"
+        },
+        "object": {
+          "type": "boolean"
+        },
+        "gpu": {
+          "type": "boolean"
+        }
       }
     },
     "deps": {
       "type": "array",
       "items": {
-        "type": "object", "additionalProperties": false,
-        "required": ["name", "version"],
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "version"
+        ],
         "properties": {
-          "name": { "type": "string", "pattern": "^[a-z][a-z0-9-]{2,63}$" },
-          "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" }
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{2,63}$"
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^\\d+\\.\\d+\\.\\d+$"
+          }
         }
       }
     },
-    "payload_digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "payload_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
     "runtime": {
-      "type": "object", "additionalProperties": false,
-      "required": ["type", "entrypoint"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "entrypoint"
+      ],
       "properties": {
-        "type": { "const": "process" },
+        "type": {
+          "const": "process"
+        },
         "entrypoint": {
-          "type": "string", "minLength": 1, "maxLength": 256,
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
           "pattern": "^(?!/)(?!.*\\\\)(?!.*(?:^|/)\\.\\.(?:/|$)).+$"
         },
         "args": {
-          "type": "array", "maxItems": 32,
-          "items": { "type": "string", "maxLength": 4096 }
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "maxLength": 4096
+          }
+        },
+        "protocol": {
+          "enum": [
+            "stdio-json"
+          ]
+        }
+      }
+    },
+    "contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operations"
+      ],
+      "description": "签名的服务契约；解析时校验权限子集、操作引用和示例。process+stdio-json运行形态在执行前后校验I/O与结构化错误。",
+      "properties": {
+        "version": {
+          "const": "lumo.io/v1"
+        },
+        "operations": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 64,
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "inputSchema",
+              "outputSchema",
+              "scopes",
+              "effect",
+              "retry"
+            ],
+            "properties": {
+              "inputSchema": {
+                "$ref": "#/$defs/ioSchema"
+              },
+              "outputSchema": {
+                "$ref": "#/$defs/ioSchema"
+              },
+              "scopes": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9-]*(:[a-z0-9*-]+){1,2}$"
+                }
+              },
+              "effect": {
+                "enum": [
+                  "read",
+                  "write"
+                ]
+              },
+              "retry": {
+                "enum": [
+                  "never",
+                  "same_identity"
+                ]
+              },
+              "compensates": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+              },
+              "resultQuery": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+              },
+              "examples": {
+                "type": "array",
+                "maxItems": 16,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "input",
+                    "output"
+                  ],
+                  "properties": {
+                    "input": {},
+                    "output": {}
+                  }
+                }
+              },
+              "errors": {
+                "type": "object",
+                "maxProperties": 32,
+                "propertyNames": {
+                  "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+                },
+                "additionalProperties": {
+                  "$ref": "#/$defs/ioSchema"
+                }
+              }
+            }
+          }
         }
       }
     }
-  }
+  },
+  "$defs": {
+    "ioSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "object",
+            "array",
+            "string",
+            "number",
+            "integer",
+            "boolean",
+            "null"
+          ]
+        },
+        "properties": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ioSchema"
+          }
+        },
+        "required": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": {
+          "type": "boolean"
+        },
+        "items": {
+          "$ref": "#/$defs/ioSchema"
+        },
+        "enum": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "uniqueItems": true
+        },
+        "minLength": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4194304
+        },
+        "maxLength": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4194304
+        },
+        "minItems": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4194304
+        },
+        "maxItems": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4194304
+        },
+        "minimum": {
+          "type": "number"
+        },
+        "maximum": {
+          "type": "number"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "object"
+                ]
+              }
+            }
+          },
+          "then": {},
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "properties"
+                  ]
+                },
+                {
+                  "required": [
+                    "required"
+                  ]
+                },
+                {
+                  "required": [
+                    "additionalProperties"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "array"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "items"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "items"
+                  ]
+                },
+                {
+                  "required": [
+                    "minItems"
+                  ]
+                },
+                {
+                  "required": [
+                    "maxItems"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "string"
+                ]
+              }
+            }
+          },
+          "then": {},
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "minLength"
+                  ]
+                },
+                {
+                  "required": [
+                    "maxLength"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "number",
+                  "integer"
+                ]
+              }
+            }
+          },
+          "then": {},
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "minimum"
+                  ]
+                },
+                {
+                  "required": [
+                    "maximum"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  },
+  "dependentRequired": {
+    "runtime": [
+      "payload_digest"
+    ]
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "runtime"
+        ],
+        "properties": {
+          "runtime": {
+            "required": [
+              "protocol"
+            ],
+            "properties": {
+              "protocol": {
+                "const": "stdio-json"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "contract"
+        ]
+      }
+    }
+  ]
 }

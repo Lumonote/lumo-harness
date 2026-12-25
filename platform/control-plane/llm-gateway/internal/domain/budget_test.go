@@ -90,3 +90,10 @@ func TestStateOfTree(t *testing.T) {
 		t.Fatalf("used=1200 应 hard, got %s", got)
 	}
 }
+
+func TestNullSoftLimitMatchesCanonicalDefault(t *testing.T) {
+	total, remaining := int64(1000), int64(900)
+	if got := StateOfTree(&TreeRow{Budget: &remaining, BudgetTotal: &total}, 1); got != StateWithin {
+		t.Fatalf("NULL soft_limit must default to total, got %s", got)
+	}
+}

@@ -78,6 +78,8 @@ func (i *Installer) RuntimeSpec(name, version string) (artifactruntime.Spec, err
 		Args:       append([]string(nil), m.Runtime.Args...),
 		Dir:        payloadDir,
 		LogPath:    filepath.Join(i.InstallDir, "runtime-logs", name, version+".log"),
+		Protocol:   m.Runtime.Protocol,
+		Contract:   m.Contract,
 	}, nil
 }
 

@@ -38,6 +38,29 @@ CREATE TABLE IF NOT EXISTS connector_approvals (
   consumed_at       TIMESTAMPTZ
 );
 
+-- P0-1 撤回：允许 'cancelled'（与 deploy/migrations/048_connector_approval_cancel.sql 同一语句）。
+-- 按定义找旧 CHECK（内联约束名由 PG 生成），幂等：已含 cancelled 时不动。
+DO $$
+DECLARE c record;
+BEGIN
+  IF to_regclass('connector_approvals') IS NULL THEN
+    RETURN;
+  END IF;
+  FOR c IN SELECT conname FROM pg_constraint
+            WHERE conrelid = 'connector_approvals'::regclass AND contype = 'c'
+              AND pg_get_constraintdef(oid) LIKE '%consumed%'
+              AND pg_get_constraintdef(oid) NOT LIKE '%cancelled%'
+  LOOP
+    EXECUTE format('ALTER TABLE connector_approvals DROP CONSTRAINT %I', c.conname);
+  END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                  WHERE conrelid = 'connector_approvals'::regclass AND contype = 'c'
+                    AND pg_get_constraintdef(oid) LIKE '%cancelled%') THEN
+    ALTER TABLE connector_approvals ADD CONSTRAINT connector_approvals_status_check
+      CHECK (status IN ('pending', 'approved', 'rejected', 'consumed', 'cancelled'));
+  END IF;
+END $$;
+
 CREATE INDEX IF NOT EXISTS idx_connector_approvals_realm_status
   ON connector_approvals (realm, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_connector_approvals_requester
@@ -47,6 +70,7 @@ CREATE INDEX IF NOT EXISTS idx_connector_approvals_requester
 var (
 	ErrNotApprovable = errors.New("connector approval is not pending or has expired")
 	ErrNotUsable     = errors.New("connector approval is invalid, expired, already used, or does not match this request")
+	ErrNotFound      = errors.New("connector approval not found")
 )
 
 // Request is the audit-safe projection of a manual approval. RequestHash never
@@ -81,6 +105,9 @@ func (s *Store) Init(ctx context.Context) error {
 // the requester asked for approval. CorrelationID is audit-only and is
 // intentionally excluded so a one-shot retry can receive a fresh trace ID.
 func InvocationHash(inv domain.Invocation, connectorVersion int) (string, error) {
+	if inv.ExpectedConnectorVersion < 0 || inv.ExpectedConnectorVersion > 0 && inv.ExpectedConnectorVersion != connectorVersion {
+		return "", domain.ErrOperation
+	}
 	canonical := struct {
 		ConnectorID      string            `json:"connectorId"`
 		ConnectorVersion int               `json:"connectorVersion"`
@@ -89,9 +116,12 @@ func InvocationHash(inv domain.Invocation, connectorVersion int) (string, error)
 		Query            map[string]string `json:"query,omitempty"`
 		Headers          map[string]string `json:"headers,omitempty"`
 		Body             json.RawMessage   `json:"body,omitempty"`
+		IdempotencyKey   string            `json:"idempotencyKey,omitempty"`
+		Compensates      string            `json:"compensates,omitempty"`
 	}{
 		ConnectorID: inv.ConnectorID, ConnectorVersion: connectorVersion, Operation: inv.Operation,
 		PathParams: inv.PathParams, Query: inv.Query, Headers: inv.Headers, Body: inv.Body,
+		IdempotencyKey: inv.IdempotencyKey, Compensates: inv.Compensates,
 	}
 	raw, err := json.Marshal(canonical)
 	if err != nil {
@@ -154,6 +184,30 @@ func (s *Store) Decide(ctx context.Context, id, realm, approver, decision string
 	}
 	if err != nil {
 		return Request{}, fmt.Errorf("connector approval: decide: %w", err)
+	}
+	return request, nil
+}
+
+// Cancel lets the requester withdraw their own still-pending request (P0-1).
+// Only the requester may cancel, and only while pending and unexpired; an
+// approver's decision always wins a race because both predicates require
+// status = 'pending' under the same row update.
+func (s *Store) Cancel(ctx context.Context, id, realm, requester string) (Request, error) {
+	row := s.pool.QueryRow(ctx, `
+		UPDATE connector_approvals
+		SET status = 'cancelled', decided_at = now()
+		WHERE id = $1 AND realm = $2 AND requester_user_id = $3
+		  AND status = 'pending' AND expires_at > now()
+		RETURNING id, realm, requester_user_id, COALESCE(project_id,''), connector_id, connector_version,
+		          operation, status, COALESCE(approver_user_id,''), created_at, expires_at, request_hash`,
+		id, realm, requester,
+	)
+	request, err := scan(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Request{}, ErrNotApprovable
+	}
+	if err != nil {
+		return Request{}, fmt.Errorf("connector approval: cancel: %w", err)
 	}
 	return request, nil
 }
@@ -221,6 +275,21 @@ func (s *Store) List(ctx context.Context, realm, requester string, all bool) ([]
 		return nil, fmt.Errorf("connector approval: list rows: %w", err)
 	}
 	return requests, nil
+}
+
+// Get applies the same visibility as List without its recent-record limit, so
+// durable workflow recovery can distinguish expired from missing approvals.
+func (s *Store) Get(ctx context.Context, id, realm, requester string, all bool) (Request, error) {
+	r, err := scan(s.pool.QueryRow(ctx, `SELECT id,realm,requester_user_id,COALESCE(project_id,''),connector_id,connector_version,operation,status,COALESCE(approver_user_id,''),created_at,expires_at,request_hash
+ FROM connector_approvals WHERE id=$1 AND realm=$2 AND ($4 OR requester_user_id=$3)`, id, realm, requester, all))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Request{}, ErrNotFound
+	}
+	if err != nil {
+		return Request{}, fmt.Errorf("connector approval: get: %w", err)
+	}
+	r.Status = effectiveStatus(r.Status, r.ExpiresAt, time.Now())
+	return r, nil
 }
 
 func effectiveStatus(status string, expiresAt, now time.Time) string {

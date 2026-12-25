@@ -2,9 +2,10 @@ import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync, mkdirS
 import { dirname, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
+import { desktopTargets } from './runtime-target.mjs'
 
 const desktop = dirname(fileURLToPath(import.meta.url))
-const targets = new Set(['darwin-arm64', 'darwin-x64', 'win-x64'])
+const targets = new Set(desktopTargets)
 function gitRevision(root) {
   const result = spawnSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' })
   return result.status === 0 ? result.stdout.trim() : null

@@ -18,6 +18,16 @@ import (
 // 已声明占位符的值，与 allowedQuery 里的参数。这道拼装是防 SSRF 的地基，
 // 所以每一步都拒绝而不是清洗 —— 清洗过的恶意输入仍然是恶意输入。
 func buildURL(conn domain.Connector, op domain.Operation, inv domain.Invocation) (*url.URL, error) {
+	if !conn.ValidAdapter(op) || (inv.ExpectedAdapter != "" && inv.ExpectedAdapter != op.Adapter) {
+		return nil, domain.ErrOperation
+	}
+	// Verification always performs a fresh read. Never replay a cached green
+	// result or permit request-supplied evidence, credential or run selection.
+	if op.Adapter == domain.GitHubCIChecks && (inv.ExpectedAdapter != op.Adapter ||
+		inv.ExpectedConnectorVersion < 1 || inv.ExpectedConnectorVersion != conn.Version ||
+		inv.IdempotencyKey != "" || inv.Compensates != "" || len(inv.Headers) != 0 || len(inv.Body) != 0) {
+		return nil, domain.ErrOperation
+	}
 	base, err := url.Parse(conn.BaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("连接器 %s 的 baseUrl 非法: %w", conn.ID, err)

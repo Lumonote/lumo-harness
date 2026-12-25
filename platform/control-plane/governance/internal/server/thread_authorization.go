@@ -99,12 +99,20 @@ func (s *Server) runtimeThreadAuthorization(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusForbidden, "thread_preset_mismatch", "current Agent preset differs from the fixed Thread execution identity")
 		return
 	}
-	if len(preset.ConnectorIDs) != 0 || len(preset.KnowledgeSpaceIDs) != 0 || preset.SystemPromptRef != "" || preset.MaxBudgetCents != 0 {
-		writeError(w, http.StatusUnprocessableEntity, "thread_profile_unsupported", "Thread rounds currently support text only: connector, knowledge, protected prompt and monetary cap enforcement are unavailable")
+	if len(preset.KnowledgeSpaceIDs) != 0 || preset.SystemPromptRef != "" || preset.MaxBudgetCents != 0 {
+		writeError(w, http.StatusUnprocessableEntity, "thread_profile_unsupported", "Thread knowledge, protected prompt and independent monetary cap enforcement are unavailable")
 		return
 	}
+	if task.IntentContract == nil {
+		contract, contractErr := domain.NormalizeIntent(task.Intent, nil)
+		if contractErr != nil {
+			s.respondStoreError(w, contractErr)
+			return
+		}
+		task.IntentContract = &contract
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"realm": realm, "user_id": principal.UserID, "project_id": task.ProjectID, "task_id": task.ID, "preset": preset,
+		"realm": realm, "user_id": principal.UserID, "project_id": task.ProjectID, "task_id": task.ID, "preset": preset, "task": task,
 		"current_authorization": map[string]any{
 			"user_status": "active", "roles": principal.Roles, "task_access": access, "permission": decision,
 			"task_state": task.State, "business_state": task.BusinessState, "checked_at": time.Now().UTC(),

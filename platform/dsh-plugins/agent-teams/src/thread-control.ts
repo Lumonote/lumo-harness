@@ -1,4 +1,6 @@
+import { validateThreadToolActions, type ThreadToolAction } from './thread-tools.ts'
 import type { SessionOwnerClient } from '../../../shared/session-owners.ts'
+import { threadRoundRunId } from './thread-runner.ts'
 import type { ThreadRoundAdmissionRequest, ThreadRoundAuthorization, ThreadRoundReceipt, ThreadRoundStore } from './thread-runner.ts'
 import type { ThreadRoundRunner } from './threads.ts'
 import type { ThreadRegistryLike } from './thread-registry.ts'
@@ -12,6 +14,7 @@ export interface ThreadExecutionBinding {
   model: string
   /** Also bounded by the current governance preset before each round. */
   timeoutMs?: number
+  toolActions?: ThreadToolAction[]
 }
 
 export interface ThreadControlOptions {
@@ -23,6 +26,7 @@ export interface ThreadControlOptions {
   registry: ThreadRegistryLike
   /** Trusted host verifies a live parent or an opaque claimed mailbox capability. */
   verifyParent?(input: Parameters<ThreadRoundRunner['start']>[0]): boolean
+  resolveBudgetScope?(input: Parameters<ThreadRoundRunner['start']>[0]): Promise<string>
   owner?: Pick<SessionOwnerClient, 'get'>
   fetch?: typeof globalThis.fetch
 }
@@ -41,12 +45,14 @@ export function assertThreadExecutionBinding(value: ThreadExecutionBinding): voi
     || !Number.isSafeInteger(value.timeoutMs ?? 600_000) || (value.timeoutMs ?? 600_000) < 1 || (value.timeoutMs ?? 600_000) > 1_800_000) {
     throw new Error('Thread execution requires a fixed project, Agent, preset revision, model and timeout')
   }
+  validateThreadToolActions(value.toolActions ?? [])
   const url = new URL(value.governanceUrl)
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('Invalid Thread governance URL')
 }
 
 export function createThreadControl(options: ThreadControlOptions): {
   store: ThreadRoundStore
+  cleanup(input: Parameters<ThreadRoundRunner['start']>[0], revoke: (session: string) => Promise<void>): Promise<void>
   authorize(input: Parameters<ThreadRoundRunner['start']>[0]): Promise<ThreadRoundAuthorization>
 } {
   assertThreadExecutionBinding(options.binding)
@@ -57,12 +63,13 @@ export function createThreadControl(options: ThreadControlOptions): {
   const binding = structuredClone(options.binding)
   const collaborator = new URL(options.baseUrl)
   if (!['http:', 'https:'].includes(collaborator.protocol) || collaborator.username || collaborator.password || collaborator.search || collaborator.hash) throw new Error('Invalid Thread collaborator URL')
-  const call = async (base: string, path: string, body: unknown): Promise<{ status: number; body: JsonObject }> => {
+  const call = async (base: string, path: string, body: unknown, allowMissing=false): Promise<{ status: number; body: JsonObject }> => {
     const response = await fetcher(`${base.replace(/\/+$/u, '')}${path}`, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
+      method: body===undefined?'GET':'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
       headers: { authorization: `Bearer ${options.token}`, 'x-lumo-realm': options.realm, 'x-lumo-user': options.userId, 'content-type': 'application/json' },
-      body: JSON.stringify(body),
+      ...(body===undefined?{}:{body: JSON.stringify(body)}),
     })
+    if(allowMissing&&response.status===404)return{status:404,body:{}}
     if (!response.ok) throw new Error(`Thread control plane refused ${path}: HTTP ${response.status}`)
     const reader = response.body?.getReader()
     if (!reader) throw new Error('Thread control plane returned an empty response')
@@ -91,9 +98,24 @@ export function createThreadControl(options: ThreadControlOptions): {
     }
     if (!['running', 'completed', 'failed', 'cancelled'].includes(String(value.state)) || typeof value.summary !== 'string'
       || !['create', 'resume'].includes(String(value.session_mode)) || [...value.summary].length > 16_000) throw new Error('Invalid Thread round receipt')
+    if (value.cleanup_pending === true) {
+      if (value.state !== 'running' || !['completed', 'failed', 'cancelled'].includes(String(value.outcome_state)) || typeof value.outcome_summary !== 'string' || [...value.outcome_summary].length > 16_000) throw new Error('Invalid Thread cleanup checkpoint')
+      return { runId: request.runId, state: value.outcome_state as ThreadRoundReceipt['state'], summary: value.outcome_summary, cleanupPending: true }
+    }
     return { runId: request.runId, state: value.state === 'running' ? 'uncertain' : value.state as ThreadRoundReceipt['state'], summary: value.summary }
   }
   const store: ThreadRoundStore = {
+    async checkpoint(request, token, result) {
+      const response = await call(options.baseUrl, `${roundPath(request)}/${encodeURIComponent(request.runId)}/finish`, { phase: 'checkpoint', token, state: result.state, summary: result.summary })
+      const saved = receipt(response.body, request)
+      if (saved.state !== result.state || saved.summary !== result.summary) throw new Error('Thread checkpoint differs from saved outcome')
+    },
+    async recover(request) {
+      const response = await call(options.baseUrl, `${roundPath(request)}/${encodeURIComponent(request.runId)}/finish`, { phase: 'recover', request_hash: request.requestHash })
+      const saved = receipt(response.body, request)
+      if (saved.cleanupPending || saved.state === 'uncertain') throw new Error('Thread cleanup is not complete')
+      return saved
+    },
     async admit(request) {
       if (request.ownerUserId !== options.userId || request.agentId !== binding.agentId || request.presetRevision !== binding.presetRevision
         || request.provider !== binding.provider || request.model !== binding.model
@@ -126,6 +148,20 @@ export function createThreadControl(options: ThreadControlOptions): {
   }
   return {
     store,
+    async cleanup(input,revoke){
+      const thread=await options.registry.get(input.thread.id)
+      if(!thread||thread.realm!==options.realm||thread.project_id!==binding.projectId)return
+      for(const key of ['id','task_id','node_id','session_ref','coordinator_session_ref'] as const)if(thread[key]!==input.thread[key])throw new Error('Thread cleanup registry mismatch')
+      const runId=threadRoundRunId(thread.id,input.round,options.realm), path=`/threads/${encodeURIComponent(thread.id)}/rounds/${encodeURIComponent(runId)}`
+      const found=await call(options.baseUrl,path,undefined,true)
+      if(found.status===404||found.body.cleanup_pending!==true)return
+      const value=found.body
+      for(const [key,expected]of Object.entries({realm:options.realm,thread_id:thread.id,task_id:thread.task_id,node_id:thread.node_id,coordinator_session_ref:thread.coordinator_session_ref,attempt:input.round.attempt,run_id:runId,owner_user_id:options.userId,agent_id:binding.agentId,preset_revision:binding.presetRevision,provider:binding.provider,model:binding.model}))if(value[key]!==expected)throw new Error('Thread cleanup identity mismatch')
+      if(typeof value.request_hash!=='string'||!/^[a-f0-9]{64}$/u.test(value.request_hash)||value.state!=='running'||!['completed','failed','cancelled'].includes(String(value.outcome_state)))throw new Error('Invalid Thread cleanup checkpoint')
+      await revoke(thread.session_ref)
+      const recovered=await call(options.baseUrl,`${path}/finish`,{phase:'recover',request_hash:value.request_hash})
+      if(recovered.body.cleanup_pending||recovered.body.state!==value.outcome_state)throw new Error('Thread cleanup remains pending')
+    },
     async authorize(input) {
       const thread = await options.registry.get(input.thread.id)
       const parent = input.parent as { id?: unknown } | undefined
@@ -149,14 +185,18 @@ export function createThreadControl(options: ThreadControlOptions): {
         || value.task_id !== thread.task_id || preset.id !== binding.agentId || preset.realm !== options.realm
         || preset.owner_user_id !== options.userId || preset.project_id !== binding.projectId || preset.revision !== binding.presetRevision
         || preset.provider !== binding.provider || preset.model_ref !== binding.model || preset.status !== 'active'
-        || !Array.isArray(preset.connector_ids) || preset.connector_ids.length || !Array.isArray(preset.knowledge_space_ids) || preset.knowledge_space_ids.length
+        || !Array.isArray(preset.connector_ids) || preset.connector_ids.some(id => typeof id !== 'string') || (binding.toolActions ?? []).some(action => !(preset.connector_ids as unknown[]).includes(action.connectorId))
+        || (preset.connector_ids.length > 0 && !binding.toolActions?.length) || !Array.isArray(preset.knowledge_space_ids) || preset.knowledge_space_ids.length
         || (preset.system_prompt_ref !== undefined && preset.system_prompt_ref !== '') || preset.max_budget_cents !== 0
         || !Number.isSafeInteger(preset.max_concurrency) || Number(preset.max_concurrency) < 1 || Number(preset.max_concurrency) > 2_147_483_647
         || !Number.isSafeInteger(preset.timeout_seconds) || Number(preset.timeout_seconds) * 1000 < (binding.timeoutMs ?? 600_000)) {
-        throw new Error('Thread preset is outside the supported fixed text execution profile')
+        throw new Error('Thread preset is outside the supported fixed execution profile')
       }
-      return { userId: options.userId, projectId: binding.projectId, agentId: binding.agentId,
-        presetRevision: binding.presetRevision, maxConcurrency: Number(preset.max_concurrency), provider: binding.provider, model: binding.model }
+      let taskContract: {objective:string;acceptance:string;constraints:string[]}|undefined
+      if(value.task!==undefined){const task=object(value.task),contract=object(task.intent_contract);if(task.id!==thread.task_id||typeof contract.objective!=='string'||!contract.objective.trim()||!Array.isArray(contract.acceptance_criteria)||!Array.isArray(contract.constraints)||[...contract.acceptance_criteria,...contract.constraints].some(x=>typeof x!=='string'))throw new Error('Invalid authoritative Thread task contract');taskContract={objective:contract.objective,acceptance:contract.acceptance_criteria.join('\n'),constraints:contract.constraints as string[]}}
+      return { ...(taskContract?{taskContract}:{}), userId: options.userId, projectId: binding.projectId, agentId: binding.agentId,
+        presetRevision: binding.presetRevision, maxConcurrency: Number(preset.max_concurrency), provider: binding.provider, model: binding.model, ...(binding.toolActions?.length ? { toolActions: structuredClone(binding.toolActions) } : {}),
+        ...(options.resolveBudgetScope ? { budgetScopeRef: await options.resolveBudgetScope(input) } : {}) }
     },
   }
 }

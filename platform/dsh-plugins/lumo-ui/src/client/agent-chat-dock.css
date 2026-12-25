@@ -1,0 +1,68 @@
+/* A narrow tool rail stays visible; panels share the thread's available height. */
+.lumo-chat-body { container-type: inline-size; }
+.lumo-chat-dock-rail { width: 44px; flex: none; border-left: 1px solid var(--lumo-line); display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 5px; background: var(--dsw-alias-bg-base,var(--lumo-bg)); z-index: 4; }
+.lumo-chat-dock-rail .lumo-dock-icon { position: relative; color: var(--lumo-muted); }
+.lumo-chat-dock-rail .lumo-dock-icon[aria-expanded="true"] { background: var(--dsw-alias-interactive-bg-active,var(--lumo-mint-soft)); color: var(--lumo-ink); }
+.lumo-chat-dock-rail button:last-of-type { margin-top: auto; }
+.lumo-dock-badge { position: absolute; top: 0; right: -1px; min-width: 13px; height: 13px; padding: 0 3px; border-radius: 8px; font-size: 9px; line-height: 13px; color: var(--dsw-alias-bg-base,var(--lumo-bg)); background: var(--dsw-alias-label-primary,var(--lumo-ink)); }
+.lumo-dock-running { position: absolute; top: 0; right: -2px; display: inline-flex; }
+.lumo-native-content .lumo-dock-icon { width: 28px; flex: none; padding: 0; }
+.lumo-chat-dock-panel { width: 280px; flex: none; min-height: 0; min-width: 0; border-left: 1px solid var(--lumo-line); background: var(--dsw-alias-bg-layer-1,var(--lumo-panel)); display: flex; flex-direction: column; z-index: 3; font-size: 12px; }
+.lumo-chat-dock-panel > header { display: flex; flex: none; align-items: center; gap: 8px; padding: 8px 10px 8px 16px; border-bottom: 1px solid var(--lumo-line); }
+.lumo-chat-dock-panel h3 { flex: 1; margin: 0; font-size: 13px; font-weight: 600; }
+.lumo-chat-dock-panel h3:focus { outline: none; }
+.lumo-chat-dock-content { overflow: auto; overscroll-behavior: contain; padding: 12px; min-height: 0; }
+.lumo-dock-project { display: flex; align-items: center; gap: 7px; margin-bottom: 12px; }
+.lumo-dock-project > span:not([aria-hidden]) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lumo-dock-project > small, .lumo-dock-hint { color: var(--lumo-muted); font-size: 11px; line-height: 1.65; }
+.lumo-dock-hint { overflow-wrap: anywhere; }
+.lumo-dock-search { display: flex; align-items: center; gap: 3px; }
+.lumo-dock-search > span { flex: 1; min-width: 0; }
+.lumo-dock-breadcrumb { display: flex; align-items: center; min-width: 0; margin: 4px 0; gap: 3px; color: var(--lumo-muted); }
+.lumo-dock-breadcrumb > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lumo-chat-dock-panel .lumo-dock-row { width: 100%; display: flex; align-items: center; gap: 8px; height: auto; min-height: 32px; padding: 8px 7px; margin: 0; text-align: left; }
+.lumo-dock-row > svg, .lumo-dock-row > .lumo-engine-logo { flex: none; }
+.lumo-dock-row > span:not(.lumo-engine-logo) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.lumo-dock-row strong { display: block; font-size: 12px; font-weight: 500; }
+.lumo-dock-row small { display: block; font-size: 11px; color: var(--lumo-muted); margin-top: 3px; }
+.lumo-dock-row[aria-pressed="true"] { background: var(--dsw-alias-interactive-bg-active,var(--lumo-mint-soft)); }
+.lumo-dock-timeline { list-style: none; margin: 0; padding: 0; }
+.lumo-dock-timeline li { margin: 2px 0; }
+/* 执行记录：动作 + 一行目标 + 状态，不再重复「工具调用」和整条命令。 */
+.lumo-activity-filters { display: flex; gap: 4px; margin-bottom: 10px; }
+.lumo-activity-filters button { flex: 1; padding: 4px 6px; border: 1px solid var(--lumo-line); border-radius: 999px; background: transparent; color: var(--lumo-muted); font-size: var(--lumo-fs-xxxs-11); }
+.lumo-activity-filters button[aria-pressed="true"] { border-color: transparent; background: var(--dsw-alias-interactive-bg-active,var(--lumo-mint-soft)); color: var(--lumo-ink); }
+.lumo-activity-filters button:disabled { opacity: .45; }
+.lumo-dock-row-copy { display: grid; gap: 2px; }
+.lumo-dock-row-copy strong { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-weight: var(--lumo-fw-medium); }
+.lumo-dock-action { flex: none; padding: 0 6px; border: 1px solid var(--lumo-line); border-radius: 999px; color: var(--lumo-muted); font-size: var(--lumo-fs-xxxs-11); font-weight: var(--lumo-fw-regular); }
+.lumo-dock-target { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--lumo-mono); }
+.lumo-dock-timeline .lumo-dock-row small { display: flex; align-items: center; gap: 5px; margin-top: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lumo-dock-settings { display: grid; gap: 12px; }
+.lumo-chat-dock-panel .lumo-role-roster { grid-template-columns: minmax(0,1fr); margin: 0; gap: 16px; }
+.lumo-chat-dock-panel .lumo-role-roster article { border: 0; padding: 0 0 16px; border-bottom: 1px solid var(--lumo-line); border-radius: 0; background: transparent; gap: 8px; }
+.lumo-dock-member-actions { display: flex; align-items: center; gap: 6px; }
+.lumo-dock-member-actions > button:last-child { flex: 1; }
+.lumo-chat-dock-panel .lumo-role-toolbar { margin: 0; gap: 8px; }
+.lumo-chat-dock-panel .lumo-agent-project-picker { flex: none; }
+.lumo-chat-dock-panel .lumo-agent-model select { width: 100%; }
+.lumo-chat-dock-panel .lumo-room-appearance { margin: 0; }
+.lumo-chat-dock-panel .lumo-room-colors { margin: 0; }
+.lumo-chat-dock-panel [role="alert"] { overflow-wrap: anywhere; }
+.lumo-chat-dock-panel [role="alert"] > button { margin: 8px; }
+.lumo-chat-jump-target:focus { outline: 1px solid var(--lumo-line); outline-offset: 4px; border-radius: 4px; }
+@container (max-width: 760px) {
+  .lumo-chat-dock-panel { position: absolute; inset: 0 44px 0 auto; width: min(300px,calc(100% - 44px)); box-shadow: -8px 0 24px #0002; }
+}
+
+.lumo-chat-dock-panel .lumo-dock-state { display: flex; align-items: center; gap: 5px; }
+.lumo-shared-tools { display: grid; gap: 16px; overflow-wrap: anywhere; }
+.lumo-shared-tools-heading { display: flex; align-items: center; gap: 8px; }
+.lumo-shared-tools-heading > small { flex: 1; color: var(--lumo-muted); line-height: 1.6; }
+.lumo-shared-tools h4 { margin: 0 0 8px; font-size: 12px; }
+.lumo-shared-tools h4 > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lumo-shared-tools details { padding: 10px 0; border-bottom: 1px solid var(--lumo-line); }
+.lumo-shared-tools summary { cursor: pointer; font-size: 12px; }
+.lumo-shared-tools p { line-height: 1.6; margin: 8px 0; }
+.lumo-shared-tools small, .lumo-shared-tools code { display: block; color: var(--lumo-muted); font-size: 11px; }
+.lumo-shared-tools code { margin-top: 6px; }

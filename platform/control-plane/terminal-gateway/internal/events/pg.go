@@ -107,8 +107,8 @@ func (p *PgEventSource) History(ctx context.Context, sessionRef string, since in
 
 // Replay 的终点取自 Subscribe，回放和实时读取共用这一次查询的水位。
 func (p *PgEventSource) Replay(ctx context.Context, sessionRef string, since, through int64, emit func(Event) error) error {
-	if since < 0 {
-		return errors.New("replay 游标不能为负")
+	if since < BeforeFirst || through < BeforeFirst {
+		return errors.New("无效的回放范围")
 	}
 	for since < through {
 		page, err := p.readPage(ctx, sessionRef, since, through, logPageSize)
@@ -169,11 +169,11 @@ func (p *PgEventSource) readPage(ctx context.Context, sessionRef string, since, 
 	return out, nil
 }
 
-// LatestSeq 返回该会话当前可读到的最大 seq（无事件为 0）。
+// LatestSeq 返回该会话当前可读到的最大 seq（无事件为 BeforeFirst）。
 func (p *PgEventSource) LatestSeq(ctx context.Context, sessionRef string) (int64, error) {
 	var seq int64
 	if err := p.pool.QueryRow(ctx,
-		`SELECT COALESCE(MAX(seq), 0) FROM session_log WHERE session_ref = $1`, sessionRef).Scan(&seq); err != nil {
+		`SELECT COALESCE(MAX(seq), -1) FROM session_log WHERE session_ref = $1`, sessionRef).Scan(&seq); err != nil {
 		return 0, fmt.Errorf("读取会话日志水位失败: %w", err)
 	}
 	return seq, nil

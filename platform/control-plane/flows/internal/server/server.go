@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/lumo-harness/platform/connector-gateway/contract"
 	"github.com/lumo-harness/platform/flows/internal/domain"
 	"github.com/lumo-harness/platform/flows/internal/engine"
 	"github.com/lumo-harness/platform/flows/internal/store"
@@ -124,9 +125,15 @@ func (s *Server) Register(mux *http.ServeMux) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"operators": s.engine.Catalog()})
 	})
+	mux.HandleFunc("GET /v1/workforce/flow-inbox", s.flowInbox)
+	mux.HandleFunc("GET /v1/workforce/automation-inbox", s.automationInbox)
+	mux.HandleFunc("POST /v1/flows/{id}/runs/{run}/nodes/{node}/investigate", s.investigateFlowNode)
 	mux.HandleFunc("POST /v1/projects/{pid}/flows", s.create)
 	mux.HandleFunc("GET /v1/projects/{pid}/flows", s.listProject)
 	mux.HandleFunc("GET /v1/projects/{pid}/flows/management", s.listManaged)
+	mux.HandleFunc("GET /v1/projects/{pid}/flow-templates", s.listFlowTemplates)
+	mux.HandleFunc("POST /v1/projects/{pid}/flows/from-template", s.flowFromTemplate)
+	mux.HandleFunc("POST /v1/projects/{pid}/flows/generate", s.generateFlow)
 	mux.HandleFunc("GET /v1/flows/{id}/management", s.managedFlow)
 	mux.HandleFunc("PATCH /v1/flows/{id}/management", s.managedFlow)
 	mux.HandleFunc("POST /v1/flows/{id}/management/change", s.changeFlow)
@@ -135,8 +142,16 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/flows/{id}/versions/{version}", s.getVersion)
 	mux.HandleFunc("GET /v1/flows/{id}/versions/{version}/lineage/{node}", s.lineage)
 	mux.HandleFunc("GET /v1/flows/{id}/runs", s.listRuns)
+	mux.HandleFunc("GET /v1/flows/{id}/runs/{run}/result", s.manualRunResult)
 	mux.HandleFunc("GET /v1/projects/{pid}/cron/cursors", s.listCronCursors)
+	mux.HandleFunc("POST /v1/projects/{pid}/cron/preview", s.previewCronSchedule)
+	mux.HandleFunc("GET /v1/projects/{pid}/automations/status", s.automationStatus)
 	mux.HandleFunc("POST /v1/flows/{id}/runs/{runID}/replay", s.replayRun)
+	mux.HandleFunc("POST /v1/flows/{id}/runs/{run}/resume", s.resumeRun)
+	mux.HandleFunc("POST /v1/flows/{id}/runs/{run}/retry", s.retryNode)
+	mux.HandleFunc("POST /v1/flows/{id}/runs/{run}/nodes/{node}/decision", s.decideNode)
+	mux.HandleFunc("POST /v1/flows/{id}/runs/{run}/nodes/{node}/renew-approval", s.renewApproval)
+	mux.HandleFunc("GET /v1/flows/{id}/runs/{run}/waiting", s.waitingNodes)
 	mux.HandleFunc("PUT /v1/flows/{id}/definition", s.updateDefinition)
 	mux.HandleFunc("POST /v1/flows/{id}/submit", s.submit)
 	mux.HandleFunc("POST /v1/flows/{id}/review", s.review)
@@ -144,6 +159,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/flows/{id}/deprecate", s.deprecate)
 	mux.HandleFunc("POST /v1/flows/{id}/rollback", s.rollback)
 	mux.HandleFunc("POST /v1/flows/{id}/run", s.run)
+	mux.HandleFunc("POST /v1/flows/{id}/preview", s.previewFlow)
 	mux.HandleFunc("POST /v1/events/{name}", s.event)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -163,6 +179,16 @@ func (s *Server) event(w http.ResponseWriter, r *http.Request) {
 	// application event name.
 	if name == "" || name == "*" || len(name) > 128 {
 		http.Error(w, `{"error":"invalid event name"}`, http.StatusBadRequest)
+		return
+	}
+	// 防止任意同租户普通用户触发他人项目自动化（提权执行作者身份）：
+	// 若指定 project_id，则必须为该项目 editor/owner；否则仅允许 admin/realm_admin/platform_admin 触发域级事件。
+	if pid := strings.TrimSpace(r.URL.Query().Get("project_id")); pid != "" {
+		if _, ok := s.requireProjectMember(w, r, pid, c); !ok {
+			return
+		}
+	} else if !c.hasRole("admin") && !c.hasRole("realm_admin") && !c.hasRole("platform_admin") {
+		http.Error(w, `{"error":"forbidden: realm-wide event triggers require admin role or authorized project_id"}`, http.StatusForbidden)
 		return
 	}
 	payload, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
@@ -213,35 +239,18 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"stored definition invalid"}`, http.StatusInternalServerError)
 		return
 	}
-	dept := ""
-	if len(c.depts) > 0 {
-		dept = c.depts[0]
-	}
-	executionCtx := r.Context()
-	if key := r.Header.Get("Idempotency-Key"); key != "" {
-		if len(key) > 200 || strings.IndexFunc(key, func(c rune) bool {
-			return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("_.:-", c))
-		}) >= 0 {
-			http.Error(w, `{"error":"invalid Idempotency-Key"}`, http.StatusBadRequest)
-			return
-		}
-		scope, _ := json.Marshal([]string{"manual", f.ID, strconv.Itoa(version), key})
-		executionCtx = engine.WithExecutionKey(executionCtx, string(scope))
-	}
-	result, err := s.engine.Run(engine.WithIdentity(executionCtx, observability.Identity{
-		Realm: c.realm, UserID: c.user, Roles: c.roles, ProjectID: f.ProjectID, DeptID: dept,
-	}), &def, req.Input)
-	if err != nil {
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, result)
+	s.executeManualRun(w, r, c, f, version, &def, req.Input)
 }
 
 // parseDefinition 入库护栏（防环在两处跑：TS 前端提示 + Go 入库强制——Go 是执法位）。
 func (s *Server) parseDefinition(body []byte) (json.RawMessage, *domain.Definition, error) {
+	if _, err := contract.Canonical(body); err != nil {
+		return nil, nil, err
+	}
 	var def domain.Definition
-	if err := json.Unmarshal(body, &def); err != nil {
+	decoder := json.NewDecoder(strings.NewReader(string(body)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&def); err != nil {
 		return nil, nil, err
 	}
 	if err := s.engine.Validate(&def); err != nil {
@@ -353,6 +362,22 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request) {
 	if !canSee(f, c) {
 		http.Error(w, `{"error":"flow not found"}`, http.StatusNotFound) // 不可见 ≠ 不存在（草稿保密）
 		return
+	}
+	if f.Visibility != domain.VisibilityGlobal {
+		isMember := false
+		if _, err := s.store.ProjectRole(r.Context(), f.ProjectID, c.realm, c.user); err == nil {
+			isMember = true
+		} else if !errors.Is(err, store.ErrNotFound) {
+			s.log.Error("检查流程可见性项目权限失败", "err", err)
+			http.Error(w, `{"error":"internal"}`, http.StatusInternalServerError)
+			return
+		}
+		targetedAllowed := f.Visibility == domain.VisibilityTargeted &&
+			domain.AudienceMatches(f.Audience, domain.Caller{User: c.user, Roles: c.roles, Depts: c.depts})
+		if !isMember && !targetedAllowed {
+			http.Error(w, `{"error":"flow not found"}`, http.StatusNotFound)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, f)
 }
@@ -579,7 +604,11 @@ func (s *Server) updateDefinition(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"invalid definition: `+err.Error()+`"}`, http.StatusBadRequest)
 		return
 	}
-	if err := s.store.UpdateDefinition(r.Context(), f.ID, norm); err != nil {
+	if err := s.store.UpdateDefinition(r.Context(), f.ID, norm, mutationActor(c)); err != nil {
+		if errors.Is(err, store.ErrManagementForbidden) {
+			s.writeManagementError(w, err)
+			return
+		}
 		if errors.Is(err, store.ErrOnlyDraft) {
 			http.Error(w, `{"error":"only draft can be edited"}`, http.StatusConflict)
 			return
@@ -605,8 +634,12 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
 		return
 	}
-	f, err = s.store.Transition(r.Context(), f.ID, domain.EventSubmit)
+	f, err = s.store.Transition(r.Context(), f.ID, domain.EventSubmit, mutationActor(c))
 	if err != nil {
+		if errors.Is(err, store.ErrManagementForbidden) {
+			s.writeManagementError(w, err)
+			return
+		}
 		http.Error(w, `{"error":"illegal transition: `+err.Error()+`"}`, http.StatusConflict)
 		return
 	}
@@ -643,6 +676,10 @@ func (s *Server) review(w http.ResponseWriter, r *http.Request) {
 	}
 	f, err = s.store.Review(r.Context(), f.ID, c.user, req.Approve, req.Comment)
 	if err != nil {
+		if errors.Is(err, store.ErrManagementForbidden) {
+			s.writeManagementError(w, err)
+			return
+		}
 		http.Error(w, `{"error":"review failed: `+err.Error()+`"}`, http.StatusConflict)
 		return
 	}
@@ -689,8 +726,12 @@ func (s *Server) target(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"targeted visibility requires a non-empty audience"}`, http.StatusBadRequest)
 		return
 	}
-	f, err = s.store.Target(r.Context(), f.ID, req.Audience, visibility)
+	f, err = s.store.Target(r.Context(), f.ID, req.Audience, visibility, mutationActor(c))
 	if err != nil {
+		if errors.Is(err, store.ErrManagementForbidden) {
+			s.writeManagementError(w, err)
+			return
+		}
 		http.Error(w, `{"error":"target failed: `+err.Error()+`"}`, http.StatusConflict)
 		return
 	}
@@ -719,8 +760,12 @@ func (s *Server) deprecate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	f, err = s.store.Transition(r.Context(), f.ID, domain.EventDeprecate)
+	f, err = s.store.Transition(r.Context(), f.ID, domain.EventDeprecate, mutationActor(c))
 	if err != nil {
+		if errors.Is(err, store.ErrManagementForbidden) {
+			s.writeManagementError(w, err)
+			return
+		}
 		http.Error(w, `{"error":"illegal transition: `+err.Error()+`"}`, http.StatusConflict)
 		return
 	}
@@ -749,8 +794,12 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"version required"}`, http.StatusBadRequest)
 		return
 	}
-	f, err = s.store.Rollback(r.Context(), f.ID, req.Version)
+	f, err = s.store.Rollback(r.Context(), f.ID, req.Version, mutationActor(c))
 	if err != nil {
+		if errors.Is(err, store.ErrManagementForbidden) {
+			s.writeManagementError(w, err)
+			return
+		}
 		if errors.Is(err, store.ErrVersionGone) {
 			http.Error(w, `{"error":"version not found"}`, http.StatusNotFound)
 			return

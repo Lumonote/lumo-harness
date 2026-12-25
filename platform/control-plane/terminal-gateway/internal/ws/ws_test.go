@@ -27,15 +27,15 @@ func TestValidateUpgrade(t *testing.T) {
 	}{
 		{"正常", map[string]string{
 			"Upgrade": "websocket", "Connection": "Upgrade",
-			"Sec-WebSocket-Key": "x3", "Sec-WebSocket-Version": "13",
+			"Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version": "13",
 		}, true},
 		// 反例：缺 Upgrade 头 → 拒绝（不在劫持之后才报错，而是直接 HTTP 400）。
 		{"缺 Upgrade", map[string]string{
-			"Connection": "Upgrade", "Sec-WebSocket-Key": "x3", "Sec-WebSocket-Version": "13",
+			"Connection": "Upgrade", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version": "13",
 		}, false},
 		// 反例：Connection 不含 upgrade（大小写不敏感应放行，这里全错）。
 		{"Connection 不含 upgrade", map[string]string{
-			"Upgrade": "websocket", "Sec-WebSocket-Key": "x3", "Sec-WebSocket-Version": "13",
+			"Upgrade": "websocket", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version": "13",
 		}, false},
 		// 反例：缺 Sec-WebSocket-Key → 拒绝。
 		{"缺 Key", map[string]string{
@@ -44,7 +44,7 @@ func TestValidateUpgrade(t *testing.T) {
 		// 反例：版本不是 13 → 拒绝。
 		{"版本错误", map[string]string{
 			"Upgrade": "websocket", "Connection": "Upgrade",
-			"Sec-WebSocket-Key": "x3", "Sec-WebSocket-Version": "8",
+			"Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version": "8",
 		}, false},
 	}
 	for _, c := range cases {
@@ -111,9 +111,8 @@ func TestReadRejectsUnmasked(t *testing.T) {
 // 反例：超大帧（超过硬上限）→ 必须拒绝，且不读取/分配未知长度缓冲。
 func TestReadRejectsOversize(t *testing.T) {
 	const max = 8
-	// 0x81 text/FIN；0xfe = 掩码位(0x80) + 126 长度指示；扩展长度 0x0010 = 16 > max。
-	// 紧跟 4 字节掩码 + 16 字节 payload（长度判断发生在读掩码之前，所以 payload 是否完整不重要）。
-	raw := []byte{0x81, 0xfe, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+	// 声明 256 字节的合法扩展长度，无需读取后续掩码与数据。
+	raw := []byte{0x81, 0xfe, 0x01, 0x00}
 	br := bufio.NewReader(bytes.NewReader(raw))
 	_, err := ReadFrameFrom(br, max, true)
 	if err == nil || !strings.Contains(err.Error(), "超过上限") {
@@ -121,14 +120,39 @@ func TestReadRejectsOversize(t *testing.T) {
 	}
 }
 
-// 反例：分片帧（FIN=0）→ 必须按协议关闭，明确拒绝而非静默拼接。
-func TestReadRejectsFragmented(t *testing.T) {
-	// 0x01 = text, FIN=0（分片）；0x83 = 掩码位 + 长度3；4 字节掩码 + 3 字节 payload。
-	raw := []byte{0x01, 0x83, 0x00, 0x00, 0x00, 0x00, 'a', 'b', 'c'}
-	br := bufio.NewReader(bytes.NewReader(raw))
-	_, err := ReadFrameFrom(br, 1<<20, true)
-	if !errors.Is(err, ErrFragmented) {
-		t.Fatalf("期望 ErrFragmented，得到 %v", err)
+func fragmentedConn(t *testing.T, max int, frames ...Frame) *Conn {
+	t.Helper()
+	var b bytes.Buffer
+	w := bufio.NewWriter(&b)
+	for _, f := range frames {
+		if err := WriteClientFrame(w, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return &Conn{rw: bufio.NewReadWriter(bufio.NewReader(&b), w), max: max}
+}
+
+func TestInterleavedFragments(t *testing.T) {
+	bytes := []byte("你a")
+	c := fragmentedConn(t, 4, Frame{OpCode: OpText, Payload: bytes[:2]}, Frame{OpCode: OpPing, Fin: true, Payload: []byte("abc")}, Frame{OpCode: OpContinuation, Fin: true, Payload: bytes[2:]})
+	if f, err := c.ReadFrame(); err != nil || f.OpCode != OpPing {
+		t.Fatal(f, err)
+	}
+	if f, err := c.ReadFrame(); err != nil || f.OpCode != OpText || !f.Fin || string(f.Payload) != "你a" {
+		t.Fatal(f, err)
+	}
+}
+
+func TestRejectInvalidFragments(t *testing.T) {
+	start := Frame{OpCode: OpText, Payload: []byte("abc")}
+	for _, seq := range [][]Frame{
+		{{OpCode: OpContinuation, Fin: true}}, {start, start}, {{OpCode: OpPing}},
+		{start, {OpCode: OpContinuation, Fin: true, Payload: []byte("de")}},
+		{{OpCode: OpText, Fin: true, Payload: []byte{255}}}, {{OpCode: 7, Fin: true}},
+	} {
+		if _, err := fragmentedConn(t, 4, seq...).ReadFrame(); err == nil {
+			t.Fatal(seq)
+		}
 	}
 }
 

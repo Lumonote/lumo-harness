@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, configure, fireEvent, getConfig, render, screen, waitFor, within } from '../../../../deepseek-harness/node_modules/@testing-library/react/dist/index.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { settleWorkbenchImports } from './fixtures/workbench.ts'
 import { LumoOverlay } from '../src/client/index.tsx'
 
 const project = { id: 'project-a', name: '团队项目', realm: 'realm-a', status: 'active' }
@@ -45,6 +46,7 @@ async function mount(status = 'active', options: {
     if (path === '/lumo/api/users') return json({ users: [] })
     if (path === '/lumo/api/agent-presets') return json({ agent_presets: [] })
     if (path === '/lumo/api/workers') return json({ workers: [] })
+    if (path === '/lumo/api/projects/project-a/plans?offset=0') return json({project:project.id,realm:project.realm,user:'owner',role:'owner',plans:[],more:false})
     if (path === '/lumo/api/projects/project-a/dashboard') {
       dashboardReads++
       return failRefresh ? json({ message: '项目详情刷新不可用' }, 503) : json({ project: { ...project, status }, yourRole: 'owner', members: [], spaces: [], artifacts: [], automations: [], usage: [] })
@@ -55,6 +57,10 @@ async function mount(status = 'active', options: {
     throw new Error(`Unexpected request ${method} ${path}`)
   }))
   const view = render(<LumoOverlay {...{} as never} />)
+  // The first test deliberately holds the response while checking the
+  // loading state. Start the UI readiness timeout only after it releases it.
+  if (options.overviewReady) await options.overviewReady
+  await settleWorkbenchImports()
   // waitFor's async wrapper drains pending updates before resolving. The
   // directory can disappear during that gap, so check and click in one callback.
   // Mark the action first: observer callbacks must never replay the click.
@@ -76,18 +82,15 @@ async function mount(status = 'active', options: {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); history.replaceState({}, '', '/') })
 
 describe('project operations parent callbacks', () => {
-  it('opens the current project row when the overview replaces the preliminary directory', async () => {
+  it('waits for deployment capabilities before loading the project directory', async () => {
     let releaseOverview!: () => void
     const overviewReady = new Promise<void>(resolve => { releaseOverview = resolve })
     const mounting = mount('active', { overviewReady })
-    const preliminary = await screen.findByRole('button', { name: '打开项目 团队项目' })
-    const overviewLoading = (screen.getByRole('button', { name: '重新读取' }) as HTMLButtonElement).disabled
-    const openedPreliminary = vi.mocked(fetch).mock.calls.some(([path]) => String(path) === '/lumo/api/projects/project-a/dashboard')
+    await screen.findByText('正在读取可用管理功能…')
+    expect(screen.queryByRole('button', { name: '打开项目 团队项目' })).toBeNull()
+    expect(vi.mocked(fetch).mock.calls.some(([path]) => String(path).includes('/projects/directory'))).toBe(false)
     releaseOverview()
     const f = await mounting
-    expect(overviewLoading).toBe(true)
-    expect(openedPreliminary).toBe(false)
-    expect(preliminary.isConnected).toBe(false)
     expect(f.reads()).toBe(1)
     expect(f.sheet().getByRole('heading', { name: '团队项目' })).toBeTruthy()
   })
@@ -135,6 +138,8 @@ describe('project operations parent callbacks', () => {
 
   it.each(['settings', 'spaces'])('reports a saved %s mutation separately from failed parent refresh', async action => {
     const f = await mount()
+    expect(f.sheet().getByRole('region', { name: '项目工作台' })).toBeTruthy()
+    fireEvent.click(f.sheet().getByRole('button', { name: '项目配置' }))
     f.failRefresh()
     if (action === 'settings') {
       fireEvent.change(f.sheet().getByRole('textbox', { name: '项目名称' }), { target: { value: '更新名称' } })

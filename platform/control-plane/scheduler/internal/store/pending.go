@@ -40,8 +40,8 @@ func (s *Store) TakePending(ctx context.Context, lease *domain.Lease, limit int,
 	if _, err := tx.Exec(ctx, `INSERT INTO scheduler_queue_fairness(realm,queue,virtual_finish)
 		SELECT DISTINCT t.realm,t.queue,COALESCE((SELECT min(q.virtual_finish) FROM scheduler_queue_fairness q
 		 WHERE EXISTS(SELECT 1 FROM scheduler_tasks p WHERE p.realm=q.realm AND p.queue=q.queue AND p.state='PENDING')),0)
-		FROM scheduler_tasks t WHERE t.state='PENDING'
-		ON CONFLICT(realm,queue) DO NOTHING`); err != nil {
+		FROM scheduler_tasks t WHERE t.state='PENDING' AND ($1='' OR t.cluster_id=$1)
+		ON CONFLICT(realm,queue) DO NOTHING`, lease.Scope); err != nil {
 		return nil, err
 	}
 	// 一次取出每个队列的前 limit 个到期任务（队列内顺序：EDF → 优先级 → 入队时刻），
@@ -50,13 +50,13 @@ func (s *Store) TakePending(ctx context.Context, lease *domain.Lease, limit int,
 	// 而数据库只排序一次。并发安全来自 checkFencing 持有的排他准入锁：所有改动
 	// 虚拟服务量的路径都先过它。
 	rows, err := tx.Query(ctx, `SELECT t.task_id,t.realm,t.cluster_id,t.requires,t.priority,t.residency,
-		 t.deadline_ms,t.queue,t.weight,t.avoid_nodes,t.created_at,t.worker_id,t.project_id,t.preferred_clusters,
+		 t.deadline_ms,t.queue,t.weight,t.avoid_nodes,t.created_at,t.worker_id,t.project_id,t.preferred_clusters,t.required_node_id,
 		 q.virtual_finish
 		 FROM (SELECT p.*, row_number() OVER (PARTITION BY p.realm,p.queue
 		         ORDER BY CASE WHEN p.deadline_ms=0 THEN 1 ELSE 0 END,p.deadline_ms,p.priority DESC,p.created_at,p.task_id) AS rn
-		       FROM scheduler_tasks p WHERE p.state='PENDING' AND p.next_check_at <= `+nowMS+`) t
+		       FROM scheduler_tasks p WHERE p.state='PENDING' AND p.next_check_at <= `+nowMS+` AND ($2='' OR p.cluster_id=$2)) t
 		 JOIN scheduler_queue_fairness q ON q.realm=t.realm AND q.queue=t.queue
-		 WHERE t.rn <= $1 ORDER BY t.realm,t.queue,t.rn`, limit)
+		 WHERE t.rn <= $1 ORDER BY t.realm,t.queue,t.rn`, limit, lease.Scope)
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +75,7 @@ func (s *Store) TakePending(ctx context.Context, lease *domain.Lease, limit int,
 		var enqueued int64
 		var finish float64
 		if err := rows.Scan(&t.TaskID, &t.Realm, &t.ClusterID, &requires, &t.Priority, &t.Residency, &t.DeadlineMS,
-			&t.Queue, &t.Weight, &avoid, &enqueued, &t.WorkerID, &t.ProjectID, &preferred, &finish); err != nil {
+			&t.Queue, &t.Weight, &avoid, &enqueued, &t.WorkerID, &t.ProjectID, &preferred, &t.RequiredNodeID, &finish); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -178,7 +178,7 @@ func (s *Store) DeferPending(ctx context.Context, taskID, reason string, base, m
 	_, err := s.pool.Exec(ctx, `WITH d AS (UPDATE scheduler_tasks SET pending_reason=$2,
 	 next_check_at=`+nowMS+`+LEAST($4::bigint, $3::bigint * (1::bigint << LEAST(GREATEST(schedule_checks-1,0),10)))
 	 WHERE task_id=$1 AND state='PENDING' RETURNING realm,queue,weight)
-	 UPDATE scheduler_queue_fairness q SET virtual_finish=q.virtual_finish-1.0/LEAST(GREATEST(d.weight,1),$5)
+	 UPDATE scheduler_queue_fairness q SET virtual_finish=GREATEST(0,q.virtual_finish-1.0/LEAST(GREATEST(d.weight,1),$5))
 	 FROM d WHERE q.realm=d.realm AND q.queue=d.queue`, taskID, reason, base.Milliseconds(), maximum.Milliseconds(), MaxQueueWeight)
 	return err
 }
@@ -212,11 +212,19 @@ func (s *Store) PendingReasons(ctx context.Context) ([]PendingReason, error) {
 // 只看 pending_reason='no-capacity'：因没有兼容节点或版本闸门排队的任务等的不是
 // 槽位，让新提交排在它们后面只会白白增加延迟。集群约束不相交的任务互不相干。
 func (s *Store) CapacityWaiterAhead(ctx context.Context, task domain.Task) (bool, error) {
+	// 以集合比较能力，保留 key/value，忽略顺序及重复项。空切片和 nil 等价。
+	requirements, err := json.Marshal(append([]domain.Requirement{}, task.Requires...))
+	if err != nil {
+		return false, err
+	}
 	var ahead bool
-	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM scheduler_tasks
+	err = s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM scheduler_tasks
 		WHERE state='PENDING' AND pending_reason='no-capacity' AND realm=$1 AND priority >= $2
-		  AND task_id <> $3 AND ($4 = '' OR cluster_id = '' OR cluster_id = $4))`,
-		task.Realm, task.Priority, task.TaskID, task.ClusterID).Scan(&ahead)
+		  AND task_id <> $3 AND ($4 = '' OR cluster_id = '' OR cluster_id = $4)
+          AND worker_id=$5 AND required_node_id=$6 AND residency=$7
+          AND COALESCE(NULLIF(requires::jsonb,'null'::jsonb),'[]'::jsonb) @> $8::jsonb
+          AND COALESCE(NULLIF(requires::jsonb,'null'::jsonb),'[]'::jsonb) <@ $8::jsonb)`,
+		task.Realm, task.Priority, task.TaskID, task.ClusterID, task.WorkerID, task.RequiredNodeID, task.Residency, string(requirements)).Scan(&ahead)
 	return ahead, err
 }
 

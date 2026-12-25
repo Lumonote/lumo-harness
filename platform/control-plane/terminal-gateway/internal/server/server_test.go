@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -24,14 +23,15 @@ import (
 	"github.com/lumo-harness/platform/terminal-gateway/internal/ws"
 )
 
-func newTestServer(t *testing.T, opts Options) *httptest.Server {
+func newTestServer(t *testing.T, opts Options) *testGateway {
 	t.Helper()
+	if opts.CheckOwner == nil {
+		opts.CheckOwner = testOwner
+	}
 	srv := New(opts)
 	mux := http.NewServeMux()
 	srv.Routes(mux)
-	ts := httptest.NewServer(mux)
-	t.Cleanup(ts.Close)
-	return ts
+	return startTestGateway(t, context.Background(), mux)
 }
 
 func TestPresenceQuery(t *testing.T) {
@@ -42,7 +42,7 @@ func TestPresenceQuery(t *testing.T) {
 	})
 	ts := newTestServer(t, Options{Presence: store})
 
-	resp, err := http.Get(ts.URL + "/v1/terminals/s1/presence")
+	resp, err := ts.get("http://terminal.test" + "/v1/terminals/s1/presence")
 	if err != nil {
 		t.Fatalf("查询 presence 失败: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestPresenceQuery(t *testing.T) {
 // 反例：未配置历史事件源 → 诚实 503，绝不能伪造空历史让终端以为「本就没有事件」。
 func TestNoEventSource_503(t *testing.T) {
 	ts := newTestServer(t, Options{}) // Source 为 nil
-	resp, err := http.Get(ts.URL + "/v1/terminals/s1")
+	resp, err := ts.get("http://terminal.test" + "/v1/terminals/s1")
 	if err != nil {
 		t.Fatalf("请求失败: %v", err)
 	}
@@ -86,14 +86,13 @@ func TestWS_BadHandshake_NoKey(t *testing.T) {
 	mem := events.NewMemory()
 	ts := newTestServer(t, Options{Source: mem})
 
-	u, _ := url.Parse(ts.URL)
-	conn, err := net.Dial("tcp", u.Host)
+	conn, err := ts.dial()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	req := "GET /v1/terminals/s1 HTTP/1.1\r\nHost: " + u.Host +
-		"\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\r\n"
+	req := "GET /v1/terminals/s1 HTTP/1.1\r\nHost: terminal.test" +
+		"\r\nX-Lumo-User: u1\r\nX-Lumo-Realm: r1\r\nX-Lumo-Roles: operator\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\r\n"
 	conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
 	if _, err := conn.Write([]byte(req)); err != nil {
 		t.Fatal(err)
@@ -113,7 +112,7 @@ func TestWS_RejectsInvalidResumeCursorBeforeUpgrade(t *testing.T) {
 			r := httptest.NewRequest(http.MethodGet, "/v1/terminals/s1", nil)
 			r.URL.RawQuery = query
 			w := httptest.NewRecorder()
-			srv.handleWS(w, r, "s1")
+			srv.handleWS(w, r, connectionIdentity{ref: "s1"})
 			if w.Code != http.StatusBadRequest || !(strings.Contains(w.Body.String(), "cursor") || strings.Contains(w.Body.String(), "查询参数")) {
 				t.Fatalf("invalid cursor: status %d, body %q", w.Code, w.Body.String())
 			}
@@ -160,7 +159,7 @@ type wsClient struct {
 func (c *wsClient) Close() error { return c.conn.Close() }
 
 func (c *wsClient) write(payload string) {
-	// 单条完整消息：Fin 必须为 true，否则服务端会按分片帧（FIN=0）拒绝。
+	// 单条完整消息以 FIN=1 结束。
 	if err := ws.WriteClientFrame(c.writer, ws.Frame{Fin: true, OpCode: ws.OpText, Payload: []byte(payload)}); err != nil {
 		panic(err)
 	}
@@ -181,21 +180,17 @@ func (c *wsClient) read(t *testing.T) map[string]any {
 }
 
 // dialWS 完成握手并返回客户端。断言拿到 101。
-func dialWS(t *testing.T, ts *httptest.Server, path string) *wsClient {
+func dialWS(t *testing.T, ts *testGateway, path string) *wsClient {
 	t.Helper()
-	u, err := url.Parse(ts.URL)
+	conn, err := ts.dial()
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, err := net.Dial("tcp", u.Host)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// 16 字节固定 key 即可：握手只校验 key 存在且接受值 = SHA1(key+magic) 的 base64，
+	// 16 字节固定 key 即可：握手校验 key 长度且接受值 = SHA1(key+magic) 的 base64，
 	// 内容是否随机对测试无关紧要。
-	acceptKey := base64.StdEncoding.EncodeToString([]byte("a-16-byte-key!!"))
-	req := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n",
-		path, u.Host, acceptKey)
+	acceptKey := base64.StdEncoding.EncodeToString([]byte("a-16-byte-key!!!"))
+	req := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nX-Lumo-User: u1\r\nX-Lumo-Realm: r1\r\nX-Lumo-Roles: operator\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n",
+		path, "terminal.test", acceptKey)
 	conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
 	if _, err := conn.Write([]byte(req)); err != nil {
 		t.Fatal(err)
@@ -342,7 +337,7 @@ func TestWS_ReplayLiveHandoff(t *testing.T) {
 		t.Run(fmt.Sprintf("cursor=%d", cursor), func(t *testing.T) {
 			source := &handoffSource{MemoryEventSource: events.NewMemory(), snapshotReady: make(chan struct{}),
 				resumeHistory: make(chan struct{}), unsubscribed: make(chan struct{})}
-			source.Append("s1", events.Event{Type: "history", Payload: json.RawMessage(`{}`)})
+			source.Append("s1", events.Event{Seq: 1, Type: "history", Payload: json.RawMessage(`{}`)})
 			source.Append("s1", events.Event{Type: "history", Payload: json.RawMessage(`{}`)})
 			var resume sync.Once
 			release := func() { resume.Do(func() { close(source.resumeHistory) }) }
@@ -427,16 +422,13 @@ func TestWS_ServerCancellationDuringHandshakeAndReplay(t *testing.T) {
 				resumeHistory: make(chan struct{}), unsubscribed: make(chan struct{})}
 			defer close(source.resumeHistory)
 			mux := http.NewServeMux()
-			gateway := New(Options{Source: source})
+			gateway := New(Options{Source: source, CheckOwner: testOwner})
 			gateway.Routes(mux)
 			finished := make(chan struct{})
-			ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ts := startTestGateway(t, ctx, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				defer close(finished)
 				mux.ServeHTTP(w, r)
 			}))
-			ts.Config.BaseContext = func(net.Listener) context.Context { return ctx }
-			ts.Start()
-			defer ts.Close()
 			cli := dialWS(t, ts, "/v1/terminals/s1")
 			defer cli.Close()
 			if phase == "replay" {
@@ -455,6 +447,7 @@ func TestWS_ServerCancellationDuringHandshakeAndReplay(t *testing.T) {
 				t.Fatalf("expected active connection to prevent drain, got %v", err)
 			}
 			req := httptest.NewRequest(http.MethodGet, "/v1/terminals/s2", nil)
+			testHeaders(req)
 			req.Header.Set("Connection", "Upgrade")
 			req.Header.Set("Upgrade", "websocket")
 			req.Header.Set("Sec-WebSocket-Version", "13")
@@ -484,7 +477,7 @@ type zeroSeqLiveSource struct {
 }
 
 func (s *zeroSeqLiveSource) Subscribe(context.Context, string) (events.Subscription, error) {
-	return events.Subscription{Live: s.sub}, nil
+	return events.Subscription{Through: events.BeforeFirst, Live: s.sub}, nil
 }
 
 func (*zeroSeqLiveSource) Replay(context.Context, string, int64, int64, func(events.Event) error) error {
@@ -548,12 +541,14 @@ func TestWS_ControlClaim_OPAUnconfigured(t *testing.T) {
 
 	// 构造一条带签名的 claim_control（密钥 "k"，与 Authorizer 一致）。
 	claim := policy.ControlClaim{
+		TerminalID: "t1", Challenge: neg["control_challenge"].(string), IssuedAt: time.Now().Unix(),
 		SessionRef:    "s1",
 		Claimant:      "u1",
 		CredentialKey: policy.CredentialKey{Realm: "r1", Role: "operator", User: "u1"},
 	}
 	msg := map[string]any{
 		"action":      "claim_control",
+		"terminal_id": claim.TerminalID, "control_challenge": claim.Challenge, "issued_at": claim.IssuedAt,
 		"session_ref": claim.SessionRef,
 		"claimant":    claim.Claimant,
 		"realm":       claim.Realm,
@@ -570,6 +565,10 @@ func TestWS_ControlClaim_OPAUnconfigured(t *testing.T) {
 	}
 	if res["allowed"] != false {
 		t.Fatalf("OPA 未配置必须 fail-closed 拒绝，却放行了")
+	}
+	cli.write(string(payload))
+	if replay := cli.read(t); replay["allowed"] != false || replay["reason"] == res["reason"] || replay["control_challenge"] == res["control_challenge"] {
+		t.Fatal("reuse of signed claim", replay)
 	}
 	if !strings.Contains(fmt.Sprint(res["reason"]), "OPA 未配置") {
 		t.Fatalf("拒绝原因应写明 OPA 未配置，得到 %v", res["reason"])
@@ -597,9 +596,9 @@ func TestWS_NonSensitiveAction_Rejected(t *testing.T) {
 	}
 }
 
-func getPresence(t *testing.T, ts *httptest.Server, session string) []map[string]any {
+func getPresence(t *testing.T, ts *testGateway, session string) []map[string]any {
 	t.Helper()
-	resp, err := http.Get(ts.URL + "/v1/terminals/" + session + "/presence")
+	resp, err := ts.get("http://terminal.test" + "/v1/terminals/" + session + "/presence")
 	if err != nil {
 		t.Fatalf("查询 presence 失败: %v", err)
 	}
@@ -611,4 +610,99 @@ func getPresence(t *testing.T, ts *httptest.Server, session string) []map[string
 		t.Fatalf("解析 presence 失败: %v", err)
 	}
 	return body.Presence
+}
+
+func testOwner(_ context.Context, ref, realm, user string) (bool, error) {
+	return (ref == "s1" || ref == "s2") && realm == "r1" && user == "u1", nil
+}
+func testHeaders(r *http.Request) {
+	r.Header.Set("X-Lumo-Realm", "r1")
+	r.Header.Set("X-Lumo-User", "u1")
+	r.Header.Set("X-Lumo-Roles", "operator")
+}
+func (g *testGateway) get(url string) (*http.Response, error) {
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	testHeaders(req)
+	return g.client.Do(req)
+}
+
+func TestTerminalAccessBothSurfaces(t *testing.T) {
+	for _, suffix := range []string{"", "/presence"} {
+		for _, tc := range []struct {
+			user, realm, ref string
+			owner            CheckOwner
+			status           int
+		}{
+			{"", "r1", "s1", testOwner, 403}, {"u1", "", "s1", testOwner, 403}, {"u2", "r1", "s1", testOwner, 403}, {"u1", "r2", "s1", testOwner, 403}, {"u1", "r1", "s3", testOwner, 403}, {"u1", "r1", "s1", nil, 503},
+			{"u1", "r1", "s1", func(context.Context, string, string, string) (bool, error) { return false, context.DeadlineExceeded }, 503},
+		} {
+			r := httptest.NewRequest("GET", "/v1/terminals/"+tc.ref+suffix, nil)
+			r.Header.Set("X-Lumo-User", tc.user)
+			r.Header.Set("X-Lumo-Realm", tc.realm)
+			w := httptest.NewRecorder()
+			New(Options{CheckOwner: tc.owner, Source: events.NewMemory()}).handleTerminal(w, r)
+			if w.Code != tc.status {
+				t.Fatal(suffix, w.Code, tc.status)
+			}
+		}
+	}
+}
+
+func TestWSReplayFirstCursorAndFragmentedCapabilities(t *testing.T) {
+	mem := events.NewMemory()
+	mem.Append("s1", events.Event{})
+	mem.Append("s1", events.Event{})
+	ts := newTestServer(t, Options{Source: mem})
+	for query, want := range map[string]string{"": "0", "?cursor=0": "1"} {
+		cli := dialWS(t, ts, "/v1/terminals/s1"+query)
+		defer cli.Close()
+		for _, f := range []ws.Frame{{OpCode: ws.OpText, Payload: []byte(`{"terminal_id":"t1",`)}, {OpCode: ws.OpPing, Fin: true}, {OpCode: ws.OpContinuation, Payload: []byte(`"capabilities":{"kind":"web"}}`), Fin: true}} {
+			if err := ws.WriteClientFrame(cli.writer, f); err != nil {
+				t.Fatal(err)
+			}
+			if f.OpCode == ws.OpPing {
+				if ack, err := ws.ReadFrameFrom(cli.reader, 1024, false); err != nil || ack.OpCode != ws.OpPong {
+					t.Fatal(ack, err)
+				}
+			}
+		}
+		if cli.read(t)["type"] != "capability_negotiated" {
+			t.Fatal("no negotiation")
+		}
+		if got := cli.read(t)["cursor"]; got != want {
+			t.Fatal(query, got)
+		}
+		if query == "" && cli.read(t)["cursor"] != "1" {
+			t.Fatal("sequence gap")
+		}
+	}
+}
+
+func TestClaimBoundToAuthenticatedConnection(t *testing.T) {
+	base := clientMessage{SessionRef: "s", Realm: "r", Claimant: "u", User: "u", Role: "operator", TerminalID: "t", Challenge: "one"}
+	identity := func() connectionIdentity {
+		return connectionIdentity{ref: "s", realm: "r", user: "u", roles: map[string]bool{"operator": true}, terminal: "t", challenge: "one"}
+	}
+	for _, alter := range []func(*clientMessage){func(m *clientMessage) { m.Realm = "other" }, func(m *clientMessage) { m.Role = "admin" }, func(m *clientMessage) { m.SessionRef = "other" }, func(m *clientMessage) { m.User = "other" }, func(m *clientMessage) { m.Claimant = "other" }, func(m *clientMessage) { m.TerminalID = "other" }} {
+		m := base
+		alter(&m)
+		id := identity()
+		if _, ok := id.claim(m, true); ok {
+			t.Fatal(m)
+		}
+	}
+	id := identity()
+	if _, ok := id.claim(base, true); !ok {
+		t.Fatal("refused legitimate claim")
+	}
+	if _, ok := id.claim(base, true); ok {
+		t.Fatal("replay")
+	}
+	id = identity()
+	if _, ok := id.claim(base, false); ok {
+		t.Fatal("superseded connection")
+	}
 }

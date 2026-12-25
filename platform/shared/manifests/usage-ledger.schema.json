@@ -20,6 +20,7 @@
     { "name": "emitter",      "pgType": "TEXT",        "notNull": false },
     { "name": "qty",          "pgType": "NUMERIC(20,6)", "notNull": false },
     { "name": "unit",         "pgType": "TEXT",        "notNull": false },
-    { "name": "event_key",    "pgType": "TEXT",        "notNull": false }
+    { "name": "event_key",    "pgType": "TEXT",        "notNull": false },
+    { "name": "realm",        "pgType": "TEXT",        "notNull": false }
   ]
 }

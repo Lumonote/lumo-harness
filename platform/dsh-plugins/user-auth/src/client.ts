@@ -79,9 +79,9 @@ export class GovernanceAuthClient {
     this.base = governanceUrl.replace(/\/+$/u, '')
   }
 
-  async captcha(): Promise<CaptchaResponse> {
+  async captcha(puzzle = false): Promise<CaptchaResponse> {
     const body = await this.json<{ id: string; prompt: string; expires_in: number; image: string }>(
-      '/v1/auth/captcha', { method: 'POST' },
+      puzzle ? '/v1/auth/captcha?kind=puzzle' : '/v1/auth/captcha', { method: 'POST' },
     )
     if (body.id === '' || body.image === '') {
       throw new GovernanceApiError(502, 'invalid_captcha_response', '验证码服务返回了无效响应')
@@ -113,6 +113,14 @@ export class GovernanceAuthClient {
       body: JSON.stringify({ realm: input.realm, username: input.username, captcha_id: input.captchaId, captcha_code: input.captchaCode }),
     })
     return body.public_key
+  }
+
+  async scim(realm: string, path: string, method: string, token: string, body: string | undefined, etag?: string): Promise<Response> {
+    return this.call(`/v1/scim/${encodeURIComponent(realm)}/${path}`, { method, headers: { 'Content-Type': 'application/scim+json', 'X-Lumo-SCIM-Token': token, ...(etag ? { 'If-Match': etag } : {}) }, ...(body === undefined ? {} : { body }) })
+  }
+
+  async nativeAuth<T = unknown>(action: string, input: Record<string, unknown>): Promise<T> {
+    return this.json<T>(`/v1/auth/native/${action}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) })
   }
 
   async oidcStatus(realm: string): Promise<OIDCStatus> {

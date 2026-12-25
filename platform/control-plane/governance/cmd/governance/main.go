@@ -100,6 +100,11 @@ func main() {
 		os.Exit(2)
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	identityProviders, err := authcrypto.ParseIdentityProviders(os.Getenv("LUMO_AUTH_IDENTITY_PROVIDERS"), os.Getenv)
+	if err != nil {
+		log.Error("invalid realm identity provider configuration", "err", err)
+		os.Exit(2)
+	}
 	oidcSignup, err := envBool("LUMO_AUTH_OIDC_ALLOW_SIGNUP", false)
 	if err != nil {
 		log.Error("invalid OIDC configuration", "err", err)
@@ -221,15 +226,22 @@ func main() {
 		log.Error("invalid recovery provider configuration", "error", err)
 		os.Exit(2)
 	}
+	deliveryMax, err := strconv.Atoi(envOr("LUMO_GOVERNANCE_DELIVERY_MAX", "4"))
+	if err != nil || deliveryMax < 1 || deliveryMax > 32 {
+		log.Error("LUMO_GOVERNANCE_DELIVERY_MAX must be between 1 and 32")
+		os.Exit(2)
+	}
 	srv, err := server.New(st, server.Config{
 		DeploymentMode:      mode,
 		ClusterStatus:       *clusterStatus,
 		Health:              readinessSource,
 		SchedulerURL:        envOr("LUMO_SCHEDULER_URL", ""),
+		DeliveryMax:         deliveryMax,
 		ClusterID:           envOr("LUMO_CLUSTER_ID", ""),
 		ControlPlaneToken:   os.Getenv("LUMO_CONTROL_PLANE_TOKEN"),
 		BotTeamsURL:         os.Getenv("LUMO_BOT_TEAMS_URL"),
 		CollaboratorURL:     os.Getenv("LUMO_COLLABORATOR_URL"),
+		ConnectorGatewayURL: os.Getenv("LUMO_CONNECTOR_GATEWAY_URL"),
 		PermissionPolicyURL: os.Getenv("LUMO_GOVERNANCE_POLICY_URL"),
 		RecoveryProvider:    recoveryProvider,
 		AuthMaxAttempts:     envInt("LUMO_AUTH_MAX_ATTEMPTS", 5),
@@ -239,12 +251,19 @@ func main() {
 		AuthMFAKey:          os.Getenv("LUMO_AUTH_MFA_KEY"),
 		WebAuthn:            webauthnConfig,
 		OIDC:                oidcConfig,
+		IdentityProviders:   identityProviders,
 		DeviceGateway:       deviceGateway,
 		RemoteComputerUse:   os.Getenv("LUMO_REMOTE_COMPUTER_USE") == "true",
 	}, log)
 	if err != nil {
 		log.Error("initialize governance server", "err", err)
 		os.Exit(2)
+	}
+	for _, provider := range identityProviders {
+		if err := st.ReconcileDirectoryProvider(ctx, provider); err != nil {
+			log.Error("reconcile identity provider roles", "err", err)
+			os.Exit(2)
+		}
 	}
 	mux := http.NewServeMux()
 	srv.Register(mux)

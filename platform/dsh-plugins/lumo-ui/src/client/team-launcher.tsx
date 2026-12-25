@@ -57,7 +57,7 @@ export function TeamLauncher({ capabilities, bridge, onPrepared }: {
         <label><span>任务主题（选填，每行一项）</span><textarea aria-label="团队任务主题" rows={3} maxLength={8000} value={subjects} onChange={event => { setSubjects(event.target.value); setError('') }} placeholder={'检查风险\n修复问题\n验收结果'} /></label>
       </div>
       {error ? <p role="alert">{error}</p> : null}
-      <footer><small>{bridge === null ? '请先打开一个对话，以连接输入框。' : capabilities === null ? '当前节点尚未提供团队成员执行能力，请检查运行配置。' : '团队将由当前对话创建，执行结果会显示在任务板。'}</small><button type="submit" className="lumo-primary" disabled={bridge === null || capabilities === null || goal.trim() === ''}>准备团队任务</button></footer>
+      <footer><small>{bridge === null ? '请先打开一个对话，以连接输入框。' : capabilities === null ? '当前节点尚未提供团队成员执行能力，请检查运行配置。' : '团队将由当前对话创建，执行结果会显示在任务板。'}</small><button type="submit" className="lumo-button lumo-primary" disabled={bridge === null || capabilities === null || goal.trim() === ''}>准备团队任务</button></footer>
     </form>
   </section>
 }

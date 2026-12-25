@@ -39,3 +39,18 @@ describe('Milvus query space filters', () => {
     expect(f.embed).not.toHaveBeenCalled(); expect(f.fetch).not.toHaveBeenCalled()
   })
 })
+
+describe('Milvus collection initialization', () => {
+  it('creates a VarChar collection accepted by the Milvus REST contract', async () => {
+    const f = fixture()
+    f.fetch.mockImplementation(async (url: string, init: RequestInit) => {
+      if (url.endsWith('/has')) return Response.json({ code: 0, data: { has: false } })
+      const body = JSON.parse(init.body as string)
+      // Reproduced against Milvus 3.0: a missing max_length produces code 65535.
+      const length = body.params?.max_length
+      const valid = body.idType === 'VarChar' && Number.isInteger(length) && length > 0 && length <= 65535
+      return Response.json(valid ? { code: 0, data: {} } : { code: 65535, message: 'invalid VarChar max_length' })
+    })
+    await expect(f.provider.init()).resolves.toBeUndefined()
+  })
+})

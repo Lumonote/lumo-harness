@@ -67,6 +67,7 @@ func (s *Store) ListCronAutomations(ctx context.Context) ([]CronAutomation, erro
 			JOIN projects p ON p.id = a.project_id AND p.realm = f.realm AND p.status = 'active'
 			JOIN flow_versions v ON v.flow_id = f.id AND v.version = f.version
 		WHERE a.trigger_kind = 'cron' AND a.enabled AND f.status IN ('published','targeted')
+		  AND ((to_jsonb(a)->>'stop_at') IS NULL OR (to_jsonb(a)->>'stop_at')::timestamptz > now())
 		ORDER BY a.automation_id`)
 	if err != nil {
 		return nil, err
@@ -193,6 +194,11 @@ func (s *Store) FireCronCursor(ctx context.Context, fire Fire) (uint64, error) {
 			   SET last_fired_at = $3, next_fire_at = $4, updated_at = now()
 			 WHERE automation_id = $1 AND realm = $2 AND spec = $5 AND last_error = ''
 			   AND next_fire_at <= $6
+			   AND EXISTS (SELECT 1 FROM project_automations a
+			     JOIN projects p ON p.id=a.project_id AND p.realm=$2 AND p.status='active'
+			     WHERE a.automation_id=$1 AND a.project_id=flow_cron_cursors.project_id
+			       AND a.enabled AND a.trigger_kind='cron' AND a.trigger_spec=$5
+			       AND ((to_jsonb(a)->>'stop_at') IS NULL OR (to_jsonb(a)->>'stop_at')::timestamptz > $6))
 			RETURNING realm, automation_id
 		), queued AS (
 			INSERT INTO flow_trigger_outbox (realm, event_name, payload, source, cron_automation_id)

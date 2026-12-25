@@ -1,0 +1,381 @@
+{
+  "scope": "2026-12-25 local single-host regression, no release approval",
+  "base": "6b868b792f5d889b6ceb54fbe9ef99f4a8c45752",
+  "upstream": "22a53e17f6b4c38096bfa655da76c46f2f9887b3",
+  "images": [
+    "sha256:a4e776abbb1b6d9372c661610c6ed8faac9a8f15aa5858e77271b2dcd900950f",
+    "sha256:bb8953020f6597e47d5d699a9910a25d77a69608dbd58e0f722940598ed85fc0"
+  ],
+  "run5_go": {
+    "collaborator": {
+      "listed_packages": 10,
+      "no_test_files": 3,
+      "passed_including_subtests": 129,
+      "failed": 0,
+      "skipped_tests": 0,
+      "sha256": "dc4420e2b716b496405d947802d4c24b445d59504507b7c7fb87f49a0c5a7479"
+    },
+    "governance": {
+      "listed_packages": 12,
+      "no_test_files": 3,
+      "passed_including_subtests": 820,
+      "failed": 0,
+      "skipped_tests": 0,
+      "sha256": "23c5ed51b33a42682cd0bf026f7ae8d878729cc24fc4db210df82e2c78cff1ce"
+    },
+    "connector-gateway": {
+      "listed_packages": 17,
+      "no_test_files": 6,
+      "passed_including_subtests": 224,
+      "failed": 0,
+      "skipped_tests": 0,
+      "sha256": "0dd232bb6987ba4ce6004d42c5a0991edadcf80bd8bb6d17dfdf8efc383f0727"
+    },
+    "flows": {
+      "listed_packages": 11,
+      "no_test_files": 1,
+      "passed_including_subtests": 410,
+      "failed": 0,
+      "skipped_tests": 0,
+      "sha256": "43d7cfe139a3967e1ae3ac9f37393477378aa978d119bc5a8527911a6267a0ef"
+    },
+    "llm-gateway": {
+      "listed_packages": 6,
+      "no_test_files": 2,
+      "passed_including_subtests": 98,
+      "failed": 0,
+      "skipped_tests": 0,
+      "sha256": "e623bf5e9f77e90dc5a2d4bd81ec6abc3d53efd271d7491c8e45fe642601f5b2"
+    },
+    "observability": {
+      "listed_packages": 2,
+      "no_test_files": 0,
+      "passed_including_subtests": 41,
+      "failed": 0,
+      "skipped_tests": 0,
+      "sha256": "a5b434431d116f9120aad7ecf12817908a8b94073759266cd8d2a74a20838f73"
+    },
+    "thread-http": {
+      "listed_packages": 1,
+      "no_test_files": 0,
+      "passed_including_subtests": 11,
+      "failed": 0,
+      "skipped_tests": 0,
+      "sha256": "aeb3414ce3fcb3e024815562dff6999b587a7c9501b48822e2cc8b76a0362950"
+    }
+  },
+  "thread_http_observed": {
+    "healthy": "dropped=0 finish=1 reads=0 starts=1+0 model_calls=1+0 round=completed command=completed->completed projections=1->1 legacy=409",
+    "read-first": "dropped=0 finish=1 reads=1 starts=1+0 model_calls=1+0 round=completed command=completed->completed projections=1->1 legacy=409",
+    "finish-request": "dropped=1 finish=1 reads=1 starts=1+0 model_calls=1+0 round=completed command=completed->completed projections=1->1 legacy=409",
+    "finish-reply": "dropped=1 finish=1 reads=1 starts=1+0 model_calls=1+0 round=completed command=completed->completed projections=1->1 legacy=409",
+    "finish-outage": "dropped=2 finish=1 reads=1 starts=1+0 model_calls=1+0 round=completed command=claimed->completed projections=0->1 legacy=409",
+    "round-reply": "dropped=1 finish=0 reads=0 starts=1+0 model_calls=1+0 round=completed command=claimed->completed projections=0->1 legacy=409",
+    "legacy-first": "dropped=1 finish=0 reads=0 starts=1+0 model_calls=1+0 round=completed command=claimed->completed projections=0->1 legacy=409",
+    "checkpoint-reply": "dropped=1 finish=0 reads=0 starts=1+0 model_calls=1+0 round=checkpoint command=claimed->claimed projections=0->0 legacy=409",
+    "admission-reply": "dropped=1 finish=0 reads=0 starts=1+0 model_calls=0+0 round=running command=claimed->claimed projections=0->0 legacy=409",
+    "claim-reply": "dropped=1 finish=0 reads=0 starts=0+0 model_calls=0+0 round=missing command=claimed->claimed projections=0->0 legacy=409"
+  },
+  "run5_vitest": {
+    "schema": {
+      "files": 1,
+      "passed": 54,
+      "failed": 0,
+      "skipped": 0,
+      "todo": 0,
+      "sha256": "84484c6ca98ccefd98e7690386845f8af400989943e78dccd7aeeef9fe5e0d62"
+    },
+    "dispatch": {
+      "files": 12,
+      "passed": 204,
+      "failed": 0,
+      "skipped": 0,
+      "todo": 0,
+      "sha256": "cec97f6664bba18af9cd9280bdb8e76931ace99bcce9a4199f8202f4d9935ad1"
+    },
+    "runtime": {
+      "files": 6,
+      "passed": 89,
+      "failed": 0,
+      "skipped": 0,
+      "todo": 0,
+      "sha256": "7852002104c6b5fa86d5e15b0d066a8d76df6480c0547ec59f81f88844f80c7f"
+    },
+    "worktrees": {
+      "files": 9,
+      "passed": 105,
+      "failed": 0,
+      "skipped": 0,
+      "todo": 0,
+      "sha256": "42788cd0141513828d4bee0b4f8164edf3fd23e1db2f036ff33e304c58edb86a"
+    },
+    "workbench": {
+      "files": 15,
+      "passed": 158,
+      "failed": 0,
+      "skipped": 0,
+      "todo": 0,
+      "sha256": "3dd7663427da00336e8bbde8e552d93339c81300f443a5bf215f5dddae88b030"
+    }
+  },
+  "standalone_thread_runner": [
+    {
+      "files": 1,
+      "passed": 31,
+      "failed": 0,
+      "skipped": 0,
+      "todo": 0,
+      "sha256": "ac4aa8c86c33d1fc2cf009ff49dad5ad0e62a01443886e9262729144110a49d2"
+    },
+    {
+      "files": 1,
+      "passed": 31,
+      "failed": 0,
+      "skipped": 0,
+      "todo": 0,
+      "sha256": "faa690667774468e6c4690ea40917811909d7996f91b6339d1dcf66c0ec5224f"
+    },
+    {
+      "files": 1,
+      "passed": 31,
+      "failed": 0,
+      "skipped": 0,
+      "todo": 0,
+      "sha256": "896a6e880dc94e71c164be0815f92d687c2e0a322c21bc3a2a2136db7c2c1cda"
+    }
+  ],
+  "standalone_worktrees": {
+    "files": 9,
+    "passed": 105,
+    "failed": 0,
+    "skipped": 0,
+    "todo": 0,
+    "sha256": "3cdb11c23180a6dfe72273cf56ed3fcb89f4b2a8f82dcd6c23fa1096e13d3bec"
+  },
+  "build_contract_vitest": {
+    "files": 1,
+    "passed": 4,
+    "failed": 0,
+    "skipped": 0,
+    "todo": 0,
+    "sha256": "601944af2e77d1c9eaa07357bd8176e158a41929f2dbe6a1e252dfcdd937831b"
+  },
+  "overlapping_vitest": {
+    "history-check": {
+      "files": 2,
+      "passed": 20,
+      "failed": 0,
+      "skipped": 0,
+      "todo": 0,
+      "sha256": "bbe21e4009d3a8a8c85c702bd244eaf63b8365d324fbe89059bd09f9705b2552"
+    },
+    "drafts-check": {
+      "files": 4,
+      "passed": 47,
+      "failed": 0,
+      "skipped": 0,
+      "todo": 0,
+      "sha256": "fff8f875a0c00379b003c92f12161e9054242d400b8f3544adc009d0d50d5857"
+    },
+    "bench-plus": {
+      "files": 15,
+      "passed": 158,
+      "failed": 0,
+      "skipped": 0,
+      "todo": 0,
+      "sha256": "1fa12bfe7eb88a55bb5abac02f199335ca3a7117e71b3517973419c15834a0c4"
+    }
+  },
+  "gateway_batch_race": {
+    "four_cases_repetitions": 100,
+    "package_repetitions": 10,
+    "sha256": "d2deb2e70043c72e2dd26a5143bc0c8e773cd5dee9cbd5e33d54744851de3d31"
+  },
+  "go_race": {
+    "tests": 8,
+    "additional_repetitions": 10,
+    "sha256": "a5d7b8b93c1daca70712c574987b5a9a92db2e9f0f44e7a76935ba191c45273c"
+  },
+  "takeover_race": {
+    "scenarios": 12,
+    "additional_repetitions": 3,
+    "sha256": "d875453620d819cc1f10b6573286a6621c0baeb33707bddab3d6a84deb6a337b"
+  },
+  "apfs": [
+    {
+      "method": "checkout",
+      "count": 5,
+      "p50Ms": 511,
+      "p95Ms": 881
+    },
+    {
+      "method": "clone",
+      "count": 5,
+      "p50Ms": 1787,
+      "p95Ms": 2303
+    }
+  ],
+  "browser": {
+    "scope": "offline-fixture",
+    "browser": "145.0.7632.6",
+    "viewports": [
+      {
+        "width": 1440,
+        "screenshots": 34,
+        "innerWidth": 1440,
+        "innerHeight": 920,
+        "devicePixelRatio": 1
+      },
+      {
+        "width": 900,
+        "screenshots": 34,
+        "innerWidth": 900,
+        "innerHeight": 920,
+        "devicePixelRatio": 1
+      },
+      {
+        "width": 600,
+        "screenshots": 34,
+        "innerWidth": 600,
+        "innerHeight": 920,
+        "devicePixelRatio": 1
+      },
+      {
+        "width": 390,
+        "screenshots": 34,
+        "innerWidth": 390,
+        "innerHeight": 920,
+        "devicePixelRatio": 1
+      }
+    ]
+  },
+  "smoke": {
+    "health_200": 10,
+    "unauthenticated_401": 2,
+    "unsigned_403": 4,
+    "migration_reapply": [
+      70,
+      71,
+      72,
+      73,
+      75
+    ],
+    "sha256": "7f926eb5b2d2495e5ed5b751c1fb2df201349d3cad656f558f2e03a80361886a"
+  },
+  "docker_pg_scale_tagged": [
+    {
+      "tasks": 10000,
+      "pairs": 20,
+      "first_ms": {
+        "p50": 37.051,
+        "p95": 42.552,
+        "p99": 45.994
+      },
+      "next_ms": {
+        "p50": 38.032,
+        "p95": 41.189,
+        "p99": 42.693
+      }
+    },
+    {
+      "tasks": 100000,
+      "pairs": 20,
+      "first_ms": {
+        "p50": 232.133,
+        "p95": 542.915,
+        "p99": 663.008
+      },
+      "next_ms": {
+        "p50": 231.159,
+        "p95": 366.02,
+        "p99": 538.776
+      }
+    },
+    {
+      "tasks": 1000000,
+      "pairs": 20,
+      "first_ms": {
+        "p50": 3057.656,
+        "p95": 8084.659,
+        "p99": 8543.906
+      },
+      "next_ms": {
+        "p50": 3222.413,
+        "p95": 4847.842,
+        "p99": 8686.818
+      }
+    }
+  ],
+  "docker_pg_scale": [
+    {
+      "tasks": 10000,
+      "seeded_database_bytes": 15784983,
+      "first_ms": {
+        "p50": 117.102,
+        "p95": 214.748,
+        "p99": 260.257
+      },
+      "next_ms": {
+        "p50": 113.711,
+        "p95": 229.263,
+        "p99": 449.683
+      }
+    },
+    {
+      "tasks": 100000,
+      "seeded_database_bytes": 54059535,
+      "first_ms": {
+        "p50": 809.551,
+        "p95": 1197.081,
+        "p99": 1373.926
+      },
+      "next_ms": {
+        "p50": 821.943,
+        "p95": 1177.665,
+        "p99": 1324.458
+      }
+    },
+    {
+      "tasks": 1000000,
+      "seeded_database_bytes": 430480407,
+      "first_ms": {
+        "p50": 3572.584,
+        "p95": 6724.0,
+        "p99": 12533.656
+      },
+      "next_ms": {
+        "p50": 3402.454,
+        "p95": 6703.641,
+        "p99": 9323.532
+      }
+    }
+  ],
+  "no_input_negative_test": {
+    "exit_code": 2,
+    "status": "not_verified",
+    "reason": "missing_inputs",
+    "checks_not_verified": 11
+  },
+  "source_files_sha256": {
+    ".github/workflows/ci.yml": "6ed892a6088a10bff8a1fa6170a6c7b138f3b867ca11bd40136195360d8fcacc",
+    "platform/control-plane/governance/internal/store/task_questions_test.go": "e6d25e35ab9c49dad272331f02308eaeef71001b98eb619305c663e0ed89b23c",
+    "platform/control-plane/governance/internal/store/trusted_delivery_resolution_test.go": "4ac24a90fd6629b250610090ca426e8345a89f0faeb1cd17a8a6d4bb46c2f10b",
+    "platform/control-plane/governance/internal/store/workforce_page_benchmark_test.go": "9dbbe0e8dab1d73f2631abe587caaa50fcbfd334b6e864df2b8589341477f2c1",
+    "platform/control-plane/governance/internal/store/workforce_page_scale_test.go": "428b9692c179cc3e6ad5c486dd27085211b6883ec5103f374ccfb5dd6169a1f5",
+    "platform/control-plane/llm-gateway/internal/batch/coalescer.go": "c59e140d93a869118b97eab4d493b90c1e475f64da16a3606476b6c09d2c1e5e",
+    "platform/control-plane/llm-gateway/internal/batch/coalescer_test.go": "0c1b551c7fc8921b823fa9ad72e11a3bb8142f16a3362f326c9d928b4f496886",
+    "platform/deploy/project-acceptance.py": "6eb6749cc12401f22eb08b2c473c6550380277f83bfe507808641592444782e0",
+    "platform/deploy/tests/test_project_acceptance.py": "de5c594affb3ac841878cbd426116ee02a67fb994b0f2352e33af8686f2e3268",
+    "platform/deploy/tests/test_upgrade_acceptance.py": "2c8641005e647d31b12050c4b1b4991af465701261c1c2d542236c266c233879",
+    "platform/deploy/upgrade-acceptance.py": "5e32ddf7d3094ee5565ad36c95f5251096980b8dcfc1f86047477295220c522c",
+    "platform/deploy/upgrade-local.sh": "e7e3fcf8789f9df99799089d46b96534c6e878b03e93d97b3d22dd8c1ae13a97",
+    "platform/dsh-overrides/__tests__/build-client.spec.ts": "cb68b9eecad41df3124ce70983732832f88cf30181b749c9ab7ff987039a12fe",
+    "platform/dsh-plugins/acp-engines/__tests__/project-workflow-integration.spec.ts": "bdfa0ea074584af6aff7aa0532f3f7b372b37405103bda020691eb14c1858ef6",
+    "platform/dsh-plugins/acp-engines/__tests__/project-worktrees.spec.ts": "a10fa60ad46c9319563c0a387bba9e10dc74a7a65b5f8219086a0843593376bb",
+    "platform/dsh-plugins/acp-engines/src/project-worktrees.ts": "b744fb5432c6327875033a6512b061eed7baa166bb52e68a286fd24d01b4d715",
+    "platform/dsh-plugins/agent-teams/__tests__/thread-runner.spec.ts": "7c0ae18f22438ab2f877a38ce5348c3e32de0b609fb05a8c6137b7f3377a191f",
+    "platform/dsh-plugins/lumo-ui/__tests__/conversation-durability.spec.tsx": "67aa953e651c0c7d5b463d60d02e913e289b90f939b82e66886d2b5323539692",
+    "platform/dsh-plugins/lumo-ui/__tests__/history-scale.spec.tsx": "2ca4406f04ab9095afc17cea9e6037ada718e4667798c5e5038179fa66cbdd7c",
+    "platform/tools/project-ui-acceptance.mjs": "ef05237e35665ed153a8d850db17dba2e3278f48bfd6799943c705055622688a"
+  }
+}

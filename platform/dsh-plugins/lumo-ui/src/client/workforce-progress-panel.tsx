@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import './workforce-progress-panel.css'
+import { deliveryLabel, runLabel } from './project-plan.ts'
 
 type Request = <T>(path: string, init?: RequestInit) => Promise<T>
 export interface ProgressRecord {
@@ -7,8 +8,8 @@ export interface ProgressRecord {
   summary: string; next_step: string; blocked_reason?: string; due_at?: string; updated_by: string; updated_at: string; source: string
 }
 interface ProgressView { current_run_id: string; revision: number; progress: ProgressRecord | null; history: ProgressRecord[]; can_update: boolean }
-interface WorkforceTask { id: string; title: string; state: string; assignee_name?: string; assignee_user_id?: string; assignee_worker_id?: string; project_id?: string }
-interface WorkforceItem { task: WorkforceTask; run?: { id: string; state: string }; progress?: ProgressRecord; health: { blocked: boolean; overdue: boolean; stale: boolean; awaiting_review: boolean } }
+interface WorkforceTask { id: string; title: string; state: string; business_state?: string; assignee_name?: string; assignee_user_id?: string; assignee_worker_id?: string; project_id?: string }
+interface WorkforceItem { task: WorkforceTask; commitment?: string; run?: { id: string; state: string }; progress?: ProgressRecord; health: { blocked: boolean; overdue: boolean; stale: boolean; awaiting_review: boolean } }
 interface WorkforcePage {
   items: WorkforceItem[]; summary: { total: number; active: number; blocked: number; overdue: number; stale: number; awaiting_review: number; accepted: number; at_risk?: number }
   summary_scope: 'page' | 'filtered_scope'; next_cursor?: string
@@ -16,7 +17,6 @@ interface WorkforcePage {
 }
 const statusLabels = { on_track: '按计划推进', at_risk: '存在风险', blocked: '需要协助' }
 const healthLabels = { blocked: '阻塞', overdue: '逾期', stale: '待更新', awaiting_review: '待验收' }
-const taskStates: Record<string, string> = { ASSIGNED: '已分派', QUEUED: '排队中', RUNNING: '执行中', CANCELLING: '取消中', BLOCKED: '阻塞', COMPLETED: '执行完成', FAILED: '失败', CANCELED: '已取消', CANCELLED: '已取消' }
 const reasonText = (reason: unknown) => reason instanceof Error ? reason.message : String(reason)
 
 function validProgress(value: unknown): value is ProgressRecord {
@@ -158,12 +158,20 @@ export function TaskProgressPanel({ request, taskID, onSaved, onEditingChange }:
   </section>
 }
 
-export function WorkforceProgressPanel({ request, onOpen }: { request: Request; onOpen?: (taskID: string) => void }) {
+export function WorkforceProgressPanel({ request, onOpen, project = '' }: { request: Request; onOpen?: (taskID: string) => void; project?: string }) {
   const [scope, setScope] = useState('mine')
   const [roles, setRoles] = useState<string[]>([])
   const [cursors, setCursors] = useState([''])
   const [page, setPage] = useState<WorkforcePage | null>(null)
   const [filter, setFilter] = useState('all')
+  const [projectID, setProjectID] = useState(project)
+  const [appliedProjectID, setAppliedProjectID] = useState(project)
+  const [projects, setProjects] = useState<{id:string;name:string}[]>([])
+  const listID = useId()
+  const loadProjects = () => {
+    if (!projects.length) void request<{projects:{id:string;name:string}[]}>('/lumo/api/projects/directory?status=active&limit=100&offset=0&sort=recent')
+      .then(page => { if (Array.isArray(page.projects)) setProjects(page.projects) }).catch(() => setProjects([]))
+  }
   const [query, setQuery] = useState('')
   const [appliedQuery, setAppliedQuery] = useState('')
   const [workerKind, setWorkerKind] = useState('all')
@@ -185,13 +193,15 @@ export function WorkforceProgressPanel({ request, onOpen }: { request: Request; 
     const generation = ++sequence.current
     inflight.current = true; setLoading(true)
     try {
-      const value = await request<WorkforcePage>(`/lumo/api/workforce/progress?${new URLSearchParams({ scope, limit: '50', cursor, q: appliedQuery, risk: filter, worker_kind: workerKind })}`)
+      const params = new URLSearchParams({ scope, limit: '50', cursor, q: appliedQuery, risk: filter, worker_kind: workerKind })
+      if (appliedProjectID) params.set('project_id', appliedProjectID)
+      const value = await request<WorkforcePage>(`/lumo/api/workforce/progress?${params}`)
       if (generation !== sequence.current) return
-      if (!validPage(value)) throw new Error('团队进度响应无效，请重新读取。')
+      if (!validPage(value) || (appliedProjectID && value.items.some(item => item.task.project_id !== appliedProjectID))) throw new Error('团队进度响应无效，请重新读取。')
       setPage(value); setError(''); setSynced(new Date().toLocaleTimeString('zh-CN'))
     } catch (reason) { if (generation === sequence.current) { setError(reasonText(reason)); setPage(null) } }
     finally { if (generation === sequence.current) { setLoading(false); inflight.current = false } }
-  }, [request, scope, cursor, appliedQuery, filter, workerKind])
+  }, [request, scope, cursor, appliedQuery, filter, workerKind, appliedProjectID])
   useEffect(() => {
     setPage(null); setSelected(''); void load()
     const timer = window.setInterval(() => { if (!inflight.current && !editingTaskRef.current && document.visibilityState !== 'hidden') void load() }, 30000)
@@ -202,11 +212,12 @@ export function WorkforceProgressPanel({ request, onOpen }: { request: Request; 
   const items = completeScope ? page.items : (page?.items ?? []).filter(item => (filter === 'all' || (filter === 'at_risk' ? item.progress?.status === 'at_risk' : item.health[filter as keyof WorkforceItem['health']])) && `${item.task.title} ${item.task.assignee_name ?? ''} ${item.task.assignee_user_id ?? ''} ${item.task.assignee_worker_id ?? ''} ${item.progress?.summary ?? ''}`.toLowerCase().includes(appliedQuery.toLowerCase()))
   return <section className="lumo-section lumo-workforce-progress" aria-label="员工与智能体进度" aria-busy={loading}>
     <div className="lumo-section-title"><div><b>员工与智能体进度</b><span>{synced ? `同步于 ${synced} · 每 30 秒更新` : '正在读取任务进度'}</span></div><button type="button" className="lumo-button lumo-secondary" disabled={loading || editingTask} onClick={() => void load()}>刷新看板</button></div>
-    <form className="lumo-workforce-toolbar" onSubmit={event => { event.preventDefault(); if (!editingTask) { setAppliedQuery(query.trim()); setCursors(['']) } }}>
+    <form className="lumo-workforce-toolbar" onSubmit={event => { event.preventDefault(); if (!editingTask) { setAppliedQuery(query.trim()); setAppliedProjectID(projectID.trim()); setCursors(['']) } }}>
       <label>任务范围<select disabled={editingTask} value={scope} onChange={e => { setScope(e.target.value); setCursors(['']) }}><option value="mine">与我相关</option>{admin || roles.includes('dept_manager') ? <option value="department">我的部门</option> : null}{admin ? <option value="all">全组织</option> : null}</select></label>
       <label>搜索任务与负责人<input type="search" maxLength={200} disabled={editingTask} placeholder="任务、员工、Agent 或进展" value={query} onChange={e => setQuery(e.target.value)} /></label>
       <label>关注状态<select disabled={editingTask} value={filter} onChange={e => { setFilter(e.target.value); setCursors(['']) }}><option value="all">全部</option>{Object.entries(healthLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}<option value="at_risk">存在风险</option><option value="active">进行中</option><option value="accepted">已验收</option></select></label>
       <label>负责人类型<select disabled={editingTask} value={workerKind} onChange={e => { setWorkerKind(e.target.value); setCursors(['']) }}><option value="all">员工与 Agent</option><option value="employee">员工</option><option value="agent">Agent</option><option value="unassigned">未分派</option></select></label>
+      {!project ? <label>项目 ID<input type="search" list={listID} onFocus={loadProjects} maxLength={200} disabled={editingTask} placeholder="留空查看全部项目" value={projectID} onChange={e => setProjectID(e.target.value)} /><datalist id={listID}>{projects.map(p=><option value={p.id} key={p.id}>{p.name}</option>)}</datalist></label> : null}
       <button type="submit" className="lumo-button lumo-secondary" disabled={editingTask || loading}>搜索</button>
     </form>
     {error ? <div role="alert" className="lumo-cluster-feedback error">{error}</div> : null}
@@ -215,7 +226,8 @@ export function WorkforceProgressPanel({ request, onOpen }: { request: Request; 
       {completeScope && page.by_worker_kind ? <div className="lumo-workforce-kinds" aria-label="负责人任务分布"><span>员工任务 <b>{page.by_worker_kind.employee.total}</b></span><span>Agent 任务 <b>{page.by_worker_kind.agent.total}</b></span><span>未分派 <b>{page.by_worker_kind.unassigned.total}</b></span></div> : null}
       <p className="lumo-workforce-note">{editingTask ? '正在编辑进度，已暂停看板刷新与切换；保存或取消后恢复。' : ''}{completeScope ? '统计与搜索覆盖当前筛选下全部有权查看的任务，翻页不改变统计范围。' : '当前控制面仅提供页内统计；统计与筛选仅覆盖当前页有权查看的任务。'}阶段百分比由参与者或智能体汇报，交付完成以验收结果为准。</p>
       <div className="lumo-workforce-list">{items.map(item => <article key={item.task.id} className={item.health.blocked || item.health.overdue ? 'attention' : ''}>
-        <header><div><b>{item.task.title}</b><small>{item.task.assignee_name || item.task.assignee_worker_id || item.task.assignee_user_id || '待分派'} · {taskStates[item.task.state] ?? item.task.state}</small></div><div className="lumo-workforce-badges">{Object.entries(healthLabels).filter(([key]) => item.health[key as keyof WorkforceItem['health']]).map(([key, label]) => <span key={key}>{label}</span>)}{item.progress?.status === 'at_risk' ? <span>存在风险</span> : null}</div></header>
+        {item.commitment ? <small>承诺日期 {item.commitment}</small> : null}
+        <header><div><b>{item.task.title}</b><small>{item.task.assignee_name || item.task.assignee_worker_id || item.task.assignee_user_id || '待分派'} · {runLabel(item.task.state)}{item.task.business_state ? ` · ${deliveryLabel(item.task.business_state)}` : ''}</small></div><div className="lumo-workforce-badges">{Object.entries(healthLabels).filter(([key]) => item.health[key as keyof WorkforceItem['health']]).map(([key, label]) => <span key={key}>{label}</span>)}{item.progress?.status === 'at_risk' ? <span>存在风险</span> : null}</div></header>
         <ProgressBar progress={item.progress} /><p>{item.progress?.summary || '等待首次进度汇报'}</p>{item.progress?.blocked_reason ? <p className="lumo-progress-blocker">{item.progress.blocked_reason}</p> : null}{item.progress?.next_step ? <p><strong>下一步</strong> {item.progress.next_step}</p> : null}
         <footer><small>{item.progress ? `更新 ${dateLabel(item.progress.updated_at)}` : '尚未更新'}{item.progress?.due_at ? ` · 截止 ${dateLabel(item.progress.due_at)}` : ''}</small><div><button type="button" className="lumo-button lumo-secondary" disabled={editingTask} onClick={() => setSelected(selected === item.task.id ? '' : item.task.id)}>{selected === item.task.id ? '收起进度' : '查看与汇报'}</button>{onOpen ? <button type="button" className="lumo-button lumo-secondary" disabled={editingTask} onClick={() => onOpen(item.task.id)}>协作与运行</button> : null}</div></footer>
       </article>)}</div>

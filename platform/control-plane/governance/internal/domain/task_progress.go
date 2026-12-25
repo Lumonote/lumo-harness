@@ -88,10 +88,32 @@ type TaskProgressHealth struct {
 }
 
 type WorkforceProgressItem struct {
-	Task     DelegatedTask      `json:"task"`
-	Run      *TaskRun           `json:"run,omitempty"`
-	Progress *TaskProgress      `json:"progress,omitempty"`
-	Health   TaskProgressHealth `json:"health"`
+	Commitment    string             `json:"commitment,omitempty"`
+	Reviewer      string             `json:"-"`
+	ReminderHours int                `json:"-"`
+	Task          DelegatedTask      `json:"task"`
+	Run           *TaskRun           `json:"run,omitempty"`
+	Progress      *TaskProgress      `json:"progress,omitempty"`
+	Health        TaskProgressHealth `json:"health"`
+}
+
+// A commitment is a plan fact, not a checkpoint. It survives an attempt
+// change without carrying over prior percentages, notes or blockers.
+func (item *WorkforceProgressItem) ApplyPlanHealth(now time.Time) {
+	if item.Task.BusinessState == BusinessDone || item.Task.BusinessState == BusinessArchived || item.ReminderHours <= 0 {
+		return
+	}
+	if item.Commitment != "" && item.Commitment < now.UTC().Format(time.DateOnly) {
+		item.Health.Overdue = true
+	}
+	updated := item.Task.UpdatedAt
+	if item.Run != nil && item.Run.CreatedAt.After(updated) {
+		updated = item.Run.CreatedAt
+	}
+	if item.Progress != nil && item.Run != nil && item.Progress.RunID == item.Run.ID && item.Progress.UpdatedAt.After(updated) {
+		updated = item.Progress.UpdatedAt
+	}
+	item.Health.Stale = !updated.IsZero() && now.Sub(updated) >= time.Duration(item.ReminderHours)*time.Hour
 }
 
 type WorkforceProgressSummary struct {
@@ -111,10 +133,12 @@ type WorkforceProgressFilter struct {
 	Query      string `json:"q"`
 	Risk       string `json:"risk"`
 	WorkerKind string `json:"worker_kind"`
+	ProjectID  string `json:"project_id"`
 }
 
 func (f *WorkforceProgressFilter) Normalize() {
 	f.Query = strings.ToLower(strings.TrimSpace(f.Query))
+	f.ProjectID = strings.TrimSpace(f.ProjectID)
 	if f.Risk == "" {
 		f.Risk = "all"
 	}
@@ -126,6 +150,9 @@ func (f *WorkforceProgressFilter) Normalize() {
 func (f WorkforceProgressFilter) Validate() error {
 	if len([]rune(f.Query)) > 200 || strings.IndexFunc(f.Query, unicode.IsControl) >= 0 {
 		return fmt.Errorf("q must be at most 200 characters without control characters")
+	}
+	if len([]rune(f.ProjectID)) > 200 || strings.IndexFunc(f.ProjectID, unicode.IsControl) >= 0 {
+		return fmt.Errorf("project_id must be at most 200 characters without control characters")
 	}
 	switch f.Risk {
 	case "all", "blocked", "overdue", "stale", "awaiting_review", "at_risk", "active", "accepted":
@@ -151,6 +178,9 @@ func WorkforceWorkerKind(task DelegatedTask) string {
 }
 
 func (f WorkforceProgressFilter) Matches(item WorkforceProgressItem) bool {
+	if f.ProjectID != "" && item.Task.ProjectID != f.ProjectID {
+		return false
+	}
 	if f.WorkerKind != "all" && WorkforceWorkerKind(item.Task) != f.WorkerKind {
 		return false
 	}
@@ -205,29 +235,34 @@ func ProgressHealth(task DelegatedTask, run *TaskRun, progress *TaskProgress, no
 }
 
 func SummarizeWorkforce(items []WorkforceProgressItem) WorkforceProgressSummary {
-	out := WorkforceProgressSummary{Total: len(items)}
-	for _, item := range items {
-		if DelegationStateActive(item.Task.State) {
-			out.Active++
-		}
-		if item.Health.Blocked {
-			out.Blocked++
-		}
-		if item.Health.Overdue {
-			out.Overdue++
-		}
-		if item.Health.Stale {
-			out.Stale++
-		}
-		if item.Health.AwaitingReview {
-			out.AwaitingReview++
-		}
-		if item.Task.BusinessState == BusinessDone {
-			out.Accepted++
-		}
-		if item.Task.BusinessState != BusinessDone && item.Task.BusinessState != BusinessArchived && item.Progress != nil && item.Progress.Status == "at_risk" {
-			out.AtRisk++
-		}
+	var out WorkforceProgressSummary
+	for i := range items {
+		out.Add(&items[i])
 	}
 	return out
+}
+
+func (out *WorkforceProgressSummary) Add(item *WorkforceProgressItem) {
+	out.Total++
+	if DelegationStateActive(item.Task.State) {
+		out.Active++
+	}
+	if item.Health.Blocked {
+		out.Blocked++
+	}
+	if item.Health.Overdue {
+		out.Overdue++
+	}
+	if item.Health.Stale {
+		out.Stale++
+	}
+	if item.Health.AwaitingReview {
+		out.AwaitingReview++
+	}
+	if item.Task.BusinessState == BusinessDone {
+		out.Accepted++
+	}
+	if item.Task.BusinessState != BusinessDone && item.Task.BusinessState != BusinessArchived && item.Progress != nil && item.Progress.Status == "at_risk" {
+		out.AtRisk++
+	}
 }

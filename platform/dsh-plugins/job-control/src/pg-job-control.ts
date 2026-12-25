@@ -7,6 +7,7 @@
  * resulting terminal event. This preserves the OS-handle affinity boundary.
  */
 import pg from 'pg'
+import { appendJobEvent } from '../../../shared/job-events.ts'
 
 import {
   assertJobRef,
@@ -134,11 +135,6 @@ type DecisionRow = {
   denied_reason: 'not-authorized' | 'unknown-job' | null
 }
 
-type UnsequencedJobResultEvent =
-  | { type: 'job/started'; ref: JobRef; kind: string; label: string; startedAt: number }
-  | { type: 'job/output'; ref: JobRef; text: string }
-  | { type: 'job/finished'; ref: JobRef; status: TerminalJobStatus; detail?: string; finishedAt: number }
-
 /**
  * Durable control mailbox + durable event stream. Commands use a short lease:
  * a node crash after take but before ack becomes eligible again, while a
@@ -246,6 +242,12 @@ export class PgJobControlSeam implements JobControlSeam, JobControlInbox {
         [snapshot.ref.sessionRef, snapshot.ref.node, snapshot.ref.jobId],
       )
       const prior = existing.rows[0]
+      // Delayed observations cannot reopen a settled execution or overwrite
+      // the immutable outcome already visible in job_result_event.
+      if (prior?.finished_recorded) {
+        await client.query('COMMIT')
+        return
+      }
       if (!prior) {
         await client.query(
           `INSERT INTO job_execution
@@ -254,7 +256,7 @@ export class PgJobControlSeam implements JobControlSeam, JobControlInbox {
           [snapshot.ref.sessionRef, snapshot.ref.node, snapshot.ref.jobId, snapshot.kind, snapshot.label,
             snapshot.status, snapshot.detail ?? null, snapshot.startedAt, snapshot.finishedAt ?? null],
         )
-        await this.append(client, {
+        await appendJobEvent(client, {
           type: 'job/started', ref: snapshot.ref, kind: snapshot.kind, label: snapshot.label, startedAt: snapshot.startedAt,
         })
         await client.query(
@@ -272,7 +274,7 @@ export class PgJobControlSeam implements JobControlSeam, JobControlInbox {
         )
       }
       if (isTerminal(snapshot.status) && !prior?.finished_recorded) {
-        await this.append(client, {
+        await appendJobEvent(client, {
           type: 'job/finished', ref: snapshot.ref, status: snapshot.status,
           ...(snapshot.detail !== undefined ? { detail: snapshot.detail } : {}),
           finishedAt: snapshot.finishedAt ?? Date.now(),
@@ -344,45 +346,6 @@ export class PgJobControlSeam implements JobControlSeam, JobControlInbox {
         decision.allowed ? decision.effect : null, decision.allowed ? null : decision.reason],
     )
   }
-
-  private async append(
-    client: pg.PoolClient,
-    event: UnsequencedJobResultEvent,
-  ): Promise<void> {
-    const seq = await nextSeq(client, event.ref.sessionRef)
-    if (event.type === 'job/started') {
-      await client.query(
-        `INSERT INTO job_result_event
-         (session_ref,seq,event_type,node_id,job_id,kind,label,event_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-        [event.ref.sessionRef, seq, event.type, event.ref.node, event.ref.jobId, event.kind, event.label, event.startedAt],
-      )
-    } else if (event.type === 'job/output') {
-      await client.query(
-        `INSERT INTO job_result_event (session_ref,seq,event_type,node_id,job_id,text,event_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-        [event.ref.sessionRef, seq, event.type, event.ref.node, event.ref.jobId, event.text, Date.now()],
-      )
-    } else {
-      await client.query(
-        `INSERT INTO job_result_event
-         (session_ref,seq,event_type,node_id,job_id,status,detail,event_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-        [event.ref.sessionRef, seq, event.type, event.ref.node, event.ref.jobId, event.status,
-          event.detail ?? null, event.finishedAt],
-      )
-    }
-  }
-}
-
-async function nextSeq(client: pg.PoolClient, sessionRef: string): Promise<number> {
-  const result = await client.query<{ seq: string | number }>(
-    `INSERT INTO job_event_seq (session_ref, next_seq) VALUES ($1, 2)
-     ON CONFLICT (session_ref) DO UPDATE SET next_seq = job_event_seq.next_seq + 1
-     RETURNING next_seq - 1 AS seq`,
-    [sessionRef],
-  )
-  return Number(result.rows[0]!.seq)
 }
 
 function decisionOf(row: DecisionRow): JobControlDecision {

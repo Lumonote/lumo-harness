@@ -18,6 +18,10 @@ export interface CallbackInbox {
   register(realm: string, runId: string, registration: CallbackRegistration): Promise<void>
   get(realm: string, runId: string): Promise<CallbackRegistration | undefined>
   put(realm: string, receipt: CallbackReceipt): Promise<void>
+  /** Durable operation identity for adapter continuation retries. */
+  reserveContinuation?(realm: string, requestKey: string, candidateChildId: string): Promise<string>
+  /** CAS-rotate only after an unregistered continuation's placement is ABORTED. */
+  rotateContinuation?(realm: string, requestKey: string, expectedChildId: string, replacementChildId: string): Promise<string>
 }
 
 export interface PendingCallback {
@@ -67,7 +71,11 @@ CREATE TABLE IF NOT EXISTS subagent_callback_inbox (
 ALTER TABLE subagent_callback_inbox ALTER COLUMN payload DROP NOT NULL;
 ALTER TABLE subagent_callback_inbox ADD COLUMN IF NOT EXISTS scheduler_node_id TEXT;
 ALTER TABLE subagent_callback_inbox ADD COLUMN IF NOT EXISTS parent_session_id TEXT;
-ALTER TABLE subagent_callback_inbox ADD COLUMN IF NOT EXISTS owner_user_id TEXT;`
+ALTER TABLE subagent_callback_inbox ADD COLUMN IF NOT EXISTS owner_user_id TEXT;
+CREATE TABLE IF NOT EXISTS subagent_adapter_continuations (
+  realm TEXT NOT NULL, request_key TEXT NOT NULL, child_id TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(realm,request_key), UNIQUE(realm,child_id)
+);`
 
 /** Transport receipts are durable independently of the in-memory Agent handles. */
 export class PgSubagentReceipts implements CallbackInbox, CallbackOutboxStore {
@@ -155,5 +163,26 @@ export class PgSubagentReceipts implements CallbackInbox, CallbackOutboxStore {
       RETURNING run_id`, [realm, receipt.body.runId, receipt.secretHash, JSON.stringify(receipt.body), receipt.attempt ?? null,
       receipt.nodeId ?? null, receipt.parentSessionId ?? null, receipt.ownerUserId ?? null])
     if (result.rowCount !== 1) throw new ReceiptConflictError()
+  }
+
+  async reserveContinuation(realm: string, requestKey: string, candidateChildId: string): Promise<string> {
+    await this.pool.query(`INSERT INTO subagent_adapter_continuations(realm,request_key,child_id)
+      VALUES($1,$2,$3) ON CONFLICT(realm,request_key) DO NOTHING`, [realm, requestKey, candidateChildId])
+    const result = await this.pool.query<{ child_id: string }>(`SELECT child_id FROM subagent_adapter_continuations
+      WHERE realm=$1 AND request_key=$2`, [realm, requestKey])
+    if (!result.rows[0]) throw new Error('adapter continuation identity reservation was lost')
+    return result.rows[0].child_id
+  }
+
+  async rotateContinuation(realm: string, requestKey: string, expectedChildId: string, replacementChildId: string): Promise<string> {
+    const updated = await this.pool.query<{ child_id: string }>(`UPDATE subagent_adapter_continuations
+      SET child_id=$4,generation=generation+1,updated_at=now()
+      WHERE realm=$1 AND request_key=$2 AND child_id=$3 RETURNING child_id`,
+    [realm, requestKey, expectedChildId, replacementChildId])
+    if (updated.rows[0]) return updated.rows[0].child_id
+    const current = await this.pool.query<{ child_id: string }>(`SELECT child_id FROM subagent_adapter_continuations
+      WHERE realm=$1 AND request_key=$2`, [realm, requestKey])
+    if (!current.rows[0]) throw new Error('adapter continuation identity reservation was lost')
+    return current.rows[0].child_id
   }
 }

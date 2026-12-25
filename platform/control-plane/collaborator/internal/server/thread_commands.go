@@ -2,9 +2,10 @@ package server
 
 import (
 	"encoding/json"
-	"github.com/lumo-harness/platform/collaborator/internal/store"
 	"io"
 	"net/http"
+
+	"github.com/lumo-harness/platform/collaborator/internal/store"
 )
 
 func decodeThreadCommand(w http.ResponseWriter, r *http.Request, body any) bool {
@@ -100,7 +101,6 @@ func (s *Server) handleClaimThreadCommand(w http.ResponseWriter, r *http.Request
 		writeThreadRoundErr(w, err)
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, map[string]any{"command": c})
 }
 func (s *Server) handleFinishThreadCommand(w http.ResponseWriter, r *http.Request) {
@@ -126,9 +126,20 @@ func (s *Server) handleFinishThreadCommand(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, 200, c)
 }
 func (s *Server) registerThreadCommandRoutes(m *http.ServeMux) {
-	m.HandleFunc("POST /threads/{threadID}/commands", s.handleEnqueueThreadCommand)
-	m.HandleFunc("GET /thread-commands/{commandID}", s.handleGetThreadCommand)
-	m.HandleFunc("POST /thread-commands/{commandID}/wake", s.handleWakeThreadCommand)
-	m.HandleFunc("POST /thread-commands/claim", s.handleClaimThreadCommand)
-	m.HandleFunc("POST /thread-commands/{commandID}/finish", s.handleFinishThreadCommand)
+	register := func(path string, fn http.HandlerFunc) {
+		m.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			fn(w, r)
+		})
+	}
+	register("POST /threads/{threadID}/commands", s.handleEnqueueThreadCommand)
+	register("GET /thread-commands/{commandID}", s.handleGetThreadCommand)
+	register("POST /thread-commands/{commandID}/wake", s.handleWakeThreadCommand)
+	register("POST /thread-commands/claim", s.handleClaimThreadCommand)
+	register("POST /thread-commands/{commandID}/finish", s.handleFinishThreadCommand)
+	register("POST /thread-commands/{commandID}/hold", s.handleHoldThreadCommand)
+	register("POST /thread-commands/{commandID}/reauthorize", s.handleReauthorizeThreadCommand)
+	register("GET /thread-command-attention", s.handleThreadCommandAttention)
+	register("GET /thread-command-attention/{commandID}", s.handleThreadCommandForRenewal)
+	register("POST /thread-command-attention/{commandID}/reconcile", s.handleReconcileThreadCommand)
 }

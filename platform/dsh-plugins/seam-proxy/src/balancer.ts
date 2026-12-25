@@ -27,7 +27,22 @@ interface Slot {
   failures: number
   openedAt: number
   halfOpen: boolean
-  probeSerial: number
+  generation: number
+}
+
+interface EndpointLease {
+  url: string
+  succeed(): void
+  fail(): void
+  release(): void
+}
+
+function normalize(url: string): string {
+  const parsed = new URL(url)
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new Error('SeamProxy: invalid endpoint')
+  }
+  return parsed.href.replace(/\/+$/, '')
 }
 
 export class Balancer {
@@ -41,13 +56,8 @@ export class Balancer {
     if (config.endpoints.length === 0) {
       throw new Error('SeamProxy: endpoints 不能为空')
     }
-    this.slots = config.endpoints.map((url) => ({
-      url: url.replace(/\/+$/, ''),
-      failures: 0,
-      openedAt: 0,
-      halfOpen: false,
-      probeSerial: 0,
-    }))
+    this.slots = []
+    this.setEndpoints(config.endpoints)
     this.threshold = Math.max(config.failureThreshold ?? 5, 1)
     this.openForMs = Math.max(config.openForMs ?? 10_000, 100)
     this.now = config.now ?? Date.now
@@ -63,18 +73,39 @@ export class Balancer {
 
   /** Reserve an endpoint. Cancellation releases only this call's probe; a
    * stale canceled request cannot release a newer recovery attempt. */
-  acquire(): { url: string; release(): void } | null {
+  acquire(excluded?: ReadonlySet<string>): EndpointLease | null {
     const n = this.slots.length
     for (let i = 0; i < n; i++) {
       const slot = this.slots[(this.cursor + i) % n]!
-      if (this.usable(slot)) {
-        const probe = slot.failures >= this.threshold ? ++slot.probeSerial : undefined
-        if (probe !== undefined) slot.halfOpen = true
-        this.cursor = (this.cursor + i + 1) % n
-        return { url: slot.url, release: () => { if (probe !== undefined && slot.probeSerial === probe) slot.halfOpen = false } }
+      if (excluded?.has(slot.url) || !this.usable(slot)) continue
+      if (slot.failures >= this.threshold) {
+        slot.halfOpen = true
+        slot.generation++
+      }
+      this.cursor = (this.cursor + i + 1) % n
+      // Results belong to this exact slot and circuit generation. Discovery
+      // can remove and later re-add the same URL while a call is in flight.
+      const generation = slot.generation
+      let settled = false
+      const finish = (action: 'success' | 'failure' | 'cancel') => {
+        if (settled || slot.generation !== generation) return
+        settled = true
+        if (action === 'success') this.reset(slot)
+        else if (action === 'failure') this.recordFailure(slot)
+        else slot.halfOpen = false
+      }
+      return {
+        url: slot.url,
+        succeed: () => finish('success'),
+        fail: () => finish('failure'),
+        release: () => finish('cancel'),
       }
     }
     return null
+  }
+
+  hasCandidate(excluded: ReadonlySet<string>): boolean {
+    return this.slots.some(slot => !excluded.has(slot.url) && this.usable(slot))
   }
 
   /** 取所有当前可用端点（重试时用，避免重复挑到同一个坏点）。 */
@@ -95,7 +126,11 @@ export class Balancer {
 
   succeed(url: string): void {
     const slot = this.find(url)
-    if (!slot) return
+    if (slot) this.reset(slot)
+  }
+
+  private reset(slot: Slot): void {
+    if (slot.failures >= this.threshold) slot.generation++
     slot.failures = 0
     slot.openedAt = 0
     slot.halfOpen = false
@@ -103,16 +138,16 @@ export class Balancer {
 
   fail(url: string): void {
     const slot = this.find(url)
-    if (!slot) return
-    if (slot.halfOpen) {
-      // 半开探针失败：直接重新计时，不给它慢慢累加的机会
-      slot.failures = this.threshold
+    if (slot) this.recordFailure(slot)
+  }
+
+  private recordFailure(slot: Slot): void {
+    if (slot.failures < this.threshold) slot.failures++
+    if (slot.failures >= this.threshold) {
+      slot.generation++
       slot.openedAt = this.now()
       slot.halfOpen = false
-      return
     }
-    slot.failures++
-    if (slot.failures >= this.threshold) slot.openedAt = this.now()
   }
 
   private find(url: string): Slot | undefined {
@@ -130,12 +165,12 @@ export class Balancer {
 
   /** 热更新端点列表（Nacos watch 下发时调用）。已知端点的健康状态保留。 */
   setEndpoints(urls: string[]): void {
-    const normalized = urls.map((u) => u.replace(/\/+$/, ''))
-    if (normalized.length === 0) return
+    const normalized = [...new Set(urls.map(normalize))]
+    if (normalized.length === this.slots.length && normalized.every((url, i) => url === this.slots[i]?.url)) return
     const kept = new Map(this.slots.map((s) => [s.url, s]))
     this.slots.length = 0
     for (const url of normalized) {
-      this.slots.push(kept.get(url) ?? { url, failures: 0, openedAt: 0, halfOpen: false, probeSerial: 0 })
+      this.slots.push(kept.get(url) ?? { url, failures: 0, openedAt: 0, halfOpen: false, generation: 0 })
     }
     this.cursor = 0
   }

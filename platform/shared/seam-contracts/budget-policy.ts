@@ -145,7 +145,7 @@ export const MAX_TRACKED_PERIODS = 4
  * —— `soft` → `overdraft` 是新信息。
  */
 export class BudgetAlerter {
-  private readonly onAlert?: (alert: BudgetAlert) => void
+  private readonly onAlert: ((alert: BudgetAlert) => void) | undefined
   /** period → tree → 已告警过的最高状态。Map 插入序即淘汰序。 */
   private readonly seen = new Map<string, Map<string, BudgetState>>()
 

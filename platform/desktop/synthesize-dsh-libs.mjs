@@ -134,6 +134,11 @@ function declaredLibEntries(pkg) {
   return found
 }
 
+const missingOnly = process.argv.includes('--missing-only')
+function hasEntry(path) {
+  return (statSync(path, { throwIfNoEntry: false })?.size ?? 0) > 0
+}
+
 let synthesized = 0
 let flatManifests = 0
 const skipped = []
@@ -149,6 +154,7 @@ for (const packageDir of packageDirs(dshRoot)) {
   for (const file of jsFiles) {
     const stem = file.slice(0, -3)
     const out = join(packageDir, 'lib', `${stem}.js`)
+    if (missingOnly && hasEntry(out)) continue
     const typed = readFileSync(join(typesDir, file), 'utf8')
     // 两种默认导出形态：字面 `export default X`，或 tsc 的再导出
     // `export { default, ... } from './service.js'`（star export 会把后者丢掉）。
@@ -172,7 +178,7 @@ for (const packageDir of packageDirs(dshRoot)) {
   for (const entry of declaredLibEntries(pkg)) {
     if (!entry.endsWith('.mjs')) continue
     const out = join(packageDir, entry)
-    if (existsSync(out)) continue
+    if (hasEntry(out)) continue
     const stem = basename(entry).replace(/\.mjs$/u, '')
     const typedPath = join(typesDir, `${stem}.js`)
     if (!existsSync(typedPath)) {

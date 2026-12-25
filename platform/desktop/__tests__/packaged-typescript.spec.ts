@@ -121,6 +121,11 @@ export async function lazy(): Promise<string> {
       if (name === 'agent-teams') {
         expect(emitted.has(join(f.destination, 'lib/__lumo_runtime__/shared/session-owners.js'))).toBe(true)
         expect(emitted.has(join(f.destination, 'lib/__lumo_runtime__/shared/session-execution.js'))).toBe(true)
+        for (const module of ['automation-plugin', 'automation-trigger', 'automation-store']) {
+          expect(emitted.has(join(f.destination, `lib/${module}.js`))).toBe(true)
+        }
+        expect(readFileSync(join(f.destination, 'lib/index.js'), 'utf8')).toContain('./automation-plugin.js')
+        expect(readFileSync(join(f.destination, 'lib/automation-plugin.js'), 'utf8')).toContain('/lumo/runtime/automation-triggers')
       }
     },
   )

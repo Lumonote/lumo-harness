@@ -30,6 +30,9 @@ export async function postPlacement(opts: {
   clusterId?: string
   controlPlaneToken?: string
   signal?: AbortSignal
+  requires?: { key: string }[]
+  avoidNodes?: string[]
+  requiredNodeId?: string
   placementTimeoutMs?: number
   pollIntervalMs?: number
 }): Promise<PlacementResult> {
@@ -37,7 +40,7 @@ export async function postPlacement(opts: {
   const res = await rawFetch(`${opts.base}/v1/placements`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-lumo-realm': opts.realm, ...(opts.controlPlaneToken ? { Authorization: `Bearer ${opts.controlPlaneToken}` } : {}) },
-    body: JSON.stringify({ task_id: opts.childId, cluster_id: opts.clusterId ?? '', requires: [], priority: 0 }),
+    body: JSON.stringify({ task_id: opts.childId, cluster_id: opts.clusterId ?? '', requires: opts.requires ?? [], priority: 0, ...(opts.requiredNodeId ? { required_node_id: opts.requiredNodeId } : {}), ...(opts.avoidNodes?.length ? { avoid_nodes: opts.avoidNodes } : {}) }),
     signal,
   })
   if (res.status === 202) {
@@ -81,6 +84,16 @@ export async function getPlacement(opts: PlacementIdentity): Promise<Record<stri
   const res = await rawFetch(`${opts.base}/v1/placements/${encodeURIComponent(opts.childId)}`, {
     headers: schedulerHeaders(opts), signal: opts.signal,
   })
+  if (!res.ok) throw new RemoteSubagentError(`Scheduler placement query failed (HTTP ${res.status})`, 'PLACEMENT_QUERY_FAILED')
+  return await res.json() as Record<string, unknown>
+}
+
+/** Read-only lookup used to decide whether an unregistered continuation ID is reusable. */
+export async function findPlacement(opts: PlacementIdentity): Promise<Record<string, unknown> | undefined> {
+  const res = await rawFetch(`${opts.base}/v1/placements/${encodeURIComponent(opts.childId)}`, {
+    headers: schedulerHeaders(opts), signal: opts.signal,
+  })
+  if (res.status === 404) { await res.body?.cancel(); return undefined }
   if (!res.ok) throw new RemoteSubagentError(`Scheduler placement query failed (HTTP ${res.status})`, 'PLACEMENT_QUERY_FAILED')
   return await res.json() as Record<string, unknown>
 }
@@ -149,6 +162,7 @@ export async function postChildStop(opts: {
  * 通不过边界校验的宿主在 `codeOf` 内被归为 `internal`(未知状态一律当作 internal,不猜)。
  */
 function codeOf(wireCode: string | undefined, status: number): SeamErrorCode {
+  if (status === 401 || status === 403) return 'forbidden'
   const mapped = wireCode ?? codeForStatus(status)
   if (mapped === 'forbidden' || mapped === 'invalid' || mapped === 'unavailable'
     || mapped === 'timeout' || mapped === 'internal' || mapped === 'capability_unavailable') {
@@ -178,7 +192,16 @@ export async function postTerminalState(opts: {
     headers: { 'content-type': 'application/json', 'x-lumo-realm': opts.realm, ...(opts.controlPlaneToken ? { Authorization: `Bearer ${opts.controlPlaneToken}` } : {}) },
     body: JSON.stringify({ state: opts.state, attempt: opts.attempt, node_id: opts.nodeId }),
   })
-  if (res.ok) return
+  if (res.status === 204) return
+  if (res.ok) {
+    // The Scheduler returns its current placement even when a stale attempt or
+    // conflicting terminal update changed no rows. HTTP success alone is not
+    // confirmation that this execution's receipt was accepted.
+    const placement = await res.json().catch(() => undefined) as Record<string, unknown> | undefined
+    if (placement?.task_id === opts.childId && placement.realm === opts.realm
+      && placement.attempt === opts.attempt && placement.node_id === opts.nodeId && placement.state === opts.state) return
+    throw new RemoteSubagentError('Scheduler did not confirm this execution result', 'RESULT_NOT_CONFIRMED')
+  }
   const detail = await schedulerErrorOf(res)
   throw new RemoteSubagentError(
     `Scheduler 终态上报失败(HTTP ${res.status})${detail.message !== undefined ? `: ${detail.message}` : ''}`,

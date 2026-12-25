@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS governance_task_results (
 CREATE INDEX IF NOT EXISTS governance_task_results_task_idx
   ON governance_task_results(realm,task_id,created_at);
 
+ALTER TABLE governance_delegation_tasks ADD COLUMN IF NOT EXISTS collaborators_revision BIGINT NOT NULL DEFAULT 0;
+
 CREATE TABLE IF NOT EXISTS governance_task_collaborators (
   realm TEXT NOT NULL,
   task_id TEXT NOT NULL REFERENCES governance_delegation_tasks(id) ON DELETE CASCADE,
@@ -35,6 +37,10 @@ CREATE TABLE IF NOT EXISTS governance_task_collaborators (
 );
 CREATE INDEX IF NOT EXISTS governance_task_collaborators_subject_idx
   ON governance_task_collaborators(realm,subject_type,subject_id,task_id);
+ALTER TABLE governance_task_collaborators ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+ALTER TABLE governance_task_collaborators ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'task-owner';
+ALTER TABLE governance_task_collaborators ADD COLUMN IF NOT EXISTS reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE governance_task_collaborators ADD COLUMN IF NOT EXISTS actions TEXT[] NOT NULL DEFAULT '{}';
 
 CREATE TABLE IF NOT EXISTS governance_task_artifacts (
   id TEXT PRIMARY KEY,
@@ -173,6 +179,9 @@ func recordTaskResultTx(ctx context.Context, tx pgx.Tx, realm string, result *do
 	if task.BusinessState == domain.BusinessDone || task.BusinessState == domain.BusinessRejected || task.BusinessState == domain.BusinessArchived {
 		return fmt.Errorf("%w: task is closed for execution results", ErrConflict)
 	}
+	if err := checkSchedulerResult(ctx, tx, task, run, *result); err != nil {
+		return err
+	}
 	if err := sealRunOutputTx(ctx, tx, realm, *result, len(trusted) > 0 && trusted[0]); err != nil {
 		return err
 	}
@@ -218,15 +227,15 @@ func recordTaskResultTx(ctx context.Context, tx pgx.Tx, realm string, result *do
 // Accepting a result on a command that was never accepted would let a device
 // bypass the PLACED -> RUNNING transition that CompleteDeviceCommand performs.
 func (s *Store) RecordDeviceTaskResult(ctx context.Context, realm, nodeID, connection, commandID string, result domain.TaskResult) error {
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.beginOrganizationChange(ctx, realm)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// The fence set is the one CompleteDeviceCommand already uses: same
-	// connection, same certificate, same applied revision, same live node and
-	// active owner. A second, subtly different fence would be a second trust
-	// boundary, and reusing this one is the whole point.
+	// Fence on the authenticated active device connection, valid certificate,
+	// active non-revoked node/owner, and matching command identity (rather than
+	// requiring the original pre-reconnect q.connection_id, which changes across
+	// transient WebSocket blips and routine 24h certificate renewals).
 	var action, state, runID, sessionRef, taskID string
 	var attempt int
 	var revision int64
@@ -235,10 +244,11 @@ func (s *Store) RecordDeviceTaskResult(ctx context.Context, realm, nodeID, conne
 	  JOIN governance_device_connections d ON d.realm=q.realm AND d.node_id=q.node_id
 	  JOIN governance_desktop_nodes n ON n.realm=q.realm AND n.id=q.node_id
 	  JOIN governance_users u ON u.realm=n.realm AND u.id=n.owner_user_id
-	  LEFT JOIN governance_task_runs r ON r.realm=q.realm AND r.id=q.run_id
-	  WHERE q.realm=$1 AND q.node_id=$2 AND q.connection_id=$3 AND q.id=$4
+	  LEFT JOIN governance_task_runs r ON r.realm=q.realm AND r.id=q.run_id AND to_jsonb(r.attempt)=`+commandRunAttempt+`
+	  WHERE q.realm=$1 AND q.node_id=$2 AND q.id=$4
 	    AND d.connection_id=$3 AND d.connection_expires>now() AND d.certificate_expires>now()
-	    AND q.revision=d.revision AND n.status<>'REVOKED' AND u.status='active'
+	    AND d.revision=q.revision
+	    AND n.status<>'REVOKED' AND u.status='active'
 	  FOR UPDATE OF q,d,n`, realm, nodeID, connection, commandID).
 		Scan(&action, &state, &runID, &attempt, &sessionRef, &revision, &taskID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -262,7 +272,86 @@ func (s *Store) RecordDeviceTaskResult(ctx context.Context, realm, nodeID, conne
 	// reports a run assigned elsewhere, so "a device may only report its own
 	// run" needs no new rule here.
 	result.TaskID, result.RunID, result.SessionRef, result.NodeID = taskID, runID, sessionRef, nodeID
-	if err := recordTaskResultTx(ctx, tx, realm, &result, "device:"+nodeID); err != nil {
+	d, deliveryErr := trustedDeliveryTx(ctx, tx, realm, runID)
+	if deliveryErr == nil && result.State == domain.DelegationCompleted {
+		var envelope struct {
+			Delivery struct {
+				ContractDigest  string                  `json:"contract_digest"`
+				ContextDigest   string                  `json:"context_digest"`
+				EffectsComplete bool                    `json:"effects_complete"`
+				EffectsState    string                  `json:"effects_state"`
+				Effects         []domain.DeliveryEffect `json:"effects"`
+			} `json:"trusted_delivery"`
+		}
+		if json.Unmarshal(result.Output, &envelope) != nil || d.Contract.Kind != "device" || d.Contract.ExecutionContext == nil || envelope.Delivery.ContextDigest != d.Contract.ExecutionContext.ContextDigest || envelope.Delivery.ContractDigest != d.ContractDigest || (!envelope.Delivery.EffectsComplete && envelope.Delivery.EffectsState != "unobserved") {
+			return fmt.Errorf("%w: authenticated device delivery attestation required", ErrConflict)
+		}
+		seen := map[string]bool{}
+		independentlyObserved := false
+		if len(envelope.Delivery.Effects) > 256 {
+			return ErrBadRequest
+		}
+		for _, effect := range envelope.Delivery.Effects {
+			if seen[effect.ID] || !validCollaborationID(effect.ID, false) || effect.ContractDigest != d.ContractDigest || !taskArtifactHash.MatchString(effect.RequestDigest) || !taskArtifactHash.MatchString(effect.ReceiptDigest) || (effect.State != "completed" && effect.State != "failed") || effect.ExternalID == "" || len(effect.ExternalID) > 2000 {
+				return ErrBadRequest
+			}
+			seen[effect.ID] = true
+			allowed := false
+			for _, cap := range append(append([]string{}, d.Contract.Capabilities...), d.Contract.ExecutionContext.Capabilities...) {
+				if cap == effect.Capability {
+					allowed = true
+				}
+			}
+			if !allowed {
+				return ErrForbidden
+			}
+			raw, _ := json.Marshal(effect)
+			var prior []byte
+			e := tx.QueryRow(ctx, `SELECT payload FROM governance_delivery_effects WHERE realm=$1 AND run_id=$2 AND effect_id=$3`, realm, runID, effect.ID).Scan(&prior)
+			if e == nil {
+				if effect.Capability == "device:execution" && effect.State == "completed" && effect.RequestDigest == d.Contract.ExecutionContext.ContextDigest {
+					value, decodeErr := deliveryJSON(result.Output)
+					if decodeErr != nil {
+						return ErrBadRequest
+					}
+					obj, ok := value.(map[string]any)
+					if !ok {
+						return ErrBadRequest
+					}
+					delete(obj, "trusted_delivery")
+					independentlyObserved = effect.ReceiptDigest == deliveryDigest([]any{result.Summary, obj})
+				}
+				var old domain.DeliveryEffect
+				if json.Unmarshal(prior, &old) != nil || old != effect {
+					return ErrConflict
+				}
+			} else if errors.Is(e, pgx.ErrNoRows) {
+				if envelope.Delivery.EffectsState != "unobserved" {
+					return fmt.Errorf("%w: device effect requires independent mediator receipt", ErrConflict)
+				}
+				if d.Manifest != nil {
+					return ErrConflict
+				}
+				if _, e = tx.Exec(ctx, `INSERT INTO governance_delivery_effects(realm,run_id,effect_id,payload)VALUES($1,$2,$3,$4)`, realm, runID, effect.ID, raw); e != nil {
+					return e
+				}
+			} else {
+				return e
+			}
+		}
+		if envelope.Delivery.EffectsState != "unobserved" && !independentlyObserved {
+			return fmt.Errorf("%w: complete device execution requires independent observation", ErrConflict)
+		}
+		if _, err = submitTrustedDeliveryTx(ctx, tx, realm, taskID, runID, "device:"+nodeID, SubmitTrustedDeliveryRequest{ContractDigest: d.ContractDigest, Result: result, EffectsComplete: envelope.Delivery.EffectsComplete, EffectsState: envelope.Delivery.EffectsState}, true); err != nil {
+			return err
+		}
+	} else if deliveryErr != nil && !errors.Is(deliveryErr, pgx.ErrNoRows) {
+		return deliveryErr
+	} else if err := recordTaskResultTx(ctx, tx, realm, &result, "device:"+nodeID, deliveryErr == nil); err != nil {
+		return err
+	}
+
+	if err := finishDeviceSchedulingTx(ctx, tx, realm, nodeID, runID, attempt, result.State); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -407,4 +496,29 @@ func (s *Store) CollaborationProgress(ctx context.Context, realm, taskID string)
 		return out, err
 	}
 	return out, tx.Commit(ctx)
+}
+
+// Finalize both scheduling ledgers in the same transaction as the immutable
+// result. Exact attempt/node bindings fence late reports after reassignment.
+func finishDeviceSchedulingTx(ctx context.Context, tx pgx.Tx, realm, nodeID, runID string, attempt int, resultState string) error {
+	terminal := resultState
+	if terminal == domain.DelegationCancelled {
+		terminal = "ABORTED"
+	}
+	for _, query := range []string{
+		`UPDATE scheduler_tasks SET state=$5,updated_at=(EXTRACT(EPOCH FROM now())*1000)::bigint
+         WHERE realm=$1 AND task_id=$2 AND node_id=$3 AND attempt=$4 AND state IN ('RUNNING','CANCELLING',$5)
+           AND worker_id=(SELECT worker_id FROM governance_task_runs WHERE realm=$1 AND id=$2 AND assigned_node_id=$3)`,
+		`UPDATE scheduler_task_attempts SET state=$5,updated_at=(EXTRACT(EPOCH FROM now())*1000)::bigint
+         WHERE realm=$1 AND task_id=$2 AND node_id=$3 AND attempt=$4 AND state IN ('RUNNING','CANCELLING',$5)`,
+	} {
+		tag, err := tx.Exec(ctx, query, realm, runID, nodeID, attempt, terminal)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("%w: scheduler execution identity or terminal state changed", ErrConflict)
+		}
+	}
+	return nil
 }

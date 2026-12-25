@@ -19,6 +19,10 @@ import { setTimeout as delay } from 'node:timers/promises'
 import pg from 'pg'
 
 import { createSubagentHost } from './server.ts'
+import { registerAdapterExecution } from '../../acp-engines/src/remote-executor.ts'
+import { registerWorktreeLease } from './worktree-lease.ts'
+import { resolveProjectWorkspace } from './project-workspace.ts'
+import { parseProjectWorkspaceBindings, projectWorkspaceCapability, type ProjectWorkspaceBinding } from '../../../shared/seam-contracts/subagent-host.ts'
 import { runChild, type RunRegistry } from './run.ts'
 import { normalizeCallbackOrigins } from './callback-policy.ts'
 import { startRuntimeReports, type RuntimeReportConfig } from './runtime-report.ts'
@@ -46,6 +50,7 @@ export interface SubagentHostConfig {
   runtimeReport?: RuntimeReportConfig
   connectionString?: string
   nodeId?: string
+  projectBindings?: ProjectWorkspaceBinding[]
   requireSessionLog?: boolean
   discovery?: NacosRegistrationOptions
 }
@@ -61,6 +66,7 @@ export const Config: z<SubagentHostConfig> = z.object({
   connectionString: z.string(),
   nodeId: z.string(),
   requireSessionLog: z.boolean(),
+  projectBindings: z.array(z.object({ realm: z.string(), projectId: z.string(), repository: z.string(), revision: z.string(), workspaceRoot: z.string() })),
   discovery: z.object({
     baseUrl: z.string(), serviceName: z.string(), groupName: z.string(),
     nodeId: z.string(), realm: z.string(), clusterId: z.string(), host: z.string(),
@@ -79,6 +85,9 @@ export const Config: z<SubagentHostConfig> = z.object({
 const DEFAULT_MAX_BODY = 8 * 1024 * 1024
 
 export async function registerSubagentHost(ctx: Context, config: SubagentHostConfig): Promise<void> {
+  const projectBindings = parseProjectWorkspaceBindings(config.projectBindings ?? [])
+  registerWorktreeLease(ctx, projectBindings)
+  registerAdapterExecution(ctx)
   const host = config.host ?? '127.0.0.1'
   const port = config.port ?? 8091
   const tokens = new Map(Object.entries(config.tokens ?? {}))
@@ -175,17 +184,25 @@ export async function registerSubagentHost(ctx: Context, config: SubagentHostCon
     runs,
     // 已发布会话 = 已结集(运行表条目已摘)或他处占用的幂等键:重放闸(见 server.ts)
     sessionExists: (childId) => ctx.agents.get(SessionId(childId)) !== undefined,
-    start: (req) => {
+    start: (req, cancelled) => {
       if (bootFailed) throw new HostBootLeaseError()
+      let registration!: { ready(): void; failed(error: unknown): void }
+      const registered = new Promise<void>((ready, failed) => { registration = { ready, failed } })
       const execution = runChild(ctx, req, runs, receipts ? async (request, body) => {
         await persistCallback(startGuard?.callbackStore(request) ?? receipts, request.realm, request.callbackUrl, body, persistence.signal,
           error => ctx.logger.warn('subagent-host: %s', error))
         delivery?.wake()
-      } : undefined, startGuard ? () => startGuard.assertMayRun(req) : undefined).catch((e: unknown) => {
+      } : undefined, startGuard ? () => startGuard.assertMayRun(req) : undefined, {
+        registration, cancelled,
+        resolveWorkspace: () => resolveProjectWorkspace(req.realm, req.project, projectBindings),
+        persistCancel: startGuard ? async () => { await startGuard.stop(req.realm, req.childId, req.schedulerAttempt, req.schedulerNodeId) } : undefined,
+      }).catch((e: unknown) => {
+        registration.failed(e)
         ctx.logger.error('subagent-host: 子代理运行失败: %s', e)
       })
       executions.add(execution)
       void execution.finally(() => executions.delete(execution))
+      return registered
     },
     logger: {
       info: (format, ...args) => ctx.logger.info(format, ...args),
@@ -255,7 +272,11 @@ export async function registerSubagentHost(ctx: Context, config: SubagentHostCon
           error => ctx.logger.warn('subagent-host: governed execution failed: %s', error))
       }
       lifecycle.start()
-      if (config.discovery) discovery = startNacosRegistration(config.discovery, {
+      if (config.discovery) discovery = startNacosRegistration({ ...config.discovery,
+        capabilities: [...new Set([...(config.discovery.capabilities ?? []),
+          ...(projectBindings.length ? ['isolation:worktree'] : []),
+          ...projectBindings.filter(binding => binding.realm === config.discovery!.realm).map(binding => projectWorkspaceCapability({ projectId: binding.projectId, repository: binding.repository, revision: binding.revision }))])],
+      }, {
         warn: message => ctx.logger.warn('subagent-host: %s', message),
       }, () => lifecycle.ready())
       ctx.logger.info('subagent-host: 监听 %s:%d(认证=%s)', host, port,

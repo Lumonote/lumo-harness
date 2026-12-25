@@ -172,8 +172,12 @@ type Request struct {
 	Realm         string
 	Role          string
 	Actor         string
+	SessionOwners []string
 	Reason        string
 	CorrelationID string
+	// AskID（P0-1）：进入 awaiting-approval 时记下关联的统一 Ask；approve/reject 时
+	// 若状态行已关联 Ask，则必须回答同一个 Ask（防止把 A 的批准用在 B 上）。可为空。
+	AskID string
 }
 
 // Result 是一条控制指令的完整结论（HTTP 响应体就是它）。
@@ -317,7 +321,7 @@ func (c *Controller) Execute(ctx context.Context, req Request) (Result, error) {
 			Command: req.Command, ExpectedRevision: row.Revision,
 			ChangeState: v.change, ToState: v.toState,
 			Outcome: string(v.outcome), Reason: v.reason,
-			FromState: base, CorrelationID: req.CorrelationID,
+			FromState: base, CorrelationID: req.CorrelationID, AskID: req.AskID,
 		})
 		switch {
 		case errors.Is(err, store.ErrConflict):
@@ -395,7 +399,7 @@ func (c *Controller) decide(ctx context.Context, req Request, row store.Row, reg
 		// policy 包不认识 state.Command（依赖方向：状态机是纯内层，策略是与 OPA 的
 		// 边界）。在这里显式转成字符串，而不是让 policy 反向 import state。
 		Command: string(req.Command), SessionRef: req.SessionRef,
-		Principal: policy.Principal{Realm: req.Realm, Role: req.Role, Subject: req.Actor},
+		Principal: policy.Principal{Realm: req.Realm, Role: req.Role, Subject: req.Actor, SessionOwners: req.SessionOwners},
 		Reason:    req.Reason, CorrelationID: req.CorrelationID,
 	})
 	if err != nil {
@@ -405,6 +409,10 @@ func (c *Controller) decide(ctx context.Context, req Request, row store.Row, reg
 	}
 	if !dec.Allowed {
 		return verdict{outcome: OutcomePolicyDenied, reason: dec.Reason, auditable: true}
+	}
+
+	if reason := askMismatch(row, req); reason != "" {
+		return verdict{outcome: OutcomeStateRejected, reason: reason, auditable: true}
 	}
 
 	out := state.Apply(row.State, req.Command)
@@ -433,6 +441,21 @@ func (c *Controller) load(ctx context.Context, req Request) (store.Row, bool, er
 		}, false, nil
 	}
 	return store.Row{}, false, err
+}
+
+// askMismatch 校验 approve/reject 回答的是状态行关联的那个 Ask（P0-1）。
+// 兼容旧数据：状态行关联的 AskID 为空字符串，或指令未携带 AskID 时不校验。
+func askMismatch(row store.Row, req Request) string {
+	if req.Command != state.CmdApprove && req.Command != state.CmdReject {
+		return ""
+	}
+	if row.State != state.StateAwaitingApproval || row.AskID == "" || req.AskID == "" {
+		return ""
+	}
+	if row.AskID != req.AskID {
+		return fmt.Sprintf("该会话等待的是 Ask %q，不是 %q", row.AskID, req.AskID)
+	}
+	return ""
 }
 
 // InitialState 是未登记会话的起点（首条控制指令把它建立为这个状态）。

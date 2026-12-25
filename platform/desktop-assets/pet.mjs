@@ -1,5 +1,6 @@
-import { BREACH_DURATION, mountWhaleMotion } from './pet-motion.mjs'
+import { GLOW_DURATION, mountLumoMotion } from './pet-motion.mjs'
 import { mountDevTools } from './dev-tools.mjs'
+import { mountMemorySync } from './memory-sync.mjs'
 
 export const PET_ATTACHMENT_LIMITS = Object.freeze({ count: 4, fileBytes: 8 * 1024 * 1024, totalBytes: 16 * 1024 * 1024 })
 
@@ -41,6 +42,8 @@ export function mountPet(view) {
     : Promise.reject(Error('desktop_unavailable'))
   const listen = (target, event, handler) => target.addEventListener(event, handler, { signal: events.signal })
   const devTools = mountDevTools({ doc, invoke, listen, getWorkspace: () => workspaceId })
+  const memorySync = mountMemorySync({ doc, invoke, listen, getWorkspace: () => workspaceId, onChanged: () => devTools.refresh(), timer: view })
+  listen(doc.getElementById('dev-sync') ?? doc, 'toggle', () => void memorySync.refresh())
   const cloudFields = () => {
     const item = snapshot.workbenches?.find(i => i.origin === $('cloud-list').value)
     $('cloud-name').value = item?.label ?? ''
@@ -217,6 +220,7 @@ export function mountPet(view) {
         $('workspace-status').textContent = '原工作空间已不可用，请重新选择。'
       } else $('workspace-status').textContent = workspaces.length ? '' : '请先在工作台创建工作空间，然后刷新。'
       select.value = workspaceId
+      void memorySync.refresh()
       $('workspace-status').hidden = !$('workspace-status').textContent
     } catch {
       if (!disposed) {
@@ -326,19 +330,19 @@ export function mountPet(view) {
   const play = (automatic = false) => {
     if (disposed || busy || playing || dragging || dragOrigin) return
     playing = true
-    root.dataset.action = 'breach'
+    root.dataset.action = 'glow'
     motion?.play()
-    if (!automatic) $('play-feedback').textContent = '巨鲸潜入海中，甩尾破水跃起。'
+    if (!automatic) $('play-feedback').textContent = 'Lumo 正在闪耀。'
     controls()
     const reduced = view.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
     playTimer = view.setTimeout(() => {
       if (disposed) return
       stopPlay()
-      if (!automatic) $('play-feedback').textContent = '巨鲸落入海中，溅起水花。'
+      if (!automatic) $('play-feedback').textContent = 'Lumo 随时准备帮助你。'
       controls()
-    }, reduced ? 1400 : BREACH_DURATION)
+    }, reduced ? 1400 : GLOW_DURATION)
   }
-  motion = mountWhaleMotion(view, { onIdle: () => { if (!expanded) play(true) } })
+  motion = mountLumoMotion(view, { onIdle: () => { if (!expanded) play(true) } })
   listen($('jump'), 'click', event => { event.stopPropagation(); play() })
   listen($('whale'), 'pointerdown', event => {
     if (event.button !== 0 || event.isPrimary === false || busy) return
@@ -400,6 +404,7 @@ export function mountPet(view) {
   listen($('workspace'), 'change', () => {
     if (busy) return
     workspaceId = $('workspace').value
+    void memorySync.refresh()
     sendRequestId = undefined
     controls()
   })
@@ -491,6 +496,7 @@ export function mountPet(view) {
   const dispose = () => {
     if (disposed) return
     disposed = true
+    memorySync.dispose()
     devTools.close(false)
     requestVersion++
     events.abort()

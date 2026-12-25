@@ -1,0 +1,184 @@
+{
+  "date": "2026-11-28",
+  "timezone": "Asia/Shanghai",
+  "baseline": "021a8ee",
+  "kind": "audit_only",
+  "production_server_tested": false,
+  "source_sha256": {
+    "platform/desktop/src/memory_sync.rs": "f866de44b2432e5bf48e46d7c21ea427c6110ef0f8be0b1bc7a561b6eafb958a",
+    "platform/desktop/src/memory_sync/storage.rs": "a1da4830574eb5e55874a4b3361fb2b4b35b2472991aa02526dd3b05959c3f29",
+    "platform/desktop/src/memory_sync/runner.rs": "211e17082f13fba187424c07b25594fff4a764b6018b4374724b7dc639e2837d",
+    "platform/desktop/src/memory_sync/reconciliation.rs": "98c6a02f7b1f714132d1c510b9f5e40c939aaf5adb6985ae066f3f23d37a1ffa",
+    "platform/desktop/src/dev_memory.rs": "6786ce1dca050661bfe741c27d79a385bd6599d32bf7726d6f8800843487af6a",
+    "platform/control-plane/projects/internal/memsync/store.go": "f6d01f8d52b58874a9f6f34a4b1a74eafe6060b219a6fee82e861ceebe51c781",
+    "platform/dsh-plugins/subagent-host/src/run.ts": "6153da88a6c397235b4e0d5759e20b2b01c39688ba72d6eb35930b678fe1deae",
+    "platform/dsh-plugins/subagent-remote/src/provider.ts": "a9691d6f032ac560f8ea73eb4ff31268aa9fc01ef5a845c65e04e52fe0332875",
+    "platform/tools/remote/lumo-remote.sh": "49e497329708f5ac782bd1c9f60953b5fbeabd461af6cf722c058c6057bf2df4"
+  },
+  "existing_regressions": {
+    "ui_remote_memory_proxy": {
+      "files": 5,
+      "passed": 38
+    },
+    "subagent_and_log_runtime": {
+      "files": 5,
+      "passed": 38
+    },
+    "desktop_memory_sync": {
+      "passed": 41
+    },
+    "remote_installer_static_contract": {
+      "passed": 6
+    },
+    "total_passed": 123,
+    "scope": "focused tests, not full platform suite",
+    "loopback_permission": "initial listener failures were sandbox EPERM; authorized reruns passed",
+    "go_suite": "not run; go executable unavailable"
+  },
+  "memory_scope_storage_repro": {
+    "implementation": "unchanged memory_sync and dev_memory modules in a temporary crate; unrelated desktop UI/catalog entry points stubbed",
+    "old_identity": {
+      "realm": "org-a",
+      "userId": "alice"
+    },
+    "new_identity": {
+      "realm": "org-b",
+      "userId": "bob"
+    },
+    "queued_count": 1,
+    "queued_card_title": "Alice private fixture",
+    "baseSeq": 0,
+    "assertion": "current bug reproduced; not a fix regression"
+  },
+  "memory_scope_http_repro": {
+    "transport": "real loopback HTTP with existing fixture server; synthetic identities and content",
+    "steps": [
+      "Source device uploads Alice card",
+      "Second device downloads it while logged in as Alice",
+      "Second device changes synchronization token to Bob in same local workspace",
+      "Second device synchronizes against empty Bob scope"
+    ],
+    "observed": {
+      "bob_received_alice_card": true,
+      "identity": {
+        "realm": "realm",
+        "userId": "bob"
+      },
+      "payload": {
+        "category": "project",
+        "title": "Alice private fixture",
+        "body": "内容"
+      }
+    },
+    "assertion": "current bug reproduced; not a production account test"
+  },
+  "postgres": {
+    "postgres_version": "PostgreSQL 16.16 (Debian 16.16-1.pgdg13+1) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+    "concurrent_first_insert": {
+      "initial_rows_a": [],
+      "initial_rows_b": [],
+      "accepted_seq_a": [
+        "1"
+      ],
+      "accepted_seq_b": [
+        "2"
+      ],
+      "final_payload": [
+        "version-b"
+      ]
+    },
+    "out_of_order_commit": {
+      "late_transaction_seq": [
+        "1"
+      ],
+      "early_transaction_seq": [
+        "2"
+      ],
+      "first_pull": [
+        "22222222-2222-4333-8444-555555555555|card|early-commit|1795000000000-0000-audit|audit-device|f|2"
+      ],
+      "cursor": 2,
+      "incremental_pull_after_late_commit": [],
+      "full_scan_after_late_commit": [
+        "11111111-2222-4333-8444-555555555555|card|late-commit|1795000000000-0000-audit|audit-device|f|1",
+        "22222222-2222-4333-8444-555555555555|card|early-commit|1795000000000-0000-audit|audit-device|f|2"
+      ]
+    }
+  },
+  "postgres_boundary": {
+    "method": "SQL extracted from current projects/internal/memsync/store.go, exercised through two independent psql transactions",
+    "full_go_http_service": false,
+    "container": "ephemeral postgres:16, no network, no host ports or host mounts",
+    "container_removed": true
+  },
+  "remote_cancel": {
+    "scenario": "job-control cancels before first turn",
+    "expectedGenerations": 0,
+    "generations": 1,
+    "result": {
+      "runId": "audit-cancel",
+      "ok": true,
+      "output": [
+        {
+          "type": "text",
+          "text": "RAN_AFTER_CANCEL"
+        }
+      ],
+      "stopReason": "completed"
+    }
+  },
+  "remote_missing_receipt": {
+    "scenario": "recover a child with registration but no receipt; Scheduler terminal response is FAILED",
+    "afterRecovery": {
+      "settled": false,
+      "httpCalls": 0,
+      "pendingEntries": 1
+    },
+    "afterDispose": {
+      "settled": false,
+      "pendingEntries": 1
+    },
+    "calls": [
+      {
+        "url": "http://scheduler.invalid/v1/tasks/lost-child/cancel",
+        "method": "POST"
+      }
+    ]
+  },
+  "installer": [
+    {
+      "case": "rollback_unhealthy_repeat",
+      "attempt": 1,
+      "exit_code": 0,
+      "stdout": "result=rolled-back\nrelease=old",
+      "stderr": "warning=health check failed after rollback",
+      "current": "releases/old"
+    },
+    {
+      "case": "rollback_unhealthy_repeat",
+      "attempt": 2,
+      "exit_code": 0,
+      "stdout": "result=rolled-back\nrelease=new",
+      "stderr": "warning=health check failed after rollback",
+      "current": "releases/new"
+    },
+    {
+      "case": "install_missing_entry",
+      "exit_code": 0,
+      "stdout": "service=none\nresult=installed\nrelease=1.0.0-aaaaaaaaaaaa",
+      "stderr": "",
+      "entry_exists": false
+    }
+  ],
+  "installer_boundary": "unmodified POSIX scripts in temporary fixture directories; no SSH or real remote host; repeated rollback demonstrates non-idempotence but does not inject a lost SSH acknowledgement",
+  "limitations": [
+    "No official distributed server connection",
+    "No real multi-organization membership/revocation acceptance",
+    "No production certificate or network partition test",
+    "No real cross-host CLI/model chain in this audit"
+  ],
+  "unchanged_upstream": {
+    "porcelain": "",
+    "describe": "dsh-v0.2.3-alpha.2"
+  }
+}

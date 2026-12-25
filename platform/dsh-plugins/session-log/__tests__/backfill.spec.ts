@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import { createMemorySession, mountMemorySessions, prepareMemorySession } from './memory-sessions.ts'
 
 import type { LogRecord } from '../../../shared/seam-contracts/session-log.ts'
 import { FencedOutError } from '../../../shared/seam-contracts/session-log.ts'
@@ -14,10 +14,10 @@ import { schemaDsn, truncateSessionLog } from './pg-schema.ts'
  * 构造期事件回填(终审 I1)对**真 PG** 跑 + 队列/令牌/错误形状的纯单测(恒跑)。
  *
  * 真 PG 部分用一个**真 dsh SessionStore** 走两条真实创建路径:
- *   - `store.create(id, { seed })`:种子事件经 Session 构造器进入 events,从不发布到
+ *   - `sessionData.create(id, {}, { seed })`:种子事件经 Session 构造器进入 events,从不发布到
  *     `session/event`(constructor seeds do not emit);构造函数还会补
  *     `session/end-seed` 标记——都是「构造期事件」的活样本。
- *   - `prepare({ seed })` → `enter` + `announce`:承载/child 会话的真实
+ *   - `prepare(data, { mode: 'create' })` → `enter` + `announce`:承载/child 会话的真实
  *     setup 窗口形状（announce 完成前禁止 append），created 于 announce 时发出。
  *
  * 断言的是「复制日志完整性」:构造期行全部落库、(session,seq) 幂等一下二次回填
@@ -81,7 +81,7 @@ async function waitReady(probe: () => Promise<unknown>, desc: string): Promise<v
 
 /** 每个测试拿独立 schema(TRUNCATE 互不干扰,理由见 pg-schema.ts 注释)。 */
 async function withBoot(
-  fn: (ctx: Context, store: SessionStore, pg: PgSessionLog) => Promise<void>,
+  fn: (ctx: Context, pg: PgSessionLog) => Promise<void>,
 ): Promise<void> {
   const dsn = await schemaDsn(DSN!, 'session_log_backfill_test')
   const pg = new PgSessionLog(dsn)
@@ -89,7 +89,7 @@ async function withBoot(
   await truncateSessionLog((sql) => pg.raw(sql))
   const ctx = new Context()
   ctx.provide('tools', new ToolsStub(ctx))
-  await ctx.plugin(SessionStore)
+  await mountMemorySessions(ctx)
   // 先装插件再 create:created 监听必须在创建之前注册(本插件挂 created/event/disposed)
   await apply(ctx, {
     connectionString: dsn,
@@ -98,7 +98,7 @@ async function withBoot(
   })
   try {
     await waitReady(() => ctx.sessionLog.lease('sess-probe'), 'session_log 表')
-    await fn(ctx, ctx.sessions, pg)
+    await fn(ctx, pg)
   } finally {
     await ctx.fiber.dispose()
     await pg.close()
@@ -220,11 +220,9 @@ describe('回填单元 —— queueBackfill 的队列/令牌/错误形状(恒跑
 /* -------------------------------------------------------------------------- */
 
 describe(`回填 —— 对真 PG（需 SESSION_LOG_TEST_DSN，当前${suffix}）`, () => {
-  t('构造期事件落库：store.create(seed) —— 种子 + 构造器补的 end-seed 全进 PG', async () => {
-    await withBoot(async (ctx, store, pg) => {
-      const session = store.create(SessionId('bf-seed-1'), {
-        seed: [eventOf(0), eventOf(1, 'step/start'), eventOf(2)],
-      })
+  t('构造期事件落库：sessionData.create(seed) —— 种子 + 构造器补的 end-seed 全进 PG', async () => {
+    await withBoot(async (ctx, pg) => {
+      const session = await createMemorySession(ctx, 'bf-seed-1', [eventOf(0), eventOf(1, 'step/start'), eventOf(2)])
       // 构造期样本：3 种子(seq 0-2)+ 构造器补的 session/end-seed(seq 3)= 4 条,
       // 全部只进 events、无一发布到 session/event
       // 读法用 `snapshotEvents()`（原 `session.events` 属性）：同步事件读取于上游
@@ -245,13 +243,13 @@ describe(`回填 —— 对真 PG（需 SESSION_LOG_TEST_DSN，当前${suffix}�
     })
   })
 
-  t('高级创建窗口（prepare(seed) → enter → announce）的种子事件只在 announce 后回填', async () => {
-    await withBoot(async (ctx, store, pg) => {
-      const session = store.prepare(SessionId('bf-window'), { seed: [eventOf(0), eventOf(1, 'step/start')] })
+  t('高级创建窗口（prepare(data) → enter → announce）的种子事件只在 announce 后回填', async () => {
+    await withBoot(async (ctx, pg) => {
+      const session = await prepareMemorySession(ctx, 'bf-window', [eventOf(0), eventOf(1, 'step/start')])
       expect(await pg.read('bf-window')).toEqual([])
-      const detach = store.enter(session)
+      const detach = ctx.sessions.enter(session)
       expect(await pg.read('bf-window')).toEqual([])
-      store.announce(session) // created 于此处发出 → 回填
+      ctx.sessions.announce(session) // created 于此处发出 → 回填
       const rows = await poll(
         () => pg.read('bf-window'),
         (got) => got.length === 3,
@@ -264,10 +262,8 @@ describe(`回填 —— 对真 PG（需 SESSION_LOG_TEST_DSN，当前${suffix}�
   })
 
   t('幂等：二次 created 回填(或重投)不增产 —— (session,seq) 主键吸收', async () => {
-    await withBoot(async (ctx, store, pg) => {
-      const session = store.create(SessionId('bf-idempotent'), {
-        seed: [eventOf(0), eventOf(1)],
-      })
+    await withBoot(async (ctx, pg) => {
+      const session = await createMemorySession(ctx, 'bf-idempotent', [eventOf(0), eventOf(1)])
       await poll(
         () => pg.read('bf-idempotent'),
         (got) => got.length === 3, // 2 种子 + end-seed
@@ -281,10 +277,8 @@ describe(`回填 —— 对真 PG（需 SESSION_LOG_TEST_DSN，当前${suffix}�
   })
 
   t('共存：回填 + post-attach firehose 事件 → seq 连续无隙无重复', async () => {
-    await withBoot(async (ctx, store, pg) => {
-      const session = store.create(SessionId('bf-mix'), {
-        seed: [eventOf(0), eventOf(1, 'step/start')],
-      })
+    await withBoot(async (ctx, pg) => {
+      const session = await createMemorySession(ctx, 'bf-mix', [eventOf(0), eventOf(1, 'step/start')])
       // 回填尚未落库时,后到事件已进 firehose 队列——两路最终都写、谁也不覆盖谁
       session.append('turn/start', { turn: 2 })
       session.append('step/start', { turn: 2, step: 2 })
@@ -301,11 +295,11 @@ describe(`回填 —— 对真 PG（需 SESSION_LOG_TEST_DSN，当前${suffix}�
   })
 
   t('他人持租 → 回填不写、不抢权(租约保持他人持有)', async () => {
-    await withBoot(async (ctx, store, pg) => {
+    await withBoot(async (ctx, pg) => {
       const other = new PgSessionLog(await schemaDsn(DSN!, 'session_log_backfill_test'))
       await other.init()
       await other.acquire('bf-held', 'other-node', 60_000)
-      store.create(SessionId('bf-held'), { seed: [eventOf(0), eventOf(1)] })
+      await createMemorySession(ctx, 'bf-held', [eventOf(0), eventOf(1)])
       await sleep(400) // 队列任务完成窗口
       expect(await pg.read('bf-held')).toHaveLength(0)
       const lease = await pg.lease('bf-held')

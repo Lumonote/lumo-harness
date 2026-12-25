@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "reviewedAt": "2026-12-13",
+  "policy": "历史隔离副本覆盖债务；不作为新增产品能力的默认扩展机制。上游工作区只读，发布升级需要兼容复核。",
+  "packages": [
+    {
+      "path": "packages/client/ui-sidebar-documentpreview",
+      "purpose": "资料库复用 PDF 与表格查看器",
+      "files": [
+        "src/client/index.ts"
+      ],
+      "addedFiles": [
+        "src/client/PdfDataPreview.tsx",
+        "src/client/ExcelDataPreview.tsx"
+      ],
+      "mode": "rewrite",
+      "exitPriority": 2,
+      "replacement": "上游以公开 client exports 或 document preview 注册入口接受平台文件数据",
+      "exitGate": "PDF/Office转换/表格预览与释放资源测试通过后移除复制组件与补充export"
+    },
+    {
+      "path": "packages/client/ui-model-selection",
+      "purpose": "模型目录不等待会话历史投影，未知投影不覆盖已选模型",
+      "files": [
+        "src/client/directory.ts"
+      ],
+      "mode": "rewrite",
+      "exitPriority": 1,
+      "replacement": "上游修复目录与持久化选择的独立就绪生命周期",
+      "exitGate": "目录先到/历史后到/默认模型/不可路由模型回归通过后删除修复"
+    },
+    {
+      "path": "packages/api/gateway",
+      "purpose": "WebSocket写入超时、缓冲上限与客户端载波退避",
+      "files": [
+        "src/stream-server.ts",
+        "src/client/remote-stream.ts"
+      ],
+      "mode": "rewrite",
+      "exitPriority": 1,
+      "replacement": "上游原生传输层修复与公开超时/背压配置",
+      "exitGate": "慢消费者/不flush/断网重连回归在无覆盖版本通过后移除两个补丁"
+    },
+    {
+      "path": "packages/api/session-controller",
+      "purpose": "保留已见事件并以有限退避重开会话事件流，释放时取消定时器",
+      "files": [
+        "src/client/sessions/session.ts"
+      ],
+      "mode": "rewrite",
+      "exitPriority": 1,
+      "replacement": "上游 session stream 恢复机制",
+      "exitGate": "历史不消失、异常恢复和已释放会话不复活测试通过后删除补丁"
+    }
+  ],
+  "rootFiles": [],
+  "excludedBuildTransforms": [
+    {
+      "owner": "prepare-runtime.mjs",
+      "scope": "tsconfig.base.json 源码路径映射、构建产物投影和原生addon准备",
+      "reason": "构建装配变换，单独受prepare-runtime与workspace-source-paths测试约束，不属于apply.mjs源码覆盖"
+    },
+    {
+      "owner": "brand-web.mjs",
+      "scope": "web dist图标、标题与PWA manifest",
+      "reason": "构建产物品牌化，受overlay品牌测试约束，不改上游源码"
+    }
+  ]
+}

@@ -52,11 +52,14 @@ import sys
 SELF = os.path.abspath(__file__)
 
 PREPARE_RE = re.compile(r"corepack\s+prepare\b")
-INSTALL_RE = re.compile(r"corepack\s+install\s+(?:--global|-g|--activate)\s+pnpm@([^\s\"'\\]+)")
+INSTALL_RE = re.compile(r"corepack(?:\.cmd)?\"?\s+install\s+(?:--global|-g|--activate)\s+pnpm@([^\s\"'\\]+)")
 ENABLE_RE = re.compile(r"corepack\s+enable\b")
 # 只认 shell 形式的 export：TS 里那个 `COREPACK_ENABLE_PROJECT_SPEC: '0'`（plugins.ts）是给
 # 子进程的 env，它对应的默认版本在镜像的 Dockerfile 里，不在同一个文件——用同文件判据会误报。
-EXPORT_PROJECT_SPEC_RE = re.compile(r"^\s*export\s+COREPACK_ENABLE_PROJECT_SPEC=0\b", re.MULTILINE)
+EXPORT_PROJECT_SPEC_RE = re.compile(
+    r'^\s*(?:export\s+COREPACK_ENABLE_PROJECT_SPEC=0\b|set\s+"?COREPACK_ENABLE_PROJECT_SPEC=0"?)',
+    re.MULTILINE | re.IGNORECASE,
+)
 PACKAGE_MANAGER_RE = re.compile(r'"packageManager"\s*:\s*"pnpm@([^"]+)"')
 
 MAX_BYTES = 1 << 20  # 判据文件都是文本；1MB 以上的不当判据读，避免把二进制拖进来

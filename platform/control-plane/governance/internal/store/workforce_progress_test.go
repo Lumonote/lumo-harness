@@ -3,23 +3,48 @@ package store
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/lumo-harness/platform/governance/internal/domain"
 )
 
+// Measure only the in-process aggregation of already authorized items. This is
+// independent of PostgreSQL, OPA and network latency.
+func BenchmarkWorkforcePage10k(b *testing.B) {
+	items := make([]domain.WorkforceProgressItem, 10000)
+	for i := range items {
+		items[i].Task = domain.DelegatedTask{ID: strconv.Itoa(i), State: domain.DelegationRunning, AssigneeWorkerID: "user:a"}
+		if i%2 == 0 {
+			items[i].Task.AssigneeWorkerID = "agent:b"
+		}
+		items[i].Health.Blocked = i%3 == 0
+	}
+	filter := domain.WorkforceProgressFilter{WorkerKind: "all", Risk: "all"}
+	after := func(t domain.DelegatedTask) bool { return len(t.ID) == 4 }
+	encode := func(t domain.DelegatedTask) string { return t.ID }
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		page := BuildWorkforceProgressPage(items, filter, 50, after, encode)
+		if page.Summary.Total != len(items) || page.ByWorkerKind["agent"].Total != 5000 || page.NextCursor != "1049" {
+			b.Fatal("incorrect count or continuation")
+		}
+	}
+}
+
 func TestWorkforceFullSummaryFiltersAndCursor(t *testing.T) {
 	now := time.Now().UTC()
 	items := []domain.WorkforceProgressItem{}
 	for i, id := range []string{"newest", "middle", "oldest"} {
-		task := domain.DelegatedTask{ID: id, Title: id, CreatedAt: now.Add(-time.Duration(i) * time.Minute), State: domain.DelegationRunning, BusinessState: domain.BusinessExecuting, AssigneeWorkerID: "user:alice"}
+		task := domain.DelegatedTask{ID: id, Title: id, ProjectID: "project-a", CreatedAt: now.Add(-time.Duration(i) * time.Minute), State: domain.DelegationRunning, BusinessState: domain.BusinessExecuting, AssigneeWorkerID: "user:alice"}
 		if i == 1 {
 			task.AssigneeWorkerID = "agent:researcher"
 		}
 		items = append(items, domain.WorkforceProgressItem{Task: task, Progress: &domain.TaskProgress{Status: "at_risk", Summary: "Review required"}})
 	}
-	filter := domain.WorkforceProgressFilter{Query: " REVIEW ", Risk: "at_risk", WorkerKind: "all"}
+	filter := domain.WorkforceProgressFilter{Query: " REVIEW ", Risk: "at_risk", WorkerKind: "all", ProjectID: " project-a "}
 	filter.Normalize()
 	after, encode, err := WorkforceProgressCursor("realm", "alice", "mine", filter, "")
 	if err != nil {
@@ -52,6 +77,10 @@ func TestWorkforceFullSummaryFiltersAndCursor(t *testing.T) {
 	after, encode, _ = WorkforceProgressCursor("realm", "alice", "mine", filter, "")
 	if page := BuildWorkforceProgressPage(items, filter, 50, after, encode); page.Summary.Total != 1 || page.Items[0].Task.ID != "middle" {
 		t.Fatalf("agent filter: %+v", page)
+	}
+	filter.ProjectID = "project-b"
+	if page := BuildWorkforceProgressPage(items, filter, 50, func(domain.DelegatedTask) bool { return true }, func(domain.DelegatedTask) string { return "" }); page.Summary.Total != 0 || len(page.Items) != 0 {
+		t.Fatalf("project filter crossed project boundary: %+v", page)
 	}
 }
 

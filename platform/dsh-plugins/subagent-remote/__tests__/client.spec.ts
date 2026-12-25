@@ -47,6 +47,14 @@ describe('subagent-remote scheduler client', () => {
     }
   })
 
+  it.each([
+    { attempt: 3 }, { state: 'ABORTED' }, { node_id: 'other' }, { realm: 'other' }, { task_id: 'other' },
+  ])('does not accept HTTP 200 for a mismatched terminal receipt %j', async patch => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ task_id: 'child-1', realm: 'realm-a', attempt: 2, node_id: 'node-1', state: 'COMPLETED', ...patch })))
+    await expect(postTerminalState({ base: 'http://scheduler', realm: 'realm-a', childId: 'child-1', state: 'COMPLETED', attempt: 2, nodeId: 'node-1' }))
+      .rejects.toMatchObject({ code: 'RESULT_NOT_CONFIRMED' })
+  })
+
   it.each(['ABORTED', 'FAILED', 'COMPLETED', 'CANCELLING'])('rejects a replayed terminal or cancelling 201 placement: %s', async state => {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ node_id: 'node-1', attempt: 1, state }, { status: 201 })))
     await expect(postPlacement({ base: 'http://scheduler', realm: 'realm-a', childId: 'child' }))

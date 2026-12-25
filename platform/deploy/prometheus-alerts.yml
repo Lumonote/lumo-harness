@@ -109,6 +109,28 @@ groups:
 
       # ── P2：值班处理 ──────────────────────────────────────────────────────
 
+      # Governance replicas observe the same durable queue. Use max to
+      # deduplicate, then measure change over time on the shared gauge.
+      - alert: LumoProjectDeliveryBacklog
+        expr: |
+          max(lumo_governance_delivery_oldest_seconds) >= 300
+          or max(lumo_governance_delivery_expired_leases) > 0
+          or (delta((max(lumo_governance_delivery_pending))[10m:30s]) > 0
+              and max(lumo_governance_delivery_deferred) > 0)
+        for: 2m
+        labels:
+          class: queue_backlog
+          # Shared queue escalation, independent from scheduler backlog.
+          tier: P2
+          severity: warning
+        annotations:
+          summary: "项目派单长时间等待、租约逾期或重试积压持续增长"
+          description: >-
+            查看 Governance 的待投递量、最旧等待秒数和租约。按项目运行
+            project-acceptance.py --execute --only operations，传入实际 --replicas、
+            --delivery-max 和 --max-pending 预算，追踪失败运行。
+            核对调度器回执与当前执行节点，避免盲目重派。
+
       - alert: LumoClusterHasNoHealthyNode
         # 「这个集群还有排队任务，但一个健康节点都没有」——只有这一种形态是可操作的。
         #

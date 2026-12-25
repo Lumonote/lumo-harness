@@ -9,7 +9,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
-import * as NativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import { afterEach, expect, it, vi } from 'vitest'
 import * as Control from '../src/index.ts'
@@ -43,7 +43,7 @@ createInterface({input:process.stdin}).on('line',line=>{
   } })
   // 上游 SystemPrompt 必填注入 sessionProjections；本套件不组合提示词，仅需注册可用。
   ctx.provide('sessionProjections', { register: async () => ({ stateOf: () => undefined }) } as never)
-  await ctx.plugin(SystemPrompt); await ctx.plugin(Tools); await ctx.plugin(NativeExecutor)
+  await ctx.plugin(SystemPrompt); await ctx.plugin(Tools); await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(Registry); await ctx.plugin(Control, { lockFile: join(folder, 'desktop') })
   const provider = await ctx.plugin({ name: 'windows-process-fixture', inject, apply: (ctx: Context) => mountWindowsProvider(ctx, runtime) })
   const owner = { id: 'agent-a', options: { provider: 'fixture', model: 'vision' }, session: { id: 'session-a', requestHeader: () => undefined } } as unknown as Agent

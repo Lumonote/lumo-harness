@@ -17,7 +17,14 @@ import (
 
 func seedReviewExecution(t *testing.T, s *Store, id, agent, model string, closed bool) domain.TaskResult {
 	t.Helper()
+	ensureTaskTransitionTestAuthority(t, s)
 	ctx := context.Background()
+	if _, err := s.pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS projects(id TEXT,realm TEXT,status TEXT); CREATE TABLE IF NOT EXISTS project_members(project_id TEXT,user_id TEXT);
+INSERT INTO projects SELECT 'project','realm','active' WHERE NOT EXISTS(SELECT 1 FROM projects WHERE id='project');
+INSERT INTO project_members SELECT 'project','manager' WHERE NOT EXISTS(SELECT 1 FROM project_members WHERE project_id='project' AND user_id='manager');
+INSERT INTO project_members SELECT 'project','employee' WHERE NOT EXISTS(SELECT 1 FROM project_members WHERE project_id='project' AND user_id='employee')`); err != nil {
+		t.Fatal(err)
+	}
 	connectors := `[]`
 	if !closed {
 		connectors = `["external"]`

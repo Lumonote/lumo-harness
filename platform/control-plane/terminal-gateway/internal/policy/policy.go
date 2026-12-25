@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,13 +39,18 @@ type CredentialKey struct {
 type ControlClaim struct {
 	SessionRef string
 	Claimant   string
+	TerminalID string
+	Challenge  string
+	IssuedAt   int64 // Unix seconds
 	CredentialKey
 	Signature string // HMAC-SHA256 over canonical payload，密钥为签名密钥
 }
 
 // canonical 规范载荷：参与签名的字段按固定顺序拼接，避免 JSON 字段顺序歧义导致验签不稳。
 func (c ControlClaim) canonical() string {
-	return strings.Join([]string{c.SessionRef, c.Claimant, c.Realm, c.Role, c.User}, "|")
+	// An unambiguous tuple even when user-provided names include separators.
+	b, _ := json.Marshal([]string{"claim_control.v2", c.SessionRef, c.TerminalID, c.Claimant, c.Realm, c.Role, c.User, c.Challenge, strconv.FormatInt(c.IssuedAt, 10)})
+	return string(b)
 }
 
 // Sign 用给定密钥计算签名（供客户端/测试；服务端只验不签）。
@@ -100,14 +106,19 @@ func (a *Authorizer) AuthorizeControlClaim(ctx context.Context, c ControlClaim) 
 	if !hmac.Equal([]byte(expected), []byte(c.Signature)) {
 		return Decision{Reason: "控制权声明签名校验失败"}, nil
 	}
+	now := time.Now().Unix()
+	if c.Challenge == "" || c.TerminalID == "" || c.IssuedAt < now-60 || c.IssuedAt > now+5 {
+		return Decision{Reason: "控制权声明已过期或缺少连接凭据"}, nil
+	}
 	if a.eval == nil {
 		return Decision{Reason: "OPA 未配置：敏感动作默认拒绝（fail-closed）"}, nil
 	}
 	dec, err := a.eval.Evaluate(ctx, map[string]any{
-		"credential_key": map[string]string{"realm": c.Realm, "role": c.Role},
+		"credential_key": map[string]string{"realm": c.Realm, "role": c.Role, "user": c.User},
 		"action":         "claim_control",
 		"session_ref":    c.SessionRef,
 		"claimant":       c.Claimant,
+		"terminal_id":    c.TerminalID,
 	})
 	if err != nil {
 		// OPA 抖动：绝不能因为策略引擎不可达就放行。

@@ -68,7 +68,7 @@ func (s *PgSource) Aggregate(ctx context.Context, fromDay, toDay, projectID stri
 
 // AggregateTokens reads only llm.tokens rows and returns daily totals plus the top dimensions.
 // The repeatable-read transaction keeps all four result sets on one ledger snapshot.
-func (s *PgSource) AggregateTokens(ctx context.Context, fromDay, toDay string) (TokenUsageAggregates, error) {
+func (s *PgSource) AggregateTokens(ctx context.Context, fromDay, toDay, realm string) (TokenUsageAggregates, error) {
 	from, _, err := DayBounds(fromDay)
 	if err != nil {
 		return TokenUsageAggregates{}, err
@@ -96,11 +96,11 @@ func (s *PgSource) AggregateTokens(ctx context.Context, fromDay, toDay string) (
 		       COALESCE(SUM(ledger.cost_usd), 0)::float8 AS cost_usd
 		  FROM generate_series($2::timestamptz, $3::timestamptz - interval '1 day', interval '1 day') AS days(day)
 		  LEFT JOIN usage_ledger AS ledger
-		    ON ledger.cost_type = 'llm.tokens'
+		    ON ledger.cost_type = 'llm.tokens' AND ($4::text = '' OR ledger.realm = $4)
 		   AND ledger.ts >= days.day
 		   AND ledger.ts < days.day + interval '1 day'
 		 GROUP BY days.day
-		 ORDER BY days.day`, ReportingLocation.String(), from, toEnd)
+		 ORDER BY days.day`, ReportingLocation.String(), from, toEnd, realm)
 	if err != nil {
 		return TokenUsageAggregates{}, fmt.Errorf("analytics: token 日聚合失败: %w", err)
 	}
@@ -123,10 +123,10 @@ func (s *PgSource) AggregateTokens(ctx context.Context, fromDay, toDay string) (
 		       COALESCE(SUM(tokens), 0)::bigint AS tokens,
 		       COALESCE(SUM(cost_usd), 0)::float8 AS cost_usd
 		  FROM usage_ledger
-		 WHERE cost_type = 'llm.tokens' AND ts >= $1 AND ts < $2
+		 WHERE cost_type = 'llm.tokens' AND ts >= $1 AND ts < $2 AND ($3::text = '' OR realm = $3)
 		 GROUP BY 1
 		 ORDER BY tokens DESC, cost_usd DESC, model ASC
-		 LIMIT 10`, from, toEnd)
+		 LIMIT 10`, from, toEnd, realm)
 	if err != nil {
 		return TokenUsageAggregates{}, fmt.Errorf("analytics: token 模型聚合失败: %w", err)
 	}
@@ -149,10 +149,10 @@ func (s *PgSource) AggregateTokens(ctx context.Context, fromDay, toDay string) (
 		       COALESCE(SUM(tokens), 0)::bigint AS tokens,
 		       COALESCE(SUM(cost_usd), 0)::float8 AS cost_usd
 		  FROM usage_ledger
-		 WHERE cost_type = 'llm.tokens' AND ts >= $1 AND ts < $2
+		 WHERE cost_type = 'llm.tokens' AND ts >= $1 AND ts < $2 AND ($3::text = '' OR realm = $3)
 		 GROUP BY user_id
 		 ORDER BY tokens DESC, cost_usd DESC, user_id ASC
-		 LIMIT 10`, from, toEnd)
+		 LIMIT 10`, from, toEnd, realm)
 	if err != nil {
 		return TokenUsageAggregates{}, fmt.Errorf("analytics: token 用户聚合失败: %w", err)
 	}
@@ -175,10 +175,10 @@ func (s *PgSource) AggregateTokens(ctx context.Context, fromDay, toDay string) (
 		       COALESCE(SUM(tokens), 0)::bigint AS tokens,
 		       COALESCE(SUM(cost_usd), 0)::float8 AS cost_usd
 		  FROM usage_ledger
-		 WHERE cost_type = 'llm.tokens' AND ts >= $1 AND ts < $2
+		 WHERE cost_type = 'llm.tokens' AND ts >= $1 AND ts < $2 AND ($3::text = '' OR realm = $3)
 		 GROUP BY project_id
 		 ORDER BY tokens DESC, cost_usd DESC, project_id ASC
-		 LIMIT 10`, from, toEnd)
+		 LIMIT 10`, from, toEnd, realm)
 	if err != nil {
 		return TokenUsageAggregates{}, fmt.Errorf("analytics: token 项目聚合失败: %w", err)
 	}

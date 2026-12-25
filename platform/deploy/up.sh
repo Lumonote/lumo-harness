@@ -17,6 +17,7 @@ usage() {
   echo "local is the Rust desktop shape; run: pnpm --dir platform desktop:dev" >&2
   echo "example: $0 cluster -d --build   (two per-cluster bundle containers)" >&2
   echo "full topology: LUMO_CLUSTER_TOPOLOGY=full $0 cluster -d --build" >&2
+  echo "single worker: LUMO_CLUSTER_TOPOLOGY=single $0 cluster -d --build" >&2
   echo "extra additive compose files: LUMO_COMPOSE_EXTRA_FILES=a.yml:b.yml $0 cluster -d" >&2
   exit 64
 }
@@ -95,7 +96,11 @@ done
 guard_legacy_compose_projects
 warn_legacy_cluster_storage
 
-compose_args=(-f "$script_dir/compose.shared.yml" -f "$script_dir/compose.control-plane.bundle.yml" -f "$script_dir/compose.$shape.yml")
+compose_args=()
+if [[ -n "${LUMO_ENV_FILE:-}" ]]; then
+  compose_args+=(--env-file "$LUMO_ENV_FILE")
+fi
+compose_args+=(-f "$script_dir/compose.shared.yml" -f "$script_dir/compose.control-plane.bundle.yml" -f "$script_dir/compose.$shape.yml")
 if [[ "$shape" == "cluster" ]]; then
   cluster_topology="${LUMO_CLUSTER_TOPOLOGY:-compact}"
   case "$cluster_topology" in
@@ -105,8 +110,11 @@ if [[ "$shape" == "cluster" ]]; then
     full)
       compose_args+=(--profile cluster-full)
       ;;
+    single)
+      compose_args+=(-f "$script_dir/compose.cluster.single.yml")
+      ;;
     *)
-      echo "error: LUMO_CLUSTER_TOPOLOGY 只能是 compact|full" >&2
+      echo "error: LUMO_CLUSTER_TOPOLOGY 只能是 compact|full|single" >&2
       exit 64
       ;;
   esac

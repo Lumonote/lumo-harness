@@ -16,6 +16,7 @@ import (
 	"github.com/lumo-harness/platform/connector-gateway/internal/breaker"
 	"github.com/lumo-harness/platform/connector-gateway/internal/credentials"
 	"github.com/lumo-harness/platform/connector-gateway/internal/domain"
+	"github.com/lumo-harness/platform/connector-gateway/internal/effects"
 	"github.com/lumo-harness/platform/connector-gateway/internal/gateway"
 	"github.com/lumo-harness/platform/connector-gateway/internal/owned"
 	"github.com/lumo-harness/platform/connector-gateway/internal/policy"
@@ -57,7 +58,7 @@ func TestOwnedConnectorExactConsentAndUnknownOutcome(t *testing.T) {
  INSERT INTO session_execution_leases VALUES('s','r','n','p','process',1,1,'writer',clock_timestamp()+interval '1 minute')`); err != nil {
 		t.Fatal(err)
 	}
-	if err := reg.Upsert(ctx, domain.Connector{ID: "issues", Realm: "r", Name: "Issues", Protocol: domain.ProtocolREST, BaseURL: up.URL, Auth: domain.Auth{Kind: domain.AuthNone}, Roles: []string{"operator"}, Enabled: true, Egress: domain.Egress{AllowPrivateNetwork: true}, Operations: map[string]domain.Operation{"create": {Name: "create", Method: "POST", Path: "/create", Write: true}, "high": {Name: "high", Method: "POST", Path: "/high", Write: true, Sensitivity: "high"}}}); err != nil {
+	if err := reg.Upsert(ctx, domain.Connector{ID: "issues", Realm: "r", Name: "Issues", Protocol: domain.ProtocolREST, BaseURL: up.URL, Auth: domain.Auth{Kind: domain.AuthNone}, Roles: []string{"operator"}, Enabled: true, Egress: domain.Egress{AllowPrivateNetwork: true}, Operations: map[string]domain.Operation{"create": {Name: "create", Method: "POST", Path: "/create", Write: true}, "cancel": {Name: "cancel", Method: "POST", Path: "/cancel", Write: true, Compensates: "create", InputSchema: json.RawMessage(`{"type":"object","properties":{"resourceId":{"type":"string"}},"required":["resourceId"],"additionalProperties":false}`)}, "high": {Name: "high", Method: "POST", Path: "/high", Write: true, Sensitivity: "high"}}}); err != nil {
 		t.Fatal(err)
 	}
 	gov := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -84,11 +85,11 @@ func TestOwnedConnectorExactConsentAndUnknownOutcome(t *testing.T) {
 	if err := store.Init(ctx); err != nil {
 		t.Fatal(err)
 	}
-	authority, err := owned.NewAuthority(store, gov.URL, "service-secret", []owned.Grant{{Realm: "r", ProjectID: "p", ConnectorID: "issues", Operation: "create"}, {Realm: "r", ProjectID: "p", ConnectorID: "issues", Operation: "high"}})
+	authority, err := owned.NewAuthority(store, gov.URL, "service-secret", []owned.Grant{{Realm: "r", ProjectID: "p", ConnectorID: "issues", Operation: "create"}, {Realm: "r", ProjectID: "p", ConnectorID: "issues", Operation: "cancel"}, {Realm: "r", ProjectID: "p", ConnectorID: "issues", Operation: "high"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	gw := gateway.New(gateway.Options{Registry: reg, Creds: credentials.NewEnvStore("NO_"), Policy: policy.DefaultRules(), Limiter: ratelimit.New(&fakeScripter{allow: 99}), Breakers: breaker.NewGroup(breaker.DefaultConfig()), Audit: audit.NewPg(pool), Logger: discardLogger()})
+	gw := gateway.New(gateway.Options{Registry: reg, Effects: effects.New(pool), Creds: credentials.NewEnvStore("NO_"), Policy: policy.DefaultRules(), Limiter: ratelimit.New(&fakeScripter{allow: 99}), Breakers: breaker.NewGroup(breaker.DefaultConfig()), Audit: audit.NewPg(pool), Logger: discardLogger()})
 	ts := httptest.NewServer(server.New(server.Options{Gateway: gw, Registry: reg, Owned: authority, Auth: testAuth{}}).Routes())
 	defer ts.Close()
 	call := func(action string, input map[string]any) (int, string) {
@@ -152,10 +153,88 @@ func TestOwnedConnectorExactConsentAndUnknownOutcome(t *testing.T) {
 	if status, _ = execute(unknown); status != 409 {
 		t.Fatal("unknown replayed", status)
 	}
+	if status, body = call("inspect", map[string]any{"receipt_id": unknown.ID}); status != 200 || !strings.Contains(body, `"state":"unknown"`) {
+		t.Fatalf("inspect unknown %d %s", status, body)
+	}
+	var inspected struct {
+		Execution effects.Record `json:"execution"`
+	}
+	if err = json.Unmarshal([]byte(body), &inspected); err != nil || inspected.Execution.ID == "" {
+		t.Fatal(body, err)
+	}
+	compensation := map[string]any{"connector_id": "issues", "invocation": map[string]any{"operation": "cancel", "compensates": inspected.Execution.ID, "body": map[string]any{"resourceId": "item-1"}}}
+	if status, _ = call("prepare", compensation); status != 403 {
+		t.Fatal("compensation prepared without evidence", status)
+	}
+	if status, body = call("investigate", map[string]any{"receipt_id": unknown.ID, "investigation": map[string]any{"outcome": "effect_confirmed", "evidence": "provider-ticket:1", "note": "Confirmed resource exists", "resourceId": "item-1"}}); status != 200 || !strings.Contains(body, `"resourceId":"item-1"`) {
+		t.Fatalf("investigate unknown %d %s", status, body)
+	}
+	if status, _ = execute(unknown); status != 409 {
+		t.Fatal("investigation unlocked owned receipt", status)
+	}
+	status, body = call("prepare", compensation)
+	var pendingCompensation struct {
+		Receipt owned.Receipt `json:"receipt"`
+	}
+	if status != 200 || json.Unmarshal([]byte(body), &pendingCompensation) != nil || pendingCompensation.Receipt.ID == "" || pendingCompensation.Receipt.ID == unknown.ID {
+		t.Fatalf("new compensation consent %d %s", status, body)
+	}
+	if status, _ = execute(pendingCompensation.Receipt); status != 409 || calls.Load() != 2 {
+		t.Fatal("compensation ran without new consent", status, calls.Load())
+	}
+	fail.Store(false)
+	compensationReceipt := decide(pendingCompensation.Receipt)
+	if status, body = execute(compensationReceipt); status != 200 || calls.Load() != 3 {
+		t.Fatalf("approved compensation %d %s calls %d", status, body, calls.Load())
+	}
+	if status, _ = execute(compensationReceipt); status != 409 || calls.Load() != 3 {
+		t.Fatal("compensation receipt replayed", status, calls.Load())
+	}
+	if status, body = call("inspect", map[string]any{"receipt_id": unknown.ID}); status != 200 || !strings.Contains(body, `"state":"unknown"`) {
+		t.Fatalf("compensation rewrote original %d %s", status, body)
+	}
 	if status, _ = call("prepare", map[string]any{"connector_id": "issues", "invocation": map[string]any{"operation": "high"}}); status != 403 {
 		t.Fatal("high write bypassed independent admin", status)
 	}
 	revoked.Store(true)
+	// Crash after consent consumption must leave an inspectable, non-replayable
+	// reservation even if the process never reaches Gateway.Claim.
+	revoked.Store(false)
+	crashed := decide(prepare())
+	crashScope := owned.Scope{Realm: "r", UserID: "alice", ProjectID: "p", SessionRef: "s", NodeID: "n", ProcessID: "process", NodeFence: 1, WriterHolder: "writer", FencingToken: 1}
+	consumed, err := store.Consume(ctx, crashScope, crashed.ID, crashed.Digest, crashed.Revision)
+	if err != nil || consumed.ExecutionID == "" || consumed.DispatchToken == "" {
+		t.Fatal(consumed, err)
+	}
+	if raw, _ := json.Marshal(consumed); strings.Contains(string(raw), consumed.DispatchToken) {
+		t.Fatal("dispatch token leaked")
+	}
+	if _, err = pool.Exec(ctx, `UPDATE owned_connector_receipts SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1`, crashed.ID); err != nil {
+		t.Fatal(err)
+	}
+	if status, body = call("inspect", map[string]any{"receipt_id": crashed.ID}); status != 200 || !strings.Contains(body, `"state":"unknown"`) {
+		t.Fatalf("lost reserved execution: %d %s", status, body)
+	}
+	page, queueErr := effects.New(pool).Unresolved(ctx, domain.Caller{Realm: "r", UserID: "alice", ProjectID: "p", SessionID: "s", AgentID: "lumo-user-session", ComponentID: "user-auth"}, "", 100)
+	foundCrash := false
+	for _, item := range page.Items {
+		if item.ID == consumed.ExecutionID && item.State == "unknown" {
+			foundCrash = true
+		}
+	}
+	if queueErr != nil || !foundCrash {
+		t.Fatal("crashed receipt missing from unresolved queue", page, queueErr)
+	}
+	if status, body = call("investigate", map[string]any{"receipt_id": crashed.ID, "investigation": map[string]any{"outcome": "inconclusive", "evidence": "crash-report:1", "note": "Dispatch may not have started"}}); status != 200 {
+		t.Fatalf("lost investigation: %d %s", status, body)
+	}
+	if status, _ = execute(crashed); status != 409 || calls.Load() != 3 {
+		t.Fatal("crashed receipt replayed", status, calls.Load())
+	}
+	revoked.Store(true)
+	if status, _ = call("inspect", map[string]any{"receipt_id": unknown.ID}); status != 403 {
+		t.Fatal("revoked receipt visibility", status)
+	}
 	if status, _ = call("list", map[string]any{}); status != 403 {
 		t.Fatal("revoked login", status)
 	}

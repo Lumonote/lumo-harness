@@ -15,6 +15,44 @@ import (
 	"time"
 )
 
+type inProcessTransport struct {
+	handler http.Handler
+	delay   time.Duration
+	started *atomic.Bool
+}
+
+func (tr inProcessTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if tr.started != nil {
+		tr.started.Store(true)
+	}
+	if tr.delay > 0 {
+		select {
+		case <-time.After(tr.delay):
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		}
+	}
+	rec := httptest.NewRecorder()
+	incoming := httptest.NewRequest(req.Method, req.URL.RequestURI(), req.Body).WithContext(req.Context())
+	incoming.Header = req.Header.Clone()
+	tr.handler.ServeHTTP(rec, incoming)
+	return rec.Result(), nil
+}
+
+type failingTransport struct{}
+
+func (failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("connection refused")
+}
+func localPolicyClient(handler http.Handler) *http.Client {
+	return &http.Client{Transport: inProcessTransport{handler: handler}}
+}
+func localAuthorizer(client *http.Client, path string) *Authorizer {
+	a := New("http://opa.test", path)
+	a.client = client
+	return a
+}
+
 func req() Request {
 	return Request{
 		Command:       "abort",
@@ -78,14 +116,13 @@ func TestNilAuthorizerDoesNotPanic(t *testing.T) {
 // 如果这里返回了错误，调用方会把一次**正常**的策略拒绝映射成 503，客户端就会重试——
 // 而重试一百次结果都一样。拒绝要表现成拒绝。
 func TestDenialIsNotUnavailable(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	client := localPolicyClient(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"result": map[string]any{"allow": false, "reason": "role operator 不能在 realm dev 上 abort"},
 		})
 	}))
-	defer srv.Close()
 
-	decision, err := New(srv.URL, "").Authorize(context.Background(), req())
+	decision, err := localAuthorizer(client, "").Authorize(context.Background(), req())
 	if err != nil {
 		t.Fatalf("策略判定不允许时不应报错（它不是「拿不到判定」），实际 %v", err)
 	}
@@ -98,15 +135,44 @@ func TestDenialIsNotUnavailable(t *testing.T) {
 }
 
 // TestAllowIsReturned 正向：放行路径也要有断言，否则「永远拒绝」也能让上面几条通过。
+func TestExplicitSessionOwnerIsRequired(t *testing.T) {
+	for _, owners := range [][]string{nil, {"u-9"}, {"u-7"}} {
+		client := localPolicyClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var envelope struct {
+				Input map[string]any `json:"input"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&envelope)
+			allowed := false
+			if owners, ok := envelope.Input["sessionOwners"].([]any); ok {
+				for _, owner := range owners {
+					if owner == envelope.Input["actor"] {
+						allowed = true
+					}
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"allow": allowed}})
+		}))
+		request := req()
+		request.Principal.SessionOwners = owners
+		decision, err := localAuthorizer(client, "").Authorize(context.Background(), request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := len(owners) == 1 && owners[0] == "u-7"
+		if decision.Allowed != want {
+			t.Fatalf("actor u-7 owners=%v allowed=%v want=%v", owners, decision.Allowed, want)
+		}
+	}
+}
+
 func TestAllowIsReturned(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	client := localPolicyClient(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"result": map[string]any{"allow": true},
 		})
 	}))
-	defer srv.Close()
 
-	decision, err := New(srv.URL, "").Authorize(context.Background(), req())
+	decision, err := localAuthorizer(client, "").Authorize(context.Background(), req())
 	if err != nil {
 		t.Fatalf("放行路径不应报错: %v", err)
 	}
@@ -136,13 +202,12 @@ func TestEngineFailuresAreAllUnavailable(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			client := localPolicyClient(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(tc.body))
 			}))
-			defer srv.Close()
 
-			decision, err := New(srv.URL, "").Authorize(context.Background(), req())
+			decision, err := localAuthorizer(client, "").Authorize(context.Background(), req())
 			if !errors.Is(err, ErrUnavailable) {
 				t.Fatalf("必须归为 ErrUnavailable，实际 err=%v decision=%+v", err, decision)
 			}
@@ -157,11 +222,8 @@ func TestEngineFailuresAreAllUnavailable(t *testing.T) {
 
 // TestUnreachableEngineIsUnavailable 连不上（端口没人听）也必须归为不可用。
 func TestUnreachableEngineIsUnavailable(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	url := srv.URL
-	srv.Close() // 关掉，制造连接被拒
-
-	_, err := New(url, "").Authorize(context.Background(), req())
+	client := &http.Client{Transport: failingTransport{}}
+	_, err := localAuthorizer(client, "").Authorize(context.Background(), req())
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("连接被拒必须归为 ErrUnavailable，实际 %v", err)
 	}
@@ -172,23 +234,11 @@ func TestUnreachableEngineIsUnavailable(t *testing.T) {
 // 这一条的价值不在超时本身，而在「超时之后走的是哪条路」——如果它落进放行分支，
 // 那么一个卡住的 OPA 就等于一个全开的授权面。
 func TestSlowEngineIsUnavailable(t *testing.T) {
-	release := make(chan struct{})
 	var called atomic.Bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		called.Store(true)
-		select {
-		case <-release:
-		case <-r.Context().Done():
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"allow": true}})
-	}))
-	defer srv.Close()
-	defer close(release)
+	client := &http.Client{Transport: inProcessTransport{delay: 150 * time.Millisecond, started: &called}}
+	authorizer := localAuthorizer(client, "")
 
-	authorizer := New(srv.URL, "")
-	authorizer.client = &http.Client{Timeout: 80 * time.Millisecond}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
 	defer cancel()
 	decision, err := authorizer.Authorize(ctx, req())
 	if !errors.Is(err, ErrUnavailable) {
@@ -208,13 +258,12 @@ func TestSlowEngineIsUnavailable(t *testing.T) {
 // 策略——而那套策略对「command/sessionRef」这些字段一无所知，很可能返回 allow。
 func TestDefaultPathIsServiceSpecific(t *testing.T) {
 	var got atomic.Value
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	client := localPolicyClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got.Store(r.URL.Path)
 		_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"allow": true}})
 	}))
-	defer srv.Close()
 
-	if _, err := New(srv.URL, "").Authorize(context.Background(), req()); err != nil {
+	if _, err := localAuthorizer(client, "").Authorize(context.Background(), req()); err != nil {
 		t.Fatalf("报错: %v", err)
 	}
 	path, _ := got.Load().(string)
@@ -223,7 +272,7 @@ func TestDefaultPathIsServiceSpecific(t *testing.T) {
 	}
 
 	// 自定义路径要生效（部署侧可能按团队约定改名）。
-	if _, err := New(srv.URL, "/custom/ctl/").Authorize(context.Background(), req()); err != nil {
+	if _, err := localAuthorizer(client, "/custom/ctl/").Authorize(context.Background(), req()); err != nil {
 		t.Fatalf("报错: %v", err)
 	}
 	path, _ = got.Load().(string)
@@ -308,7 +357,7 @@ func TestInputCoversKeysReadByDeployedPolicy(t *testing.T) {
 	// 计数守卫：抽取器一旦失效（正则改坏、文件被换成别的东西），它就退化成「没有发现
 	// 缺失」——而「没发现」与「真的都对」在输出上长得一样。下面这几个键是 allow 规则
 	// 的判据，少任何一个都意味着放行条件被削弱，属于必须显式改这份清单的改动。
-	for _, required := range []string{"command", "sessionRef", "realm", "role", "actor"} {
+	for _, required := range []string{"command", "sessionRef", "realm", "role", "actor", "sessionOwners"} {
 		if !keys[required] {
 			t.Fatalf("没有从 rego 代码里抽到 input.%s —— 抽取失效，或者授权判据被删了一项"+
 				"（两者都必须停下来看一眼）。抽到的是 %v", required, sortedKeys(keys))

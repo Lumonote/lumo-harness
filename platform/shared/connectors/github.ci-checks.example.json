@@ -1,0 +1,36 @@
+{
+  "id": "github-ci-checks",
+  "realm": "default",
+  "name": "GitHub 交付检查（只读）",
+  "protocol": "rest",
+  "baseUrl": "https://api.github.com",
+  "auth": {
+    "kind": "bearer",
+    "credentialRef": "secret/data/lumo/connectors/github-ci-checks/access-token"
+  },
+  "operations": {
+    "get_ci_checks": {
+      "name": "get_ci_checks",
+      "adapter": "github-ci-checks",
+      "method": "GET",
+      "path": "/repos/{owner}/{repo}/pulls/{pull_number}",
+      "allowedQuery": ["workflow_id", "candidate_kind"],
+      "write": false,
+      "sensitivity": "low"
+    }
+  },
+  "limits": {
+    "requestsPerMinute": 120,
+    "burst": 41,
+    "timeoutMs": 15000,
+    "maxRequestBytes": 4096,
+    "maxResponseBytes": 2097152
+  },
+  "egress": {
+    "allowedHosts": ["api.github.com"],
+    "allowPrivateNetwork": false
+  },
+  "roles": ["manager", "dept_manager", "operator", "realm_admin", "admin", "platform_admin"],
+  "enabled": true,
+  "version": 1
+}

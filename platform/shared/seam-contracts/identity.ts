@@ -31,10 +31,14 @@ export interface IdentityAssertionConfig {
   audience: string
   /** A deployment-managed HMAC secret of at least 32 bytes. */
   secret: string
+  kid?: string
+  /** Verification only, to allow a bounded rolling replacement of the signer. */
+  previous?: { secret: string; kid?: string }
 }
 
 interface IdentityAssertion extends IdentityClaims {
   aud: string
+  kid?: string
   exp: number
 }
 
@@ -53,7 +57,17 @@ export function assertIdentityAssertionConfig(config: IdentityAssertionConfig): 
   if (!ID_PATTERN.test(config.audience)) {
     throw new IdentityAssertionError('identity assertion audience is invalid')
   }
-  if (Buffer.byteLength(config.secret, 'utf8') < 32) {
+  if (config.kid !== undefined && !ID_PATTERN.test(config.kid)) {
+    throw new IdentityAssertionError('identity assertion kid is invalid')
+  }
+  if (config.previous) {
+    const { kid, secret } = config.previous
+    if (!config.kid || kid === config.kid || secret === config.secret) {
+      throw new IdentityAssertionError('identity assertion rotation requires distinct keys and a current kid')
+    }
+    assertIdentityAssertionConfig({ audience: config.audience, kid, secret })
+  }
+  if (typeof config.secret !== 'string' || Buffer.byteLength(config.secret, 'utf8') < 32) {
     throw new IdentityAssertionError('identity assertion secret must contain at least 32 bytes')
   }
 }
@@ -67,6 +81,7 @@ export function issueIdentityAssertion(
   assertIdentityAssertionConfig(config)
   const assertion = validateAssertion({
     ...claims,
+    kid: config.kid,
     aud: config.audience,
     exp: nowSeconds + 60,
   }, config.audience, nowSeconds)
@@ -92,8 +107,9 @@ export function verifyIdentityAssertion(
   if (Buffer.byteLength(encoded, 'ascii') > MAX_ASSERTION_BYTES || !BASE64URL_PATTERN.test(encoded)) {
     throw new IdentityAssertionError('identity assertion encoding is invalid')
   }
-  const expected = signIdentityAssertion(encoded, config.secret)
-  if (!constantTimeEqual(expected, signature)) {
+  const current = constantTimeEqual(signIdentityAssertion(encoded, config.secret), signature)
+  const previous = config.previous && constantTimeEqual(signIdentityAssertion(encoded, config.previous.secret), signature)
+  if (!current && !previous) {
     throw new IdentityAssertionError('identity assertion signature is invalid')
   }
   let value: unknown
@@ -103,6 +119,11 @@ export function verifyIdentityAssertion(
     throw new IdentityAssertionError('identity assertion payload is invalid')
   }
   const assertion = validateAssertion(value, config.audience, nowSeconds)
+  // Existing callers (including the Go collaborator) may still sign without
+  // a key ID. An explicit ID must match the key that verified this payload.
+  if (assertion.kid !== undefined && assertion.kid !== (current ? config.kid : config.previous?.kid)) {
+    throw new IdentityAssertionError('identity assertion kid does not match the signing key')
+  }
   return {
     realm: assertion.realm,
     userId: assertion.userId,
@@ -146,6 +167,7 @@ function validateAssertion(value: unknown, audience: string, nowSeconds: number)
   }
   return {
     aud: audience,
+    ...(assertion['kid'] === undefined ? {} : { kid: requiredID(assertion['kid'], 'kid') }),
     exp,
     realm,
     userId,

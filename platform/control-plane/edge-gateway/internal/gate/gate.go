@@ -216,15 +216,8 @@ func itoaB(b bool) string {
 	return "false"
 }
 
-// ClientIP 取客户端 IP（与 proxy 同口径：X-Forwarded-For 第一段或 RemoteAddr）。
-// 限流键需要稳定的客户端标识，避免同一 NAT 后多用户共享一个桶被互相挤。
+// ClientIP uses the peer normalized by TrustedProxies.Wrap before rate limiting.
 func ClientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if comma := strings.IndexByte(xff, ','); comma >= 0 {
-			return strings.TrimSpace(xff[:comma])
-		}
-		return strings.TrimSpace(xff)
-	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr

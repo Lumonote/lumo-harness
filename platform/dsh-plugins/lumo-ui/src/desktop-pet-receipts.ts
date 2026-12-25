@@ -8,6 +8,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { DesktopPetReceipt, DesktopPetReceiptClaim, DesktopPetReceiptUpdate, DesktopPetUploadReceipt } from './desktop-pet-receipt-types.ts'
+import { createBrowserGuard } from './computer-use-api.ts'
 
 interface KvUnit {
   loadAll(): Promise<{ tables: Record<string, Record<string, unknown>>; global: unknown }>
@@ -16,7 +17,6 @@ interface KvUnit {
 }
 interface StorageBackend { kv?: { open(descriptor: { name: string; version: number; tables: readonly string[]; hasGlobal: boolean; layout: 'per-record' }): Promise<KvUnit> } }
 interface ServiceContext { get(name: string): unknown }
-interface BrowserConnection { browserPeer: object; admit(req: IncomingMessage): { peer: object } | { rejection: number } }
 const PREFIX = '/lumo/api/desktop-pet/receipts'
 const LEASE_MS = 120_000
 const CAPACITY = 10_000
@@ -137,12 +137,10 @@ function json(res: ServerResponse, status: number, value: unknown): void {
   res.writeHead(status); res.end(JSON.stringify(value))
 }
 export function desktopPetReceiptsHandler(ctx: ServiceContext, local: boolean, store: () => DesktopPetReceiptStore | undefined) {
+  const admit = local ? createBrowserGuard(ctx) : undefined
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    if (!local) { json(res, 404, { error: 'desktop_pet_local_only' }); return }
-    const connection = ctx.get('connection') as BrowserConnection | undefined
-    if (!connection) { json(res, 503, { error: 'browser_auth_unavailable' }); return }
-    const admission = connection.admit(req)
-    if ('rejection' in admission || admission.peer !== connection.browserPeer) { json(res, 'rejection' in admission ? admission.rejection : 403, { error: 'browser_auth_required' }); return }
+    if (!admit) { json(res, 404, { error: 'desktop_pet_local_only' }); return }
+    if (!await admit(req, res)) return
     const path = new URL(req.url ?? '/', 'http://local.invalid').pathname
     const action = path === `${PREFIX}/claim` ? 'claim' : path === `${PREFIX}/update` ? 'update' : undefined
     if (!action) { json(res, 404, { error: 'unknown_receipt_endpoint' }); return }

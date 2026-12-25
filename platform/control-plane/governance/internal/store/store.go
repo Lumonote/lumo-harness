@@ -5,7 +5,6 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -502,9 +501,10 @@ var (
 )
 
 type Store struct {
-	pool       *pgxpool.Pool
-	oidcIssuer string
-	oidcRealm  string
+	pool          *pgxpool.Pool
+	oidcIssuer    string
+	oidcRealm     string
+	oidcProviders map[string]string
 }
 
 const rolePolicyDDL = `
@@ -542,14 +542,15 @@ func (s *Store) Init(ctx context.Context) error {
 		return fmt.Errorf("begin governance schema initialization: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// Multiple control-plane replicas may start together. The transaction lock
-	// serializes CREATE/ALTER visibility so one replica never observes a half
-	// upgraded §23 schema while another is still applying it.
+	// Serialize all startup DDL across replicas to avoid partial visibility.
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(823023)`); err != nil {
 		return fmt.Errorf("lock governance schema initialization: %w", err)
 	}
 	if _, err := tx.Exec(ctx, DDL); err != nil {
 		return fmt.Errorf("initialize governance schema: %w", err)
+	}
+	if err := initTrustedDeliverySchema(ctx, tx); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(ctx, runReviewDDL); err != nil {
 		return fmt.Errorf("initialize run review: %w", err)
@@ -557,20 +558,14 @@ func (s *Store) Init(ctx context.Context) error {
 	if _, err := tx.Exec(ctx, runFilesDDL); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, runRepositoryDDL); err != nil {
+	if _, err := tx.Exec(ctx, runRepositoryDDL+"\n"+candidateChecksDDL+candidateCombinationsDDL); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, taskResultsDDL); err != nil {
-		return fmt.Errorf("initialize task results: %w", err)
+	if err := initTaskCollaborationSchema(ctx, tx); err != nil {
+		return err
 	}
-	if _, err := tx.Exec(ctx, taskProgressDDL); err != nil {
-		return fmt.Errorf("initialize task progress: %w", err)
-	}
-	if _, err := tx.Exec(ctx, taskSchedulingDDL); err != nil {
-		return fmt.Errorf("initialize task scheduling: %w", err)
-	}
-	if _, err := tx.Exec(ctx, delegationReceiptsDDL); err != nil {
-		return fmt.Errorf("initialize delegation receipts: %w", err)
+	if _, err := tx.Exec(ctx, personalInboxDDL); err != nil {
+		return fmt.Errorf("initialize personal inbox: %w", err)
 	}
 	if _, err := tx.Exec(ctx, deviceDDL); err != nil {
 		return fmt.Errorf("initialize device schema: %w", err)
@@ -583,6 +578,9 @@ func (s *Store) Init(ctx context.Context) error {
 	}
 	if _, err := tx.Exec(ctx, rolePolicyDDL); err != nil {
 		return fmt.Errorf("initialize role policies: %w", err)
+	}
+	if err := initEnterpriseIdentitySchema(ctx, tx); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(ctx, recoveryDDL); err != nil {
 		return fmt.Errorf("initialize recovery workflow: %w", err)
@@ -726,12 +724,16 @@ func (s *Store) ListUserProfiles(ctx context.Context, realm, projectID, query st
 	if err != nil {
 		return nil, err
 	}
+	return s.userProfiles(ctx, realm, projectID, users)
+}
+
+func (s *Store) userProfiles(ctx context.Context, realm, projectID string, users []domain.User) ([]domain.UserProfile, error) {
 	profiles := make([]domain.UserProfile, 0, len(users))
+	workloads, err := s.humanWorkloads(ctx, realm, users)
+	if err != nil {
+		return nil, err
+	}
 	for _, user := range users {
-		tags, err := s.ListUserTags(ctx, realm, user.ID)
-		if err != nil {
-			return nil, err
-		}
 		skills, err := s.EffectiveSkills(ctx, realm, user.ID, projectID)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
@@ -739,17 +741,10 @@ func (s *Store) ListUserProfiles(ctx context.Context, realm, projectID, query st
 			}
 			return nil, err
 		}
-		var active int
-		if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM governance_delegation_tasks WHERE realm=$1 AND assignee_user_id=$2 AND state IN ('ASSIGNED','QUEUED','RUNNING','CANCELLING')`, realm, user.ID).Scan(&active); err != nil {
-			return nil, err
-		}
-		confidence, quality, err := s.workerStats(ctx, realm, "user:"+user.ID)
-		if err != nil {
-			return nil, err
-		}
+		facts := workloads["user:"+user.ID]
 		profiles = append(profiles, domain.UserProfile{
 			User: user, WorkerID: "user:" + user.ID, WorkerKind: domain.WorkerHuman,
-			Tags: tags, Skills: skills, ActiveTasks: active, Confidence: confidence, Quality: quality,
+			Tags: facts.tags, Skills: skills, ActiveTasks: facts.active, Confidence: facts.confidence, Quality: facts.quality,
 		})
 	}
 	return profiles, nil
@@ -893,7 +888,11 @@ func (s *Store) ListWorkerProfiles(ctx context.Context, realm, projectID, query 
 	if err != nil {
 		return nil, err
 	}
-	out := append([]domain.UserProfile(nil), humans...)
+	return s.workerProfiles(ctx, realm, projectID, query, humans, false)
+}
+
+func (s *Store) workerProfiles(ctx context.Context, realm, projectID, query string, humans []domain.UserProfile, planOnly bool) ([]domain.UserProfile, error) {
+	out := append([]domain.UserProfile{}, humans...)
 	presets, err := s.ListAgentPresets(ctx, realm)
 	if err != nil {
 		return nil, err
@@ -912,11 +911,25 @@ func (s *Store) ListWorkerProfiles(ctx context.Context, realm, projectID, query 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	var workerIDs []string
 	for rows.Next() {
 		var workerID string
 		if err := rows.Scan(&workerID); err != nil {
+			rows.Close()
 			return nil, err
+		}
+		workerIDs = append(workerIDs, workerID)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	for _, workerID := range workerIDs {
+		workerRef := strings.TrimPrefix(workerID, "agent:")
+		preset, managed := presetByID[workerRef]
+		if planOnly && (!managed || preset.Status != "active" || preset.ProjectID != "" && preset.ProjectID != projectID) {
+			continue
 		}
 		var runtimeMaxConcurrency int
 		var runtimeTrustLevel, runtimeResidency, runtimeStatus string
@@ -929,8 +942,6 @@ func (s *Store) ListWorkerProfiles(ctx context.Context, realm, projectID, query 
 		} else if err != nil {
 			return nil, err
 		}
-		workerRef := strings.TrimPrefix(workerID, "agent:")
-		preset, managed := presetByID[workerRef]
 		if managed {
 			var total, active int
 			var latest *time.Time
@@ -1046,14 +1057,8 @@ func (s *Store) workerStats(ctx context.Context, realm, workerID string) (float6
 	if err != nil {
 		return 0, 0, err
 	}
-	if quality == nil {
-		return 0, 0.5, nil
-	}
-	confidence := float64(count) / 5
-	if confidence > 1 {
-		confidence = 1
-	}
-	return confidence, *quality, nil
+	confidence, score := outcomeScores(count, quality)
+	return confidence, score, nil
 }
 
 func (s *Store) CreateDepartment(ctx context.Context, department domain.Department, actor string) (domain.Department, error) {
@@ -1232,445 +1237,6 @@ func (s *Store) AssignRole(ctx context.Context, realm, userID, roleID, grantedBy
 		return err
 	}
 	return tx.Commit(ctx)
-}
-
-func (s *Store) CreateSkill(ctx context.Context, skill domain.Skill, initial domain.SkillVersion) (domain.Skill, error) {
-	if skill.ID == "" || skill.Realm == "" || skill.Name == "" || !skill.Kind.Valid() || skill.CreatedBy == "" {
-		return domain.Skill{}, fmt.Errorf("%w: invalid skill", ErrBadRequest)
-	}
-	if skill.Visibility == "" {
-		skill.Visibility = "private"
-	}
-	if !validSkillVisibility(skill.Visibility) {
-		return domain.Skill{}, fmt.Errorf("%w: invalid skill visibility", ErrBadRequest)
-	}
-	if skill.CurrentVersion == "" {
-		skill.CurrentVersion = "1.0.0"
-	}
-	initial.Realm, initial.SkillID, initial.Version, initial.CreatedBy = skill.Realm, skill.ID, skill.CurrentVersion, skill.CreatedBy
-	if !initial.Valid() {
-		return domain.Skill{}, fmt.Errorf("%w: initial skill version requires non-empty content up to 128 KiB", ErrBadRequest)
-	}
-	initial.Digest = fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(initial.Content)))
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.Skill{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	err = tx.QueryRow(ctx, `
-		INSERT INTO governance_skills (realm,id,name,kind,visibility,current_version,created_by,description)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING created_at`,
-		skill.Realm, skill.ID, skill.Name, skill.Kind, skill.Visibility, skill.CurrentVersion, skill.CreatedBy, skill.Description,
-	).Scan(&skill.CreatedAt)
-	if isUniqueViolation(err) {
-		return domain.Skill{}, ErrConflict
-	}
-	if err != nil {
-		return domain.Skill{}, err
-	}
-	if err := tx.QueryRow(ctx, `
-		INSERT INTO governance_skill_versions (realm,skill_id,version,content,digest,created_by)
-		VALUES ($1,$2,$3,$4,$5,$6) RETURNING created_at`,
-		initial.Realm, initial.SkillID, initial.Version, initial.Content, initial.Digest, initial.CreatedBy,
-	).Scan(&initial.CreatedAt); err != nil {
-		return domain.Skill{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return domain.Skill{}, err
-	}
-	return skill, nil
-}
-
-func (s *Store) ListSkills(ctx context.Context, realm string) ([]domain.Skill, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT id, realm, name, kind, visibility, current_version, published_version, published_digest, published_by, published_at, created_by, description, created_at
-		FROM governance_skills WHERE realm=$1 ORDER BY name`, realm)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []domain.Skill{}
-	for rows.Next() {
-		var skill domain.Skill
-		if err := rows.Scan(&skill.ID, &skill.Realm, &skill.Name, &skill.Kind, &skill.Visibility, &skill.CurrentVersion, &skill.PublishedVersion, &skill.PublishedDigest, &skill.PublishedBy, &skill.PublishedAt, &skill.CreatedBy, &skill.Description, &skill.CreatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, skill)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) GetSkill(ctx context.Context, realm, skillID string) (domain.Skill, error) {
-	var skill domain.Skill
-	err := s.pool.QueryRow(ctx, `
-		SELECT id, realm, name, kind, visibility, current_version, published_version, published_digest, published_by, published_at, created_by, description, created_at
-		FROM governance_skills WHERE realm=$1 AND id=$2`, realm, skillID,
-	).Scan(&skill.ID, &skill.Realm, &skill.Name, &skill.Kind, &skill.Visibility, &skill.CurrentVersion, &skill.PublishedVersion, &skill.PublishedDigest, &skill.PublishedBy, &skill.PublishedAt, &skill.CreatedBy, &skill.Description, &skill.CreatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.Skill{}, ErrNotFound
-	}
-	return skill, err
-}
-
-func (s *Store) ListSkillVersions(ctx context.Context, realm, skillID string) ([]domain.SkillVersion, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT realm, skill_id, version, digest, created_by, created_at
-		FROM governance_skill_versions WHERE realm=$1 AND skill_id=$2
-		ORDER BY created_at DESC, version DESC`, realm, skillID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []domain.SkillVersion{}
-	for rows.Next() {
-		var version domain.SkillVersion
-		if err := rows.Scan(&version.Realm, &version.SkillID, &version.Version, &version.Digest, &version.CreatedBy, &version.CreatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, version)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) GetSkillVersion(ctx context.Context, realm, skillID, version string) (domain.SkillVersion, error) {
-	var out domain.SkillVersion
-	err := s.pool.QueryRow(ctx, `
-		SELECT realm, skill_id, version, content, digest, created_by, created_at
-		FROM governance_skill_versions WHERE realm=$1 AND skill_id=$2 AND version=$3`, realm, skillID, version,
-	).Scan(&out.Realm, &out.SkillID, &out.Version, &out.Content, &out.Digest, &out.CreatedBy, &out.CreatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.SkillVersion{}, ErrNotFound
-	}
-	return out, err
-}
-
-// RuntimeSkillSnapshot returns exactly the source revisions named by the
-// explicit published pointers. Drafts are intentionally absent. Callers must
-// still validate the returned bytes before turning them into a signed Registry
-// artifact because the database is an index, not a node trust root.
-func (s *Store) RuntimeSkillSnapshot(ctx context.Context, realm string) (domain.RuntimeSkillSnapshot, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT sk.id, sk.name, sv.version, sv.digest, sv.content
-		FROM governance_skills sk
-		JOIN governance_skill_versions sv
-		  ON sv.realm=sk.realm AND sv.skill_id=sk.id AND sv.version=sk.published_version
-		WHERE sk.realm=$1 AND sk.published_version<>''
-		ORDER BY sk.name, sk.id`, realm)
-	if err != nil {
-		return domain.RuntimeSkillSnapshot{}, err
-	}
-	defer rows.Close()
-	snapshot := domain.RuntimeSkillSnapshot{Realm: realm, Skills: []domain.RuntimeSkillSource{}}
-	for rows.Next() {
-		var source domain.RuntimeSkillSource
-		if err := rows.Scan(&source.SkillID, &source.Name, &source.Version, &source.Digest, &source.Content); err != nil {
-			return domain.RuntimeSkillSnapshot{}, err
-		}
-		snapshot.Skills = append(snapshot.Skills, source)
-	}
-	return snapshot, rows.Err()
-}
-
-// CreateSkillVersion never overwrites a version. Updating the draft pointer
-// and inserting source share one transaction so clients cannot observe a
-// current_version that lacks content. It deliberately never changes the
-// explicit runtime-release pointer.
-func (s *Store) CreateSkillVersion(ctx context.Context, version domain.SkillVersion) (domain.SkillVersion, error) {
-	if !version.Valid() {
-		return domain.SkillVersion{}, fmt.Errorf("%w: skill version requires non-empty content up to 128 KiB", ErrBadRequest)
-	}
-	version.Digest = fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(version.Content)))
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.SkillVersion{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := tx.QueryRow(ctx, `
-		INSERT INTO governance_skill_versions (realm,skill_id,version,content,digest,created_by)
-		VALUES ($1,$2,$3,$4,$5,$6) RETURNING created_at`,
-		version.Realm, version.SkillID, version.Version, version.Content, version.Digest, version.CreatedBy,
-	).Scan(&version.CreatedAt); err != nil {
-		if isUniqueViolation(err) {
-			return domain.SkillVersion{}, ErrConflict
-		}
-		return domain.SkillVersion{}, err
-	}
-	result, err := tx.Exec(ctx, `UPDATE governance_skills SET current_version=$3 WHERE realm=$1 AND id=$2`, version.Realm, version.SkillID, version.Version)
-	if err != nil {
-		return domain.SkillVersion{}, err
-	}
-	if result.RowsAffected() != 1 {
-		return domain.SkillVersion{}, ErrNotFound
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return domain.SkillVersion{}, err
-	}
-	return version, nil
-}
-
-// PublishSkillVersion atomically makes one immutable source revision the
-// governed runtime-release snapshot. It copies the version digest into the
-// pointer so callers can verify exactly which bytes were approved without
-// treating the latest draft as executable.
-func (s *Store) PublishSkillVersion(ctx context.Context, realm, skillID, version, publishedBy string) (domain.Skill, error) {
-	if realm == "" || skillID == "" || version == "" || publishedBy == "" {
-		return domain.Skill{}, fmt.Errorf("%w: realm, skill, version, and publisher are required", ErrBadRequest)
-	}
-	var skill domain.Skill
-	err := s.pool.QueryRow(ctx, `
-		WITH selected AS (
-			SELECT digest FROM governance_skill_versions
-			WHERE realm=$1 AND skill_id=$2 AND version=$3
-		)
-		UPDATE governance_skills sk
-		SET published_version=$3,
-			published_digest=selected.digest,
-			published_by=$4,
-			published_at=now()
-		FROM selected
-		WHERE sk.realm=$1 AND sk.id=$2
-		RETURNING sk.id, sk.realm, sk.name, sk.kind, sk.visibility, sk.current_version,
-		          sk.published_version, sk.published_digest, sk.published_by, sk.published_at,
-		          sk.created_by, sk.description, sk.created_at`, realm, skillID, version, publishedBy,
-	).Scan(&skill.ID, &skill.Realm, &skill.Name, &skill.Kind, &skill.Visibility, &skill.CurrentVersion,
-		&skill.PublishedVersion, &skill.PublishedDigest, &skill.PublishedBy, &skill.PublishedAt,
-		&skill.CreatedBy, &skill.Description, &skill.CreatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.Skill{}, ErrNotFound
-	}
-	return skill, err
-}
-
-func (s *Store) GrantSkill(ctx context.Context, grant domain.SkillGrant) error {
-	if grant.ID == "" || grant.Realm == "" || grant.SkillID == "" || !grant.SubjectType.Valid() || grant.SubjectID == "" || grant.GrantedBy == "" {
-		return fmt.Errorf("%w: invalid skill grant", ErrBadRequest)
-	}
-	if !s.skillExists(ctx, grant.Realm, grant.SkillID) {
-		return ErrNotFound
-	}
-	if grant.IncludeChildren && grant.SubjectType != domain.SubjectDepartment {
-		return fmt.Errorf("%w: only department grants can include children", ErrBadRequest)
-	}
-	if grant.VersionConstraint != "" {
-		if _, err := s.GetSkillVersion(ctx, grant.Realm, grant.SkillID, grant.VersionConstraint); err != nil {
-			return err
-		}
-	}
-	tx, err := s.beginOrganizationChange(ctx, grant.Realm)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := checkSkillSubject(ctx, tx, grant.Realm, grant.SubjectType, grant.SubjectID, grant.ExpiresAt); err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `
-		INSERT INTO governance_skill_grants (id,realm,skill_id,version_constraint,subject_type,subject_id,include_children,expires_at,granted_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-		grant.ID, grant.Realm, grant.SkillID, grant.VersionConstraint, grant.SubjectType, grant.SubjectID,
-		grant.IncludeChildren, grant.ExpiresAt, grant.GrantedBy)
-	if isUniqueViolation(err) {
-		return ErrConflict
-	}
-	if err != nil {
-		return err
-	}
-	if err = recordUserAdminEvent(ctx, tx, grant.Realm, grant.GrantedBy, "skill_access_updated", grant.GrantedBy, map[string]any{"skill_id": grant.SkillID, "grant_id": grant.ID, "subject_type": grant.SubjectType, "subject_id": grant.SubjectID}); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
-func (s *Store) RevokeSkill(ctx context.Context, revocation domain.SkillRevocation) error {
-	if revocation.ID == "" || revocation.Realm == "" || revocation.SkillID == "" || !revocation.SubjectType.Valid() || revocation.SubjectID == "" || revocation.RevokedBy == "" {
-		return fmt.Errorf("%w: invalid skill revocation", ErrBadRequest)
-	}
-	if !s.skillExists(ctx, revocation.Realm, revocation.SkillID) {
-		return ErrNotFound
-	}
-	if !managedID.MatchString(revocation.SubjectID) || (revocation.ExpiresAt != nil && !revocation.ExpiresAt.After(time.Now())) || len([]rune(revocation.Reason)) > 500 {
-		return fmt.Errorf("%w: invalid revocation subject, reason or expiry", ErrBadRequest)
-	}
-	tx, err := s.beginOrganizationChange(ctx, revocation.Realm)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	_, err = tx.Exec(ctx, `
-		INSERT INTO governance_skill_revocations (id,realm,skill_id,subject_type,subject_id,reason,expires_at,revoked_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-		revocation.ID, revocation.Realm, revocation.SkillID, revocation.SubjectType, revocation.SubjectID,
-		revocation.Reason, revocation.ExpiresAt, revocation.RevokedBy)
-	if isUniqueViolation(err) {
-		return ErrConflict
-	}
-	if err != nil {
-		return err
-	}
-	if err = recordUserAdminEvent(ctx, tx, revocation.Realm, revocation.RevokedBy, "skill_access_updated", revocation.RevokedBy, map[string]any{"skill_id": revocation.SkillID, "revocation_id": revocation.ID, "subject_type": revocation.SubjectType, "subject_id": revocation.SubjectID}); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
-// EffectiveSkills keeps the existing user-facing API while routing through the
-// unified worker resolver. Agent callers must use the worker-id form so an
-// agent grant can no longer disappear in a default branch.
-func (s *Store) EffectiveSkills(ctx context.Context, realm, userID, projectID string) ([]domain.EffectiveSkill, error) {
-	return s.EffectiveSkillsForWorker(ctx, realm, "user:"+userID, projectID)
-}
-
-// EffectiveSkillsForWorker applies the same grant precedence to Human and
-// Agent workers. `user:<id>` and `agent:<preset-ref>` are the only accepted
-// stable worker identity forms.
-func (s *Store) EffectiveSkillsForWorker(ctx context.Context, realm, workerID, projectID string) ([]domain.EffectiveSkill, error) {
-	workerKind, workerRef := splitWorkerID(workerID)
-	if workerKind == domain.WorkerHuman && workerRef == "" {
-		return nil, fmt.Errorf("%w: invalid human worker id", ErrBadRequest)
-	}
-	var primaryDeptID string
-	var userID string
-	if workerKind == domain.WorkerHuman {
-		userID = workerRef
-		err := s.pool.QueryRow(ctx, `SELECT primary_dept_id FROM governance_users WHERE realm=$1 AND id=$2`, realm, userID).Scan(&primaryDeptID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrNotFound
-		}
-		if err != nil {
-			return nil, err
-		}
-	} else if workerKind != domain.WorkerAgent || workerRef == "" {
-		return nil, fmt.Errorf("%w: invalid worker id", ErrBadRequest)
-	}
-
-	roles := map[string]bool{}
-	var err error
-	if userID != "" {
-		roles, err = s.roleIDs(ctx, realm, userID)
-		if err != nil {
-			return nil, err
-		}
-	}
-	deptAncestors, err := s.departmentAncestors(ctx, realm, primaryDeptID)
-	if err != nil {
-		return nil, err
-	}
-	projectMember := false
-	if userID != "" {
-		projectMember, err = s.projectMember(ctx, projectID, userID)
-		if err != nil {
-			return nil, err
-		}
-	}
-	revoked, err := s.matchingRevocationsForWorker(ctx, realm, workerID, userID, projectID, projectMember, primaryDeptID, roles, deptAncestors)
-	if err != nil {
-		return nil, err
-	}
-
-	rows, err := s.pool.Query(ctx, `
-		SELECT g.skill_id, g.version_constraint, g.subject_type, g.subject_id, g.include_children,
-		       sk.id, sk.realm, sk.name, sk.kind, sk.visibility, sk.current_version, sk.created_by, sk.description, sk.created_at
-		FROM governance_skill_grants g
-		JOIN governance_skills sk ON sk.realm=g.realm AND sk.id=g.skill_id
-		WHERE g.realm=$1 AND (g.expires_at IS NULL OR g.expires_at > now())`, realm)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	candidates := []domain.Candidate{}
-	for rows.Next() {
-		var skillID, version, subjectID string
-		var subjectType domain.SubjectType
-		var includeChildren bool
-		var skill domain.Skill
-		if err := rows.Scan(&skillID, &version, &subjectType, &subjectID, &includeChildren,
-			&skill.ID, &skill.Realm, &skill.Name, &skill.Kind, &skill.Visibility, &skill.CurrentVersion, &skill.CreatedBy, &skill.Description, &skill.CreatedAt); err != nil {
-			return nil, err
-		}
-		priority, source, ok := matchesGrantForWorker(subjectType, subjectID, includeChildren, workerID, userID, projectID, projectMember, primaryDeptID, roles, deptAncestors)
-		if ok {
-			candidates = append(candidates, domain.Candidate{Skill: skill, Version: version, Source: source, Priority: priority})
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	resolved, err := domain.ResolveEffectiveSkills(candidates, revoked)
-	if err != nil {
-		return nil, err
-	}
-	return s.decorateProficiency(ctx, realm, workerID, resolved)
-}
-
-func splitWorkerID(workerID string) (string, string) {
-	if kind, ref, ok := strings.Cut(strings.TrimSpace(workerID), ":"); ok {
-		if kind == "user" {
-			return domain.WorkerHuman, ref
-		}
-		return kind, ref
-	}
-	return domain.WorkerHuman, strings.TrimSpace(workerID)
-}
-
-func matchesGrant(subjectType domain.SubjectType, subjectID string, includeChildren bool, userID, projectID string, projectMember bool, primaryDeptID string, roles, ancestors map[string]bool) (int, string, bool) {
-	return matchesGrantForWorker(subjectType, subjectID, includeChildren, "user:"+userID, userID, projectID, projectMember, primaryDeptID, roles, ancestors)
-}
-
-func matchesGrantForWorker(subjectType domain.SubjectType, subjectID string, includeChildren bool, workerID, userID, projectID string, projectMember bool, primaryDeptID string, roles, ancestors map[string]bool) (int, string, bool) {
-	switch subjectType {
-	case domain.SubjectUser:
-		return domain.PriorityUser, "user:" + subjectID, subjectID == userID
-	case domain.SubjectAgent:
-		return domain.PriorityAgent, "agent:" + subjectID, workerID == "agent:"+subjectID
-	case domain.SubjectProject:
-		return domain.PriorityProject, "project:" + subjectID, projectMember && subjectID == projectID
-	case domain.SubjectRole:
-		return domain.PriorityRole, "role:" + subjectID, roles[subjectID]
-	case domain.SubjectDepartment:
-		if subjectID == primaryDeptID {
-			return domain.PriorityDepartment, "department:" + subjectID, true
-		}
-		return domain.PriorityInheritedDepartment, "department:" + subjectID, includeChildren && ancestors[subjectID]
-	default:
-		return 0, "", false
-	}
-}
-
-func (s *Store) decorateProficiency(ctx context.Context, realm, workerID string, skills []domain.EffectiveSkill) ([]domain.EffectiveSkill, error) {
-	if len(skills) == 0 {
-		return skills, nil
-	}
-	rows, err := s.pool.Query(ctx, `
-		SELECT skill_id, level, confidence FROM governance_skill_proficiency
-		WHERE realm=$1 AND worker_id=$2 ORDER BY evidence_n DESC, updated_at DESC`, realm, workerID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	type proficiency struct {
-		level      int
-		confidence float64
-	}
-	bySkill := map[string]proficiency{}
-	for rows.Next() {
-		var id string
-		var p proficiency
-		if err := rows.Scan(&id, &p.level, &p.confidence); err != nil {
-			return nil, err
-		}
-		if _, exists := bySkill[id]; !exists {
-			bySkill[id] = p
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	for i := range skills {
-		if p, ok := bySkill[skills[i].SkillID]; ok {
-			skills[i].Level, skills[i].Confidence = p.level, p.confidence
-		}
-	}
-	return skills, nil
 }
 
 func (s *Store) RegisterDesktopNode(ctx context.Context, node domain.DesktopNode) (domain.DesktopNode, error) {
@@ -2202,7 +1768,7 @@ type TaskRunAssignment struct {
 // next attempt. This preserves the old node/error under attempt=1 and records
 // why the migration happened instead of silently overwriting it.
 func (s *Store) CreateNextTaskRun(ctx context.Context, realm, taskID string, run domain.TaskRun) (domain.TaskRun, error) {
-	return s.createNextTaskRun(ctx, realm, taskID, run, nil)
+	return s.createNextTaskRun(ctx, realm, taskID, run, nil, nil)
 }
 
 // CreateNextAssignedTaskRun advances an immutable Run and its current task
@@ -2212,14 +1778,14 @@ func (s *Store) CreateNextAssignedTaskRun(ctx context.Context, realm, taskID str
 	if assignment.WorkerID == "" || assignment.WorkerID != run.WorkerID {
 		return domain.TaskRun{}, fmt.Errorf("%w: assignee worker must match run worker", ErrBadRequest)
 	}
-	return s.createNextTaskRun(ctx, realm, taskID, run, &assignment)
+	return s.createNextTaskRun(ctx, realm, taskID, run, &assignment, nil)
 }
 
-func (s *Store) createNextTaskRun(ctx context.Context, realm, taskID string, run domain.TaskRun, assignment *TaskRunAssignment) (domain.TaskRun, error) {
+func (s *Store) createNextTaskRun(ctx context.Context, realm, taskID string, run domain.TaskRun, assignment *TaskRunAssignment, recovery *RecoveryDecision) (domain.TaskRun, error) {
 	if run.ID == "" || run.WorkerID == "" {
 		return domain.TaskRun{}, fmt.Errorf("%w: run id and worker id are required", ErrBadRequest)
 	}
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.beginOrganizationChange(ctx, realm)
 	if err != nil {
 		return domain.TaskRun{}, err
 	}
@@ -2236,13 +1802,25 @@ func (s *Store) createNextTaskRun(ctx context.Context, realm, taskID string, run
 	if task.BusinessState == domain.BusinessDone || task.BusinessState == domain.BusinessRejected || task.BusinessState == domain.BusinessArchived {
 		return domain.TaskRun{}, fmt.Errorf("%w: reroute the business task before creating another run", ErrConflict)
 	}
+	if err := requireSafeDeliveryRestartTx(ctx, tx, task); err != nil {
+		return domain.TaskRun{}, err
+	}
 	if err := parentAcceptsWork(ctx, tx, task); err != nil {
 		return domain.TaskRun{}, err
 	}
-	var attempt int
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(attempt),0) FROM governance_task_runs WHERE realm=$1 AND task_id=$2`, realm, taskID).Scan(&attempt); err != nil {
+	current, err := latestRunForUpdate(ctx, tx, realm, taskID)
+	if err != nil {
 		return domain.TaskRun{}, err
 	}
+	if recovery != nil {
+		if err := recovery.check(ctx, tx, task, current, run, assignment); err != nil {
+			return domain.TaskRun{}, err
+		}
+	}
+	if err := requireOwnerReview(ctx, tx, task, current); err != nil {
+		return domain.TaskRun{}, err
+	}
+	attempt := current.Attempt
 	if attempt == 0 && task.SchedulerTaskID != "" {
 		legacyWorker := "user:" + task.AssigneeUserID
 		legacyID := taskID + ":attempt:1"
@@ -2254,7 +1832,7 @@ func (s *Store) createNextTaskRun(ctx context.Context, realm, taskID string, run
 		if err := insertTaskAudit(ctx, tx, taskID, "legacy_run_materialized", "system", detail); err != nil {
 			return domain.TaskRun{}, err
 		}
-		attempt = 1
+		current, attempt = legacy, 1
 	}
 	if run.Realm == "" {
 		run.Realm = realm
@@ -2319,6 +1897,14 @@ func (s *Store) createNextTaskRun(ctx context.Context, realm, taskID string, run
 			realm, taskID, assignment.UserID, assignment.WorkerID, selectedSkills,
 			assignment.MatchScore, rationale, nullableText(assignment.ConfidenceBand), scoreBreakdown, scoreWeights,
 			run.State, run.SchedulerTaskID, run.AssignedNodeID, run.LastError); err != nil {
+			return domain.TaskRun{}, err
+		}
+	}
+	if err := checkPlanRecovery(ctx, tx, task, run, assignment, recovery); err != nil {
+		return domain.TaskRun{}, err
+	}
+	if recovery != nil {
+		if err := recovery.record(ctx, tx, current, run, assignment != nil); err != nil {
 			return domain.TaskRun{}, err
 		}
 	}
@@ -2400,101 +1986,6 @@ func (s *Store) RecordTaskAudit(ctx context.Context, realm, taskID, event, actor
 // 零值即「没有证据」，闸门按打回处理——见 `domain.IntegrationGateFacts` 的 fail-closed 说明。
 // 闸门判定为打回时，业务态回 `ROUTING` 而**不是**逐 Run 打回：§24.7 的失败主体是「组合」，
 // 逐 Run 打回会让协调者停在「A 改好、B 又坏」的循环里。
-func (s *Store) TransitionBusinessTask(ctx context.Context, realm, taskID, event, actor string, gate domain.IntegrationGateFacts) (domain.DelegatedTask, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return domain.DelegatedTask{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var task domain.DelegatedTask
-	if err := scanDelegatedTask(tx.QueryRow(ctx, delegationSelect+` WHERE t.realm=$1 AND t.id=$2 FOR UPDATE OF t`, realm, taskID), &task); errors.Is(err, pgx.ErrNoRows) {
-		return domain.DelegatedTask{}, ErrNotFound
-	} else if err != nil {
-		return domain.DelegatedTask{}, err
-	}
-	current := task.BusinessState
-	if current == "" {
-		return domain.DelegatedTask{}, ErrLegacyTask
-	}
-	next, verdict, err := domain.TransitionBusinessTaskGated(current, event, gate)
-	if err != nil {
-		return domain.DelegatedTask{}, fmt.Errorf("%w: %v", ErrBadRequest, err)
-	}
-	if current == next {
-		return task, tx.Commit(ctx)
-	}
-	if event == "reject" || event == "archive" {
-		summary, err := collaborationSummary(ctx, tx, realm, taskID)
-		if err != nil {
-			return domain.DelegatedTask{}, err
-		}
-		if domain.DelegationStateActive(task.State) || summary.Active > 0 {
-			return domain.DelegatedTask{}, fmt.Errorf("%w: stop active executions before closing a task", ErrConflict)
-		}
-	}
-	// Child acceptance and independent execution review are separate facts.
-	var summary domain.CollaborationSummary
-	var enforcedReview map[string]any
-	if event == "complete" {
-		// 结构前置条件先于闸门：子任务未验收、当前 Run 没有完成结果，这些都是 ErrConflict
-		// （不改状态），与「本批组合验证没过」（改状态、回 ROUTING）是两件事，不能互相掩护。
-		summary, err = collaborationSummary(ctx, tx, realm, taskID)
-		if err != nil {
-			return domain.DelegatedTask{}, err
-		}
-		if summary.Unresolved > 0 {
-			return domain.DelegatedTask{}, fmt.Errorf("%w: %d child tasks still require acceptance", ErrConflict, summary.Unresolved)
-		}
-		var completed bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM governance_task_runs r
-		  JOIN governance_task_results e ON e.run_id=r.id AND e.realm=r.realm
-		  WHERE r.realm=$1 AND r.task_id=$2 AND r.state='COMPLETED' AND e.payload->>'state'='COMPLETED'
-		    AND r.attempt=(SELECT max(attempt) FROM governance_task_runs WHERE realm=$1 AND task_id=$2))`, realm, taskID).Scan(&completed); err != nil {
-			return domain.DelegatedTask{}, err
-		}
-		if !completed {
-			return domain.DelegatedTask{}, fmt.Errorf("%w: the current run has no completed execution result", ErrConflict)
-		}
-		// Acceptance consumes the exact immutable producer and reviewer receipts
-		// under this task lock. Unknown impact never becomes a small count.
-		enforcedReview, err = requireRunReviewTx(ctx, tx, realm, taskID)
-		if err != nil {
-			return domain.DelegatedTask{}, err
-		}
-	}
-	if event == "reroute" {
-		if domain.DelegationStateActive(task.State) {
-			return domain.DelegatedTask{}, fmt.Errorf("%w: stop the active run before rerouting", ErrConflict)
-		}
-		if err := parentAcceptsWork(ctx, tx, task); err != nil {
-			return domain.DelegatedTask{}, err
-		}
-	}
-	if _, err := tx.Exec(ctx, `UPDATE governance_delegation_tasks SET business_state=$3,updated_at=now() WHERE realm=$1 AND id=$2`, realm, taskID, next); err != nil {
-		return domain.DelegatedTask{}, err
-	}
-	fields := map[string]any{"from": current, "to": next, "event": event}
-	if event == "complete" {
-		// 闸门结论进审计链：一次「整批打回」必须能在事后被解释成「契约测试/冒烟没过」，
-		// 而不是一条没有理由的 ROUTING。
-		fields["integration_verdict"] = string(verdict)
-		fields["independent_review"] = enforcedReview
-
-		fields["batch_tasks"] = summary.Total + 1
-
-	}
-	detail, _ := json.Marshal(fields)
-	if err := insertTaskAudit(ctx, tx, taskID, event, actor, detail); err != nil {
-		return domain.DelegatedTask{}, err
-	}
-	if err := notifyParentTask(ctx, tx, task, "child_transition", actor, detail); err != nil {
-		return domain.DelegatedTask{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return domain.DelegatedTask{}, err
-	}
-	return s.GetDelegationTask(ctx, realm, taskID)
-}
 
 func (s *Store) RecordDispatchOutcome(ctx context.Context, outcome domain.DispatchOutcome) error {
 	if outcome.ID == "" || outcome.Realm == "" || outcome.TaskID == "" || outcome.RunID == "" || outcome.WorkerID == "" || !domain.ValidDispatchOutcome(outcome.Outcome) || (outcome.Reason != "" && !domain.ValidReassignReason(outcome.Reason)) || (outcome.Outcome == domain.OutcomeReassigned && outcome.Reason == "") {
@@ -2734,62 +2225,4 @@ func isUniqueViolation(err error) bool {
 func isUndefinedTable(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "42P01"
-}
-
-// NormalizeRoles parses the gateway header once; exported for the HTTP layer
-// and tests so role separators never become another authorization dialect.
-func NormalizeRoles(header string) map[string]bool {
-	out := map[string]bool{}
-	for _, role := range strings.Split(header, ",") {
-		if role = strings.TrimSpace(role); role != "" {
-			out[role] = true
-		}
-	}
-	return out
-}
-
-// All list variants apply authorization before pagination.
-func delegationVisibilityQuery(realm, userID string, all, departmentScope bool) (string, []any) {
-	query := delegationSelect + ` WHERE t.realm=$1`
-	args := []any{realm}
-	if !all {
-		query += ` AND (t.requester_user_id=$2 OR t.assignee_user_id=$2`
-		query += ` OR EXISTS (
-			WITH RECURSIVE ancestors(id,parent_task_id,requester_user_id,assignee_user_id,visited) AS (
-				SELECT t.id,t.intent_contract->>'parent_task_id',t.requester_user_id,t.assignee_user_id,ARRAY[t.id]::text[]
-				UNION ALL
-				SELECT parent.id,parent.intent_contract->>'parent_task_id',parent.requester_user_id,parent.assignee_user_id,a.visited || parent.id
-				FROM governance_delegation_tasks parent JOIN ancestors a ON parent.realm=t.realm AND parent.id=a.parent_task_id
-				WHERE NOT parent.id=ANY(a.visited)
-			)
-			SELECT 1 FROM ancestors a
-			WHERE a.requester_user_id=$2 OR a.assignee_user_id=$2 OR EXISTS (
-				SELECT 1 FROM governance_task_collaborators g WHERE g.realm=t.realm AND g.task_id=a.id AND (
-				(g.subject_type='user' AND g.subject_id=$2)
-				OR (g.subject_type='department' AND EXISTS (
-					SELECT 1 FROM governance_users u
-					JOIN governance_departments ud ON ud.realm=u.realm AND ud.id=u.primary_dept_id AND ud.status='active'
-				JOIN governance_departments gd ON gd.realm=g.realm AND gd.id=g.subject_id AND gd.status='active'
-					WHERE u.realm=t.realm AND u.id=$2 AND u.status='active'
-					  AND (ud.id=gd.id OR (g.include_children AND ud.path LIKE gd.path || '%'))
-				))
-				)
-			)
-		)`
-		if departmentScope {
-			query += ` OR EXISTS (
-				SELECT 1
-				FROM governance_departments managed
-				LEFT JOIN governance_users requester ON requester.realm=t.realm AND requester.id=t.requester_user_id
-				LEFT JOIN governance_departments requester_dept ON requester_dept.realm=t.realm AND requester_dept.id=requester.primary_dept_id
-				LEFT JOIN governance_users assignee ON assignee.realm=t.realm AND assignee.id=t.assignee_user_id
-				LEFT JOIN governance_departments assignee_dept ON assignee_dept.realm=t.realm AND assignee_dept.id=assignee.primary_dept_id
-				WHERE managed.realm=t.realm AND managed.manager_user_id=$2 AND managed.status='active'
-				  AND (requester_dept.path LIKE managed.path || '%' OR assignee_dept.path LIKE managed.path || '%')
-			)`
-		}
-		query += `)`
-		args = append(args, userID)
-	}
-	return query, args
 }

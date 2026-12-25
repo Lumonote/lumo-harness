@@ -16,7 +16,7 @@ import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { applyLumoDshOverrides, overriddenPackageDirectories } from './apply.mjs'
+import { applyLumoDshOverrides, overlayAssetPaths, overriddenPackageDirectories } from './apply.mjs'
 import { assertPristineProductSource, git } from './assert-pristine.mjs'
 import { isolateWorkspaceSourcePaths } from './workspace-source-paths.mjs'
 
@@ -107,11 +107,13 @@ function projectedNativeBinDirectories(sourceRoot) {
     .filter((bin) => existsSync(bin))
 }
 
-function fingerprint(root) {
+export function fingerprint(root, overlayDirectory = scriptRoot) {
   const commit = git(root, ['rev-parse', 'HEAD']).trim()
   const hash = createHash('sha256')
-  for (const script of ['apply.mjs', 'prepare-runtime.mjs', 'workspace-source-paths.mjs']) {
-    hash.update(readFileSync(resolve(scriptRoot, script)))
+  for (const input of ['apply.mjs', 'prepare-runtime.mjs', 'workspace-source-paths.mjs', ...overlayAssetPaths]) {
+    const contents = readFileSync(resolve(overlayDirectory, input))
+    hash.update(`${input}\0${contents.length}\0`)
+    hash.update(contents)
   }
   for (const libDirectory of projectedLibDirectories(root)) {
     hashTree(libDirectory, libDirectory, hash)
@@ -311,18 +313,11 @@ export function generateTypertArtifacts(sourceRoot) {
 }
 
 export function ensureLibEntriesReexport(sourceRoot) {
-  const brandTypes = resolve(sourceRoot, 'packages', 'util', 'brand', 'lib', 'types', 'index.js')
   const fresh = hasTypertRemoteProjection(sourceRoot) && LIB_FRESHNESS_PROBES.every(([relativePath, marker]) => {
     const probe = resolve(sourceRoot, relativePath)
     return existsSync(probe) && readFileSync(probe, 'utf8').includes(marker)
   })
   if (!fresh) {
-    // 合成脚本在 desktop/ 下（桌面打包链的共用脚本），不在 dsh-overrides/：
-    // 之前写错的相对路径从未在本地触发——本地 lib 探针新鲜，唯有全新克隆
-    //（CI 桌面 job）才会走进这条分支，也正是本次修复的目标路径。
-    const script = resolve(scriptRoot, '..', 'desktop', 'synthesize-dsh-libs.mjs')
-    const oldRoot = process.env['LUMO_DSH_SOURCE_ROOT']
-    process.env['LUMO_DSH_SOURCE_ROOT'] = sourceRoot
     const tsc = resolve(sourceRoot, 'node_modules', 'typescript', 'bin', 'tsc')
     if (!existsSync(tsc)) {
       // 全新机器上 build.sh 只会浅克隆 dsh（ensure_dsh_source），依赖没装时这里
@@ -362,12 +357,14 @@ export function ensureLibEntriesReexport(sourceRoot) {
         throw new Error(`Lumo DSH staging: 重建 dsh host 类型产物失败（${how}）${heapHint}`)
       }
     }
-    const synth = spawnSync(process.execPath, [script], { cwd: sourceRoot, stdio: 'inherit' })
-    if (synth.error !== undefined) throw synth.error
-    if (synth.status !== 0) throw new Error(`Lumo DSH staging: 合成 dsh lib 入口失败（${String(synth.status ?? synth.signal)}）`)
-    if (oldRoot === undefined) delete process.env['LUMO_DSH_SOURCE_ROOT']
-    else process.env['LUMO_DSH_SOURCE_ROOT'] = oldRoot
   }
+  // tsc 可以在入口合成前被中断。类型已就绪时只补缺失的入口，保留 PTC 与 UI 的真实 bundle。
+  const script = resolve(scriptRoot, '..', 'desktop', 'synthesize-dsh-libs.mjs')
+  const synth = spawnSync(process.execPath, fresh ? [script, '--missing-only'] : [script], {
+    cwd: sourceRoot, stdio: 'inherit', env: { ...process.env, LUMO_DSH_SOURCE_ROOT: sourceRoot },
+  })
+  if (synth.error !== undefined) throw synth.error
+  if (synth.status !== 0) throw new Error(`Lumo DSH staging: 合成 dsh lib 入口失败（${String(synth.status ?? synth.signal)}）`)
   return true
 }
 
@@ -386,8 +383,7 @@ function retryRemove(targetRoot, attempts = 3) {
 }
 
 function setTimeoutSync(ms) {
-  const end = Date.now() + ms
-  while (Date.now() < end) { /* busy-wait：CLI 构建无需事件循环 */ }
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 }
 
 export function prepareRuntime(sourceRoot, targetRoot) {

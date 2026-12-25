@@ -90,6 +90,7 @@ func TestStalledActiveTasksExcludesTerminalStates(t *testing.T) {
 // 包括不写台账。
 func TestDeadLetterIsConditionalOnAttemptAndActiveState(t *testing.T) {
 	st := newStore(t)
+	lease := acquireGlobal(t, st)
 	ctx := context.Background()
 	now := time.Now().UnixMilli()
 	insertActive(t, st, "victim", "RUNNING", "gone", 2, now-9*3600_000, now-9*3600_000)
@@ -103,7 +104,7 @@ func TestDeadLetterIsConditionalOnAttemptAndActiveState(t *testing.T) {
 	}
 
 	// ① 旧的一代：期间已经开了新 attempt，绝不能改。
-	ok, err := st.DeadLetter(ctx, rec("victim", 1))
+	ok, err := st.DeadLetter(ctx, lease, rec("victim", 1))
 	if err != nil {
 		t.Fatalf("死信调用失败: %v", err)
 	}
@@ -112,7 +113,7 @@ func TestDeadLetterIsConditionalOnAttemptAndActiveState(t *testing.T) {
 	}
 
 	// ② 终态任务：状态不活跃，同样不动。
-	ok, err = st.DeadLetter(ctx, rec("finished", 0))
+	ok, err = st.DeadLetter(ctx, lease, rec("finished", 0))
 	if err != nil {
 		t.Fatalf("死信调用失败: %v", err)
 	}
@@ -131,7 +132,7 @@ func TestDeadLetterIsConditionalOnAttemptAndActiveState(t *testing.T) {
 	}
 
 	// ③ 正确的一代：转 FAILED 并落台账。
-	ok, err = st.DeadLetter(ctx, rec("victim", 2))
+	ok, err = st.DeadLetter(ctx, lease, rec("victim", 2))
 	if err != nil {
 		t.Fatalf("死信调用失败: %v", err)
 	}
@@ -143,7 +144,7 @@ func TestDeadLetterIsConditionalOnAttemptAndActiveState(t *testing.T) {
 	}
 
 	// ④ 重复调用：状态已不活跃 → false，台账不能变成两行。
-	ok, err = st.DeadLetter(ctx, rec("victim", 2))
+	ok, err = st.DeadLetter(ctx, lease, rec("victim", 2))
 	if err != nil {
 		t.Fatalf("死信调用失败: %v", err)
 	}
@@ -162,11 +163,12 @@ func TestDeadLetterIsConditionalOnAttemptAndActiveState(t *testing.T) {
 // 不在目录里，不是被证明已死），所以依据必须可复核。
 func TestDeadLetterRecordsTheEvidence(t *testing.T) {
 	st := newStore(t)
+	lease := acquireGlobal(t, st)
 	ctx := context.Background()
 	now := time.Now().UnixMilli()
 	insertActive(t, st, "victim", "CANCELLING", "gone", 3, now-9*3600_000, now-9*3600_000)
 
-	ok, err := st.DeadLetter(ctx, store.DeadLetterRecord{
+	ok, err := st.DeadLetter(ctx, lease, store.DeadLetterRecord{
 		TaskID: "victim", Attempt: 3, Realm: "r1", ClusterID: "cn-north",
 		NodeID: "gone", Reason: "max_stall: 所属节点已不在目录中",
 		StalledMS: 32_400_000, SnapshotMS: 1_234,

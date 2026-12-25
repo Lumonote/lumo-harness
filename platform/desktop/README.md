@@ -1,6 +1,6 @@
 # Lumo Desktop
 
-这是 Lumo 的真实“本地单机”打包入口，不是服务器 `standalone` 的缩小版。
+本目录构建 Lumo 本地单机应用。安装后可按[本地工作台指南](../../docs/guide/local-agent-workbench.md)连接工具、恢复对话或打开本机终端。服务器部署请看[部署说明](../deploy/README.md)。
 
 ## 运行边界
 
@@ -30,23 +30,18 @@ Nacos、MinIO 和连接器网关地址；因此本地模式不会因为机器上
 
 ## 构建
 
-在当前仓库查看已打包的本地版，可直接执行：
+在 macOS 上准备 Xcode、Rust stable、Tauri CLI 2、Go、Node、pnpm 和 uv。按[快速开始](../../README.md#快速开始)准备固定版本的上游 checkout 并安装两个工作区的依赖。为 PPT 组件选择可重定位的 Python。以下命令从仓库根目录执行。
 
 ```sh
-cd platform/upstream
-./install-components.sh
+uv python install 3.13
+export LUMO_PPT_BOOTSTRAP_PYTHON="$(uv python find 3.13)"
+(cd platform/upstream && ./install-components.sh)
 cd platform/desktop
+cargo tauri build --debug --bundles app
 ./preview-local.sh
 ```
 
-`preview-local.sh` 会使用仓库内的 DSH 运行时启动本地应用，并将 SQLite 放到
-`~/Library/Application Support/Lumo/lumo.sqlite`；如果 Web 前端产物不存在，它会先自动构建
-`deepseek-harness/apps/web/dist/index.html`。也可以只构建应用包：
-
-```sh
-cd platform/desktop
-cargo tauri build --debug --bundles app
-```
+`preview-local.sh` 需要已构建的调试应用，它让桌面壳从当前仓库启动本地运行时。首次打开默认使用 `127.0.0.1:3080`，端口被占用时自动选择其他可用端口。桌面壳使用 Tauri 的 `app_data_dir()`，macOS 默认在 `~/Library/Application Support/io.lumo.desktop/` 保存数据。测试前先备份已有数据，尤其是使用相同应用标识的安装版和调试版。
 
 macOS 构建结果位于 `target/debug/bundle/macos/Lumo.app`。Tauri 构建前会自动执行
 `desktop/build-runtime.mjs`，把自包含 Node、DSH CLI、Web 前端、SQLite 后端和 Lumo 本地
@@ -54,10 +49,27 @@ macOS 构建结果位于 `target/debug/bundle/macos/Lumo.app`。Tauri 构建前�
 不依赖当前 checkout、pnpm 或开发机上的 Node。应用数据和 SQLite 文件仍保存在系统应用
 数据目录，且不连接服务器中间件。
 
-隔离构建会排除覆盖层包的旧 `lib/`，并在每个 tsdown 阶段前重新编译对应的 TypeScript
-产物。新增覆盖层包需登记到 `dsh-overrides/apply.mjs` 的 `overriddenPackageDirectories`；
-同时包含主机与客户端代码的包使用 `tsconfig.host.json` 和 `tsconfig.client.json`，
-桌面构建会分别编译两个配置，避免全新快照缺少 `lib/types/index.js`。
+预览和正式打包共用 `desktop/build-upstream.mjs`：在 Lumo 暂存目录执行上游原生
+`pnpm run build --scope artifacts --serial`，由上游决定 Native、Typert、Host、Desktop、Client
+和 Web 的依赖顺序。Lumo 不再自行拼装一套基础包编译步骤。构建机 Node 必须满足上游
+`package.json` 的 engines，并包含 `include/node` 开发头文件；当前基线为 Node 24.22.3。
+
+成功构建后写入 `.build/deepseek-harness/.lumo-upstream-build.json`，以原生版本、覆盖层、
+Node/系统架构、公开客户端环境和全部基础产物的摘要校验复用。只改 Lumo 插件、启动页或图片，
+会跳过基础构建，刷新插件与品牌资源后打包；原生输入变化、产物缺失或内容被改动时重新构建。
+失败不写成功记录。依赖目录独立，复用已安装的上游依赖，并关闭 pnpm 在构建前自动重复安装。
+`deepseek-harness/` 的源码和锁文件保持原样，仅将生成的 `lib/` 和 Web `dist/` 投影回去，
+供平台插件及仓库预览读取。更新图片后再次构建即可，无需清空基础缓存。
+
+Docker 同样调用上游原生 artifacts 构建入口。基础层只接收上游源码、锁文件和既有覆盖层；
+Lumo 插件、配置、启动图片在后续层构建与覆盖。本机 `lib/`、桌面暂存目录和 Python 虚拟环境
+被 `.dockerignore` 排除，避免一次桌面构建让 Docker 基础层失效。缓存回归测试已纳入
+`node --test tools/__tests__/*.test.mjs`。
+
+打包时会使用内置 Node 打开 SQLite 内存数据库，校验原生扩展 ABI。若开发机依赖来自旧
+Node，使用该依赖自带的官方 `prebuild-install` 在 Lumo 暂存副本中下载目标扩展，并再次
+执行查询验证。旧间接依赖没有预编译包时，沿用它的 `node-gyp rebuild` 回退路径。通过验证的
+二进制按包版本、Node 版本、系统和架构缓存，不修改上游安装目录。
 
 同一 checkout 的 runtime 构建共用 `platform/.build/desktop-runtime.lock`，从准备快照到
 产物落盘期间只允许一个构建进程运行。重复启动会显示持锁进程的 PID 并退出，避免同时
@@ -148,6 +160,12 @@ Mac 另记录 `notarization.status: "not-performed"`。有证书构建包含公�
 
 ### 运行时尺寸门禁与 Python 去重
 
+桌面安装包、DSH 运行镜像和服务端压缩包共用[测试文件过滤规则](../tools/runtime-files.mjs)。
+构建保留 SwiftPM 等编译器需要的测试目标，交付前从暂存树移除测试目录、用例、夹具及其工作区链接。
+服务端同时排除上游仓库的回放快照、压力测试和基准测试，保留业务模块自己的快照和基准命令。
+桌面插件的正式代码如果引用了测试文件，编译会直接报出依赖路径。
+文件数、体积和服务端哈希均按过滤后的实际交付内容计算。
+
 每次 runtime 构建都会生成 `target/runtime-size/<target>.json`，记录版本、当前仓库与上游 SHA、
 文件数、链接数、内容/独占 inode 字节、可用时分配字节和顶层组件占用。它不跟随链接统计，
 也不把 APFS clone 共享块当作已证实的可回收空间。
@@ -185,14 +203,16 @@ Windows 可通过 `LUMO_WINDOWS_CUA=1` 显式加载隔离 Provider，仍需在�
 同一轮 Agent 独占桌面，停止时等待原生调用结束后才释放，不自动重放动作。详细配置、
 验证范围与远程 Bot 边界见 [本机电脑操作记录](../../docs/computer-use-2026-11-08.md)。
 
-### 鲸鱼悬浮窗
+### Lumo 桌面伙伴
+
+光球直径上限 88 逻辑像素，收起窗口为 `168×160`；球体边界和位置固定，内部神经连线、细线与光点持续流动。点击动画只增强内部信号亮度，不缩放或移动整张图片。隐藏、拖动、操作忙碌及减少动态效果时停止帧循环。
 
 桌面伙伴是与主窗口同时运行的独立透明悬浮窗，显示在操作系统桌面上。主窗口最小化后，
-仍可点击鲸鱼打开助手、拖动改变位置；菜单栏／系统托盘的「显示桌面伙伴」可找回隐藏的桌宠。
+仍可点击 Lumo 图标打开助手、拖动改变位置；菜单栏／系统托盘的「显示桌面伙伴」可找回隐藏的桌宠。
 默认置顶并在应用启动时显示，可在桌宠设置中调整；这里的「启动时显示」指随应用启动，
 不修改操作系统的登录启动项。关闭整个应用会同时退出桌宠和本地 runtime。
 
-收起时只显示对话首页同款的官方鲸鱼跃海动效，保留原始帧、比例和时序，使用清晰的蓝色点阵。
+收起时显示 Lumo 图标，轻盈浮动并响应点击。
 遵循系统的减少动态效果偏好。助手提供新建对话、
 查看任务、打开工作台和消息草稿入口。草稿交接会创建独立会话，不覆盖已有会话的输入；
 工作台确认接收后才清空桌宠输入框，失败则保留。发送仍在工作台中完成。
@@ -243,6 +263,45 @@ Codex 用 `/status`、Gemini CLI 用 `/stats` 查看完整会话 UUID，再点�
 macOS 还可选择 Trae CN 和 Zed。编辑器保存的「开发笔记.md」会在下次读取或刷新项目记忆时导入；
 同目录的「项目上下文.md」由 Lumo 在交接时生成。工具需安装在本机标准位置。
 
+**跨设备长期记忆同步。** 在「开发工具 → 跨设备同步」填写云工作台地址、该账户的访问令牌，
+并启用同步。每个本机工作区都有可复制的 64 位「同步项目标识」；在另一台设备选择对应工作区，
+填写相同标识，并使用同一云端账户，即可合并两端的长期记忆卡片。本机工作区 UUID 和磁盘路径
+可以不同。标识用于配对项目，不代替账户授权；目标、补记和原生 CLI 对话记录暂不参与同步。
+
+每轮同步先通过服务器的 `/v1/memory-sync/identity` 核验账户。服务器、realm、账户、项目标识
+分别隔离卡片正文、来源、同步进度、冲突及待接收队列；同一账户换发令牌不会清空基线。
+离线记忆和各已验证范围分别保存。切换凭据、服务器、项目或停用同步后立即显示离线库；验证成功
+后显示该账号和项目的库，重新登录原账号可恢复原卡片。需要上传离线内容时，展开「导入离线记忆」，
+逐条勾选并点击「导入所选」。导入校验所选版本及目标范围，保留来源和原离线记录。更换服务器且未重新填写令牌时会清除旧令牌，
+避免把它自动发往新地址。旧服务器缺少账户验证接口时会明确要求升级。
+
+卡片的新建、编辑、移除和选择性交接同时校验界面读取时的账户范围与条目版本。其他窗口切换账号后，
+旧编辑草稿和旧交接选择不能写入或读取新账号，即使两边具有相同的卡片 ID 与版本也会要求刷新。
+
+收到身份、拉取或推送接口的 401/403 后，清除已验证范围，界面切回离线库；对应账号正文保留在
+隔离存储，重新验证后恢复。临时断网或服务不可用会保留当前账号的离线修改队列。
+
+本机最多保存 64 条卡片；超出容量或暂时不能解析的云端内容会进入持久待接收队列，界面显示
+「待接收」，释放容量后下一轮会重试。重启保留队列，新版本和删除墓碑优先于旧排队内容。
+同步期间修改配置会终止旧轮次，已发出的远端请求可能已完成，但迟到响应不会写入新范围。
+
+普通同步采用增量游标；首次验证的新范围会完整对齐，其后每 24 小时在下一次成功同步时再次完整
+对齐，也可点击「完整对齐」立即发起。界面显示上次完整对齐时间。此机制可以发现同一服务器地址
+恢复旧数据库后丢失的记录，不依赖序号是否降低：缺失的本机卡片会重新提交，删除意图会重建墓碑；
+同 ID 的不同内容保留为冲突，不自动覆盖本机。原冲突或待接收记录与恢复后的云端不同时，旧内容
+转存为冲突中的「已保留版本」，可选择本机、当前云端或某个已保留版本；选择后需再次同步提交。
+待提交的选择和已确认的云端内容指纹会持久保存；重启、增量重拉或完整对齐不会撤回已作出的选择，
+云端内容再次变化时才会要求重新处理冲突。
+
+完整对齐从游标 0 分页读取，单次最多 20 页（服务器每页上限 500 条）；未收齐时本轮不应用内容、
+不判定记录缺失，也不更新完整对齐时间。达到上限需缩小云端项目数据量后重试。服务器恢复后的
+修复保证发生在下一次成功的完整对齐，前提是应用运行且服务器可访问；关闭应用、网络故障或扫描
+未完成时不会检测恢复。正常令牌换发不会触发额外全量扫描。
+旧版 `library.json` 的卡片没有可靠账号来源，升级后移入 `card-vault-v2.json` 的离线区，需明确
+选择才会上传。原 `sync.json` 和 `sync-states/` 原样保留供恢复，新的 `sync-states-v2/` 从零核对
+云端；旧基线不会让新账号自动上传旧内容或生成删除。已有旧版冲突和删除意图仍保存在原状态文件，
+不会自动套用到升级后首先登录的账号。账号库中的正文和历史导入来源不会被序列化给其他账号的页面。
+
 原生「自动化任务」来自 `@deepseek-ai/dsh-experimental-schedule-bundle`，随 DSH 打包，
 在「扩展」中启用后由 `ui-schedule` 注册侧边栏菜单；它是可选扩展，默认关闭。
 原生「智能体团队」同样可按需启用。平台团队使用 `lumoAgentTeams` 服务，
@@ -263,7 +322,8 @@ macOS 还可选择 Trae CN 和 Zed。编辑器保存的「开发笔记.md」会�
 
 技能中心依赖的 SkillHub CLI 在每次桌面构建中自动准备并打入应用包，用户无需另外安装
 CLI 或设置 `LUMO_SKILLHUB_COMMAND`。构建从 [SkillHub 官方安装源](https://skillhub.cn/install/skillhub.md)
-下载 CLI 归档，缓存到 `platform/.build/skillhub/latest.tar.gz`，将 CLI 文件和
+下载 `skillhub-pin.json` 固定的版本归档，校验预期 SHA-256 后缓存到
+`platform/.build/skillhub/skillhub-<sha256>.tar.gz`，将 CLI 文件和
 `runtime/bin/skillhub.mjs` 一起打包，复用包内 Node 和 Python。构建会在裁剪完成后执行
 `--version` 和 `install --help` 校验；缺少任一依赖即构建失败。
 
@@ -272,10 +332,16 @@ CLI 或设置 `LUMO_SKILLHUB_COMMAND`。构建从 [SkillHub 官方安装源](htt
 404 一类永久性错误则立即换下一个地址。可用 `LUMO_SKILLHUB_ARCHIVE_URLS`（逗号分隔，
 优先在前）整体替换源列表。
 
-离线构建可以设置 `LUMO_SKILLHUB_ARCHIVE` 指向预先下载的官方 `latest.tar.gz`。
-删除缓存归档可获取新版本；实际打入的 CLI 版本、归档 SHA-256 和**真正取到归档的地址**
+离线构建可以设置 `LUMO_SKILLHUB_ARCHIVE` 指向预先下载的同版本归档，仍执行摘要校验。
+升级应同时更新 `skillhub-pin.json` 的版本、地址和经过核实的摘要；删除缓存不会自动升级。
+自建归档需显式提供 `LUMO_SKILLHUB_ARCHIVE_SHA256`（64 位十六进制），缓存与解包前均校验。
+实际打入的 CLI 版本、归档 SHA-256 和**真正取到归档的地址**
 记录在 `runtime/runtime-manifest.json` 的 `skillhub` 字段。技能下载仍需联网，安装目录继续使用
 应用的数据目录。旧安装包缺少 CLI 时需要重新构建并替换应用，修改源码不会修复已安装的副本。
+
+桌面 Rust 单测使用 `node platform/desktop/test.mjs`（仓库根目录）；离线可追加 `--offline`。
+该入口加载 `tauri.test.conf.json`，使用受版本控制的静态资源并移除仅打包需要的 runtime 资源。
+macOS/Windows 的普通 CI 都执行此入口；测试配置不参与正式打包。
 
 桌面版在构建阶段固定并打包以下 DSH 基础插件，打开应用时直接从包内 runtime 加载，
 不会在首次启动时访问插件仓库或依赖当前项目目录：
@@ -365,35 +431,81 @@ token 契约，可并存而不冲突；不依赖服务器中间件，也不会�
 
 ## 启动过程与菜单栏
 
-窗口在壳启动的瞬间就会出现，先显示内置的启动页（`desktop-assets/boot.html`），
-runtime 在后台线程里拉起；本地 Web 端口一应答，窗口就切到真实工作台。启动页会实时
-显示已等待秒数和 `runtime.log` 的路径。runtime 在 120 秒内没有就绪或提前退出时，启动页
-会原地切换成失败态，把具体原因（例如 `本地 DSH runtime 提前退出：exit status: 1`）显示出来，
-不再是一个黑窗口。
+### 本机接入分布式服务器
+
+在工作台服务器上下文登录目标服务器，选择授权项目，绑定本地 Git 仓库、提交版本与已安装开发工具，
+再明确开启该连接的本机任务执行。设备激活是独立步骤，不代替人的登录或项目授权。
+任务在隔离 worktree 执行，详情显示对应会话的原生及共享工具审批；切账号或撤权后旧审批失效。
+补丁在终态前归档到 task/run；普通 CLI 的 COMPLETED 和记忆候选仍需可信执行证明才能进入 DONE/稳定记忆发布链。
+
+从「环境与连接」进入「本机接入」，点击加号，填写设备网关、Realm、设备 ID、一次激活码与本机发布者信任文件路径。网关必须是 HTTPS origin；信任文件须由管理员通过独立渠道提供，格式与 Registry 的 `publishers` 信任表相同。设备策略和制品集合仍由服务器批准，向导不会从网关自动导入发布者公钥。
+
+选择已登录的服务器连接后，桌面从本机 runtime 的私有 `connected-runners.json` 自动发现对应账号和 Realm
+的受管运行器，传给设备代理。注册需在 15 秒内更新、所属进程存活、文件与 socket 归当前用户且权限为
+0600、socket 父目录为 0700，并与所选连接唯一匹配。多个服务器或账号不会自动猜选；设备连接和任务运行器
+就绪分别显示。运行器启动晚于设备时，点击恢复连接可应用新运行器，已有任务期间不会重启设备进程。
+
+设备代理每次心跳与接单前重查私有 socket 可连接性；缺少或关闭运行器时不可接新任务。
+当前桌面执行槽为 1，排空/暂停时活连接仍用于存活对账。服务端升级包含
+`052_desktop_runner_readiness.sql`；旧客户端缺少就绪证明时保持不可调度。
+
+「运行器与证书」保留私有网关 CA、手动任务运行器 Unix socket 高级覆盖、策略批准的客户端版本，以及
+允许启动的精确 `sha256:` 制品摘要。摘要列表默认为空；未绑定或尚未就绪的运行器不会接受 `execute_task`。
+连接后，通过服务器工作台「协作执行」的受管任务委派使用设备；执行器继续校验项目、工具和授权上下文。
+
+激活由现有可信本地桥调用桌面原生确认框（macOS/Windows），受管 `desktop-agent` 使用出站 HTTPS/WSS 和设备证书连接网关。浏览器不会得到设备私钥、证书正文或桥接 token；远端工作台始终在隔离的系统浏览器中打开。网关地址与工作台地址可以不同。
+
+状态由受管进程、匹配 PID 的状态文件、30 秒内的网关回报与有效证书共同判定。进程刚启动不会显示已连接；断线、过期证书、应用重启遗留的状态也不会显示在线。证书续签由现有 agent 执行。激活失败后可在进程停止时「更新激活码」重试同一设备。
+
+- 「暂停接单」先写私有控制文件，设备立即拒绝新的执行类命令；下一次心跳（最多约 10 秒）撤下可调度状态。已接任务继续完成，取消命令仍可处理。
+- 「恢复接单」恢复控制文件；进程停止时重新启动，等待网关确认后才显示在线。
+- 「退出本机接入」经本机确认后停止进程并删除本机设备私钥与接入配置，保留任务回执。它不冒充服务器撤销；服务器设备记录仍需管理员在设备管理中撤销。
+- 关闭桌面应用也会停止受管设备进程。重开应用后从环境页明确重新连接。
+
+接入配置在应用数据目录 `managed-device/connection.json`；每个网关/Realm/设备组合使用独立目录保存私有身份、状态和日志。一次激活码仅作为私有输入文件交给 agent，身份加载完成后删除，不写入持久配置或日志。
+
+环境页与桌宠统一读写应用数据目录 `server-book.json`。首次使用时合并原浏览器地址簿与旧桌宠地址；相同 origin 保留原生记录，保存成功后才清理浏览器旧记录。普通浏览器仍使用自己的 localStorage。地址簿仅保存名称与 origin，HTTPS 或回环 HTTP，损坏文件不会被空列表覆盖。
+
+桌面打包会由 `build-device-agent.mjs` 将已有 Registry `cmd/desktop-agent` 编译进 `runtime/bin/lumo-desktop-agent`（Windows 为 `.exe`），构建机需要 Go 1.25，用户机器无需 Go。开发模式可先运行：
+
+```sh
+node platform/desktop/build-device-agent.mjs
+```
+
+开发输出在 `platform/.build/lumo-desktop-agent`；可用 `LUMO_GO_BINARY` 指定构建工具链绝对路径。发布打包按 `darwin-arm64`、`darwin-x64`、`win-x64` 选择目标。代码和本机故障测试不代表真实服务器已部署或批准该设备；远端验收需要实际网关证书、设备策略与一次激活码。
+
+桌面壳先显示内置启动页（`desktop-assets/boot.html`），后台启动本地运行时。启动页显示已等待秒数和各阶段耗时。
+在本地进程启动后的 120 秒内，桌面壳依次等待 Web 服务、插件装配、工作台入口和本次进程的就绪响应。
+任一步骤失败都会在原页显示原因，可以打开运行时日志或点击「重试启动」。`runtime.log` 还记录工作台页面加载耗时。
+
+恢复焦点、系统唤醒和定时检查时，桌面壳仅向启动时选择的回环端口发送 `HEAD /lumo/desktop-ready`。
+本次启动的公开标识由 `LUMO_DESKTOP_PROBE_ID` 传递给插件。插件完成装配、写出工作台入口后，
+才返回 204 和匹配的 `X-Lumo-Runtime`。使用自定义 `LUMO_LOCAL_RUNTIME` 时须同步更新桌面插件。
+失联后工作台保留当前页面，恢复后才刷新只读状态。若本地进程已退出，请保存草稿并重启桌面应用。
 
 `lumo-runtime.sh` 启用了 Node 的磁盘编译缓存（`NODE_COMPILE_CACHE`，落在应用数据目录的
 `runtime/compile-cache`），第二次以后的启动直接复用字节码。
 
-应用在菜单栏有一个模板图标（亮/暗菜单栏自动着色），菜单项为「显示 DeepSeek Harness」
-「查看运行时日志」「退出 DeepSeek Harness」。关闭主窗口、菜单栏的「退出 DeepSeek Harness」
+应用在菜单栏有一个神经网络图片，菜单项为「显示 Lumo」
+「查看运行时日志」「退出 Lumo」。关闭主窗口、菜单栏的「退出 Lumo」
 或 ⌘Q 都会退出应用，并一并结束本地 runtime；若只想重新打开窗口，可重新启动应用。
 
 ## 图标
 
-图标源是 DeepSeek 原生鱼形标志（上游 `packages/client/ui-primitives` 的 FishLogo 路径），
-`icons/deepseek-logo.svg` 是唯一品牌源：既画应用图标也画菜单栏剪影与启动页徽章。
+图标源是一张原创无文字的神经网络光球 PNG，不含品牌标志，
+`icons/lumo-neural.png` 是唯一图片源：既画应用图标也画菜单栏图片与启动页徽章。
 
 macOS 的 `make-icons.sh`（`beforeBuildCommand` 里会先跑它）用宿主自带的 `swiftc` 与 `iconutil` 生成。
 Windows 直接使用仓库中的 PNG 图标，不依赖 bash、Swift 或 macOS 工具。
-生成器解析 SVG 里的 `d` 路径（ImageIO 不解码 SVG，CoreGraphics 只认 CGPath），同一路径既画应用图标
-也画菜单栏剪影：
+生成器用 ImageIO 读取同一张 PNG，按应用、菜单栏和网页所需尺寸裁切。
+原图可通过 `create-artwork.py` 重现：
 
 - `icons/icon.png`：1024×1024，内容占 824×824 的圆角矩形（圆角约 22.5%），四周透明，
   与 macOS 系统图标同一规范——直接拿方图当图标就是 Dock 里那个“太正方体”的效果；
 - `icons/Lumo.icns`：完整尺寸集，bundler 原样使用；
 - `icons/icon.ico`：Windows NSIS 使用的 ICO，构建前由 `before-build.mjs` 从同一 PNG 源生成；
-- `icons/tray.png`：44×44 单色模板图标，供菜单栏使用；
-- `desktop-assets/lumo-logo.png`：512×512 品牌蓝圆盘徽章，供启动页 `boot.html` 使用，
+- `icons/tray.png`：44×44 神经网络图片，供菜单栏使用；
+- `desktop-assets/lumo-logo.png`：512×512 神经网络圆形图片，供启动页 `boot.html` 使用，
   同时被 `dsh-overrides/brand-web.mjs` 拷成 `/branding/logo.png`（favicon 与工作台品牌标）。
 
 ## 构建期护栏
@@ -404,6 +516,8 @@ Windows 直接使用仓库中的 PNG 图标，不依赖 bash、Swift 或 macOS �
 `agent-teams/__tests__/runtime-compat.spec.ts` 使用真实 DSH AgentLoop、原生团队插件和
 本地模拟回复，覆盖两种插件加载顺序下「回复完成后连续新建会话」。
 PPT 和开放设计页面共用创作工具栏及主题控件样式，示例分类栏与内容网格分别布局。
+
+上游构建保留原生 `index/startup` 入口；缓存命中前与最终裁剪后均检查必需的 Web 启动产物。缺少 `@deepseek-ai/dsh-web-app/startup` 时构建直接失败，不会继续生成无法打开工作台的安装包。
 
 `build-runtime.mjs` 在拷贝依赖闭包前会检查两类只在运行时才暴露的回归：
 
@@ -416,3 +530,17 @@ PPT 和开放设计页面共用创作工具栏及主题控件样式，示例分�
   传递依赖和循环引用。例如 `proper-lockfile@4` 必须使用 `signal-exit@3`，不能被其他包
   需要的 `signal-exit@4` 覆盖，否则安装后会报 `onExit is not a function`。旧安装包需
   重新构建并替换应用，修改源码不会更新已安装的副本。
+
+
+### 本机与服务器模式切换
+
+本机侧边栏「环境与连接」→「切换到服务器模式」，添加服务器名称与地址，保存后点击
+「登录并连接」。桌面端会在独立窗口打开该服务器的 Lumo 登录页；登录后使用服务器上的
+会话、协作空间与管理功能。本机运行时和本地数据保持运行，服务器地址簿保存在本机。
+
+远程地址要求 HTTPS；本机 Docker 或 SSH 隧道可以使用 `http://127.0.0.1:端口`。
+远程窗口没有本机文件、桌宠或原生 IPC 权限，其登录 Cookie 与本机窗口隔离。
+通过远程侧边栏「返回本地模式」、菜单「工作模式 → 返回本地模式」
+（macOS `⌘⇧L` / Windows `Ctrl+Shift+L`），或关闭服务器窗口即可返回本机。
+暂时切回本机时保留远程窗口和登录态；关闭远程窗口或退出应用后需重新登录。
+浏览器版的「登录并连接」则在新标签页打开服务器登录页。

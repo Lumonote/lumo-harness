@@ -13,14 +13,10 @@
  * `__tests__/reconstruct.spec.ts` 走完了四段的最后一段：在一个容器里造出会话与日志、
  * **销毁它**，再在另一个零共享对象的容器里用这份日志把会话立起来，并**继续追加**。
  *
- * # 走的是 `prepare` + `enter` + `announce`，不是 `create`
+ * # 走的是 `SessionStore.prepare` + `enter` + `announce` + `flush`
  *
- * 这不是风格选择：`create()` 的参数类型是 `CreateSessionOptions`，**它的联合里没有
- * `eventState`**（`PrepareSessionOptions = (CreateSessionOptions & {eventState?: undefined}) |
- * RestoredSessionOptions`）。也就是说「收养一份存量日志」这条路**只能**由 `prepare` 走；
- * 拿 `create` 硬塞一个 `eventState` 会被类型挡下，而绕过类型的写法（`as never`）会让
- * `eventState` 被**静默忽略**后落到 seed 分支——两者都成功、都返回一个会话，差别只体现在
- * 别处，正是最难发现的那种不一致。本仓的 `reconstruct.spec.ts` 第一版就踩了这个坑。
+ * 先校验复制日志，绑定当前节点的会话状态服务，再由 Store 补齐恢复标记。
+ * 进入并发布会话后调用 Store 的 `flush`，失败时摘下已进入的会话。
  *
  * # 四处**固有损失**，调用方必须知道（都不会报错，只会让重建出来的会话与原来不同）
  *
@@ -35,7 +31,7 @@
  * 3. **`isSeeded` / `inheritedEventCount` 只能从标记反推**：带种子构造的会话会带一条
  *    `session/end-seed`，其中 `{inherited: true}` 的那条说明这是个继承了父会话前缀的子会话，
  *    它的 seq 就是继承切点。这是本文件里唯一一处**推断**，所以它单独有测试。
- * 4. **重建会往末尾补一条 `session/end-seed`**（dsh 构造函数的行为）：dsh 把「恢复」定义为
+ * 4. **重建会往末尾补一条 `session/end-seed`**（dsh 恢复构造的行为）：dsh 把「恢复」定义为
  *    「构造种子 = 完整存量日志」，末尾补标记正是它的形状，不是损坏。
  *
  * # 不伪造
@@ -45,6 +41,7 @@
  * 而不伪造空历史」是同一条规矩。
  */
 import {
+  checkSessionLog,
   SESSION_FORMAT_VERSION,
   SessionId,
   SessionLogOffset,
@@ -52,6 +49,7 @@ import {
   type SessionEvent,
   type SessionHeader,
 } from '@deepseek-ai/dsh-session'
+import { ArraySessionData } from '@deepseek-ai/dsh-session-data'
 import type { Context } from '@deepseek-ai/cordis'
 
 import type { LogRecord } from '../../../shared/seam-contracts/session-log.ts'
@@ -87,8 +85,8 @@ export function deriveHeader(
   events: readonly SessionEvent[],
   hints: RestoreHeaderHints = {},
 ): { header: SessionHeader; inheritedEventCount: number } {
-  // `{inherited: true}` 只出现在「带种子的子会话」那条标记上（构造函数的两条分支见
-  // core/session/src/index.ts:616-619）。用严格相等而不是真值判断：标记的 data 也可能
+  // `{inherited: true}` 只出现在「带种子的子会话」那条标记上（恢复构造的两条分支见
+  // core/session-store/src/index.ts）。用严格相等而不是真值判断：标记的 data 也可能
   // 是 `{}`，而「普通的末尾标记」与「继承切点」必须分开——把它们混为一谈会让重建出来的
   // 子会话丢掉继承关系，表现为递归预算从「第 N 层」重置回顶层。
   let inheritedCut: number | undefined
@@ -136,17 +134,16 @@ export async function restoreSession(
   }
 
   const { header, inheritedEventCount } = deriveHeader(sessionRef, events, hints)
-  // `prepare` 是唯一接受 `eventState` 的入口（见文件头）。种子的每个事件在这里必须是
-  // 独立拥有或已深度冻结的值：`read()` 每次返回新解析的对象，所以是独立拥有的。
-  const session = ctx.sessions.prepare(SessionId(sessionRef), {
-    seed: events,
-    meta: header,
-    inheritedEventCount: SessionLogOffset(inheritedEventCount),
-    eventState: 'detached',
-  })
+  // PG owns this log. Opening or creating a node-local persistence handle
+  // would establish a second writer outside the replication lease.
+  const log = checkSessionLog(header.id, header, events, SessionLogOffset(inheritedEventCount), 'snapshot')
+  const data = new ArraySessionData(log, ctx.sessionData)
+  const session = ctx.sessions.prepare(data, { mode: 'restore' })
+
   const detach = ctx.sessions.enter(session)
   try {
     ctx.sessions.announce(session)
+    await ctx.sessions.flush(session)
   } catch (error) {
     // `enter` 之后 `announce` 之前抛（某个 `session/created` 监听器拒绝）必须把 attach 回滚，
     // 否则 store 里留下一个永远不会被公布的条目——它与一个正常会话在 `has()` 上无法区分。

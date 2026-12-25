@@ -4,6 +4,9 @@ import { fileURLToPath } from 'node:url'
 
 const overlayRoot = dirname(fileURLToPath(import.meta.url))
 
+// Copying and cache invalidation must use the same asset inventory.
+export const overlayAssetPaths = ['sidebar-documentpreview/PdfDataPreview.tsx', 'sidebar-documentpreview/ExcelDataPreview.tsx']
+
 /**
  * 锚点失配诊断开关。
  *
@@ -13,7 +16,7 @@ const overlayRoot = dirname(fileURLToPath(import.meta.url))
  * `diagnoseOverlayAnchors()` 一次给出完整清单。
  *
  * 收集模式仍然照常落盘，因为同一个文件常有多段补丁，后一段的锚点就是前一段的产物
- * （slots.ts 的 `HeroComposerOwnerProps` 插入即由第二段补丁消费）。跳过落盘会把
+ * （同一文件的后续替换可能消费先前的产物）。跳过落盘会把
  * 这类依赖报成假失配。诊断只在一次性副本上跑，写坏没有代价。
  */
 const missedAnchors = []
@@ -38,6 +41,32 @@ function replaceExactlyOnce(source, before, after, file) {
   return source.slice(0, first) + after + source.slice(first + before.length)
 }
 
+/** Apply one of several complete upstream layouts without weakening the anchor check. */
+function replaceOneOfExactlyOnce(source, alternatives, file) {
+  const matches = alternatives.map(([before, after]) => ({
+    before, after, first: source.indexOf(before),
+  })).filter(match => match.first !== -1)
+  const anchor = alternatives.map(([before]) => before).join('\n--- OR ---\n')
+  if (matches.length !== 1) {
+    const kind = matches.length ? 'ambiguous' : 'missing'
+    if (collecting) {
+      missedAnchors.push({ file, anchor, kind })
+      return source
+    }
+    if (matches.length) throw new Error(`Lumo DSH overlay: ${file} contains more than one supported upstream anchor`)
+    throw new Error(`Lumo DSH overlay: ${file} does not contain any expected upstream anchor: ${JSON.stringify(anchor.slice(0, 240))}`)
+  }
+  const [{ before, after, first }] = matches
+  if (source.indexOf(before, first + before.length) !== -1) {
+    if (collecting) {
+      missedAnchors.push({ file, anchor, kind: 'ambiguous' })
+      return source
+    }
+    throw new Error(`Lumo DSH overlay: ${file} contains the selected upstream anchor more than once`)
+  }
+  return source.slice(0, first) + after + source.slice(first + before.length)
+}
+
 function patchFile(root, relativePath, replacements, marker = 'LUMO_DSH_OVERLAY') {
   const file = resolve(root, relativePath)
   let source = readFileSync(file, 'utf8')
@@ -46,13 +75,21 @@ function patchFile(root, relativePath, replacements, marker = 'LUMO_DSH_OVERLAY'
   writeFileSync(file, source)
 }
 
+function patchOneOfFile(root, relativePath, alternatives, marker) {
+  const file = resolve(root, relativePath)
+  let source = readFileSync(file, 'utf8')
+  if (source.includes(marker)) return
+  source = replaceOneOfExactlyOnce(source, alternatives, relativePath)
+  writeFileSync(file, source)
+}
+
 function addLibraryDocumentPreview(root) {
-  const sourceRoot = resolve(overlayRoot, 'sidebar-documentpreview')
   const targetRoot = resolve(root, 'packages/client/ui-sidebar-documentpreview/src/client')
-  for (const name of ['PdfDataPreview.tsx', 'ExcelDataPreview.tsx']) {
+  for (const asset of overlayAssetPaths) {
+    const name = asset.slice(asset.lastIndexOf('/') + 1)
     const target = resolve(targetRoot, name)
     mkdirSync(dirname(target), { recursive: true })
-    copyFileSync(resolve(sourceRoot, name), target)
+    copyFileSync(resolve(overlayRoot, asset), target)
   }
   const exportLine = "export type { DocumentLoadMode, DocumentPreviewDefinition } from './document/registry.ts'\n"
   patchFile(root, 'packages/client/ui-sidebar-documentpreview/src/client/index.ts', [[
@@ -69,228 +106,56 @@ function addLibraryDocumentPreview(root) {
  * applied below.
  */
 export const overriddenPackageDirectories = [
-  'packages/client/ui-conversation',
   // Lumo 的资料库预览直接复用此包导出的 Office PDF 与表格查看器。
   'packages/client/ui-sidebar-documentpreview',
-  'packages/client/ui-sidebar',
-  'packages/client/ui-workspace',
   'packages/client/ui-model-selection',
   // LUMO_STREAM_RESILIENCE: 聊天「内容消失 / 对话卡住」链路修复涉及的三个包
   // （服务端 WS mux 背压、客户端载波退避、Session 事件流自动重开）。
   'packages/api/gateway',
   'packages/api/session-controller',
-  // Initial plugin creation and the Web activation audit must isolate failures.
-  'packages/client/modules',
-  // LUMO_BEST_EFFORT_BOOT: 单个插件未激活不阻止可用界面启动。
-  'packages/client/web',
+]
+
+// Read-only compatibility inputs. Native startup is checked, never rebuilt as an overlay.
+export const nativeBootFiles = [
+  'packages/client/web/src/boot-client.ts',
+  'packages/client/modules/src/client/entries.ts',
+  'packages/client/web/src/boot.ts',
 ]
 
 /**
- * Add the two homepage composer extension seats required by Lumo. This must
+ * Apply the existing overlay inventory (4 package scopes). This must
  * only be called for an isolated checkout/copy, never the upstream worktree.
  */
 export function applyLumoDshOverrides(root) {
   addLibraryDocumentPreview(root)
-  // 上游 master 重构期（2026-09 · 76fda72979）根配置的花括号 entry 对 dsh-root 解析
-  // 断裂（Cannot find entry: ["lib/types/{index,invariant,startup}.js"]），整个 host
-  // tsdown 序失败——typert 的 lib/typert.remote-client.* 投影与 host 包 bundle 全部
-  // 缺失。改为 index 单入口：invariant/startup 的附加入口由 synthesize-dsh-libs.mjs
-  // 以再导出形状补齐，dsh-root 本就不进运行时。typert 投影由 build-runtime.mjs 的
-  // rebuildDshHostArtifacts() 在快照上重产出。
-  // 上游后来移除了 invariant 入口；两种已知布局都仍需收敛为 index 单入口。
-  // 只选择已知锚点，未知布局仍由 patchFile 报错，诊断模式也照常收集失配。
-  const tsdownSource = readFileSync(resolve(root, 'tsdown.config.ts'), 'utf8')
-  const tsdownHostEntries = tsdownSource.includes('lib/types/{index,invariant,startup}.js')
-    ? 'index,invariant,startup'
-    : 'index,startup'
-  patchFile(root, 'tsdown.config.ts', [[
-    `    entry: client ? '' : ['lib/types/{${tsdownHostEntries}}.js'],\n`,
-    "    entry: client ? '' : ['lib/types/index.js'], // LUMO_DSH_TYSDOWN_ENTRY: 花括号 entry 在重构期对 dsh-root 解析断裂,见 apply.mjs 注释\n",
-  ]], 'LUMO_DSH_TYSDOWN_ENTRY')
-
-  patchFile(root, 'packages/client/ui-conversation/src/client/apply.ts', [[
-    // 锚在座位名上、不带 scope。上游 2026-09 的 provider 重构把 hero.agentPreset 的
-    // scope 从 root 改成 session-maybe，带 scope 的整行锚当场失配。座位插到锚行
-    // **之前** —— 对象字面量里相邻成员的声明顺序没有语义。
-    "      'conversation.hero.agentPreset': ",
-    "      // LUMO_DSH_OVERLAY: root composer extension seats.\n"
-      + "      'conversation.hero.input.left': { kind: 'list', scope: 'root' },\n"
-      + "      'conversation.hero.composer.dock': { kind: 'list', scope: 'root' },\n"
-      + "      'conversation.hero.agentPreset': ",
-  ]])
-
-  patchFile(root, 'packages/client/ui-conversation/src/client/contract/slots.ts', [
-    [
-      // 同 apply.ts：只锚座位名，不锚 scope。座位插到锚行之前。
-      // 行首的 "\n" 是必需的——8 空格缩进的行里同样含有「4 空格 + 座位名」这段子串，
-      // 不加行首换行会被 replaceExactlyOnce 判成「锚点出现多次」。
-      "\n    'conversation.hero.agentPreset': ",
-      "\n    /** LUMO_DSH_OVERLAY: project/space control before a session exists. */\n"
-        + "    'conversation.hero.input.left': { kind: 'list'; scope: 'root'; owner: HeroComposerOwnerProps }\n"
-        + "    /** LUMO_DSH_OVERLAY: embedded design panel below the homepage input. */\n"
-        + "    'conversation.hero.composer.dock': { kind: 'list'; scope: 'root'; owner: HeroComposerOwnerProps }\n"
-        + "    'conversation.hero.agentPreset': ",
-    ],
-    [
-      // 锚在 InputZone 的声明行上，并插到它**之前**。块体里 `session` 的类型上游会来回改
-      // （dsh-v0.1.1-rc.2 是 ConversationSnapshot，0.1.2-alpha.1 又改回 SessionSnapshot），
-      // 把整块当锚点等于每次改名都得跟着校准一次。声明行本身稳定得多，而插入位置对
-      // 顶层 interface 声明没有语义差别。
-      // __tests__/overlay.spec.ts 对着 `git show HEAD:` 的原文跑，锚点漂移会当场红。
-      "export interface InputZone {",
-      "/** LUMO_DSH_OVERLAY: root-scoped currency for pre-session composer extensions. */\n"
-        + "export interface HeroComposerOwnerProps {}\n\n"
-        + "export interface InputZone {",
-    ],
-    [
-      // Factory 实例的 children 声明面。上游 2026-09 的重构把 hero 座位从
-      // `ConversationSlotProps` 的 PropsRenderSlots 联合挪进了 SlotFactoryMap：联合没了，
-      // 座位改在这份 children 里声明，实例内的 renderSlot 才有类型。
-      "\n        'conversation.hero.agentPreset': ",
-      "\n        // LUMO_DSH_OVERLAY: the factory instance renders the same hero seats.\n"
-        + "        'conversation.hero.input.left': { kind: 'list'; scope: 'root' }\n"
-        + "        'conversation.hero.composer.dock': { kind: 'list'; scope: 'root' }\n"
-        + "        'conversation.hero.agentPreset': ",
-    ],
-  ])
-
-  // 渲染点在上游 2026-09（e62587c163「open subagent chats in sidebar」）从
-  // `ConversationRoot.tsx` 搬到了 `ConversationContent.tsx`：前者退化成 13 行转发壳
-  // （`return <ConversationMainPanel {...props} />`），再没有可插入的渲染行；后者持有
-  // `heroWorkspaceRow` 与 `inputBar`，也就是 hero composer 的真正装配处。
-  //
-  // 另注意 `ConversationContent` 现在同时服务 main 与 embedded 两种 variant，所以两个
-  // 座位都严格用 `hero` 守卫：hero 只在 main 的无会话（或 blank）相位为真，embedded
-  // 实例不会渲染它们。
-  patchFile(root, 'packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx', [
-    // 上游把 composer 重构：`leftItems` 属性已移除，首页输入改为 `composer.bar` + `input.dock`。
-    // 锚点移到 `heroWorkspaceRow`——它在 composerBar 里唯一且稳定；`hero` 守卫保证只在
-    // 首页（无会话）渲染左侧项目/空间控制座位。
-    [
-      "      {hero && heroWorkspaceRow}\n",
-      "      {hero && heroWorkspaceRow}\n"
-        + "      {hero && renderSlot('conversation.hero.input.left', { input: inputState, inputActions: props.inputActions })} {/* LUMO_DSH_OVERLAY: pre-session project scope control */}\n",
-    ],
-    [
-      "      {inputBar}\n    </div>\n",
-      "      {inputBar}\n"
-        + "      {hero && renderSlot('conversation.hero.composer.dock', { input: inputState, inputActions: props.inputActions })} {/* LUMO_DSH_OVERLAY */}\n"
-        + "    </div>\n",
-    ],
-  ])
-
-  // The Lumo workspace navigation belongs between New Session and the native
-  // workspace/history browser. Add a dedicated seat in staged copies instead
-  // of replacing ui-workspace or editing the upstream checkout.
-  patchFile(root, 'packages/client/ui-sidebar/src/client/index.ts', [[
-    "      'sidebar.brand.name': { kind: 'single', scope: 'root' },\n",
-    "      'sidebar.brand.name': { kind: 'single', scope: 'root' },\n"
-      + "      // LUMO_SIDEBAR_NAVIGATION: product navigation above session history.\n"
-      + "      'sidebar.navigation': { kind: 'list', scope: 'root' },\n",
-  ]], 'LUMO_SIDEBAR_NAVIGATION')
-
-  patchFile(root, 'packages/client/ui-sidebar/src/client/contract/slots.ts', [
-    [
-      "    'sidebar.brand.name': { kind: 'single'; scope: 'root'; owner: SidebarBrandNameOwnerProps }\n",
-      "    'sidebar.brand.name': { kind: 'single'; scope: 'root'; owner: SidebarBrandNameOwnerProps }\n"
-        + "    /** LUMO_SIDEBAR_NAVIGATION: product navigation above native history. */\n"
-        + "    'sidebar.navigation': { kind: 'list'; scope: 'root'; owner: SidebarNavigationOwnerProps }\n",
-    ],
-    [
-      "/** Owner share of an action rendered beside Settings at the sidebar foot. */\nexport interface SidebarFooterActionOwnerProps {\n",
-      "/** LUMO_SIDEBAR_NAVIGATION: geometry supplied to product navigation. */\n"
-        + "export interface SidebarNavigationOwnerProps {\n"
-        + "  /** Whether the sidebar renders wide content (false = 56px rail). */\n"
-        + "  wide: boolean\n"
-        + "}\n\n"
-        + "/** Owner share of an action rendered beside Settings at the sidebar foot. */\nexport interface SidebarFooterActionOwnerProps {\n",
-    ],
-    [
-      "    | 'sidebar.brand.name'\n",
-      "    | 'sidebar.brand.name'\n"
-        + "    | 'sidebar.navigation' // LUMO_SIDEBAR_NAVIGATION\n",
-    ],
-  ], 'LUMO_SIDEBAR_NAVIGATION')
-
-  // The browsing region now wraps the panel list and history in scrollRegion;
-  // retain the same seat position after New Session for both known layouts.
-  const sidebarRootFile = 'packages/client/ui-sidebar/src/client/SidebarRoot.tsx'
-  const sidebarRootSource = readFileSync(resolve(root, sidebarRootFile), 'utf8')
-  const browsingRegion = sidebarRootSource.includes('      <div className={css.scrollRegion}>\n')
-    ? '      <div className={css.scrollRegion}>\n'
-    : '      {/* The browsing region fills the column between the controls and the\n'
-  patchFile(root, sidebarRootFile, [
-    [
-      browsingRegion,
-      "      {renderSlot('sidebar.navigation', { wide })} {/* LUMO_SIDEBAR_NAVIGATION */}\n\n"
-        + browsingRegion,
-    ],
-  ], 'LUMO_SIDEBAR_NAVIGATION')
-
-  // Upstream added search-spacing motion to the header. Keep its class expression
-  // intact; the Lumo controls are siblings, not a replacement for native chrome.
-  const historyFile = 'packages/client/ui-workspace/src/client/rows/WorkspaceBrowser.tsx'
-  const historySource = readFileSync(resolve(root, historyFile), 'utf8')
-  // Match the class expression, preserving new upstream DOM attributes too.
-  const historyHeader = historySource.includes('      <div className={css.sectionHeader}')
-    ? '      <div className={css.sectionHeader}'
-    : '      <div className={clsx(css.sectionHeader, wide && searchSpacingMotionEnabled && css.searchSpacingMotion)}'
-  patchFile(root, historyFile, [[
-    historyHeader,
-    `      {wide && (
-        <div data-lumo-history-toggle className={css.sectionHeader}>
-          <button type="button" className={css.iconButton} style={{ width: 'auto', padding: '0 8px' }}
-            aria-pressed={groupBy === 'flat'} onClick={() => { actions.setGroupBy('flat'); setQuery('') }}>
-            {t('groupBy.flat')}
-          </button>
-          <button type="button" className={css.iconButton} style={{ width: 'auto', padding: '0 8px' }}
-            aria-pressed={groupBy === 'workspace'} onClick={() => { actions.setGroupBy('workspace'); setQuery('') }}>
-            {t('groupBy.workspace')}
-          </button>
-        </div>
-      )}
-` + historyHeader,
-  ]], 'data-lumo-history-toggle')
-
-  patchFile(root, 'packages/client/ui-workspace/src/client/locales.ts', [
-    ["  'groupBy.flat': '单列表',", "  'groupBy.flat': '全部对话',"],
-    ["  'groupBy.flat': 'In one list',", "  'groupBy.flat': 'All conversations',"],
-  ], "'All conversations'")
-
-  patchFile(root, 'packages/client/ui-model-selection/src/client/directory.ts', [
+  const modelFile = 'packages/client/ui-model-selection/src/client/directory.ts'
+  const modelSource = readFileSync(resolve(root, modelFile), 'utf8')
+  // 841f76d3 gives continuable subagents their own model projection: a missing
+  // child selection must not fall back to the ordinary session's default.
+  const addressedDefault = "    const defaultSelection = this.address() === undefined\n"
+    + "      ? catalog.value?.default\n"
+    + "      : undefined\n"
+  const addressedModels = modelSource.includes('    const defaultSelection = ')
+  const defaultSelection = addressedModels ? 'defaultSelection' : 'catalog.value.default'
+  patchFile(root, modelFile, [
+    ...(addressedModels ? [[addressedDefault, addressedDefault]] : []),
     [
       "    if (catalog.status !== 'ready' || catalog.value === null || projected === undefined) {\n",
       "    // LUMO_MODEL_CATALOG: advisory models do not wait for history restoration.\n"
         + "    if (catalog.status !== 'ready' || catalog.value === null) {\n",
     ],
     [
-      "    const selection = projected.next ?? catalog.value.default\n",
+      `    const selection = projected.next ?? ${defaultSelection}\n`,
       "    // A missing projection is unknown, not an empty durable selection.\n"
         + "    const selection = projected === undefined\n"
         + "      ? this.store.getSnapshot().current\n"
-        + "      : projected.next ?? catalog.value.default\n",
+        + `      : projected.next ?? ${defaultSelection}\n`,
     ],
     [
-      "    const routable = catalog.value.groups.some(group => group.id === selection.provider\n",
-      "    const routable = selection === null ? null : catalog.value.groups.some(group => group.id === selection.provider\n",
+      `    const routable = ${addressedModels ? 'selection !== undefined && ' : ''}catalog.value.groups.some(group => group.id === selection.provider\n`,
+      `    const routable = selection === null ? null : ${addressedModels ? 'selection !== undefined && ' : ''}catalog.value.groups.some(group => group.id === selection.provider\n`,
     ],
   ], 'LUMO_MODEL_CATALOG')
-
-  // Root hero extensions need the same public draft/submit face as a live
-  // session dock so Lumo can hand an OpenDesign/PPT brief to the native
-  // conversation. The owner values remain optional for the cold no-session
-  // state, where the native composer is intentionally inert.
-  patchFile(root, 'packages/client/ui-conversation/src/client/contract/slots.ts', [[
-      "export interface HeroComposerOwnerProps {}\n",
-    "/** LUMO_HERO_INPUT_BRIDGE: optional native input currency for blank sessions. */\n"
-      + "export interface HeroComposerOwnerProps {\n"
-      // `ConversationContent` always forwards the hook values, which may be
-      // undefined during the no-session state. Keep the optional fields
-      // explicitly undefined-able under exactOptionalPropertyTypes.
-      + "  readonly input?: InputState | undefined\n"
-      + "  readonly inputActions?: InputActions | undefined\n"
-      + "}\n",
-  ]], 'LUMO_HERO_INPUT_BRIDGE')
 
   // ── LUMO_STREAM_RESILIENCE ─────────────────────────────────────────────────
   // 桌面端「聊天内容突然消失 / 对话卡住」的链路修复。因果链：
@@ -377,39 +242,57 @@ export function applyLumoDshOverrides(root) {
   ], 'LUMO_STREAM_BACKPRESSURE')
 
   // 2) 客户端：连接看似存活时的连续载波失败由「第 2 次即 terminal」改为有界指数
-  //    退避（2/4/8s，5 次封顶），宿主短暂繁忙不再撕裂会话的事件窗口。
-  patchFile(root, 'packages/api/gateway/src/client/remote-stream.ts', [[
-    "  signal.throwIfAborted()\n"
-      + "  if (connection.generation.getSnapshot() !== undefined) {\n"
-      + "    if (attempt === 1) return\n"
-      + "    throw error\n"
-      + "  }\n",
-    "  signal.throwIfAborted()\n"
-      + "  if (connection.generation.getSnapshot() !== undefined) {\n"
-      + "    if (attempt === 1) return\n"
-      + "    // LUMO_CARRIER_BACKOFF: an alive-looking connection that keeps failing\n"
-      + "    // the carrier used to go terminal on the second attempt, tearing the\n"
-      + "    // session's event window down. A bounded exponential backoff lets a\n"
-      + "    // busy or restarting host self-heal before the domain layer sees a\n"
-      + "    // terminal error.\n"
-      + "    if (attempt <= 5) {\n"
-      + "      await new Promise<void>((resolve, reject) => {\n"
-      + "        let timer: ReturnType<typeof setTimeout> | undefined\n"
-      + "        const aborted = (): void => {\n"
-      + "          if (timer !== undefined) clearTimeout(timer)\n"
-      + "          reject(new Error('Remote stream retry backoff aborted', { cause: signal.reason }))\n"
-      + "        }\n"
-      + "        timer = setTimeout(() => {\n"
-      + "          signal.removeEventListener('abort', aborted)\n"
-      + "          resolve()\n"
-      + "        }, Math.min(1000 * 2 ** (attempt - 2), 8000))\n"
-      + "        signal.addEventListener('abort', aborted, { once: true })\n"
-      + "      })\n"
-      + "      return\n"
-      + "    }\n"
-      + "    throw error\n"
-      + "  }\n",
-  ]], 'LUMO_CARRIER_BACKOFF')
+  //    退避（1/2/4/8s，最多五次），宿主短暂繁忙不再撕裂会话的事件窗口。alpha.4
+  //    增加了 socket-loss generation 栅栏；保留它，只扩展仍存活载波的重试分支。
+  const carrierBackoff = "    // LUMO_CARRIER_BACKOFF: an alive-looking connection that keeps failing\n"
+    + "    // the carrier used to go terminal on the second attempt, tearing the\n"
+    + "    // session's event window down. A bounded exponential backoff lets a\n"
+    + "    // busy or restarting host self-heal before the domain layer sees a\n"
+    + "    // terminal error.\n"
+    + "    if (attempt <= 5) {\n"
+    + "      await new Promise<void>((resolve, reject) => {\n"
+    + "        let timer: ReturnType<typeof setTimeout> | undefined\n"
+    + "        const aborted = (): void => {\n"
+    + "          if (timer !== undefined) clearTimeout(timer)\n"
+    + "          reject(new Error('Remote stream retry backoff aborted', { cause: signal.reason }))\n"
+    + "        }\n"
+    + "        timer = setTimeout(() => {\n"
+    + "          signal.removeEventListener('abort', aborted)\n"
+    + "          resolve()\n"
+    + "        }, Math.min(1000 * 2 ** (attempt - 2), 8000))\n"
+    + "        signal.addEventListener('abort', aborted, { once: true })\n"
+    + "        if (signal.aborted) aborted()\n"
+    + "      })\n"
+    + "      return\n"
+    + "    }\n"
+  patchOneOfFile(root, 'packages/api/gateway/src/client/remote-stream.ts', [
+    [
+      "  signal.throwIfAborted()\n"
+        + "  if (connection.generation.getSnapshot() !== undefined) {\n"
+        + "    if (attempt === 1) return\n"
+        + "    throw error\n"
+        + "  }\n",
+      "  signal.throwIfAborted()\n"
+        + "  if (connection.generation.getSnapshot() !== undefined) {\n"
+        + "    if (attempt === 1) return\n"
+        + carrierBackoff
+        + "    throw error\n"
+        + "  }\n",
+    ],
+    [
+      "  const current = connection.generation.getSnapshot()\n"
+        + "  if (current !== undefined && current !== stale) {\n"
+        + "    if (socketLoss || attempt === 1) return\n"
+        + "    throw error\n"
+        + "  }\n",
+      "  const current = connection.generation.getSnapshot()\n"
+        + "  if (current !== undefined && current !== stale) {\n"
+        + "    if (socketLoss || attempt === 1) return\n"
+        + carrierBackoff
+        + "    throw error\n"
+        + "  }\n",
+    ],
+  ], 'LUMO_CARRIER_BACKOFF')
 
   // 3) Session 层：terminal 失败后保留事件窗口（eventSource 本就不清），并以有界
   //    退避自动重开事件流；open() 成功走 replace 全量恢复窗口，无需手动刷新。
@@ -493,14 +376,18 @@ export function applyLumoDshOverrides(root) {
     ],
   ], 'LUMO_STREAM_RESILIENCE')
 
-  const bootAuditFile = 'packages/client/web/src/boot-client.ts'
+  verifyNativeBoot(root)
+}
+
+function verifyNativeBoot(root) {
+  const [bootAuditFile, entriesFile, bootFile] = nativeBootFiles
   const bootAuditSource = readFileSync(resolve(root, bootAuditFile), 'utf8')
   if (bootAuditSource.includes('const requiredClientEntryNames = new Set<string>([')) {
     // fcc0ad46 upstream now owns optional-entry isolation and the required-entry
     // boot gate. Keep those sources intact; these no-op anchors still reject
     // unknown layouts instead of silently bypassing compatibility diagnostics.
-    const bootFile = 'packages/client/web/src/boot.ts'
     const bootSource = readFileSync(resolve(root, bootFile), 'utf8')
+    const entriesSource = readFileSync(resolve(root, entriesFile), 'utf8')
     // 2e39e704 also requires session-status and passes the local module loader.
     const sessionStatusEntry = "  '@deepseek-ai/dsh-client-ui-session-status',\n"
     const nativeBootAnchors = [
@@ -521,8 +408,22 @@ export function applyLumoDshOverrides(root) {
           + "  }\n",
         "  warn(`web boot: warning: ${String(failures.length)} ${entryNoun(failures.length)} did not activate\\n${lines.join('\\n')}`)\n",
       ]],
-      ['packages/client/modules/src/client/entries.ts', [
-        "      await Promise.all(this.desired.plugins.map(async ({ id }) => {\n"
+      [entriesFile, [
+        entriesSource.includes('      const create = async (')
+          // Native isolated realm providers must finish before other plugins
+          // execute. Check the full known sequence, preserving its bytes and
+          // failure isolation instead of replacing it with the older startup.
+          ? "      const create = async ({ id }: { readonly id: string }): Promise<void> => {\n"
+            + "        await this.create(loader, id).catch((error: unknown) => { loader.ctx.logger.error(error) })\n"
+            + "      }\n"
+            + "      // The registry must be installed and its iframe factory registered before an isolated bundle executes.\n"
+            + "      if (manifest.modules.some(row => row.isolation.script)) {\n"
+            + "        await Promise.all(manifest.plugins.filter(row => ISOLATED_REALM_PROVIDER_ROWS.includes(row.id)).map(create))\n"
+            + "        await loader.await()\n"
+            + "      }\n"
+            + "      await Promise.all(manifest.plugins.filter(row => !this.managed.has(row.id)).map(create))\n"
+            + "      await loader.await()\n"
+          : "      await Promise.all(this.desired.plugins.map(async ({ id }) => {\n"
           + "        await this.create(loader, id).catch((error: unknown) => { loader.ctx.logger.error(error) })\n"
           + "      }))\n"
           + "      await loader.await()\n",
@@ -551,98 +452,8 @@ export function applyLumoDshOverrides(root) {
     }
     return
   }
-  // A fiber starts PENDING and emits internal/status only on transitions. The
-  // activation audit owns the final states; an event ledger can miss a plugin
-  // that never receives a required service such as settingsScope.
-  patchFile(root, 'packages/client/web/src/boot-client.ts', [
-    [
-      "import { STATE_LABELS } from './loader-status.ts'\n",
-      "import { STATE_LABELS } from './loader-status.ts'\n\n"
-        + "/** LUMO_CLIENT_ACTIVATION_ERROR: settled per-plugin failures, independent of bootstrap errors. */\n"
-        + "export class ClientActivationError extends Error {\n"
-        + "  constructor(readonly failures: readonly string[]) {\n"
-        + "    super(`web boot: ${String(failures.length)} entr${failures.length === 1 ? 'y' : 'ies'} did not activate\\n${failures.join('\\n')}`)\n"
-        + "    this.name = 'ClientActivationError'\n"
-        + "  }\n"
-        + "}\n",
-    ],
-    [
-      "    throw new Error(`web boot: ${String(failures.length)} entr${failures.length === 1 ? 'y' : 'ies'} did not activate\\n${failures.join('\\n')}`)\n",
-      "    throw new ClientActivationError(failures)\n",
-    ],
-  ], 'LUMO_CLIENT_ACTIVATION_ERROR')
-
-  // Invalid plugin exports can reject loader.create() after its entry has been
-  // inserted. Retain the entry for retry and settle the other creations before
-  // auditing; a single rejection must not abort the rest of the roster.
-  patchFile(root, 'packages/client/modules/src/client/entries.ts', [[
-    `      await Promise.all(this.desired.plugins.map(async ({ id }) => {
-        await this.create(loader, id)
-      }))
-      await loader.await()
-`,
-    `      // LUMO_INITIAL_ENTRY_ISOLATION: each rejected creation remains diagnosable and retryable.
-      const failures: { id: string; message: string }[] = []
-      await Promise.all(manifest.plugins.map(async ({ id }) => {
-        try {
-          await this.create(loader, id)
-        } catch (error) {
-          failures.push({ id, message: String(error) })
-          console.warn('client-modules: initial plugin creation failed', id, error)
-        }
-      }))
-      await loader.await()
-      this.publish({ syncing: false, failures })
-`,
-  ]], 'LUMO_INITIAL_ENTRY_ISOLATION')
-
-  // Only the typed activation audit is recoverable. Manifest/transport/kernel
-  // failures still reach the boot failure page, as does an unavailable renderer.
-  // Pending entries stay in the page controller so later service arrival or a
-  // plugin retry can activate them without changing Host enablement.
-  patchFile(root, 'packages/client/web/src/boot.ts', [
-    [
-      "import { bootClient } from './boot-client.ts'\n",
-      "import { bootClient, ClientActivationError } from './boot-client.ts'\n",
-    ],
-    [
-      "   * Load and activate every client entry, then hand the mount point to the\n"
-        + "   * UI renderer. Plugin failures remain visible on the boot page.\n",
-      "   * Activate available entries and mount the UI renderer. Individual plugin\n"
-        + "   * failures are logged; bootstrap and renderer failures remain fatal.\n",
-    ],
-    [
-    `      await bootClient({
-        ctx,
-        modules: this.modules,
-        manifest: this.manifest,
-        onEntryState: (name, state) => {
-          if (onFailure === undefined || state !== 'failed') this.page.setState(name, state)
-        },
-      })
-`,
-    `      // LUMO_BEST_EFFORT_BOOT: use the authoritative audit, including fibers that never emit a status change.
-      try {
-        await bootClient({
-          ctx,
-          modules: this.modules,
-          manifest: this.manifest,
-          onEntryState: (name, state) => {
-            if (state !== 'failed') this.page.setState(name, state)
-          },
-        })
-      } catch (bootFailure) {
-        if (!(bootFailure instanceof ClientActivationError)) throw bootFailure
-        for (const failure of bootFailure.failures) {
-          console.warn('dsh web: 插件未能激活，已跳过；工作台继续启动：', failure)
-        }
-      }
-      if (ctx.get('uiRenderer') === undefined) {
-        throw new Error('无法启动工作台：界面渲染服务未就绪。请重启应用或检查插件配置。')
-      }
-`,
-    ],
-  ], 'LUMO_BEST_EFFORT_BOOT')
+  const anchor = 'const requiredClientEntryNames = new Set<string>(['
+  replaceExactlyOnce(bootAuditSource, anchor, anchor, bootAuditFile)
 }
 
 /**

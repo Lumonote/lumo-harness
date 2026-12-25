@@ -22,6 +22,18 @@ CREATE TABLE IF NOT EXISTS session_migrations (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS session_migrations_pending_idx ON session_migrations(session_ref) WHERE state='checkpointed';
 CREATE INDEX IF NOT EXISTS session_migrations_session_idx ON session_migrations(realm,session_ref,created_at DESC);
+ALTER TABLE session_migrations ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+ALTER TABLE session_migrations ADD COLUMN IF NOT EXISTS rolled_back_at TIMESTAMPTZ;
+UPDATE session_migrations SET expires_at=created_at+interval '10 minutes' WHERE expires_at IS NULL;
+ALTER TABLE session_migrations ALTER COLUMN expires_at SET DEFAULT (clock_timestamp()+interval '10 minutes');
+ALTER TABLE session_migrations ALTER COLUMN expires_at SET NOT NULL;
+DO $$ BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='session_migrations'::regclass AND conname='session_migrations_state_v2') THEN
+  ALTER TABLE session_migrations DROP CONSTRAINT IF EXISTS session_migrations_state_check;
+  ALTER TABLE session_migrations ADD CONSTRAINT session_migrations_state_v2 CHECK(state IN ('checkpointed','activated','aborted','expired'));
+ END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS session_migrations_expiry_idx ON session_migrations(expires_at) WHERE state='checkpointed';
 `
 
 type SessionMigration struct {
@@ -42,6 +54,8 @@ type SessionMigration struct {
 	State              string     `json:"state"`
 	CreatedAt          time.Time  `json:"created_at"`
 	ActivatedAt        *time.Time `json:"activated_at,omitempty"`
+	ExpiresAt          time.Time  `json:"expires_at"`
+	RolledBackAt       *time.Time `json:"rolled_back_at,omitempty"`
 }
 
 type SessionMigrationCheckpoint struct {
@@ -65,20 +79,37 @@ var migrationID = regexp.MustCompile(`^mig_[a-f0-9]{48}$`)
 var migrationSHA = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var migrationRef = regexp.MustCompile(`^session-[a-f0-9]{32}$`)
 
-const migrationColumns = `id,session_ref,realm,owner_user_id,project_id,source_node_id,target_node_id,source_process_id,source_node_fence,source_fencing_token,snapshot_key,snapshot_sha256,snapshot_bytes,event_count,state,created_at,activated_at`
+const migrationColumns = `id,session_ref,realm,owner_user_id,project_id,source_node_id,target_node_id,source_process_id,source_node_fence,source_fencing_token,snapshot_key,snapshot_sha256,snapshot_bytes,event_count,state,created_at,activated_at,expires_at,rolled_back_at`
 
 func scanMigration(row pgx.Row) (SessionMigration, error) {
 	var m SessionMigration
-	err := row.Scan(&m.ID, &m.SessionRef, &m.Realm, &m.OwnerUserID, &m.ProjectID, &m.SourceNodeID, &m.TargetNodeID, &m.SourceProcessID, &m.SourceNodeFence, &m.SourceFencingToken, &m.SnapshotKey, &m.SnapshotSHA256, &m.SnapshotBytes, &m.EventCount, &m.State, &m.CreatedAt, &m.ActivatedAt)
+	err := row.Scan(&m.ID, &m.SessionRef, &m.Realm, &m.OwnerUserID, &m.ProjectID, &m.SourceNodeID, &m.TargetNodeID, &m.SourceProcessID, &m.SourceNodeFence, &m.SourceFencingToken, &m.SnapshotKey, &m.SnapshotSHA256, &m.SnapshotBytes, &m.EventCount, &m.State, &m.CreatedAt, &m.ActivatedAt, &m.ExpiresAt, &m.RolledBackAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return m, ErrNotFound
 	}
 	return m, err
 }
 
+// Expiry only releases the freeze. The owner stays on the source and its
+// revoked writer must still acquire a new generation. No input is replayed.
+const expireSessionMigration = `UPDATE session_migrations SET state='expired',rolled_back_at=clock_timestamp()
+ WHERE realm=$1 AND session_ref=$2 AND state='checkpointed' AND expires_at<=clock_timestamp()`
+
+func (s *Store) ExpireSessionMigrations(ctx context.Context) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `WITH due AS (
+ SELECT id FROM session_migrations WHERE state='checkpointed' AND expires_at<=statement_timestamp()
+ ORDER BY expires_at LIMIT 256 FOR UPDATE SKIP LOCKED
+ ) UPDATE session_migrations m SET state='expired',rolled_back_at=clock_timestamp()
+ FROM due WHERE m.id=due.id AND m.state='checkpointed'`)
+	return tag.RowsAffected(), err
+}
+
 func (s *Store) SessionMigration(ctx context.Context, realm, ref, id string) (SessionMigration, error) {
 	if realm == "" || !migrationRef.MatchString(ref) || (id != "" && !migrationID.MatchString(id)) {
 		return SessionMigration{}, ErrOwnerInvalid
+	}
+	if _, err := s.pool.Exec(ctx, expireSessionMigration, realm, ref); err != nil {
+		return SessionMigration{}, err
 	}
 	if id == "" {
 		return scanMigration(s.pool.QueryRow(ctx, `SELECT `+migrationColumns+` FROM session_migrations WHERE realm=$1 AND session_ref=$2 ORDER BY created_at DESC,id DESC LIMIT 1`, realm, ref))
@@ -87,7 +118,7 @@ func (s *Store) SessionMigration(ctx context.Context, realm, ref, id string) (Se
 }
 
 // A checkpoint is accepted only from the exact live original writer. It is a
-// one-way freeze, never a replay instruction. The immutable blob was uploaded
+// temporary freeze, never a replay instruction. The immutable blob was uploaded
 // and independently read/hashed before this authority transaction is requested.
 func (s *Store) CheckpointSessionMigration(ctx context.Context, ref string, in SessionMigrationCheckpoint) (SessionMigration, error) {
 	e := in.Execution
@@ -112,7 +143,10 @@ func (s *Store) CheckpointSessionMigration(ctx context.Context, ref string, in S
 	if err != nil {
 		return SessionMigration{}, err
 	}
-	prior, err := scanMigration(tx.QueryRow(ctx, `SELECT `+migrationColumns+` FROM session_migrations WHERE id=$1`, in.ID))
+	if _, err = tx.Exec(ctx, expireSessionMigration, e.Realm, ref); err != nil {
+		return SessionMigration{}, err
+	}
+	prior, err := scanMigration(tx.QueryRow(ctx, `SELECT `+migrationColumns+` FROM session_migrations WHERE id=$1 AND session_ref=$2 FOR UPDATE`, in.ID, ref))
 	if err == nil {
 		if prior.SessionRef != ref || prior.Realm != e.Realm || prior.OwnerUserID != in.OwnerUserID || prior.SourceNodeID != e.NodeID || prior.TargetNodeID != in.TargetNodeID || prior.SnapshotKey != in.SnapshotKey || prior.SnapshotSHA256 != in.SnapshotSHA256 || prior.SnapshotBytes != in.SnapshotBytes || prior.EventCount != in.EventCount {
 			return SessionMigration{}, ErrOwnerConflict
@@ -144,7 +178,10 @@ func (s *Store) CheckpointSessionMigration(ctx context.Context, ref string, in S
 	if pending {
 		return SessionMigration{}, ErrOwnerConflict
 	}
-	m, err := scanMigration(tx.QueryRow(ctx, `INSERT INTO session_migrations(id,session_ref,realm,owner_user_id,project_id,source_node_id,target_node_id,source_process_id,source_node_fence,source_fencing_token,snapshot_key,snapshot_sha256,snapshot_bytes,event_count,state) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'checkpointed') RETURNING `+migrationColumns, in.ID, ref, e.Realm, in.OwnerUserID, e.ProjectID, e.NodeID, in.TargetNodeID, e.ProcessID, n.Fence, e.FencingToken, in.SnapshotKey, in.SnapshotSHA256, in.SnapshotBytes, in.EventCount))
+	m, err := scanMigration(tx.QueryRow(ctx, `INSERT INTO session_migrations(id,session_ref,realm,owner_user_id,project_id,source_node_id,target_node_id,source_process_id,source_node_fence,source_fencing_token,snapshot_key,snapshot_sha256,snapshot_bytes,event_count,state,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'checkpointed',clock_timestamp()) ON CONFLICT (id) DO NOTHING RETURNING `+migrationColumns, in.ID, ref, e.Realm, in.OwnerUserID, e.ProjectID, e.NodeID, in.TargetNodeID, e.ProcessID, n.Fence, e.FencingToken, in.SnapshotKey, in.SnapshotSHA256, in.SnapshotBytes, in.EventCount))
+	if errors.Is(err, ErrNotFound) {
+		return SessionMigration{}, ErrOwnerConflict
+	}
 	if err != nil {
 		return SessionMigration{}, err
 	}
@@ -163,6 +200,16 @@ func (s *Store) CheckpointSessionMigration(ctx context.Context, ref string, in S
 // and execution generation move together; old credentials cannot reacquire or
 // revive their fencing high-water mark. No source input is ever replayed here.
 func (s *Store) ActivateSessionMigration(ctx context.Context, ref, id string, in SessionMigrationActivation) (SessionMigration, error) {
+	return s.finishMigration(ctx, ref, id, in, false)
+}
+
+// Abort requires live proof from the source node. A replacement process on
+// that node can roll back after a restart, but cannot reuse the old lease.
+func (s *Store) AbortSessionMigration(ctx context.Context, ref, id string, in SessionMigrationActivation) (SessionMigration, error) {
+	return s.finishMigration(ctx, ref, id, in, true)
+}
+
+func (s *Store) finishMigration(ctx context.Context, ref, id string, in SessionMigrationActivation, abort bool) (SessionMigration, error) {
 	e := in.Execution
 	if !migrationRef.MatchString(ref) || !migrationID.MatchString(id) || !migrationSHA.MatchString(in.SnapshotSHA256) || in.OwnerUserID == "" || !validExecutionNode(e.ExecutionNodeRequest) || e.WriterHolder == "" {
 		return SessionMigration{}, ErrOwnerInvalid
@@ -188,11 +235,15 @@ func (s *Store) ActivateSessionMigration(ctx context.Context, ref, id string, in
 	if err != nil {
 		return m, err
 	}
-	if m.Realm != e.Realm || m.OwnerUserID != in.OwnerUserID || m.ProjectID != e.ProjectID || m.TargetNodeID != e.NodeID || m.SnapshotSHA256 != in.SnapshotSHA256 || o.State != "active" || o.Realm != m.Realm || o.OwnerUserID != m.OwnerUserID || o.ProjectID != m.ProjectID {
+	expectedNode := m.TargetNodeID
+	if abort {
+		expectedNode = m.SourceNodeID
+	}
+	if m.Realm != e.Realm || m.OwnerUserID != in.OwnerUserID || m.ProjectID != e.ProjectID || expectedNode != e.NodeID || m.SnapshotSHA256 != in.SnapshotSHA256 || o.State != "active" || o.Realm != m.Realm || o.OwnerUserID != m.OwnerUserID || o.ProjectID != m.ProjectID {
 		return m, ErrOwnerConflict
 	}
-	if m.State == "activated" {
-		if o.NodeID != m.TargetNodeID {
+	if (!abort && m.State == "activated") || (abort && (m.State == "aborted" || m.State == "expired")) {
+		if o.NodeID != expectedNode {
 			return m, ErrOwnerConflict
 		}
 		if _, err = scanExecutionNode(tx.QueryRow(ctx, `SELECT `+executionNodeColumns+` FROM session_execution_nodes WHERE realm=$1 AND node_id=$2 AND process_id=$3 AND fence=$4 AND expires_at>clock_timestamp()`, e.Realm, e.NodeID, e.ProcessID, n.Fence)); err != nil {
@@ -200,21 +251,36 @@ func (s *Store) ActivateSessionMigration(ctx context.Context, ref, id string, in
 		}
 		return m, tx.Commit(ctx)
 	}
-	if o.NodeID != m.SourceNodeID || o.State != "active" || l.NodeID != m.SourceNodeID || l.ProcessID != m.SourceProcessID || l.NodeFence != m.SourceNodeFence || l.FencingToken != m.SourceFencingToken+1 {
+	if m.State != "checkpointed" || o.NodeID != m.SourceNodeID || o.State != "active" || l.Realm != m.Realm || l.ProjectID != m.ProjectID || l.NodeID != m.SourceNodeID || l.ProcessID != m.SourceProcessID || l.NodeFence != m.SourceNodeFence || l.FencingToken != m.SourceFencingToken+1 {
 		return m, ErrOwnerConflict
 	}
-	if _, err = tx.Exec(ctx, `UPDATE session_owners SET node_id=$2 WHERE session_ref=$1`, ref, m.TargetNodeID); err != nil {
-		return m, err
-	}
-	if _, err = tx.Exec(ctx, `UPDATE session_execution_leases SET node_id=$2,process_id=$3,node_fence=$4,fencing_token=fencing_token+1,writer_holder=$5,expires_at=clock_timestamp()+interval '10 seconds' WHERE session_ref=$1`, ref, e.NodeID, e.ProcessID, n.Fence, e.WriterHolder); err != nil {
-		return m, err
-	}
-	m, err = scanMigration(tx.QueryRow(ctx, `UPDATE session_migrations SET state='activated',activated_at=clock_timestamp() WHERE id=$1 RETURNING `+migrationColumns, id))
+	// Decide the outcome under the same row lock, using the database clock
+	// after waiting for every preceding writer. Never extend the deadline.
+	m, err = scanMigration(tx.QueryRow(ctx, `WITH stamp AS (SELECT clock_timestamp() AS t)
+ UPDATE session_migrations SET
+ state=CASE WHEN expires_at<=stamp.t THEN 'expired' WHEN $2 THEN 'aborted' ELSE 'activated' END,
+ activated_at=CASE WHEN NOT $2 AND expires_at>stamp.t THEN stamp.t END,
+ rolled_back_at=CASE WHEN $2 OR expires_at<=stamp.t THEN stamp.t END
+ FROM stamp WHERE id=$1 AND state='checkpointed' RETURNING `+migrationColumns, id, abort))
 	if err != nil {
 		return m, err
+	}
+	if m.State == "activated" {
+		if _, err = tx.Exec(ctx, `UPDATE session_owners SET node_id=$2 WHERE session_ref=$1`, ref, m.TargetNodeID); err != nil {
+			return m, err
+		}
+		if _, err = tx.Exec(ctx, `UPDATE session_execution_leases SET node_id=$2,process_id=$3,node_fence=$4,fencing_token=fencing_token+1,writer_holder=$5,expires_at=clock_timestamp()+interval '10 seconds' WHERE session_ref=$1`, ref, e.NodeID, e.ProcessID, n.Fence, e.WriterHolder); err != nil {
+			return m, err
+		}
 	}
 	if _, err = scanExecutionNode(tx.QueryRow(ctx, `SELECT `+executionNodeColumns+` FROM session_execution_nodes WHERE realm=$1 AND node_id=$2 AND process_id=$3 AND fence=$4 AND expires_at>clock_timestamp()`, e.Realm, e.NodeID, e.ProcessID, n.Fence)); err != nil {
 		return m, err
 	}
-	return m, tx.Commit(ctx)
+	if err = tx.Commit(ctx); err != nil {
+		return m, err
+	}
+	if !abort && m.State != "activated" {
+		return m, ErrOwnerConflict
+	}
+	return m, nil
 }

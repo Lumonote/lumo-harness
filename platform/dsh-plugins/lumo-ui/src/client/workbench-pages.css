@@ -1,0 +1,435 @@
+/* ── 项目 / 更多工作台 v2 ────────────────────────────────────────────────
+   两个页面共享同一条产品语言，但不共享信息模型：项目强调「下一步」，更多强调
+   「事实来自哪里」。因此只复用 hero 与表面规则，内容仍按各自语义排布。 */
+.lumo-workbench[data-lumo-view='operations'] .lumo-workbench-main,
+.lumo-workbench[data-lumo-view='market'] .lumo-workbench-main,
+.lumo-workbench[data-lumo-view='knowledge'] .lumo-workbench-main,
+.lumo-workbench[data-lumo-view='skillhub'] .lumo-workbench-main,
+.lumo-workbench[data-lumo-view='account'] .lumo-workbench-main { grid-template-rows: minmax(0, 1fr); }
+.lumo-workbench[data-lumo-view='operations'] .lumo-workbench-header,
+.lumo-workbench[data-lumo-view='operations'] .lumo-workbench-footer,
+.lumo-workbench[data-lumo-view='market'] .lumo-workbench-header,
+.lumo-workbench[data-lumo-view='market'] .lumo-workbench-footer,
+.lumo-workbench[data-lumo-view='knowledge'] .lumo-workbench-header,
+.lumo-workbench[data-lumo-view='knowledge'] .lumo-workbench-footer,
+.lumo-workbench[data-lumo-view='skillhub'] .lumo-workbench-header,
+.lumo-workbench[data-lumo-view='skillhub'] .lumo-workbench-footer,
+.lumo-workbench[data-lumo-view='account'] .lumo-workbench-header,
+.lumo-workbench[data-lumo-view='account'] .lumo-workbench-footer { display: none; }
+.lumo-workbench[data-lumo-view='operations'] .lumo-workbench-main > main,
+.lumo-workbench[data-lumo-view='market'] .lumo-workbench-main > main,
+.lumo-workbench[data-lumo-view='knowledge'] .lumo-workbench-main > main,
+.lumo-workbench[data-lumo-view='skillhub'] .lumo-workbench-main > main,
+.lumo-workbench[data-lumo-view='account'] .lumo-workbench-main > main {
+  background: var(--lumo-bg);
+}
+.lumo-workspace-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin: 0 0 12px; }
+.lumo-workspace-note { margin: 0 0 16px; padding: 13px 16px; border: 1px solid var(--lumo-line); border-radius: 12px; color: var(--lumo-muted); background: var(--lumo-accent-4); font-size: var(--lumo-fs-xxs-12); line-height: var(--lumo-lh-body); }
+
+.lumo-workspace-hero, .lumo-workspace-hero-copy, .lumo-workspace-status, .lumo-workspace-status dl, .lumo-account-profile {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; min-width: 0;
+}
+.lumo-workspace-hero {
+  justify-content: space-between;
+  margin: 0 0 14px; padding-bottom: 12px;
+  border-bottom: 1px solid var(--lumo-line);
+}
+.lumo-workspace-hero h1 { margin: 0; color: var(--lumo-ink); font: var(--lumo-fw-semibold) 19px/1.35 var(--lumo-heading); }
+.lumo-workspace-hero-panel { min-width: 0; max-width: 100%; }
+.lumo-workspace-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 4px 7px;
+  border: 1px solid var(--lumo-line);
+  border-radius: 7px;
+  color: var(--lumo-muted);
+  background: transparent;
+  cursor: pointer;
+  font-size: var(--lumo-fs-xxs-12);
+  transition: color .18s ease, background .18s ease, transform .18s ease;
+}
+.lumo-workspace-back svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; }
+.lumo-workspace-back:hover { color: var(--lumo-ink); background: var(--lumo-accent-8); transform: none; }
+.lumo-workspace-back:active { transform: none; }
+.lumo-workspace-status { color: var(--lumo-muted); font-size: 12px; overflow-wrap: anywhere; }
+.lumo-workspace-status small { font-size: 12px; }
+.lumo-workspace-status > b { display: flex; align-items: center; gap: 8px; color: var(--lumo-mint); font-size: var(--lumo-fs-xs-13); }
+.lumo-workspace-status > b i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: none;  corner-shape: round; }
+.lumo-workspace-status.degraded > b { color: var(--lumo-warn); }
+.lumo-workspace-status dl { margin: 0; }
+.lumo-workspace-status dl > div { display: flex; align-items: baseline; gap: 5px; }
+.lumo-workspace-status dd { margin: 0; color: var(--lumo-ink); font-weight: 550; font-variant-numeric: tabular-nums; }
+
+.lumo-account-profile-person { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.lumo-account-profile-person .lumo-avatar { flex: 0 0 32px; width: 32px; height: 32px; border-radius: 8px; }
+.lumo-account-profile-person > div:last-child { display: grid; gap: 5px; min-width: 0; }
+.lumo-account-profile-person strong { overflow: hidden; color: var(--lumo-ink); font: var(--lumo-fw-semibold) 15px/var(--lumo-lh-tight) var(--lumo-heading); text-overflow: ellipsis; white-space: nowrap; }
+.lumo-account-profile-person small { color: var(--lumo-muted); font: var(--lumo-fs-xxs-12) var(--lumo-mono); overflow-wrap: anywhere; }
+.lumo-account-profile-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-self: end; gap: 12px; }
+.lumo-account-profile-facts span { display: grid; gap: 5px; min-width: 0; padding-left: 12px; border-left: 1px solid var(--lumo-line-strong); }
+.lumo-account-profile-facts small { color: var(--lumo-faint); font-size: var(--lumo-fs-xxs-12); }
+.lumo-account-profile-facts b { overflow: hidden; color: var(--lumo-ink); font-size: var(--lumo-fs-xs-13); font-weight: var(--lumo-fw-medium); text-overflow: ellipsis; white-space: nowrap; }
+.lumo-account-profile-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.lumo-account-profile-footer > span { display: inline-flex; align-items: center; gap: 8px; color: var(--lumo-mint); font-size: var(--lumo-fs-xxs-12); }
+.lumo-account-profile-footer .lumo-button { min-height: 29px; padding-block: 5px; }
+.lumo-account-nav { position: sticky; top: 0; z-index: 6; display: flex; gap: 5px; margin: 0 0 15px; padding: 4px; border: 1px solid var(--lumo-line-strong); border-radius: 10px; background: var(--lumo-bg); backdrop-filter: none;  overflow-x: auto; }
+.lumo-account-nav button { display: inline-flex; align-items: center; gap: 11px; min-height: 43px; padding: 10px 15px; border: 0; border-radius: 8px; color: var(--lumo-muted); background: transparent; cursor: pointer; font-size: var(--lumo-fs-xs-13); transition: color .18s ease, background .18s ease, transform .18s ease;  flex-shrink: 0; }
+.lumo-account-nav button:hover { color: var(--lumo-ink); background: var(--lumo-accent-8); }
+.lumo-account-nav button:active { transform: scale(.98); }
+.lumo-account-nav span { color: var(--lumo-mint); font: var(--lumo-fs-xxs-12) var(--lumo-mono); }
+.lumo-account-group { margin: 0 0 38px; scroll-margin-top: 85px; }
+.lumo-account-group-heading { max-width: 660px; margin: 0 0 18px; padding: 12px 4px 0; }
+.lumo-account-group-heading > span { color: var(--lumo-mint); font: var(--lumo-fw-semibold) var(--lumo-fs-xxxs-11) var(--lumo-mono); letter-spacing: .12em; }
+.lumo-account-group-heading h2 { margin: 9px 0 6px; color: var(--lumo-ink); font: var(--lumo-fw-semibold) 22px/1.4 var(--lumo-heading); letter-spacing: -.02em; }
+.lumo-account-group-heading p { margin: 0; color: var(--lumo-muted); font-size: var(--lumo-fs-xs-13); line-height: var(--lumo-lh-loose); }
+.lumo-account-group .lumo-section { margin-bottom: 16px; padding: 24px; border-color: var(--lumo-line-strong); border-radius: 15px; background: color-mix(in srgb, var(--lumo-panel) 72%, var(--lumo-bg-deep)); }
+.lumo-account-grid, .lumo-account-method-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.lumo-account-grid .lumo-section, .lumo-account-method-grid .lumo-section { min-width: 0; }
+.lumo-account-group .lumo-section-title { margin-bottom: 22px; }
+.lumo-account-group .lumo-section-title b { font-size: var(--lumo-fs-s-14); }
+.lumo-account-group .lumo-section-title > div:first-child > span { margin-top: 7px; font-size: var(--lumo-fs-xxs-12); }
+.lumo-account-group .lumo-security-list > div { padding: 14px 0; }
+.lumo-account-group .lumo-security-list b { font-size: var(--lumo-fs-xs-13); }
+.lumo-account-group .lumo-security-list small, .lumo-account-group .lumo-security-list em { font-size: var(--lumo-fs-xxs-12); }
+.lumo-account-group .lumo-stacked-form { gap: 14px; }
+.lumo-account-group .lumo-stacked-form input { min-height: 43px; }
+.lumo-account-unavailable { display: grid; align-content: start; gap: 7px; min-height: 106px; padding: 13px 0 0; border-top: 1px solid var(--lumo-line); }
+.lumo-account-unavailable > b { color: var(--lumo-warn); font-size: var(--lumo-fs-xs-13); font-weight: var(--lumo-fw-medium); }
+.lumo-account-unavailable p { margin: 0; color: var(--lumo-muted); font-size: var(--lumo-fs-xxs-12); line-height: var(--lumo-lh-body); overflow-wrap: anywhere; }
+.lumo-account-unavailable details { margin-top: 6px; color: var(--lumo-faint); font-size: var(--lumo-fs-xxs-12); }
+.lumo-account-unavailable summary { width: fit-content; cursor: pointer; }
+.lumo-account-unavailable details p { max-width: 62ch; margin-top: 10px; }
+.lumo-account-group .lumo-table-list > div { grid-template-columns: minmax(0, 1fr) auto; gap: 14px; padding: 15px 2px; }
+.lumo-account-group .lumo-session-list > div { grid-template-columns: minmax(0, 1fr) auto auto; }
+.lumo-account-group .lumo-table-list b { font-size: var(--lumo-fs-xs-13); }
+.lumo-account-group .lumo-table-list small { margin-top: 6px; font-size: var(--lumo-fs-xxs-12); line-height: var(--lumo-lh-body); overflow-wrap: anywhere; }
+.lumo-account-group .lumo-session-facts > div { padding: 16px; background: var(--lumo-accent-4); }
+.lumo-account-group .lumo-session-facts span { font-size: var(--lumo-fs-xxs-12); }
+.lumo-account-group .lumo-session-facts b { color: var(--lumo-ink); font-size: var(--lumo-fs-xs-13); }
+
+.lumo-domain-tabs {
+  position: sticky;
+  z-index: 6;
+  top: 0;
+  display: flex;
+  gap: 4px;
+  margin: 0 0 22px;
+  padding: 0 0 8px;
+  border: 0;
+  border-radius: 0;
+  background: var(--lumo-bg);
+  backdrop-filter: none;
+ border-bottom: 1px solid var(--lumo-line);  overflow-x: auto;  scrollbar-width: thin;  scroll-padding-inline: 4px; }
+.lumo-domain-tabs button {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+  min-width: 0;
+  padding: 9px 14px;
+  border: 0;
+  border-radius: 7px;
+  color: var(--lumo-muted);
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  transition: color .18s ease, background .18s ease, transform .18s ease;
+ align-items: center;  justify-content: center;  min-height: 40px;  white-space: nowrap; }
+.lumo-domain-tabs button:hover { color: var(--lumo-ink); background: var(--lumo-accent-6); }
+.lumo-domain-tabs button:active { transform: scale(.99); }
+.lumo-domain-tabs button.active { color: var(--lumo-mint); background: var(--lumo-mint-soft); box-shadow: none; }
+.lumo-domain-tabs button:focus-visible { outline: 2px solid var(--lumo-mint); outline-offset: -3px; }
+.lumo-domain-tabs b { font-size: var(--lumo-fs-xs-13); font-weight: var(--lumo-fw-semibold); }
+.lumo-domain-tabs span { overflow: hidden; font-size: var(--lumo-fs-xxs-12); text-overflow: ellipsis; white-space: nowrap;  position: absolute;  width: 1px;  height: 1px;  padding: 0;  margin: -1px;  clip-path: inset(50%); }
+
+.lumo-workspace-directory { display: grid; gap: 24px; margin: 6px 0 0; }
+.lumo-directory-domain { display: grid; gap: 11px; }
+.lumo-directory-domain > header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--lumo-line); padding-bottom: 9px; }
+.lumo-directory-domain h2 { margin: 0; color: var(--lumo-ink); font: var(--lumo-fw-semibold) var(--lumo-fs-base-16) var(--lumo-heading); }
+.lumo-directory-domain > header span { color: var(--lumo-faint); font: var(--lumo-fs-xxs-12) var(--lumo-mono); }
+.lumo-directory-domain > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.lumo-directory-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 14px; min-height: 112px; padding: 18px; border: 1px solid var(--lumo-line); border-radius: 12px; color: var(--lumo-ink); background: var(--lumo-panel); cursor: pointer; text-align: left; transition: border-color .2s ease, background .2s ease, transform .2s ease; }
+.lumo-directory-entry:hover { border-color: var(--lumo-line-strong); background: var(--lumo-panel-raised); transform: translateY(-2px); }
+.lumo-directory-entry:active { transform: translateY(0); }
+.lumo-directory-entry:focus-visible { outline: 2px solid var(--lumo-mint); outline-offset: 2px; }
+.lumo-directory-entry > span { display: grid; align-content: start; gap: 8px; grid-row: span 2; }
+.lumo-directory-entry b { font-size: var(--lumo-fs-s-14); }
+.lumo-directory-entry small { max-width: 42ch; color: var(--lumo-muted); line-height: var(--lumo-lh-body); }
+.lumo-directory-entry em { align-self: start; color: var(--lumo-faint); font-size: var(--lumo-fs-xxs-12); font-style: normal; }
+.lumo-directory-entry i { align-self: end; justify-self: end; color: var(--lumo-mint); font-style: normal; }
+.lumo-directory-footnote { max-width: 75ch; margin: 0; padding: 12px 0; color: var(--lumo-faint); font-size: var(--lumo-fs-xxs-12); line-height: var(--lumo-lh-body); }
+.lumo-runtime-disclosure { margin-top: 16px; }
+.lumo-runtime-disclosure summary { padding: 15px 17px; border: 1px solid var(--lumo-line); border-radius: 10px; color: var(--lumo-muted); background: var(--lumo-panel); cursor: pointer; }
+.lumo-runtime-disclosure summary small { margin-left: 10px; color: var(--lumo-faint); }
+.lumo-runtime-disclosure[open] summary { margin-bottom: 14px; }
+
+.lumo-project-surface > .lumo-deployment-banner { margin: 0 0 20px; border-color: var(--lumo-line-strong); background: color-mix(in srgb, var(--lumo-panel-raised) 90%, transparent); box-shadow: 0 18px 48px rgb(0 0 0 / 18%); backdrop-filter: blur(16px); }
+.lumo-project-surface > .lumo-metric-grid { gap: 0; margin: 4px 0 20px; padding-block: 4px; border-block: 1px solid var(--lumo-line); }
+.lumo-project-surface > .lumo-metric-grid .lumo-metric { min-height: 116px; padding: 20px 22px; border: 0; border-left: 1px solid var(--lumo-line); border-radius: 0; background: transparent; box-shadow: none; }
+.lumo-project-surface > .lumo-metric-grid .lumo-metric:first-child { border-left: 0; }
+.lumo-project-surface > .lumo-metric-grid .lumo-metric strong { margin-top: 13px; font: var(--lumo-fw-medium) 34px/1 var(--lumo-mono); letter-spacing: -.05em; font-variant-numeric: tabular-nums; }
+.lumo-project-surface > .lumo-metric-grid .lumo-metric span { margin-top: 7px; }
+.lumo-project-control-grid { display: grid; grid-template-columns: minmax(300px, .72fr) minmax(0, 1.28fr); gap: 16px; align-items: stretch; }
+.lumo-project-control-grid > .lumo-section { height: calc(100% - 16px); }
+.lumo-project-control-grid .lumo-placement-form { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.lumo-project-control-grid .lumo-placement-form .wide { grid-column: span 2; }
+.lumo-project-control-grid .lumo-service-grid { grid-template-columns: 1fr; }
+.lumo-project-control-grid .lumo-service-card { min-height: 58px; }
+.lumo-project-surface .lumo-section { padding: 22px; border-color: color-mix(in srgb, var(--lumo-line-strong) 72%, transparent); border-radius: 10px; background: var(--lumo-panel); box-shadow: none; }
+.lumo-project-surface .lumo-section-title { margin-bottom: 20px; }
+.lumo-project-surface .lumo-section-title b { font: var(--lumo-fw-semibold) var(--lumo-fs-base-16)/var(--lumo-lh-tight) var(--lumo-heading); letter-spacing: -.025em; }
+.lumo-project-surface .lumo-section-title > div:first-child > span { margin-top: 7px; white-space: normal; line-height: var(--lumo-lh-body); }
+.lumo-project-surface input,
+.lumo-project-surface select,
+.lumo-project-surface textarea { min-height: 40px; border-radius: 10px; background: color-mix(in srgb, var(--lumo-bg-deep) 74%, transparent); }
+.lumo-project-surface textarea { min-height: 88px; }
+.lumo-project-surface .lumo-split { gap: 16px; }
+.lumo-project-surface .lumo-inline-empty,
+.lumo-project-surface .lumo-empty { padding-block: 18px; color: var(--lumo-faint); }
+
+.lumo-truth-rail { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0 0 20px; padding: 0; overflow: hidden; border: 1px solid var(--lumo-line-strong); border-radius: 16px; background: color-mix(in srgb, var(--lumo-panel-raised) 91%, transparent); box-shadow: 0 18px 48px rgb(0 0 0 / 18%); list-style: none; }
+.lumo-truth-rail li { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 11px; align-items: center; min-height: 82px; padding: 15px 18px; border-left: 1px solid var(--lumo-line); }
+.lumo-truth-rail li:first-child { border-left: 0; }
+.lumo-truth-rail li::after { position: absolute; right: -5px; top: calc(50% - 4px); z-index: 1; width: 8px; height: 8px; border: 1px solid var(--lumo-line-strong); border-width: 1px 1px 0 0; background: var(--lumo-panel-raised); content: ""; transform: rotate(45deg); }
+.lumo-truth-rail li:last-child::after { display: none; }
+.lumo-truth-rail li > span { color: var(--lumo-mint); font: var(--lumo-fs-xxs-12) var(--lumo-mono); }
+.lumo-truth-rail li > div { display: grid; gap: 5px; }
+.lumo-truth-rail b { color: var(--lumo-ink); font-size: var(--lumo-fs-xs-13); }
+.lumo-truth-rail small { color: var(--lumo-muted); font-size: var(--lumo-fs-xxs-12); }
+.lumo-truth-rail .muted > span,
+.lumo-truth-rail .muted b { color: var(--lumo-faint); }
+.lumo-market-surface > .lumo-alert.error { padding: 13px 16px; border-radius: 12px; }
+.lumo-market-surface > .lumo-section,
+.lumo-market-state-grid > .lumo-section,
+.lumo-market-runtime .lumo-section,
+.lumo-market-boundary .lumo-section { padding: 22px; border-color: color-mix(in srgb, var(--lumo-line-strong) 72%, transparent); border-radius: 10px; background: var(--lumo-panel); box-shadow: none; }
+.lumo-market-surface .lumo-section-title b { font: var(--lumo-fw-semibold) var(--lumo-fs-base-16)/var(--lumo-lh-tight) var(--lumo-heading); letter-spacing: -.025em; }
+.lumo-market-surface .lumo-section-title > div:first-child > span { margin-top: 7px; white-space: normal; line-height: var(--lumo-lh-body); }
+.lumo-market-surface .lumo-market-category-row button { border-radius: 7px; }
+.lumo-market-surface .lumo-market-card { min-height: 112px; border-radius: 13px; }
+.lumo-market-state-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.lumo-market-state-grid > .lumo-section { min-width: 0; }
+.lumo-market-state-grid .lumo-market-plan { padding: 13px; }
+.lumo-market-runtime .lumo-market-note-grid { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+.lumo-market-runtime .lumo-market-note-grid > div { min-height: 92px; }
+.lumo-market-boundary .lumo-market-note-grid > div { min-height: 120px; padding: 17px; background: transparent; }
+.lumo-market-boundary .lumo-market-note-grid > div:nth-child(2) { background: var(--lumo-accent-4); }
+
+@media (max-width: 1180px) {
+  .lumo-market-state-grid { grid-template-columns: minmax(0, 1fr); }
+  .lumo-project-control-grid { grid-template-columns: minmax(0, 1fr); }
+  .lumo-project-control-grid > .lumo-section { height: auto; }
+  .lumo-project-control-grid .lumo-service-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 820px) {
+  .lumo-account-group { margin-bottom: 30px; }
+  .lumo-account-grid, .lumo-account-method-grid { grid-template-columns: minmax(0, 1fr); }
+  .lumo-project-surface > .lumo-deployment-banner,
+  .lumo-truth-rail { margin-inline: 8px; }
+  .lumo-project-surface > .lumo-metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lumo-project-surface > .lumo-metric-grid .lumo-metric:nth-child(3) { border-left: 0; }
+  .lumo-truth-rail { grid-template-columns: minmax(0, 1fr); }
+  .lumo-truth-rail li { border-top: 1px solid var(--lumo-line); border-left: 0; }
+  .lumo-truth-rail li:first-child { border-top: 0; }
+  .lumo-truth-rail li::after { display: none; }
+  .lumo-project-control-grid .lumo-placement-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lumo-domain-tabs { overflow-x: auto; }
+  .lumo-domain-tabs button { flex: 0 0 160px; }
+  .lumo-directory-domain > div { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 520px) {
+  .lumo-workspace-back { min-height: 26px; padding: 3px 6px; }
+  .lumo-workspace-back svg { width: 15px; height: 15px; }
+  .lumo-account-nav { gap: 0; margin-bottom: 18px; padding: 4px; }
+  .lumo-account-nav button { flex: 1; justify-content: center; gap: 5px; padding: 9px 5px; font-size: var(--lumo-fs-xxs-12); white-space: nowrap; }
+  .lumo-account-group .lumo-section { padding: 17px; }
+  .lumo-account-group .lumo-session-list > div { grid-template-columns: minmax(0, 1fr) auto; }
+  .lumo-account-group .lumo-session-list > div > i { grid-column: 1; grid-row: 2; }
+  .lumo-account-group .lumo-session-list > div > .lumo-button { grid-column: 2; grid-row: 1 / span 2; }
+  .lumo-project-surface > .lumo-metric-grid { grid-template-columns: minmax(0, 1fr); }
+  .lumo-project-surface > .lumo-metric-grid .lumo-metric { border-top: 1px solid var(--lumo-line); border-left: 0; }
+  .lumo-project-surface > .lumo-metric-grid .lumo-metric:first-child { border-top: 0; }
+  .lumo-project-control-grid .lumo-placement-form,
+  .lumo-project-control-grid .lumo-service-grid { grid-template-columns: minmax(0, 1fr); }
+  .lumo-project-control-grid .lumo-placement-form .wide { grid-column: auto; }
+}
+
+/* Shared page surfaces, also used by platform management and account settings. */
+.lumo-workspace-page .lumo-section,
+.lumo-workspace-page .lumo-creation-section,
+.lumo-workspace-page .lumo-inspiration,
+.lumo-workspace-page .lumo-directory-domain,
+.lumo-workspace-page .lumo-skillhub-facet,
+.lumo-workspace-page .lumo-skillhub-results,
+.lumo-workspace-page .lumo-expert-create {
+  padding: 22px;
+  border: 1px solid var(--lumo-page-edge);
+  border-radius: 10px;
+  background: var(--lumo-page-fill);
+  box-shadow: var(--lumo-page-shadow);
+}
+.lumo-workspace-page .lumo-section-title,
+.lumo-workspace-page .lumo-inspiration > header,
+.lumo-workspace-page .lumo-directory-domain > header,
+.lumo-workspace-page .lumo-expert-block > header { margin-bottom: 18px; }
+.lumo-workspace-page .lumo-section-title b,
+.lumo-workspace-page .lumo-inspiration > header b,
+.lumo-workspace-page .lumo-directory-domain h2,
+.lumo-workspace-page .lumo-expert-block > header b {
+  color: var(--lumo-ink);
+  font: var(--lumo-fw-semibold) var(--lumo-fs-base-16)/var(--lumo-lh-tight) var(--lumo-heading);
+  letter-spacing: -.025em;
+}
+.lumo-workspace-page .lumo-section-title > div:first-child > span,
+.lumo-workspace-page .lumo-inspiration > header span,
+.lumo-workspace-page .lumo-expert-block > header span {
+  margin-top: 6px;
+  color: var(--lumo-muted);
+  font: var(--lumo-fs-xxs-12)/var(--lumo-lh-body) var(--lumo-body);
+  white-space: normal;
+}
+.lumo-workspace-page :is(.lumo-skillhub-facet, .lumo-skillhub-results) { padding: 16px; }
+.lumo-workspace-page .lumo-skill-layout,
+.lumo-workspace-page .lumo-connector-layout,
+.lumo-workspace-page .lumo-market-layout { grid-template-columns: minmax(0, 1.6fr) minmax(290px, .8fr); gap: 16px; }
+.lumo-workspace-page :is(.lumo-directory-entry, .lumo-skillhub-card, .lumo-skill-card, .lumo-connector-card, .lumo-market-card, .lumo-gallery-card, .lumo-demo-card, .lumo-metric) {
+  border: 1px solid var(--lumo-page-edge);
+  border-radius: 13px;
+  background: var(--lumo-page-card);
+  box-shadow: inset 0 1px var(--lumo-accent-4);
+}
+.lumo-workspace-page :is(.lumo-directory-entry, .lumo-skillhub-card, .lumo-skill-card, .lumo-connector-card, .lumo-market-card, .lumo-gallery-card, .lumo-demo-card):hover {
+  border-color: var(--lumo-accent-36);
+  background: var(--lumo-panel-raised);
+  box-shadow: 0 12px 28px rgb(0 0 0 / 12%);
+}
+.lumo-workspace-page :is(.lumo-skill-card, .lumo-connector-card, .lumo-market-card).selected {
+  border-color: var(--lumo-accent-52);
+  background: color-mix(in srgb, var(--lumo-mint) 8%, var(--lumo-panel-raised));
+}
+.lumo-workspace-page :is(.lumo-directory-entry, .lumo-skillhub-card, .lumo-skill-card, .lumo-connector-card, .lumo-market-card) { padding: 16px; }
+.lumo-workspace-page :is(.lumo-directory-entry b, .lumo-skillhub-title b, .lumo-skill-card b, .lumo-connector-card header b, .lumo-market-card-head b, .lumo-gallery-card b, .lumo-demo-card b) {
+  font-size: var(--lumo-fs-s-14);
+  font-weight: var(--lumo-fw-semibold);
+  line-height: var(--lumo-lh-tight);
+}
+.lumo-workspace-page :is(.lumo-directory-entry small, .lumo-skillhub-card p, .lumo-skill-card p, .lumo-market-card-main p, .lumo-gallery-card em) {
+  color: var(--lumo-muted);
+  font-size: var(--lumo-fs-xxs-12);
+  line-height: var(--lumo-lh-body);
+}
+.lumo-workspace-page :is(.lumo-inspector, .lumo-market-inspector) {
+  border: 1px solid var(--lumo-page-edge);
+  border-radius: 13px;
+  background: var(--lumo-page-card);
+  box-shadow: inset 0 1px var(--lumo-accent-4);
+}
+.lumo-workspace-page :is(.lumo-inspector h3, .lumo-market-detail-title h3) {
+  font: var(--lumo-fw-semibold) var(--lumo-fs-l-20)/var(--lumo-lh-tight) var(--lumo-heading);
+  letter-spacing: -.035em;
+}
+.lumo-workspace-page :is(.lumo-filter input, .lumo-skillhub-search, .lumo-governance-form input, .lumo-governance-form select, .lumo-governance-form textarea, .lumo-invoke-form input, .lumo-invoke-form select, .lumo-invoke-form textarea):not(:where(.lumo-native-content input)) {
+  border-color: var(--lumo-page-edge);
+  border-radius: 9px;
+  background: var(--lumo-panel);
+}
+.lumo-workspace-page :is(.lumo-skill-compose, .lumo-cluster-form, .lumo-governed-source, .lumo-version-form) {
+  padding: 16px;
+  border: 1px solid var(--lumo-page-edge);
+  border-radius: 13px;
+  background: var(--lumo-page-card);
+}
+.lumo-workspace-page :is(.lumo-governance-form, .lumo-invoke-form, .lumo-expert-create-grid) label {
+  color: var(--lumo-muted);
+  font-size: var(--lumo-fs-xxs-12);
+  line-height: var(--lumo-lh-body);
+}
+.lumo-workspace-page :is(.lumo-governance-form, .lumo-invoke-form, .lumo-expert-create-grid) :is(input, select):not(:where(.lumo-native-content input)) { min-height: 38px; }
+.lumo-workspace-page :is(.lumo-governance-form, .lumo-invoke-form, .lumo-expert-create-grid) textarea { padding: 11px 12px; line-height: var(--lumo-lh-body); }
+.lumo-workspace-page .lumo-filter input { width: min(250px, 32vw); min-height: 38px; padding-inline: 12px; font-size: var(--lumo-fs-xxs-12); }
+.lumo-workspace-page .lumo-skillhub-search { min-height: 42px; }
+.lumo-workspace-page .lumo-button:not(.lumo-small):not(.lumo-quiet) { min-height: 38px; border-radius: 9px; font-size: var(--lumo-fs-xxs-12); }
+.lumo-workspace-page .lumo-studio-tabs,
+.lumo-workspace-page .lumo-presentation-steps { margin-bottom: 18px; }
+.lumo-workspace-page .lumo-studio-tabs {
+  gap: 5px;
+  padding: 5px;
+  border: 1px solid var(--lumo-page-edge);
+  border-radius: 13px;
+  background: var(--lumo-bg-deep);
+}
+.lumo-workspace-page .lumo-studio-tabs button { min-height: 44px; padding: 0 15px; border-radius: 9px; font-size: var(--lumo-fs-xxs-12); }
+.lumo-workspace-page .lumo-studio-tabs button.active { background: var(--lumo-panel-raised); }
+.lumo-workspace-page .lumo-studio-tabs button::after { right: 14px; left: 14px; }
+.lumo-workspace-page .lumo-skillhub-card p { min-height: 3lh; }
+.lumo-skillhub-versions { display: contents; }
+.lumo-skillhub-version-list { flex: 1 1 100%; order: 1; min-width: 0; overflow-wrap: anywhere; }
+.lumo-skillhub-surface > .lumo-alert { padding: 8px 12px; margin-bottom: 12px; }
+.lumo-skillhub-surface .lumo-alert summary { cursor: pointer; }
+.lumo-skillhub-surface.lumo-workspace-page .lumo-skillhub-search input:not([type=checkbox]) {
+  min-height: 0; padding: 0; border: 0; background: transparent; box-shadow: none; outline: 0;
+}
+.lumo-workspace-page .lumo-presentation-steps {
+  gap: 14px;
+  padding: 13px 18px;
+  border: 1px solid var(--lumo-page-edge);
+  border-radius: 13px;
+  background: var(--lumo-bg-deep);
+}
+.lumo-workspace-page .lumo-studio-composer,
+.lumo-workspace-page .lumo-presentation-composer { border-radius: 13px; background: var(--lumo-panel); box-shadow: none; }
+.lumo-workspace-page .lumo-studio-notice { border-radius: 9px; }
+
+/* OpenDesign and PPT share the same creative controls and host theme. */
+.lumo-creative-studio .lumo-studio-composer,
+.lumo-creative-studio .lumo-presentation-composer,
+.lumo-creative-studio .lumo-example-popup { border-radius: var(--lumo-radius); background: var(--lumo-panel); }
+.lumo-creative-studio :is(.lumo-studio-composer, .lumo-presentation-composer):focus-within { border-color: var(--lumo-mint); }
+.lumo-creative-studio .lumo-studio-tools { flex-wrap: wrap; padding: 10px 12px; }
+.lumo-creative-studio .lumo-studio-tools > em { flex: 1; margin-left: 0; text-align: right; }
+.lumo-creative-studio .lumo-studio-send,
+.lumo-creative-studio .lumo-presentation-steps .active i { color: var(--dsw-alias-label-primary-inverted, var(--lumo-bg)); }
+.lumo-creative-studio .lumo-studio-send { margin-left: auto; transition: background .18s ease, transform .18s ease; }
+.lumo-creative-studio .lumo-studio-send:hover { background: var(--lumo-accent-hover); }
+.lumo-creative-studio .lumo-studio-send:active { transform: scale(.96); }
+.lumo-creative-studio :is(button, a):focus-visible { outline: 2px solid var(--lumo-mint); outline-offset: 3px; }
+.lumo-creative-studio .lumo-studio-categories button { min-height: 32px; border-radius: var(--lumo-radius-sm); font-size: var(--lumo-fs-xxs-12); transition: background .18s ease, color .18s ease; }
+.lumo-creative-studio .lumo-studio-categories button:hover { color: var(--lumo-ink); background: var(--lumo-panel-raised); }
+.lumo-creative-studio .lumo-assistant-prompt > .lumo-glyph { color: var(--lumo-mint); }
+
+@media (max-width: 1000px) {
+  .lumo-workspace-page .lumo-skill-layout,
+  .lumo-workspace-page .lumo-connector-layout,
+  .lumo-workspace-page .lumo-market-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 700px) {
+  .lumo-workspace-page .lumo-section,
+  .lumo-workspace-page .lumo-creation-section,
+  .lumo-workspace-page .lumo-inspiration,
+  .lumo-workspace-page .lumo-directory-domain,
+  .lumo-workspace-page .lumo-skillhub-facet,
+  .lumo-workspace-page .lumo-skillhub-results,
+  .lumo-workspace-page .lumo-expert-create { padding: 16px; border-radius: 13px; }
+  .lumo-workspace-page .lumo-presentation-steps { gap: 8px; padding: 10px 12px; }
+  .lumo-workspace-page .lumo-presentation-steps li { min-width: 0; }
+  .lumo-workspace-page .lumo-filter input { width: min(210px, 50vw); }
+}
+
+/* Responsive controls share the same dimensions across all platform pages. */
+.lumo-workspace-page .lumo-button:not(.lumo-small):not(.lumo-quiet) { font-size: var(--lumo-fs-xs-13); }
+.lumo-workbench input[type='checkbox'], .lumo-workbench input[type='radio'] { min-height: 0; padding: 0; }
+.lumo-workbench :is(.lumo-primary, .lumo-secondary, .lumo-danger):focus-visible { outline: 2px solid var(--lumo-mint); outline-offset: 3px; }
+.lumo-workspace-page :is(.lumo-table-list, .lumo-compact-list) { min-width: 0; }
+.lumo-workspace-page :is(.lumo-table-list, .lumo-compact-list) > div { gap: 12px; }
+.lumo-workspace-page :is(.lumo-table-list, .lumo-compact-list) :is(b, small, code) { overflow-wrap: anywhere; }
+@media (max-width: 620px) {
+  .lumo-workbench-rail { padding-bottom: max(8px, env(safe-area-inset-bottom)); }
+  .lumo-nav-group button { flex-direction: column; gap: 4px; min-height: 52px; }
+  .lumo-nav-group button > span { display: block; flex: none; font-size: 11px; }
+  .lumo-workbench .lumo-section.lumo-cluster-panel { padding: 16px; }
+  .lumo-workspace-page .lumo-table-list > div { display: flex; align-items: flex-start; flex-wrap: wrap; }
+  .lumo-workspace-page .lumo-table-list > div > span:first-child { flex: 1 1 100%; }
+  .lumo-workbench :is(input:not([type='checkbox']):not([type='radio']), select, textarea):not(:where(.lumo-native-content input)) { font-size: 16px; }
+  .lumo-workspace-page .lumo-filter input { width: 100%; }
+}

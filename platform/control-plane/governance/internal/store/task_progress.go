@@ -257,9 +257,13 @@ func taskProgressItems(ctx context.Context, query progressQuerier, realm string,
 		ids[i] = task.ID
 		indices[task.ID] = i
 	}
-	rows, err := query.Query(ctx, `SELECT row_to_json(r),p.payload FROM (
-	  SELECT DISTINCT ON(task_id) * FROM governance_task_runs WHERE realm=$1 AND task_id=ANY($2) ORDER BY task_id,attempt DESC
-	) r LEFT JOIN LATERAL (SELECT payload FROM governance_task_progress p WHERE p.realm=r.realm AND p.task_id=r.task_id AND p.run_id=r.id ORDER BY revision DESC LIMIT 1) p ON true`, realm, ids)
+	rows, err := query.Query(ctx, `SELECT row_to_json(r),p.payload,coalesce(n.item->>'due',''),coalesce(plan.spec->>'reviewer',''),coalesce((plan.spec->>'reminder_hours')::int,0)
+	FROM governance_progress_heads h JOIN governance_task_runs r ON r.id=h.run_id AND r.realm=h.realm AND r.task_id=h.task_id
+	LEFT JOIN governance_task_progress p ON p.realm=h.realm AND p.task_id=h.task_id AND p.run_id=h.run_id AND p.revision=h.revision
+	LEFT JOIN governance_plan_bindings b ON b.task_id=r.task_id
+	LEFT JOIN governance_project_plans plan ON plan.id=b.plan_id AND plan.realm=r.realm
+	LEFT JOIN LATERAL jsonb_array_elements(plan.spec->'nodes') AS n(item) ON n.item->>'id'=b.node_id
+	WHERE h.realm=$1 AND h.task_id=ANY($2)`, realm, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -267,13 +271,16 @@ func taskProgressItems(ctx context.Context, query progressQuerier, realm string,
 	for rows.Next() {
 		var runRaw, progressRaw []byte
 		var run domain.TaskRun
-		if err := rows.Scan(&runRaw, &progressRaw); err != nil {
+		var commitment, reviewer string
+		var reminderHours int
+		if err := rows.Scan(&runRaw, &progressRaw, &commitment, &reviewer, &reminderHours); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(runRaw, &run); err != nil {
 			return nil, err
 		}
 		item := &out[indices[run.TaskID]]
+		item.Commitment, item.Reviewer, item.ReminderHours = commitment, reviewer, reminderHours
 		item.Run = &run
 		if len(progressRaw) > 0 {
 			var p domain.TaskProgress
@@ -288,6 +295,7 @@ func taskProgressItems(ctx context.Context, query progressQuerier, realm string,
 	}
 	for i := range out {
 		out[i].Health = domain.ProgressHealth(out[i].Task, out[i].Run, out[i].Progress, now)
+		out[i].ApplyPlanHealth(now)
 	}
 	return out, nil
 }

@@ -1,0 +1,11 @@
+.lumo-guide, .lumo-diagnostic { min-width: 0; font-size: var(--lumo-fs-xs-13); line-height: 1.6; color: var(--dsw-alias-label-primary, var(--lumo-ink)); overflow-wrap: anywhere; }
+.lumo-guide { padding: 8px 10px; border-block: 1px solid var(--lumo-line); margin-block: 6px; }
+.lumo-guide summary { cursor: pointer; font-weight: var(--lumo-fw-semibold); padding-block: 4px; }
+.lumo-guide ol, .lumo-diagnostic ul { padding-inline-start: 18px; margin: 6px 0; }
+.lumo-guide li, .lumo-diagnostic li { margin-block: 6px; }
+.lumo-guide textarea { box-sizing: border-box; width: 100%; background: transparent; color: inherit; font: inherit; }
+.lumo-guide p, .lumo-diagnostic p { margin: 4px 0; }
+.lumo-guide button, .lumo-diagnostic button { padding: 5px 8px; color: inherit; font: inherit; background: var(--lumo-accent-6); border: 1px solid var(--lumo-line); border-radius: 8px; cursor: pointer; }
+.lumo-guide button:hover, .lumo-diagnostic button:hover { text-decoration: underline; }
+.lumo-diagnostic { margin-block: 10px; font-variant-numeric: tabular-nums; }
+.lumo-diagnostic > div:not(:empty) { padding-block-start: 8px; }

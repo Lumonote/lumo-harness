@@ -85,6 +85,7 @@ export const SEAM_GRADES: Readonly<Record<string, SeamGrade>> = {
       remove: { idempotent: true },
       rebuild: { idempotent: true },
       canAccessLibraryFile: { idempotent: true },
+      rankMemoryCandidates: { idempotent: true },
     },
     perTurnCallBudget: 8,
     latencyBudgetMs: 800,
