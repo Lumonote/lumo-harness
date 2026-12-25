@@ -1,6 +1,6 @@
 # Lumo Desktop
 
-这是 Lumo 的真实“本地单机”打包入口，不是服务器 `standalone` 的缩小版。
+本目录构建 Lumo 本地单机应用。安装后可按[本地工作台指南](../../docs/guide/local-agent-workbench.md)连接工具、恢复对话或打开本机终端。服务器部署请看[部署说明](../deploy/README.md)。
 
 ## 运行边界
 
@@ -30,23 +30,18 @@ Nacos、MinIO 和连接器网关地址；因此本地模式不会因为机器上
 
 ## 构建
 
-在当前仓库查看已打包的本地版，可直接执行：
+在 macOS 上准备 Xcode、Rust stable、Tauri CLI 2、Go、Node、pnpm 和 uv。按[快速开始](../../README.md#快速开始)准备固定版本的上游 checkout 并安装两个工作区的依赖。为 PPT 组件选择可重定位的 Python。以下命令从仓库根目录执行。
 
 ```sh
-cd platform/upstream
-./install-components.sh
+uv python install 3.13
+export LUMO_PPT_BOOTSTRAP_PYTHON="$(uv python find 3.13)"
+(cd platform/upstream && ./install-components.sh)
 cd platform/desktop
+cargo tauri build --debug --bundles app
 ./preview-local.sh
 ```
 
-`preview-local.sh` 会使用仓库内的 DSH 运行时启动本地应用，并将 SQLite 放到
-`~/Library/Application Support/Lumo/lumo.sqlite`；如果 Web 前端产物不存在，它会先自动构建
-`deepseek-harness/apps/web/dist/index.html`。也可以只构建应用包：
-
-```sh
-cd platform/desktop
-cargo tauri build --debug --bundles app
-```
+`preview-local.sh` 需要已构建的调试应用，它让桌面壳从当前仓库启动本地运行时。首次打开默认使用 `127.0.0.1:3080`，端口被占用时自动选择其他可用端口。桌面壳使用 Tauri 的 `app_data_dir()`，macOS 默认在 `~/Library/Application Support/io.lumo.desktop/` 保存数据。测试前先备份已有数据，尤其是使用相同应用标识的安装版和调试版。
 
 macOS 构建结果位于 `target/debug/bundle/macos/Lumo.app`。Tauri 构建前会自动执行
 `desktop/build-runtime.mjs`，把自包含 Node、DSH CLI、Web 前端、SQLite 后端和 Lumo 本地
