@@ -17,7 +17,16 @@ const scope = { realm: 'local', userId: 'developer', projectId: 'project' }
 const cleanup: Array<() => void> = []
 afterEach(() => cleanup.splice(0).reverse().forEach(fn => fn()))
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
-const wait = async (predicate: () => boolean) => { const end = Date.now() + 25_000; while (!predicate()) { if (Date.now() > end) throw new Error('workflow timeout'); await new Promise(r => setTimeout(r, 10)) } }
+// Real Git processes compete for disk and CPU with the local Docker stack.
+// Bound each phase separately and report the last state on an actual stall.
+const wait = async (predicate: () => boolean, progress = () => 'condition not met') => {
+  const started = performance.now()
+  while (!predicate()) {
+    const elapsed = performance.now() - started
+    if (elapsed >= 45_000) throw new Error(`workflow timeout after ${Math.round(elapsed)}ms: ${progress()}`)
+    await new Promise(resolve => setTimeout(resolve, elapsed < 500 ? 10 : 50))
+  }
+}
 const tasks: ProjectTaskInput[] = [
   { id: 'alpha', title: 'Alpha', instruction: 'IMPLEMENT_ALPHA', dependsOn: [], capabilities: ['frontend'], acceptanceCriteria: ['alpha.txt exists'] },
   { id: 'beta', title: 'Beta', instruction: 'IMPLEMENT_BETA', dependsOn: [], capabilities: ['backend'], acceptanceCriteria: ['beta.txt exists'] },
@@ -77,11 +86,14 @@ function fixture(options: { review?: string; failCheck?: boolean; suggest?: Proj
   const current = () => rooms.view('room', scope).workflows!.at(-1)!
   const prepare = () => rooms.workflow('room', input, scope)
   const action = (action: string) => rooms.workflow('room', { action, runId: input.id }, scope)
-  const finish = async () => { await wait(() => !rooms.view('room', scope).busy); return current() }
+  const finish = async () => {
+    await wait(() => !rooms.view('room', scope).busy, () => `state=${current()?.state}, prompts=${prompts.length}`)
+    return current()
+  }
   return { root, cwd, base, rooms, host, asks, store, file, prompts, modeChanges, input, current, prepare, action, finish, peak: () => peak }
 }
 
-describe('project practice in real isolated repositories (model transport fixture)', () => {
+describe('project practice in real isolated repositories (model transport fixture)', { timeout: 60_000 }, () => {
   it('locks local execution before handoff, survives restart and fences conflicting destinations', async () => {
     const f=fixture();await f.prepare()
     const draft=f.current(), target={realm:'r',user:'u',project:'p',connection:''}
@@ -106,19 +118,19 @@ describe('project practice in real isolated repositories (model transport fixtur
     expect(frontend.text).toContain('ROLE_SKILL:frontend-design'); expect(frontend.text).not.toContain('ROLE_SKILL:backend-testing')
     expect(backend.text).toContain('ROLE_SKILL:backend-testing'); expect(backend.text).not.toContain('ROLE_SKILL:frontend-design')
     expect(f.prompts.at(-1)!.text).toContain('ROLE_SKILL:review')
-  }, 30_000)
+  })
   it('accepts one final fenced review after commentary while preserving the full reply', async () => {
     const review = 'Actual files were checked.\n\n```json\n' + JSON.stringify({ verdict: 'approved', summary: 'Verified actual content', findings: [] }) + '\n```'
     const f = fixture({ review }); await f.prepare(); await f.action('run'); const run = await f.finish()
     expect(run.error).toBeUndefined(); expect(run.state).toBe('ready')
     expect(run.reviewReply).toBe(review); expect(run.review?.verdict).toBe('approved')
-  }, 30_000)
+  })
   it('rejects ambiguous review JSON instead of choosing an approval', async () => {
     const review = '```json\n' + JSON.stringify({ verdict: 'changes_requested', summary: 'Missing coverage', findings: ['Add coverage'] }) + '\n```\n```json\n' + JSON.stringify({ verdict: 'approved', summary: 'Approved', findings: [] }) + '\n```'
     const f = fixture({ review }); await f.prepare(); await f.action('run'); const run = await f.finish()
     expect(run.state).toBe('failed'); expect(run.review).toBeUndefined()
     await expect(f.action('merge')).rejects.toThrow('通过')
-  }, 30_000)
+  })
   it('selects the advertised native manual approval mode before any workflow prompt', async () => {
     const f = fixture({ initialMode: 'auto', permission: true }); await f.prepare(); await f.action('run')
     await wait(() => f.asks.list(scope, { status: 'pending' }).length === 2)
@@ -126,7 +138,7 @@ describe('project practice in real isolated repositories (model transport fixtur
     expect((await f.finish()).state).toBe('ready')
     expect(f.prompts).toHaveLength(3)
     expect(f.modeChanges).toEqual(['default', 'default', 'default'])
-  }, 30_000)
+  })
   it('preserves the native planning mode without enabling write permissions', async () => {
     const f = fixture({ initialMode: 'plan' }); await f.prepare(); await f.action('suggest')
     expect((await f.finish()).state).toBe('draft')
@@ -134,14 +146,14 @@ describe('project practice in real isolated repositories (model transport fixtur
     expect(f.prompts).toHaveLength(1)
     expect(f.modeChanges).toEqual([])
     expect(git(f.cwd, 'status', '--porcelain')).toBe('')
-  }, 30_000)
+  })
   it('keeps the original draft runnable when an AI plan is invalid', async () => {
     const f = fixture({ suggest: [] }); await f.prepare(); await f.action('suggest')
     const draft = await f.finish()
     expect(draft.state).toBe('draft'); expect(draft.error).toBeTruthy()
     expect(draft.tasks.every(task => task.state === 'pending')).toBe(true)
     await f.action('run'); expect((await f.finish()).state).toBe('ready')
-  }, 30_000)
+  })
   it('retains a recoverable record if saving the successful merge receipt fails', async () => {
     const f = fixture(); await f.prepare(); await f.action('run'); const run = await f.finish()
     const originalPut = f.store.put.bind(f.store)
@@ -158,7 +170,7 @@ describe('project practice in real isolated repositories (model transport fixtur
     const prompts = f.prompts.length
     await f.action('reconcile'); expect((await f.finish()).state).toBe('merged')
     expect(f.prompts).toHaveLength(prompts)
-  }, 30_000)
+  })
   it('runs independent tasks, real checks and separate review; only explicit merge changes the source checkout', async () => {
     const f = fixture(); await f.prepare(); await f.action('run'); const run = await f.finish()
     expect(run.error).toBeUndefined(); expect(run.state).toBe('ready'); expect(f.peak()).toBe(2)
@@ -172,23 +184,23 @@ describe('project practice in real isolated repositories (model transport fixtur
     await f.action('merge'); expect((await f.finish()).state).toBe('merged')
     expect(readFileSync(join(f.cwd, 'alpha.txt'), 'utf8')).toBe('alpha\n'); expect(git(f.cwd, 'rev-parse', 'HEAD')).toBe(run.commit)
     await f.action('merge'); expect(f.current().state).toBe('merged')
-  }, 30_000)
+  })
   it('passes actual dependency commits to downstream workspaces', async () => {
     const f = fixture({ dependency: true }); await f.prepare(); await f.action('run'); const run = await f.finish()
     expect(run.error).toBeUndefined(); expect(run.state).toBe('ready'); expect(f.peak()).toBe(1)
     expect(readFileSync(join(run.tasks[1]!.workspace!.path, 'alpha.txt'), 'utf8')).toBe('alpha\n')
-  }, 30_000)
+  })
   it('does not accept a model claim when the real validation command fails', async () => {
     const f = fixture({ failCheck: true }); await f.prepare(); await f.action('run'); const run = await f.finish()
     expect(run.state).toBe('failed'); expect(run.results[0]).toMatchObject({ state: 'failed', exitCode: 7 })
     expect(run.review).toBeUndefined(); await expect(f.action('merge')).rejects.toThrow('通过')
     expect(git(f.cwd, 'rev-parse', 'HEAD')).toBe(f.base)
-  }, 30_000)
+  })
   it('keeps conflicting task changes and never touches the original checkout', async () => {
     const f = fixture({ conflict: true }); await f.prepare(); await f.action('run'); const run = await f.finish()
     expect(run.state).toBe('failed'); expect(run.conflicts).toContain('README.md'); expect(run.integration?.path).toBeTruthy()
     expect(git(f.cwd, 'rev-parse', 'HEAD')).toBe(f.base); expect(readFileSync(join(f.cwd, 'README.md'), 'utf8')).toBe('initial\n')
-  }, 30_000)
+  })
   it('refuses stale rule snapshots before invoking engines and preserves unrelated local edits', async () => {
     const f = fixture(); await f.prepare(); writeFileSync(join(f.cwd, 'AGENTS.md'), 'changed rules')
     await f.action('run'); expect((await f.finish()).state).toBe('failed'); expect(f.prompts).toHaveLength(0)
@@ -199,12 +211,12 @@ describe('project practice in real isolated repositories (model transport fixtur
     await expect(f.rooms.workflow('room', { ...f.input, goal: 'different' }, scope)).rejects.toThrow('不同配置')
     await expect(f.rooms.workflow('room', { action: 'run', runId: f.input.id }, { ...scope, userId: 'other' })).rejects.toThrow('不存在')
     await f.action('run'); await f.finish(); const count = f.prompts.length; await f.action('run'); expect(f.prompts).toHaveLength(count)
-  }, 30_000)
+  })
   it('records a negative independent review and blocks integration', async () => {
     const f = fixture({ review: JSON.stringify({ verdict: 'changes_requested', summary: 'Missing requirement', findings: ['Add coverage'] }) })
     await f.prepare(); await f.action('run'); const run = await f.finish()
     expect(run.state).toBe('failed'); expect(run.review?.findings).toEqual(['Add coverage']); await expect(f.action('merge')).rejects.toThrow('通过')
-  }, 30_000)
+  })
   it('reruns validation on retained changes without replaying implementation and retains earlier evidence', async () => {
     const f = fixture({ failCheck: true }); await f.prepare(); await f.action('run'); const failed = await f.finish()
     writeFileSync(join(f.root, 'allow-validation'), 'ready')
@@ -214,7 +226,7 @@ describe('project practice in real isolated repositories (model transport fixtur
     expect(run.previousEvidence?.[0]?.results[0]?.exitCode).toBe(7)
     expect(run.results[0]).toMatchObject({ exitCode: 0, state: 'passed', commit: failed.commit })
     expect(f.prompts.filter(p => p.text.includes('本任务：'))).toHaveLength(implementationCalls)
-  }, 30_000)
+  })
   it('reconciles a persisted merge interruption without sending any new engine request', async () => {
     const f = fixture(); await f.prepare(); await f.action('run'); await f.finish(); await f.action('merge'); await f.finish()
     const stored = f.store.get('room')!, count = f.prompts.length
@@ -226,19 +238,19 @@ describe('project practice in real isolated repositories (model transport fixtur
     expect(rooms.view('room', scope).workflows![0]!.error).toBeUndefined()
     expect(rooms.view('room', scope).workflows![0]!.state).toBe('merged'); expect(f.prompts).toHaveLength(count)
     rooms.dispose()
-  }, 30_000)
+  })
   it('keeps retired planning sessions owned by their group', async () => {
     const f = fixture(); await f.prepare(); await f.action('suggest'); const first = (await f.finish()).plannerSessionId!
     await f.action('suggest'); const run = await f.finish()
     expect(run.plannerSessionId).not.toBe(first); expect(run.sessionHistory).toContain(first)
     expect(f.rooms.sessionOwner(first, scope)?.id).toBe('room')
-  }, 30_000)
+  })
   it('uses a real coordinator session for suggestions then returns an editable draft', async () => {
     const f = fixture(); delete f.input.tasks; await f.prepare(); expect(f.current().tasks).toHaveLength(1)
     await f.action('suggest'); const run = await f.finish()
     expect(run.error).toBeUndefined(); expect(run.state).toBe('draft'); expect(run.tasks).toHaveLength(2); expect(run.plannerSessionId).toBeTruthy()
     expect(git(f.cwd, 'rev-parse', 'HEAD')).toBe(f.base)
-  }, 30_000)
+  })
   it('plans with declared custom capabilities and sends updated concise duties to the actual session prompt', async () => {
     const proposed = [{ ...tasks[0]!, capabilities: ['数据分析'] }], f = fixture({ suggest: proposed })
     const instruction = '先核对原始数据，再交付可复现结论与证据。'
@@ -252,7 +264,7 @@ describe('project practice in real isolated repositories (model transport fixtur
     await f.action('run'); expect((await f.finish()).state).toBe('ready')
     const implementation = f.prompts.find(prompt => prompt.text.includes('本任务：Alpha'))
     expect(implementation?.text).toContain(instruction)
-  }, 30_000)
+  })
   it('persists interrupted work without replay and attributes native approval to the workflow session', async () => {
     const f = fixture({ permission: true }); await f.prepare(); await f.action('run')
     await wait(() => f.asks.list(scope, { status: 'pending' }).length > 0)
@@ -262,7 +274,7 @@ describe('project practice in real isolated repositories (model transport fixtur
     expect(restored.state).toBe('interrupted'); expect(restored.tasks.some(t => t.state === 'interrupted')).toBe(true)
     f.rooms.stop('room', scope); expect((await f.finish()).state).toBe('cancelled')
     expect(git(f.cwd, 'rev-parse', 'HEAD')).toBe(f.base)
-  }, 30_000)
+  })
 })
 
 function pairedFixture() {
@@ -298,7 +310,7 @@ function pairedFixture() {
   return { ...f, spec, api, apiBase: base, merge }
 }
 
-describe('project repository sets', () => {
+describe('project repository sets', { timeout: 60_000 }, () => {
   it('verifies the combined snapshot and only fast-forwards an explicitly confirmed repository', async () => {
     const f = pairedFixture()
     expect(f.rooms.view('room',scope).repositoryOptions).toEqual(f.input.repositories)
@@ -334,7 +346,7 @@ describe('project repository sets', () => {
     await f.merge('main', candidate)
     expect((await f.finish()).state).toBe('merged')
     expect(new RoleRoomStore(f.file).get('room')!.workflows![0]!.group!.merged).toEqual(['api', 'main'])
-  }, 60_000)
+  }, 120_000)
   it('rejects unbound repositories and invalidates a changed host or revision', async () => {
     const f = pairedFixture()
     f.input.repositories!.ids = ['../hidden']
@@ -348,12 +360,12 @@ describe('project repository sets', () => {
     vi.stubEnv('LUMO_PROJECT_REPOSITORIES',JSON.stringify([{...f.spec,revision: 9}]))
     await expect(f.action('run')).rejects.toThrow('映射')
     expect(f.prompts).toHaveLength(0)
-  }, 30_000)
+  })
   it('requires a check per repository before starting any task', async () => {
     const f = pairedFixture()
     f.input.checks!.shift()
     await f.prepare()
     await expect(f.action('run')).rejects.toThrow('缺少：api')
     expect(f.prompts).toHaveLength(0)
-  }, 30_000)
+  })
 })

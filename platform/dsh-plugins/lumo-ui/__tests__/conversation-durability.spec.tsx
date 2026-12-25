@@ -54,6 +54,66 @@ describe('durable conversation interactions', () => {
     await act(async () => root.render(<div />)); await act(async () => root.render(<AcpSessionPanel initialSessionId="s1" />)); expect(field('发送给引擎').value).toBe('once only'); await act(async () => button('发送').click())
     expect(requests).toHaveLength(2); expect(requests[0]!.clientMessageId).toBe(requests[1]!.clientMessageId)
   })
+  it('keeps unsent edits private across account switches after a 429 and never retries them on focus', async () => {
+    let actor = identity
+    const prompts: string[] = []
+    const request = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path.endsWith('/prompt')) {
+        prompts.push(JSON.parse(init!.body as string).text)
+        return prompts.length === 1 ? Response.json({error: 'limited'}, {status: 429}) : Response.json({})
+      }
+      const current = {...session, ...actor}
+      if (path === '/lumo/api/acp/sessions') return Response.json({identity: actor, sessions: [current]})
+      if (path.endsWith('/attach')) return Response.json({session: current})
+      return Response.json(baseFetch(path))
+    })
+    vi.stubGlobal('fetch', request)
+    const select = (userId: string) => act(async () => {
+      actor = {...identity, userId}
+      root.render(<AcpSessionPanel key={userId} identityKey={userId} initialSessionId="s1" />)
+    })
+    await select('first')
+    await change('发送给引擎', 'explicit submission')
+    await act(async () => button('发送').click())
+    expect(field('发送给引擎').value).toBe('explicit submission')
+    await change('发送给引擎', 'private first')
+    await select('second')
+    expect(field('发送给引擎').value).toBe('')
+    await change('发送给引擎', 'private second')
+    for (const user of ['first', 'second']) {
+      await select(user)
+      await act(async () => { window.dispatchEvent(new Event('focus')) })
+      expect(field('发送给引擎').value).toBe('private ' + user)
+    }
+    expect(prompts).toEqual(['explicit submission'])
+    expect(JSON.stringify(request.mock.calls)).not.toContain('private ')
+  })
+  it('previews and adopts a local excerpt without overwriting or submitting private drafts', async () => {
+    const request = vi.fn(async (path: string, _init?: RequestInit) => Response.json(baseFetch(path)))
+    vi.stubGlobal('fetch', request)
+    vi.stubGlobal('requestIdleCallback', undefined)
+    await act(async () => root.render(<AcpSessionPanel initialSessionId="s1" />))
+    await act(async () => Source.instances[0]!.emit('session', {type: 'message.chunk', sessionId: 's1', role: 'user', text: 'published question'}, '1'))
+    await change('发送给引擎', 'private prompt')
+    await act(async () => button('会话设置').click())
+    await act(async () => button('继续新话题').click())
+    await change('新话题摘要', 'private summary')
+    await act(async () => {
+      container.querySelector<HTMLInputElement>('.lumo-local-summary input')!.click()
+    })
+    await act(async () => new Promise(resolve => setTimeout(resolve, 50)))
+    const preview = field('本机摘录预览').value
+    expect(preview).toContain('published question')
+    expect(preview).not.toContain('private ')
+    expect(button('已保留原摘要，请先手动清空').disabled).toBe(true)
+    expect(field('新话题摘要').value).toBe('private summary')
+    await change('新话题摘要', '')
+    await act(async () => button('填入摘要草稿').click())
+    expect(field('新话题摘要').value).toBe(preview)
+    expect(field('发送给引擎').value).toBe('private prompt')
+    expect(request.mock.calls.some(([path]) => /\/(prompt|continue)$/.test(path))).toBe(false)
+    expect(JSON.stringify(request.mock.calls)).not.toContain('private ')
+  })
   it('loads older history and resumes SSE at the durable sequence without duplicating output', async () => {
     const event = (seq: number, text: string) => ({seq, event: {type: 'message.chunk', sessionId: 's1', role: 'user', text}})
     vi.stubGlobal('fetch', vi.fn(async (path: string) => Response.json(path.includes('/history?before=') ? {events: [event(1, 'older')], seq: 3, hasMore: false} : path.includes('/history?') ? {events: [event(2, 'recent')], seq: 2, before: 2, hasMore: true} : baseFetch(path))))

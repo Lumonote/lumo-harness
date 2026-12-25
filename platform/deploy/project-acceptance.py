@@ -137,12 +137,21 @@ def recovery():
     return result
 
 
+def installer_budgets():
+    # .github/workflows/release.yml builds the signed desktop matrix separately
+    # from the remote server archives. Both use the runtime size budget file.
+    targets = evidence.load(HERE.parent / 'desktop/runtime-size-budgets.json')['targets']
+    desktop = ('darwin-arm64', 'darwin-x64', 'win-x64')
+    require(isinstance(targets, dict) and set(desktop) <= targets.keys(), 'missing_installer_budget')
+    return {name: targets[name] for name in desktop}
+
+
 def release():
     policy = evidence.parse_policy(evidence.load(os.environ['LUMO_CHECK_POLICY']))
     # The production policy's release is a Helm name. build-runtime.mjs
     # obtains the installer version independently from the platform package.
     version = evidence.load(HERE.parent / 'package.json')['version']
-    budgets = evidence.load(HERE.parent / 'desktop/runtime-size-budgets.json')['targets']
+    budgets = installer_budgets()
     root = Path(os.environ['LUMO_CHECK_ARTIFACT_DIR'])
     require(root.is_dir() and not root.is_symlink(), 'invalid_artifact_directory')
     receipts = list(root.glob('*.release.json'))

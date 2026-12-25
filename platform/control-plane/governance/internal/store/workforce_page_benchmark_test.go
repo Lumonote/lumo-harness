@@ -36,30 +36,7 @@ func BenchmarkWorkforcePostgres(b *testing.B) {
 	for _, n := range []int{10_000, 100_000, 1_000_000} {
 		b.Run(strconv.Itoa(n), func(b *testing.B) {
 			ctx := context.Background()
-			s := taskTestStore(b)
-			for start := 1; start <= n; start += 10000 {
-				_, err := s.pool.Exec(ctx, `INSERT INTO governance_delegation_tasks
-       (id,realm,title,intent,requester_user_id,assignee_user_id,assignee_worker_id,state,created_at)
-     SELECT 't'||i,'realm','benchmark','benchmark','manager','employee',CASE WHEN i%2=0 THEN 'agent:b' ELSE 'user:employee' END,
-       'RUNNING',now()-i*interval '1 second' FROM generate_series($1::int,$2::int) i`, start, start+9999)
-				if err != nil {
-					b.Fatal(err)
-				}
-				_, err = s.pool.Exec(ctx, `INSERT INTO governance_task_runs(id,realm,task_id,attempt,worker_id,state)
-     SELECT 'r'||i,'realm','t'||i,1,'agent:b','RUNNING' FROM generate_series($1::int,$2::int) i WHERE i%10=0`, start, start+9999)
-				if err != nil {
-					b.Fatal(err)
-				}
-				_, err = s.pool.Exec(ctx, `INSERT INTO governance_task_progress(realm,task_id,run_id,revision,payload)
-     SELECT 'realm','t'||i,'r'||i,1,jsonb_build_object('status','at_risk','updated_at',now(),'run_id','r'||i)
-     FROM generate_series($1::int,$2::int) i WHERE i%10=0`, start, start+9999)
-				if err != nil {
-					b.Fatal(err)
-				}
-			}
-			if _, err := s.pool.Exec(ctx, `ANALYZE governance_delegation_tasks; ANALYZE governance_progress_heads; ANALYZE governance_task_runs; ANALYZE governance_task_progress`); err != nil {
-				b.Fatal(err)
-			}
+			s := seedWorkforcePageFixture(b, n)
 			q := WorkforceQuery{Realm: "realm", UserID: "manager", Scope: "all", Admin: true, Limit: 50}
 			b.ReportAllocs()
 			for b.Loop() {
@@ -70,4 +47,35 @@ func BenchmarkWorkforcePostgres(b *testing.B) {
 			}
 		})
 	}
+}
+
+// Use the same rows for the benchmark and the opt-in two-page scale test.
+func seedWorkforcePageFixture(b testing.TB, n int) *Store {
+	b.Helper()
+	ctx := context.Background()
+	s := taskTestStore(b)
+	for start := 1; start <= n; start += 10000 {
+		_, err := s.pool.Exec(ctx, `INSERT INTO governance_delegation_tasks
+       (id,realm,title,intent,requester_user_id,assignee_user_id,assignee_worker_id,state,created_at)
+     SELECT 't'||i,'realm','benchmark','benchmark','manager','employee',CASE WHEN i%2=0 THEN 'agent:b' ELSE 'user:employee' END,
+       'RUNNING',now()-i*interval '1 second' FROM generate_series($1::int,$2::int) i`, start, start+9999)
+		if err != nil {
+			b.Fatal(err)
+		}
+		_, err = s.pool.Exec(ctx, `INSERT INTO governance_task_runs(id,realm,task_id,attempt,worker_id,state)
+     SELECT 'r'||i,'realm','t'||i,1,'agent:b','RUNNING' FROM generate_series($1::int,$2::int) i WHERE i%10=0`, start, start+9999)
+		if err != nil {
+			b.Fatal(err)
+		}
+		_, err = s.pool.Exec(ctx, `INSERT INTO governance_task_progress(realm,task_id,run_id,revision,payload)
+     SELECT 'realm','t'||i,'r'||i,1,jsonb_build_object('status','at_risk','updated_at',now(),'run_id','r'||i)
+     FROM generate_series($1::int,$2::int) i WHERE i%10=0`, start, start+9999)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+	if _, err := s.pool.Exec(ctx, `ANALYZE governance_delegation_tasks; ANALYZE governance_progress_heads; ANALYZE governance_task_runs; ANALYZE governance_task_progress`); err != nil {
+		b.Fatal(err)
+	}
+	return s
 }

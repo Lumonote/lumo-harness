@@ -2,7 +2,7 @@
 
 2026-12-22 · 设计基线 `v1.3.1` 分支 `fe16ad1` · [复现实验](./review-evidence/2026-12-22-thread-dispatch.md) · [实施基线](./workbench-and-recovery-2026-12-19.md)
 
-> **实施进展**　本文保留开发前的分析、建议接口与排期。实际实现、启用条件和首轮记录见[升级开发与验证记录](./orca-upgrade-implementation-2026-12-22.md)。续开发等待换机验证，执行步骤和判断标准见[验收 Checklist](./upgrade-checklist-2026-12-22.md)。正文中的源码行号对应分析基线。
+> **实施进展**　本文保留开发前的分析、建议接口与排期。实际实现、启用条件和首轮记录见[升级开发与验证记录](./orca-upgrade-implementation-2026-12-22.md)。本机回归结果、换机步骤和判断标准见[验收 Checklist](./upgrade-checklist-2026-12-22.md)。正文中的源码行号对应分析基线。
 
 ## 1. 建议决策
 

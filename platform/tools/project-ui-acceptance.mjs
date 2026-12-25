@@ -88,7 +88,7 @@ async function workbenchEdges(page, png, checks) {
 export async function runProjectUI(path, { dependenciesOnly = false } = {}) {
   const { chromium } = require(process.env.LUMO_PLAYWRIGHT_MODULE || 'playwright')
   const browser = await chromium.launch({ headless: true, executablePath: process.env.LUMO_CHROMIUM_EXECUTABLE })
-  const errors = [], results = []
+  const errors = [], results = [], viewports = []
   try {
     for (const width of [1440, 900, 600, 390]) {
       // The manager checks navigator.onLine before reading even local fixture
@@ -98,15 +98,24 @@ export async function runProjectUI(path, { dependenciesOnly = false } = {}) {
       page.setDefaultTimeout(10000)
       page.on('pageerror', e => errors.push(String(e)))
       const button = name => page.getByRole('button', { name, exact: typeof name === 'string' })
+      const viewport = { width, screenshots: 0 }
+      viewports.push(viewport)
       const shot = async name => {
+        const measured = await page.evaluate(() => ({ innerWidth, innerHeight, devicePixelRatio }))
+        assert.equal(measured.innerWidth, width, `unexpected CSS width for ${name}`)
+        assert.equal(measured.innerHeight, 920, `unexpected CSS height for ${name}`)
+        Object.assign(viewport, measured)
         await page.locator('.lumo-sheet').evaluateAll(els => els.forEach(el => el.getAnimations().forEach(a => a.finish())))
         const overflow = await page.locator('.lumo-sheet,.pm-work,.pm-wide,.pm-dependencies,.pm-board,.pm-kpis,.pm-actions,.pm-entry,.pm-gantt,.pm-tabs,.pm-editor,.pm-trajectory,.pm-portfolio,.pm-fields,.lumo-cluster-form,.lumo-form-actions,.pm-report-stat,.pm-recovery-list,.pm-evidence').evaluateAll(elements =>
           elements.filter(el => el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 2).map(el => [el.className, el.clientWidth, el.scrollWidth]))
         const png = await page.screenshot({ path: join(dirname(path), `${width}-${name}.png`), scale: 'css', animations: 'disabled' })
+        assert.equal(png.readUInt32BE(16), measured.innerWidth, `unexpected screenshot width for ${name}`)
+        assert.equal(png.readUInt32BE(20), measured.innerHeight, `unexpected screenshot height for ${name}`)
         const count = await checkControlRows(page.locator('body'), `${width}-${name}`)
         if (['revision','settings','manager-settings','budget'].includes(name)) assert(count >= 4, `missing controls: ${name}`)
         assert.deepEqual(overflow, [], `${width} ${name}: ${JSON.stringify(overflow)}`)
         results.push(`${width}-${name}`)
+        viewport.screenshots++
         return png
       }
       const edgeFaults = []
@@ -352,6 +361,11 @@ export async function runProjectUI(path, { dependenciesOnly = false } = {}) {
       await page.close()
     }
     assert.deepEqual(errors, [])
+    assert(viewports.every(viewport => viewport.screenshots > 0), 'missing viewport evidence')
+    assert.equal(new Set(results).size, results.length, 'duplicate screenshot name')
+    await writeFile(join(dirname(path), dependenciesOnly ? 'dependencies-ui.json' : 'project-ui.json'), JSON.stringify({
+      scope: 'offline-fixture', browser: browser.version(), viewports, screenshots: results,
+    }, null, 2) + '\n')
     return results
   } finally { await browser.close() }
 }

@@ -1,6 +1,6 @@
 # Thread 回执跨进程故障演练
 
-**状态为待换机验证。** 本文列出用例、期望值和取证要求。当前没有本轮运行数据。[旧版复现记录](./2026-12-22-thread-dispatch.md) 保留原问题的观测值。
+**2026-12-25 本机 10/10 场景通过。** 版本、运行环境与原始报告位置见[本次记录](./2026-12-25-docker.md)。[旧版复现记录](./2026-12-22-thread-dispatch.md) 保留原问题的观测值。
 
 [Go 用例](../../platform/control-plane/collaborator/internal/store/thread_dispatch_http_test.go) 启动协作服务的 HTTP 路由和 PostgreSQL 存储。[Node 进程](../../platform/dsh-plugins/agent-teams/__tests__/thread-dispatch-http.ts) 使用正式的 Thread 注册表、分派器、回合客户端、LocalThreadRunner、AgentLoop 和 JSONL 会话。前一进程退出并关闭监听器后，用新端口和新进程核对同一份持久数据。
 
@@ -8,10 +8,10 @@
 
 ## 换机前提
 
-- [ ] 使用同一份工作区源码，保留 `platform/` 和 `deepseek-harness/` 的相邻目录结构。
-- [ ] 安装 Go 1.24 或与工作区要求兼容的更新版本。若从源码准备两个 Node 工程，建议使用 Node 24.22.3 或更新的 24.x，分别按各自 `packageManager` 安装依赖。先完成 Harness 主机库编译，确保 AgentLoop、AgentLoop TestKit、LLM、JSONL 和 Cordis 的导出可用，保留 agent-teams 的开发依赖和 `tsx`。
-- [ ] 启动独立、可丢弃的本机 PostgreSQL 测试库。用例只接受回环地址或本机 Unix socket，账号需要在测试库创建和删除自己 schema 的权限。每例使用唯一 schema，并在结束时清理。不要传生产 DSN。
-- [ ] 允许在回环地址监听随机端口，允许 Go 启动 Node 子进程并读写测试临时目录。无需配置真实服务令牌、模型账号、Redis 或浏览器。
+- [x] 使用同一份工作区源码，保留 `platform/` 和 `deepseek-harness/` 的相邻目录结构。
+- [x] 安装 Go 1.24 或与工作区要求兼容的更新版本。若从源码准备两个 Node 工程，建议使用 Node 24.22.3 或更新的 24.x，分别按各自 `packageManager` 安装依赖。先完成 Harness 主机库编译，确保 AgentLoop、AgentLoop TestKit、LLM、JSONL 和 Cordis 的导出可用，保留 agent-teams 的开发依赖和 `tsx`。
+- [x] 启动独立、可丢弃的本机 PostgreSQL 测试库。用例只接受回环地址或本机 Unix socket，账号需要在测试库创建和删除自己 schema 的权限。每例使用唯一 schema，并在结束时清理。不要传生产 DSN。
+- [x] 允许在回环地址监听随机端口，允许 Go 启动 Node 子进程并读写测试临时目录。无需配置真实服务令牌、模型账号、Redis 或浏览器。
 
 ## 单独运行
 
@@ -29,7 +29,7 @@ go test -p 1 -tags=thread_http -count=1 -timeout=180s -v \
 
 ## 验收清单
 
-表内均为**期望值**。`starts` 是分派器调用本地执行器的次数，`model_calls` 是固定响应适配器实际收到的流请求数。两者均按原进程及新进程分别计数。投影数来自 `thread_command_audit.event = 'projected'` 的真实行数，前值在第一次进程退出后通过 SQL 读取，避免观察用的 GET 先行补写。
+下表为本机实测和预期一致的值。10 例的旧端补报均返回 409，新进程均未再次调用模型。`starts` 是分派器调用本地执行器的次数，`model_calls` 是固定响应适配器实际收到的流请求数。两者均按原进程及新进程分别计数。投影数来自 `thread_command_audit.event = 'projected'` 的真实行数，前值在第一次进程退出后通过 SQL 读取，避免观察用的 GET 先行补写。
 
 | 子用例 | 故障或时序 | starts | model_calls | 命令状态 | 投影数 |
 |---|---|---|---|---|---|
@@ -44,9 +44,9 @@ go test -p 1 -tags=thread_http -count=1 -timeout=180s -v \
 | admission-reply | 准入已落库，执行器未收到许可 | 1+0 | 0+0 | claimed → claimed | 0 → 0 |
 | claim-reply | 领取已落库，分派器未收到命令 | 0+0 | 0+0 | claimed → claimed | 0 → 0 |
 
-- [ ] 每例只有一次领取，后续轮询无重领。新进程执行两次显式核对，第二次不增加投影。已完成命令的运行 ID 和摘要必须与原回合一致。
-- [ ] 新进程可看到 `projection_pending` 并仅补写已终结且完成清理的回合。`cleanup_pending` 仍要求处理清理。准入或领取响应丢失时保留待核查状态，不重派。后两项在默认五分钟提醒窗口内立即核对，本用例不等待提醒阈值。
-- [ ] 每例用该次真实领取令牌模拟旧端晚到的 `failed`，HTTP 必须返回 409，且持久结论保持原样。`legacy-first` 还在新进程核对前发送一次。令牌只保存在测试内存中。
-- [ ] 记录被测提交、工作区未提交修改范围、Go、Node 和 PostgreSQL 版本、完整子用例列表、退出码及日志中的 `dropped`、`finish`、`reads`、`starts`、`model_calls`、`round`、`command`、`projections`、`legacy`。有异常时保留诊断并停在人工核查阶段。
+- [x] 每例只有一次领取，后续轮询无重领。新进程执行两次显式核对，第二次不增加投影。已完成命令的运行 ID 和摘要必须与原回合一致。
+- [x] 新进程可看到 `projection_pending` 并仅补写已终结且完成清理的回合。`cleanup_pending` 仍要求处理清理。准入或领取响应丢失时保留待核查状态，不重派。后两项在默认五分钟提醒窗口内立即核对，本用例不等待提醒阈值。
+- [x] 每例用该次真实领取令牌模拟旧端晚到的 `failed`，HTTP 必须返回 409，且持久结论保持原样。`legacy-first` 还在新进程核对前发送一次。令牌只保存在测试内存中。
+- [x] 记录被测提交、工作区未提交修改范围、Go、Node 和 PostgreSQL 版本、完整子用例列表、退出码及日志中的 `dropped`、`finish`、`reads`、`starts`、`model_calls`、`round`、`command`、`projections`、`legacy`。有异常时保留诊断并停在人工核查阶段。
 
 另见 [回执单测](../../platform/dsh-plugins/agent-teams/__tests__/thread-receipts.spec.ts)，覆盖错误的 HTTP 200 确认、回读身份不符和有限重试。单测与这里的跨进程演练需要分别记录。

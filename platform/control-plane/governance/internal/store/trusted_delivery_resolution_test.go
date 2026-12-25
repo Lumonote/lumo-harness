@@ -107,7 +107,7 @@ func TestTrustedDeliveryIndependentResolutionCoversFrozenCapabilities(t *testing
 }
 
 func TestTrustedDeliveryInterruptedAgentIndependentNoEffectRecovery(t *testing.T) {
-	for _, scenario := range []string{"success", "cancelled", "reconciled", "not-stopped", "wrong-reviewer", "wrong-digest", "evidence-revoked", "evidence-grant-changed", "run-ledger-changed", "reviewer-revoked", "producer-revoked"} {
+	for _, scenario := range []string{"success", "cancelled", "human-takeover", "reconciled", "not-stopped", "wrong-reviewer", "wrong-digest", "evidence-revoked", "evidence-grant-changed", "run-ledger-changed", "reviewer-revoked", "producer-revoked"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := context.Background()
 			s, a, key := artifactLifecycle(t)
@@ -149,6 +149,20 @@ func TestTrustedDeliveryInterruptedAgentIndependentNoEffectRecovery(t *testing.T
 			if _, err = s.CreateNextTaskRun(ctx, "realm", r.TaskID, next); !errors.Is(err, ErrConflict) {
 				t.Fatalf("retry before resolution: %v", err)
 			}
+			takeover := func() (domain.TaskRun, error) {
+				task, err := s.GetDelegationTask(ctx, "realm", r.TaskID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				decision := RecoveryDecision{Observed: task, Actor: "manager", Reason: "handoff after independent review"}
+				human := TaskRunAssignment{WorkerID: "user:employee", UserID: "employee"}
+				return s.RecoverTaskRun(ctx, decision, next.ID, human.WorkerID, &human)
+			}
+			if scenario == "human-takeover" || scenario == "not-stopped" {
+				if _, err := takeover(); !errors.Is(err, ErrConflict) {
+					t.Fatalf("human takeover before resolution: %v", err)
+				}
+			}
 			resolution := domain.DeliveryEffectResolution{ContractDigest: d.ContractDigest, InterruptionDigest: d.InterruptionDigest, Observations: []domain.DeliveryEffectObservation{{Capability: "connector:external", Disposition: "no_effect", Statement: "Checked the provider audit log and resource version; request never applied.", ResourceRefs: []string{"audit://crm/version-123"}, Evidence: []domain.DeliveryEvidenceReference{{TaskID: a.TaskID, RunID: a.RunID, ArtifactID: a.ID, SHA256: evidence.SHA256}}}}}
 			actor := "manager"
 			if scenario == "wrong-reviewer" {
@@ -172,6 +186,48 @@ func TestTrustedDeliveryInterruptedAgentIndependentNoEffectRecovery(t *testing.T
 			}
 			if replay, err := s.ResolveDeliveryEffects(ctx, "realm", r.TaskID, r.RunID, actor, resolution); err != nil || replay.ResolutionDigest != d.ResolutionDigest {
 				t.Fatalf("resolution replay: %v", err)
+			}
+			if scenario == "human-takeover" {
+				run, err := takeover()
+				if err != nil || run.ID != next.ID || run.WorkerID != "user:employee" || run.Attempt != 2 {
+					t.Fatalf("human takeover: %+v %v", run, err)
+				}
+				if _, err := takeover(); !errors.Is(err, ErrConflict) {
+					t.Fatalf("duplicate takeover: %v", err)
+				}
+				events, err := s.ListTaskAudit(ctx, "realm", r.TaskID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var trace []string
+				for _, event := range events {
+					switch event.Event {
+					case "delivery_interrupted":
+						var stop domain.DeliveryInterruption
+						if json.Unmarshal(event.Detail, &stop) != nil || !stop.ExecutionStopped || stop.ContractDigest != d.ContractDigest {
+							t.Fatal("missing stop proof")
+						}
+					case "delivery_effects_resolved":
+						var record domain.DeliveryEffectResolution
+						if json.Unmarshal(event.Detail, &record) != nil || record.InterruptionDigest != d.InterruptionDigest {
+							t.Fatal("missing link to interruption")
+						}
+					case "reassigned":
+						var record map[string]any
+						if json.Unmarshal(event.Detail, &record) != nil || record["from_run_id"] != r.RunID ||
+							record["run_id"] != run.ID || record["from_worker_id"] != "agent:tool-agent" ||
+							record["to_worker_id"] != run.WorkerID || record["reason"] != "handoff after independent review" {
+							t.Fatal("missing takeover history", record)
+						}
+					default:
+						continue
+					}
+					trace = append(trace, event.Event+"/"+event.Actor)
+				}
+				if strings.Join(trace, ",") != "delivery_interrupted/runtime,delivery_effects_resolved/manager,reassigned/manager" {
+					t.Fatal("unexpected audit trace", trace)
+				}
+				return
 			}
 			switch scenario {
 			case "evidence-revoked":

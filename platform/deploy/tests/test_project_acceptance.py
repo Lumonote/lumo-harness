@@ -136,6 +136,16 @@ class Acceptance(unittest.TestCase):
         (root / 'private-pitr_restore').write_text('private-changed')
         self.assertEqual(self.invoke(args, env)[0], 1)
 
+    def test_installer_budgets_require_all_desktop_targets_and_exclude_server_archives(self):
+        desktop = {'darwin-arm64', 'darwin-x64', 'win-x64'}
+        budgets = {name: {'total': dict(contentBytes=200, fileCount=10)}
+                   for name in desktop | {'linux-x64', 'linux-arm64'}}
+        with patch.object(gate.evidence, 'load', return_value={'targets': budgets}):
+            self.assertEqual(set(gate.installer_budgets()), desktop)
+            del budgets['win-x64']
+            with self.assertRaisesRegex(gate.check.Failure, 'missing_installer_budget'):
+                gate.installer_budgets()
+
     def test_release_verifies_three_targets_identity_signing_and_bytes(self):
         root, identity, env = self.bundle()
         args = ['--execute', '--only', 'release']
@@ -155,8 +165,14 @@ class Acceptance(unittest.TestCase):
             path = root / (artifact.name + '.release.json')
             path.write_text(json.dumps(receipt))
         code, checks = self.invoke(args, env)
-        self.assertEqual((code, len(checks['release']['targets'])), (0, 3))
+        self.assertEqual(code, 0, checks)
+        self.assertEqual(set(checks['release']['targets']), {'darwin-arm64', 'darwin-x64', 'win-x64'})
+        extra = root / 'private-server.exe.release.json'
+        extra.write_text(json.dumps({**receipt, 'target': 'linux-x64'}))
+        self.assertEqual(self.invoke(args, env)[1]['release']['error'], 'missing_or_extra_installers')
+        extra.unlink()
         for change in [dict(sourceRevision='c' * 40), dict(signing=dict(status='unsigned', certificate=False)),
+                       dict(target='linux-x64'), dict(runtime=dict(contentBytes=2**40, fileCount=1)),
                        dict(version='invalid'), dict(artifact='../private.exe'), dict(sha256='f' * 64)]:
             path.write_text(json.dumps({**receipt, **change}))
             self.assertEqual(self.invoke(args, env)[0], 1)

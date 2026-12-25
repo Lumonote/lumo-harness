@@ -246,6 +246,17 @@ class UpgradeAcceptance(unittest.TestCase):
         self.rows['project']['settings']['samples'] = True
         self.invoke(1, self.seal())
 
+    def test_server_receipt_does_not_replace_or_extend_the_signed_desktop_matrix(self):
+        for replace in (False, True):
+            rows = self.extended_bundle()
+            targets = rows['project']['checks']['release']['targets']
+            if replace:
+                del targets['win-x64']
+            targets['linux-x64'] = dict(bytes=3, sha256=digest(b'linux-x64'))
+            with self.subTest(replace=replace):
+                result = self.invoke(1, self.seal(rows, schema_version='lumo-upgrade-bundle/v2'))
+                self.assertEqual(result['checks']['release']['status'], 'failed')
+
     def test_intermediate_violations_are_recomputed(self):
         checks = self.rows['project']['checks']
         checks['operations']['queue'][1]['expired'] = 1
