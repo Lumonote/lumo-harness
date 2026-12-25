@@ -56,5 +56,12 @@ for (const file of ['Dockerfile', 'Dockerfile.resume']) {
     const run = instructions.indexOf('cd /workspace/deepseek-harness && node /tmp/prune-workspace.mjs')
     const build = instructions.search(/\bpnpm (?:clean|build)\b/u)
     assert.ok(copy >= 0 && copy < run && run < build, 'expected COPY, workspace cleanup, then pnpm clean/build')
+    const bundle = instructions.indexOf('pnpm --filter @lumo/dsh-platform-ui run bundle')
+    const pruneTests = instructions.indexOf("pruneRuntimeTests('/workspace')")
+    assert.ok(bundle > build && pruneTests > bundle, 'test inputs must remain available until the build finishes')
+    if (file === 'Dockerfile') {
+      assert.ok(pruneTests < instructions.indexOf('COPY --from=dsh-build /workspace /workspace'))
+      assert.ok(instructions.includes("pruneRuntimeTests('/opt/lumo-ppt')"))
+    }
   })
 }

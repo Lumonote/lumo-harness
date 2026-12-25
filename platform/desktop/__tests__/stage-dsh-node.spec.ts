@@ -31,6 +31,28 @@ function fixture() {
 }
 
 describe('desktop dsh-node staging', () => {
+  it('omits nested tests from both the source copy and the emitted JS graph', () => {
+    const f = fixture()
+    write(f.packageRoot, 'src/index.ts', 'export { value } from "./spec.ts"')
+    write(f.packageRoot, 'src/spec.ts', 'export const value = "production"')
+    for (const file of ['src/nested/index.spec.ts', 'src/nested/index.test.tsx', 'src/__tests__/data.ts', 'src/tests/setup.ts']) {
+      write(f.packageRoot, file, 'import "./unavailable-test-dependency.ts"')
+    }
+    f.stage()
+    expect(existsSync(join(f.destination, 'src/spec.js'))).toBe(true)
+    for (const file of ['src/nested/index.spec.ts', 'src/nested/index.spec.js', 'src/nested/index.test.tsx', 'src/nested/index.test.js', 'src/__tests__', 'src/tests']) {
+      expect(existsSync(join(f.destination, file)), file).toBe(false)
+    }
+    expect(f.run().status).toBe(0)
+  })
+
+  it('rejects production imports of excluded test helpers instead of shipping a broken graph', () => {
+    const f = fixture()
+    write(f.packageRoot, 'src/index.ts', 'export { value } from "../../../shared/__tests__/fixture.ts"')
+    write(f.dependencyRoot, 'shared/__tests__/fixture.ts', 'export const value = "test"')
+    expect(f.stage).toThrow(/运行代码依赖测试文件.*fixture\.ts/)
+  })
+
   it('keeps src/index.ts while compiling a cross-root class and preserving import.meta location', () => {
     const f = fixture()
     write(f.packageRoot, 'src/index.ts', `import { Owner } from '../../../shared/owner.ts'; import { dirname } from 'node:path'; import { fileURLToPath } from 'node:url'; console.log(JSON.stringify({ value: new Owner('ready').value, here: dirname(fileURLToPath(import.meta.url)) }))`)

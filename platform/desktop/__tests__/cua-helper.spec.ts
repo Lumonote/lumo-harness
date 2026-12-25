@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cuaBundleDigest, cuaProviderPackage, cuaProviderPackages, stageCuaHelper, verifyCuaHelper } from '../cua-helper.mjs'
 import { copyRuntimePackage } from '../runtime-dependencies.mjs'
+import { pruneRuntimeTests } from '../../tools/runtime-files.mjs'
 import { stageOptionalComputerUse } from '../optional-computer-use.mjs'
 
 const roots: string[] = []
@@ -218,10 +219,14 @@ describe.skipIf(process.platform === 'win32')('macOS Computer Use helper payload
     write(f.packageRoot, 'native/.build/huge-cache', 'debug')
     write(f.packageRoot, 'native/bin/darwin-x64/old-helper', 'stale')
     write(f.packageRoot, 'native/Sources/CuaNative/main.swift', '// native input')
+    write(f.packageRoot, 'native/tests/swift/HelperTests.swift', '// SwiftPM test target')
     const destination = join(f.root, 'copied')
     copyRuntimePackage(f.packageRoot, destination, { exclude: [join('native', '.build'), join('native', 'bin')] })
     expect(existsSync(join(destination, 'native/.build'))).toBe(false)
     expect(existsSync(join(destination, 'native/bin'))).toBe(false)
+    expect(existsSync(join(destination, 'native/tests/swift/HelperTests.swift'))).toBe(true)
+    pruneRuntimeTests(destination)
+    expect(existsSync(join(destination, 'native/tests'))).toBe(false)
     expect(readFileSync(join(destination, 'native/Sources/CuaNative/main.swift'), 'utf8')).toContain('native input')
   })
 })

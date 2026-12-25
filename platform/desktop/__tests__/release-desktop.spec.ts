@@ -177,7 +177,9 @@ describe('desktop installers without distribution certificates', () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'lumo dmg (&) '))); roots.push(root)
     const bin = join(root, 'tools'), app = join(root, 'target/release/bundle/macos/Lumo.app')
     mkdirSync(bin); mkdirSync(app, { recursive: true }); writeFileSync(join(app, 'payload.txt'), 'app')
-    for (const name of ['make-dmg.sh', 'release-desktop.mjs', 'cua-helper.mjs', 'runtime-size.mjs']) copyFileSync(fileURLToPath(new URL(`../${name}`, import.meta.url)), join(root, name))
+    for (const name of ['make-dmg.sh', 'release-desktop.mjs', 'cua-helper.mjs', 'runtime-size.mjs', 'runtime-target.mjs']) {
+      copyFileSync(fileURLToPath(new URL(`../${name}`, import.meta.url)), join(root, name))
+    }
     writeFileSync(join(root, 'tauri.conf.json'), '{\n  "version": "1.2.1"\n}\n')
     mkdirSync(join(root, 'lumo-runtime'), { recursive: true }); mkdirSync(join(root, 'target/runtime-size'), { recursive: true })
     writeFileSync(join(root, 'lumo-runtime/runtime-manifest.json'), JSON.stringify({ target: 'darwin-arm64', version: '1.2.1' }))
