@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ManagedCliTools, cleanInstallLog } from '../src/managed-cli.ts'
 import { EngineRegistry, BUILTIN_ENGINES } from '../src/registry.ts'
-import { runInstallerCommand, type CliInstaller } from '../src/cli-install-runner.ts'
+import { npmCliEntry, runInstallerCommand, type CliInstaller } from '../src/cli-install-runner.ts'
 import { handleCliInstallRoute } from '../src/cli-install-routes.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
@@ -21,7 +21,24 @@ const request = (action: 'install' | 'reinstall' = 'install') => ({ requestId: r
 const options = { freeSpace: () => 10 * 1024 ** 3, install: fake }
 
 describe('project-managed CLI lifecycle', () => {
-  it.each(['qoder', 'zcode', 'kilo', 'deepseek-harness', 'minimax-code', 'kimi-code'])('activates the managed %s entry for new conversations', async engineId => {
+  it('uses the packaged npm CLI before searching the GUI PATH', () => {
+    const runtime = root(), dir = join(runtime, 'lib/node_modules/npm/bin')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'npm-cli.js'), '')
+    expect(npmCliEntry(join(runtime, 'node'))).toBe(join(dir, 'npm-cli.js'))
+  })
+  it('prevents reinstalling the built-in chat engine, preserving previously managed binaries', () => {
+    const dir = root(), id = 'deepseek-harness', releaseId = randomUUID()
+    const bin = join(dir, id, 'releases', releaseId, 'bin')
+    mkdirSync(bin, { recursive: true })
+    writeFileSync(join(bin, 'dsh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    writeFileSync(join(dir, id, 'state.json'), JSON.stringify({ version: 1, installation: { version: '1.0.0', releaseId } }))
+    const cli = new ManagedCliTools(dir, options)
+    expect(cli.view(id).supported).toBe(false)
+    expect(() => cli.start(id, request())).toThrow(/内置/)
+    expect(cli.resolve(id)).toMatchObject({ bin: join(bin, 'dsh') })
+  })
+  it.each(['qoder', 'zcode', 'kilo', 'minimax-code', 'kimi-code'])('activates the managed %s entry for new conversations', async engineId => {
     const cli = new ManagedCliTools(root(), options)
     expect(cli.view(engineId).supported).toBe(true)
     cli.start(engineId, request()); await cli.idle()

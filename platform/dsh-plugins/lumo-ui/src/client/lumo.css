@@ -75,6 +75,7 @@
 :root, .lumo-click-spark { font-family: var(--lumo-body); }
 :root {
   --lumo-control-size: 38px;
+  --lumo-toolbar-size: 34px;
   --lumo-control-radius: 8px;
   --lumo-control-gap: 8px;
   --lumo-control-type: 13px;
@@ -277,7 +278,13 @@
 .lumo-deployment-gate { padding: 6px 7px; border: 1px solid rgba(240, 191, 124, .24); border-radius: 6px; color: var(--lumo-warn); font: var(--lumo-fs-xxs-12) /var(--lumo-lh-flat) var(--lumo-mono); white-space: nowrap; }
 .lumo-deployment-gate.ready { border-color: var(--lumo-accent-32); color: var(--lumo-mint); }
 
-.lumo-surface { position: relative; max-width: 1480px; margin: 0 auto; padding: 28px 32px 48px; }
+/* A single gutter for the heading, notices, actions and content. The native
+   sidebar and management menu can both change the available column width. */
+.lumo-surface, .lumo-studio-page {
+  box-sizing: border-box; width: 100%; min-width: 0; margin: 0;
+  padding: 16px clamp(12px, 2cqi, 24px) 36px;
+}
+.lumo-surface { position: relative; }
 .lumo-eyebrow, .lumo-inspector-label { display: block; color: var(--lumo-cyan); font: var(--lumo-fw-bold) var(--lumo-fs-xxxs-11) /var(--lumo-lh-tight) var(--lumo-mono); letter-spacing: .18em; }
 .lumo-scope-card { min-width: 175px; padding: 13px 15px; border: 1px solid var(--lumo-line); border-radius: 10px; background: var(--lumo-accent-4); }
 .lumo-scope-card span, .lumo-scope-card b, .lumo-scope-card small { display: block; }
@@ -740,7 +747,6 @@
 
 @media (max-width: 1120px) {
   .lumo-workbench { grid-template-columns: 200px minmax(0, 1fr); }
-  .lumo-surface { padding-inline: 28px; }
   .lumo-workbench-header, .lumo-workbench-footer { padding-inline: 28px; }
   .lumo-service-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .lumo-platform-group > div { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -758,7 +764,6 @@
   .lumo-nav-group button.active::before { left: -10px; }
   .lumo-rail-footer { justify-items: center; padding-inline: 0; }
   .lumo-rail-footer span { font-size: 0; }
-  .lumo-surface { padding: 27px 22px 40px; }
   .lumo-workbench-header, .lumo-workbench-footer { padding-inline: 22px; }
   .lumo-metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .lumo-search-layout, .lumo-result-layout, .lumo-skill-layout, .lumo-connector-layout { grid-template-columns: 1fr; }
@@ -786,7 +791,6 @@
   .lumo-workbench-header { min-height: 64px; padding: 15px 16px; }
   .lumo-workbench-footer { display: none; }
   .lumo-identity-chip { display: none; }
-  .lumo-surface { padding: 20px 13px 25px; }
   .lumo-scope-card { width: 100%; }
   .lumo-context-strip { flex-wrap: wrap; gap: 10px 13px; }
   .lumo-context-end { width: 100%; margin-left: 0; padding-top: 2px; }
@@ -1133,7 +1137,7 @@ html [data-dsh-frame][data-sidebar-collapsed] [data-dsh-part='sidebar-entry'] { 
 .lumo-home-presentation > div small { overflow: hidden; color: var(--lumo-faint); font-size: var(--lumo-fs-xxs-12); text-overflow: ellipsis; white-space: nowrap; }
 
 /* Standalone plugin pages, reached from the sample area rather than sidebar. */
-.lumo-studio-page { max-width: 1540px; margin: 0 auto; padding: 24px 28px 58px; color: var(--lumo-ink); }
+.lumo-studio-page { color: var(--lumo-ink); }
 .lumo-studio-tabs { display: flex; gap: 4px; overflow-x: auto; margin-bottom: 12px; border-bottom: 1px solid var(--lumo-line); }
 .lumo-studio-tabs button { position: relative; display: inline-flex; align-items: center; gap: 7px; min-height: 42px; padding: 0 14px; border: 0; color: var(--lumo-faint); background: transparent; cursor: pointer; white-space: nowrap; }
 .lumo-studio-tabs button::after { position: absolute; right: 10px; bottom: -1px; left: 10px; height: 2px; border-radius: 2px; background: transparent; content: ""; }
@@ -1288,7 +1292,6 @@ html [data-dsh-frame][data-sidebar-collapsed] [data-dsh-part='sidebar-entry'] { 
   .lumo-home-creative { width: calc(100vw - 24px); }
   .lumo-home-creative > header { align-items: flex-start; flex-direction: column; }
   .lumo-home-example-grid, .lumo-home-presentation > div, .lumo-demo-grid, .lumo-gallery-grid, .lumo-example-popup > div, .lumo-automation-summary, .lumo-automation-principles { grid-template-columns: 1fr; }
-  .lumo-studio-page { padding: 16px 14px 42px; }
   .lumo-studio-tools > span:nth-of-type(n+2), .lumo-studio-tools > em { display: none; }
   .lumo-presentation-steps li { min-width: 0; flex: 1; }
   .lumo-presentation-steps li::after { display: none; }
@@ -1305,6 +1308,7 @@ html [data-dsh-frame][data-sidebar-collapsed] [data-dsh-part='sidebar-entry'] { 
      xl 20px  表单主标题
    圆角、行高、字重同样收敛为固定档位，不再逐条硬编码。 */
 .lumo-skillhub-surface {
+  container: lumo-skillhub / inline-size;
   --sh-blue: #7da9ed; --sh-violet: #b796e8; --sh-green: #63c9b9; --sh-orange: #f29a62; --sh-cyan: #6fd3e8; --sh-mint: var(--lumo-mint);
   --sh-radius-sm: 6px; --sh-radius-md: 10px; --sh-radius-lg: 14px; --sh-radius-pill: 999px;
 }
@@ -1315,20 +1319,19 @@ html [data-dsh-frame][data-sidebar-collapsed] [data-dsh-part='sidebar-entry'] { 
 .lumo-skillhub-surface [data-tone='cyan'] { --sh-tone: var(--sh-cyan); }
 .lumo-skillhub-surface [data-tone='mint'], .lumo-skillhub-surface [data-tone=''] { --sh-tone: var(--sh-mint); }
 
-.lumo-skillhub-modebar { display: flex; align-items: end; justify-content: space-between; gap: 24px; max-width: 1400px; margin: 0 auto 22px; padding: 0 3px; border-bottom: 1px solid var(--lumo-line-strong); }
-.lumo-skillhub-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; width: min(600px, 100%); }
-.lumo-skillhub-tabs button { display: grid; gap: 5px; min-width: 0; padding: 13px 18px 15px; border: 0; border-bottom: 2px solid transparent; border-radius: 8px 8px 0 0; background: transparent; color: var(--lumo-muted); cursor: pointer; text-align: left; transition: background .18s, color .18s, border-color .18s; }
-.lumo-skillhub-tabs button b { display: flex; align-items: baseline; gap: 9px; font: var(--lumo-fw-semibold) var(--lumo-fs-base-16)/var(--lumo-lh-tight) var(--lumo-heading); }
+.lumo-skillhub-modebar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.lumo-skillhub-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-right: auto; }
+.lumo-skillhub-tabs button { min-width: 0; min-height: var(--lumo-toolbar-size); padding: 4px 11px; border: 0; border-radius: 8px; background: transparent; color: var(--lumo-muted); cursor: pointer; transition: background .18s, color .18s; }
+.lumo-skillhub-tabs button b { display: flex; align-items: center; gap: 7px; font: var(--lumo-fw-semibold) var(--lumo-fs-s-14)/var(--lumo-lh-tight) var(--lumo-heading); }
 .lumo-skillhub-tabs button b span { color: var(--lumo-faint); font: var(--lumo-fw-medium) var(--lumo-fs-xxs-12)/var(--lumo-lh-flat) var(--lumo-mono); font-variant-numeric: tabular-nums; }
 .lumo-skillhub-tabs button small { overflow: hidden; color: var(--lumo-faint); font-size: var(--lumo-fs-xxs-12); text-overflow: ellipsis; white-space: nowrap; }
 .lumo-skillhub-tabs button:hover { color: var(--lumo-ink); background: var(--lumo-accent-6); }
-.lumo-skillhub-tabs button.active { border-color: var(--lumo-mint); color: var(--lumo-ink); background: var(--lumo-accent-6); }
+.lumo-skillhub-tabs button.active { color: var(--lumo-ink); background: var(--lumo-panel-raised); }
 .lumo-skillhub-tabs button.active b span { color: var(--lumo-mint); }
-.lumo-skillhub-mode-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-bottom: 12px; }
-.lumo-skillhub-mode-actions .lumo-button { min-height: 38px; font-size: var(--lumo-fs-xxs-12); }
+.lumo-skillhub-mode-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .lumo-new-expert-button:disabled { cursor: not-allowed; }
 
-.lumo-skillhub-browser { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 28px; max-width: 1400px; margin: 0 auto; }
+.lumo-skillhub-browser { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 14px; }
 .lumo-skillhub-facet { position: sticky; top: 18px; align-self: start; max-height: calc(100dvh - 36px); padding-right: 18px; overflow-y: auto; border-right: 1px solid var(--lumo-line); scrollbar-width: thin; }
 .lumo-skillhub-facet header { display: grid; gap: 3px; margin: 0 0 14px; padding: 0 8px; }
 .lumo-skillhub-facet header b { color: var(--lumo-ink); font: var(--lumo-fw-semibold) var(--lumo-fs-s-14)/var(--lumo-lh-tight) var(--lumo-heading); }
@@ -1354,7 +1357,7 @@ html [data-dsh-frame][data-sidebar-collapsed] [data-dsh-part='sidebar-entry'] { 
 .lumo-skillhub-filters button:active { transform: translateX(2px); }
 .lumo-skillhub-filters button.active { color: var(--lumo-mint); background: var(--lumo-accent-12); font-weight: var(--lumo-fw-semibold); }
 
-.lumo-skillhub-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.lumo-skillhub-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 390px), 1fr)); gap: 12px; }
 .lumo-skillhub-grid .lumo-skeleton-skill { min-height: 190px; padding: 16px; }
 .lumo-skillhub-grid .lumo-skeleton-skill > span { width: 44px; height: 44px; border-radius: var(--sh-radius-md); }
 .lumo-skillhub-grid .lumo-skeleton-skill b { height: var(--lumo-fs-s-14); }
@@ -1424,26 +1427,7 @@ html [data-dsh-frame][data-sidebar-collapsed] [data-dsh-part='sidebar-entry'] { 
 .lumo-expert-directory-note { padding: 15px 17px; border-left: 2px solid var(--lumo-line-strong); background: var(--lumo-accent-2); }
 .lumo-expert-directory-note b { color: var(--lumo-muted); font-size: var(--lumo-fs-xxs-12); }
 .lumo-expert-directory-note p { margin: 5px 0 0; color: var(--lumo-faint); font-size: var(--lumo-fs-xxs-12); line-height: var(--lumo-lh-body); }
-@media (max-width: 1100px) {
-  .lumo-skillhub-modebar { align-items: stretch; flex-direction: column; gap: 8px; }
-  .lumo-skillhub-mode-actions { justify-content: flex-start; }
-  .lumo-skillhub-browser { grid-template-columns: minmax(0, 1fr); gap: 20px; }
-  .lumo-skillhub-facet { position: static; max-height: none; padding: 0 0 14px; overflow: visible; border-right: 0; border-bottom: 1px solid var(--lumo-line); }
-  .lumo-skillhub-facet header { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; padding: 0; }
-  .lumo-skillhub-facet > p { display: none; }
-  .lumo-skillhub-filters { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
-  .lumo-skillhub-filters button { flex: none; padding-inline: 13px; }
-}
-@media (max-width: 760px) {
-  .lumo-skillhub-tabs { width: 100%; }
-  .lumo-skillhub-grid { grid-template-columns: 1fr; }
-  .lumo-skillhub-toolbar { align-items: stretch; flex-direction: column; gap: 9px; }
-  .lumo-skillhub-count { align-self: flex-end; }
-  .lumo-expert-create-grid { grid-template-columns: 1fr; }
-  .lumo-expert-create-grid .wide { grid-column: auto; }
-  .lumo-expert-create > footer { align-items: flex-start; flex-direction: column; }
-}
-@media (max-width: 520px) {
+@container lumo-skillhub (max-width: 520px) {
   .lumo-skillhub-tabs button { padding-inline: 10px; }
   .lumo-skillhub-tabs button small { font-size: var(--lumo-fs-xxs-12); }
   .lumo-skillhub-card { padding: 16px; }

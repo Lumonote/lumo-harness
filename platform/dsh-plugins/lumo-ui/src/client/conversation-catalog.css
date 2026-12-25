@@ -17,3 +17,5 @@
   background:color-mix(in srgb, var(--lumo-ink) 9%, transparent);
   color:var(--lumo-ink);
 }
+/* Override the shell slot wrapper’s inline display:contents only during a terminal split. */
+:has(> .lumo-native-agent-panel[data-terminal-docked]) > :not(.lumo-native-agent-panel) { display:none !important; }

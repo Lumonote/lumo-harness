@@ -4,6 +4,7 @@ import type {} from '@deepseek-ai/dsh-host-webserver'
 import { handleRuntimeDiagnostics } from './runtime-diagnostics.ts'
 import { handleOrganizationRoutes } from './organization-routes.ts'
 import { handleTaskRoutes, type SessionLogQuerySeam } from './task-routes.ts'
+import { handleTaskSources } from './task-source-routes.ts'
 import { handleProjectRoutes, type ProjectBudgetService } from './project-routes.ts'
 import { handleSkillCatalogRoutes } from './skill-catalog-routes.ts'
 import { handleKnowledgeManagementRoutes, type KnowledgeQueryService, type OfficeToPdfService } from './knowledge-management-routes.ts'
@@ -230,6 +231,7 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
     writeJson(res, 401, { error: 'unauthorized' })
     return
   }
+  if (await handleTaskSources({ config, identity, req, res, pathname })) return
   if (await handleDiffReviewRoute(req, res, identity, config, diffAnnotator)) return
   if (await handleWorktreeReviewRoute(req, res, identity, config, worktreeLease)) return
   if (await handleAutomationManagementRoute(req, res, identity, automationManagement)) return

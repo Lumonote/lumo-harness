@@ -447,6 +447,12 @@ importers:
       '@types/react-dom':
         specifier: link:../../../deepseek-harness/node_modules/@types/react-dom
         version: link:../../../deepseek-harness/node_modules/@types/react-dom
+      '@xterm/addon-fit':
+        specifier: link:../../../deepseek-harness/packages/client/ui-sidebar-terminal/node_modules/@xterm/addon-fit
+        version: link:../../../deepseek-harness/packages/client/ui-sidebar-terminal/node_modules/@xterm/addon-fit
+      '@xterm/xterm':
+        specifier: link:../../../deepseek-harness/packages/client/ui-sidebar-terminal/node_modules/@xterm/xterm
+        version: link:../../../deepseek-harness/packages/client/ui-sidebar-terminal/node_modules/@xterm/xterm
 
   dsh-plugins/mailbox:
     dependencies:

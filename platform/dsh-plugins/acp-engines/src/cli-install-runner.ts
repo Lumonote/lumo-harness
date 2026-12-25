@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { open } from 'node:fs/promises'
 import { delimiter, dirname, join, relative, resolve } from 'node:path'
 import { findExecutable } from './registry.ts'
 import { CLI_VERSION, NPM_REGISTRY, TRAE_INSTALLER, type CliRecipe } from './cli-install-catalog.ts'
@@ -69,14 +70,55 @@ async function download(url: string, signal: AbortSignal, limit = 2 * 1024 * 102
   return Buffer.concat(chunks)
 }
 
+/** Follow Google's published CLI manifest, without running shell setup or touching a user's PATH. */
+async function installAntigravity(directory: string, signal: AbortSignal, progress: InstallContext['progress'], run: (bin: string, args: string[]) => Promise<void>): Promise<string> {
+  const windows = process.platform === 'win32'
+  const platform = `${windows ? 'windows' : process.platform}_${process.arch === 'x64' ? 'amd64' : 'arm64'}`
+  const catalog = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests'
+  progress('读取版本', '正在读取 Google 官方发行清单…\n')
+  const { version, url, sha512 } = JSON.parse((await download(`${catalog}/${platform}.json`, signal)).toString('utf8'))
+  const prefix = `https://storage.googleapis.com/antigravity-public/antigravity-cli/${version}-`
+  if (typeof version !== 'string' || version === 'latest' || !CLI_VERSION.test(version)
+    || typeof sha512 !== 'string' || !/^[a-f0-9]{128}$/u.test(sha512)
+    || typeof url !== 'string' || !url.startsWith(prefix)
+    || !/^\d+\/[\w-]+\/[\w-]+\.(?:tar\.gz|exe)$/u.test(url.slice(prefix.length)) || windows !== url.endsWith('.exe')) {
+    throw new Error('Antigravity 官方发行清单无效')
+  }
+  progress('下载与安装', `下载 Antigravity CLI ${version}…\n`)
+  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(15 * 60_000)]) })
+  if (!response.ok || !response.body) throw new Error(`Antigravity 下载失败：HTTP ${response.status}`)
+  const bin = join(directory, 'bin'), archive = join(directory, '.installer-home', 'agy.download')
+  const handle = await open(archive, 'wx', 0o600), hash = createHash('sha512')
+  let bytes = 0
+  try {
+    for await (const chunk of response.body) {
+      bytes += chunk.length
+      if (bytes > 512 * 1024 ** 2) throw new Error('Antigravity 下载文件过大')
+      hash.update(chunk)
+      await handle.writeFile(chunk)
+    }
+  } finally { await handle.close() }
+  if (!bytes || hash.digest('hex') !== sha512) throw new Error('Antigravity 下载文件的 SHA-512 校验失败')
+  mkdirSync(bin, { mode: 0o700 })
+  if (!windows) await run('/usr/bin/tar', ['-xzf', archive, '-C', bin, 'antigravity'])
+  const payload = windows ? archive : join(bin, 'antigravity')
+  const file = lstatSync(payload)
+  if (!file.isFile() || !file.size || file.nlink !== 1) throw new Error('Antigravity 安装包缺少有效程序')
+  chmodSync(payload, 0o700)
+  renameSync(payload, join(bin, windows ? 'agy.exe' : 'agy'))
+  return version
+}
+
 function packageRoot(directory: string, packageName: string): string {
   return join(directory, process.platform === 'win32' ? 'node_modules' : 'lib/node_modules', packageName)
 }
 export function installedCommand(recipe: CliRecipe, directory: string): CliCommand {
   const binaries = [recipe.binary, ...(recipe.binaryAliases ?? [])]
-  if (recipe.method === 'trae' || process.platform !== 'win32') {
+  if (recipe.method !== 'npm' || process.platform !== 'win32') {
     const bin = binaries.map(name => join(directory, 'bin', name)).find(file => findExecutable(file))
     if (!bin) throw new Error('安装未产生可执行的 CLI 入口')
+    if (recipe.engineId === 'pi' && !findExecutable(join(directory, 'bin/pi'))) throw new Error('适配器缺少 Pi CLI')
+    if (recipe.engineId === 'oh-my-pi' && !findExecutable(join(directory, 'bin/bun'))) throw new Error('Oh My Pi 缺少 Bun 运行时')
     return { bin, args: [], pathDir: join(directory, 'bin') }
   }
   const root = [recipe.packageName!, ...(recipe.legacyPackageNames ?? [])].map(name => packageRoot(directory, name)).find(path => existsSync(join(path, 'package.json')))
@@ -86,6 +128,12 @@ export function installedCommand(recipe: CliRecipe, directory: string): CliComma
   if (typeof entry !== 'string') throw new Error('CLI 包未声明执行入口')
   const bin = resolve(root, entry), rel = relative(root, bin)
   if (rel.startsWith('..') || !statSync(bin).isFile()) throw new Error('CLI 入口不在安装包内')
+  // Windows skips the npm shell wrappers. Run the omp JS entry with its bundled Bun.
+  if (recipe.engineId === 'oh-my-pi') {
+    const bun = join(packageRoot(directory, 'bun'), 'bin/bun.exe')
+    if (!findExecutable(bun)) throw new Error('Oh My Pi 缺少 Bun 运行时')
+    return { bin: bun, args: [bin], pathDir: directory }
+  }
   return /\.[cm]?js$/u.test(bin) ? { bin: process.execPath, args: [bin], pathDir: directory } : { bin, args: [], pathDir: directory }
 }
 
@@ -102,15 +150,24 @@ function installEnv(directory: string): NodeJS.ProcessEnv {
   }
 }
 
+/** The desktop runtime ships bin/npm as a shell wrapper. Use its JS entry
+ * with the bundled Node directly, even when the GUI has no npm on PATH. */
+export function npmCliEntry(node = process.execPath): string {
+  const bundled = join(dirname(node), 'lib/node_modules/npm/bin/npm-cli.js')
+  if (existsSync(bundled) && statSync(bundled).isFile()) return bundled
+  const npmBin = findExecutable(process.platform === 'win32' ? 'npm.cmd' : 'npm')
+  if (!npmBin) throw new Error('需要本机 Node.js 与 npm；安装后点击重试')
+  const cli = process.platform === 'win32' ? join(dirname(npmBin), 'node_modules/npm/bin/npm-cli.js') : realpathSync(npmBin)
+  if (!cli.endsWith('npm-cli.js')) throw new Error('无法识别 npm 的原生执行入口')
+  return cli
+}
+
 export const installCli: CliInstaller = async ({ recipe, directory, version, signal, progress }) => {
   const env = installEnv(directory)
   const run = (bin: string, args: string[]) => runInstallerCommand({ bin, args }, directory, env, signal, text => progress('安装中', text))
   let installedVersion: string
   if (recipe.method === 'npm') {
-    const npmBin = findExecutable(process.platform === 'win32' ? 'npm.cmd' : 'npm')
-    if (!npmBin) throw new Error('需要本机 Node.js 与 npm；安装后点击重试')
-    const npmCli = process.platform === 'win32' ? join(dirname(npmBin), 'node_modules/npm/bin/npm-cli.js') : realpathSync(npmBin)
-    if (!npmCli.endsWith('npm-cli.js')) throw new Error('无法识别 npm 的原生执行入口')
+    const npmCli = npmCliEntry()
     const packages = [recipe.packageName!, ...(recipe.companions ?? [])]
     const pinned: string[] = []
     progress('读取版本', '正在从 npm 官方仓库解析版本…\n')
@@ -121,10 +178,14 @@ export const installCli: CliInstaller = async ({ recipe, directory, version, sig
       pinned.push(`${name}@${info.version}`)
     }
     progress('下载与安装', `安装 ${pinned.join('、')}\n`)
-    await run(process.execPath, [npmCli, 'install', '--global', '--prefix', directory, '--registry', NPM_REGISTRY, '--no-audit', '--no-fund', '--no-update-notifier', '--loglevel=info', '--foreground-scripts', ...pinned])
+    const allowScripts = recipe.allowScripts?.map(name => `--allow-scripts=${name}`) ?? []
+    await run(process.execPath, [npmCli, 'install', '--global', '--prefix', directory, '--registry', NPM_REGISTRY, '--no-audit', '--no-fund', '--no-update-notifier', '--loglevel=info', '--foreground-scripts', ...allowScripts, ...pinned])
     const info = JSON.parse(readFileSync(join(packageRoot(directory, recipe.packageName!), 'package.json'), 'utf8'))
     if (`${info.name}@${info.version}` !== pinned[0]) throw new Error('实际安装版本与锁定版本不一致')
     installedVersion = info.version
+  } else if (recipe.method === 'antigravity') {
+    if (version !== 'latest') throw new Error('Antigravity 仅支持安装最新版本')
+    installedVersion = await installAntigravity(directory, signal, progress, run)
   } else {
     progress('下载安装器', '正在读取 TRAE 官方安装器…\n')
     const script = await download(TRAE_INSTALLER, signal)
@@ -142,9 +203,10 @@ export const installCli: CliInstaller = async ({ recipe, directory, version, sig
   }
   progress('校验入口', '正在检查安装后的执行入口…\n')
   const command = installedCommand(recipe, directory)
-  if (recipe.engineId === 'codex' || recipe.engineId === 'trae') {
+  if (['codex', 'trae', 'openclaw', 'oh-my-pi', 'grok-build', 'antigravity'].includes(recipe.engineId)) {
     await run(command.bin, [...command.args, '--version'])
   }
+  if (recipe.method === 'antigravity') await run(command.bin, ['acp', '--help'])
   // Caches belong exclusively to this attempt. Keep immutable release paths for running sessions.
   rmSync(join(directory, '.npm-cache'), { recursive: true, force: true })
   rmSync(join(directory, '.installer-home'), { recursive: true, force: true })

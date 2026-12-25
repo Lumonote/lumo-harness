@@ -29,6 +29,9 @@ export function navigationSurfaces(localMode: boolean): Surface[] {
 
 export const OPEN_EVENT = 'lumo:open-workbench'
 
+export const TASK_SOURCES_EVENT = 'lumo:open-task-sources'
+export function openTaskSources() { window.dispatchEvent(new Event(TASK_SOURCES_EVENT)) }
+
 export const CLOSE_EVENT = 'lumo:close-workbench'
 export const BEFORE_NAVIGATE_EVENT = 'lumo:before-workbench-navigation'
 export function allowWorkbenchNavigation(): boolean { return window.dispatchEvent(new Event(BEFORE_NAVIGATE_EVENT, { cancelable: true })) }

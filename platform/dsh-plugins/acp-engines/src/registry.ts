@@ -81,7 +81,8 @@ export const BUILTIN_ENGINES: readonly EngineDefinition[] = [
     // WorkBuddy 的 lite bundle 只在服务模式启动 ACP；单独 --acp 会正常退出而不握手。
     commands: [{ bin: `${workBuddyCLI}/bin/codebuddy`, args: ['--acp', '--serve'], requiredFile: `${workBuddyCLI}/dist/codebuddy-lite-wb.mjs` }],
     env: { CODEBUDDY_FORCE_LITE_WB_BUNDLE: '1' },
-    authHint: '需要当前引擎宿主安装含 ACP 入口的 macOS WorkBuddy',
+    homepage: 'https://www.workbuddy.cn/',
+    authHint: '使用 macOS 桌面应用自带的工具。安装后请打开 WorkBuddy 登录。',
   },
   cliEngine('codebuddy', 'Tencent CodeBuddy Code', 'codebuddy', ['--acp']),
   cliEngine('trae', 'TRAE CLI', 'traecli', ['--acp']),
@@ -138,7 +139,9 @@ export function searchDirs(bin: string, options: LookupOptions = {}): string[] {
   if (home && isAbsolute(home)) {
     dirs.push(join(home, '.local/bin'))
     if (bin === 'mcode') dirs.push(join(home, '.minimax-code/bin'))
+    if (bin === 'omp' || bin === 'bun') dirs.push(join(home, '.bun/bin'))
     if (bin === 'grok') dirs.push(join(home, '.grok/bin'))
+    if (bin === 'agy.exe') dirs.push(join(home, 'AppData/Local/agy/bin'))
   }
   dirs.push('/opt/homebrew/bin', '/usr/local/bin')
   if (home && isAbsolute(home)) {
@@ -191,7 +194,9 @@ export class EngineRegistry {
     this.discovered.clear()
     for (const definition of definitions) { this.register(definition); this.discovered.add(definition.id) }
   }
-  list(): EngineDefinition[] { return [...this.engines.values()] }
+  // Keep the previous external dsh adapter resolvable for existing sessions.
+  // New conversations use the host's built-in DeepSeek Harness.
+  list(): EngineDefinition[] { return [...this.engines.values()].filter(engine => engine.id !== 'deepseek-harness') }
   get(id: string): EngineDefinition | undefined { return this.engines.get(id) }
 
   resolve(id: string): ResolvedEngine | { error: string } {
@@ -208,6 +213,12 @@ export class EngineRegistry {
     for (const c of definition.commands) {
       if (c.requiredFile && !(this.lookup.isFile ?? isRegularFile)(c.requiredFile)) continue
       const bin = findExecutable(c.bin, this.lookup)
+      if (bin && id === 'pi') {
+        const pi = findExecutable('pi', { ...this.lookup, extraDirs: [...(this.lookup.extraDirs ?? []), dirname(bin)] })
+        if (!pi) return { error: '已检测到 pi-acp，仍需安装 Pi CLI。' }
+        const PATH = [dirname(pi), definition.env?.PATH ?? process.env.PATH].filter(Boolean).join(delimiter)
+        return this.resolved({ ...definition, env: { ...definition.env, PATH } }, bin, [...c.args])
+      }
       if (bin) return this.resolved(definition, bin, [...c.args])
     }
     return { error: `未找到 ${definition.label} 的启动入口（${definition.commands.map(c => c.requiredFile ? definition.label : c.bin).join(' / ')}）` }
@@ -253,6 +264,7 @@ export function engineEnv(definition: EngineDefinition, base: NodeJS.ProcessEnv 
 
 /** 平台内部的中间件凭据不进引擎（与桌面端 spawn worker 时的 env_remove 一致）。 */
 export const DEFAULT_ENV_REMOVE = [
+  'LINEAR_API_KEY', 'JIRA_EMAIL', 'JIRA_API_TOKEN', 'JIRA_PERSONAL_ACCESS_TOKEN',
   'LUMO_PROJECT_REPOSITORIES', 'LUMO_PROJECT_CANDIDATES', 'LUMO_LLM_CAPACITY_SECRET',
   'LUMO_CONTROL_PLANE_TOKEN', 'LUMO_ADAPTER_REGISTRY_URL', 'LUMO_CLI_AGENT_GATEWAY_URL', 'LUMO_PG_DSN',
   'LUMO_REDIS_URL', 'LUMO_NACOS_ADDR', 'LUMO_MINIO_ENDPOINT', 'LUMO_CONNECTOR_GATEWAY_URL', 'LUMO_DESKTOP_HANDOFF_FILE',

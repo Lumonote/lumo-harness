@@ -153,7 +153,7 @@ describe('development tools, real model choices and reusable agents', () => {
     await act(async () => root.render(view([])))
     await act(async () => root.render(view()))
     expect(container.textContent).toContain('适配器按需启动'); expect(request).not.toHaveBeenCalled()
-    expect([...container.querySelectorAll('.lumo-dev-catalog [data-engine-logo]')].map(mark => mark.getAttribute('data-engine-logo'))).toEqual(['claude-code', 'codex', 'gemini'])
+    expect([...container.querySelectorAll('.lumo-dev-catalog [data-engine-logo]')].map(mark => mark.getAttribute('data-engine-logo'))).toEqual(['deepseek', 'claude-code', 'codex', 'gemini', 'claude-code'])
     expect(container.querySelector('.lumo-dev-detail [data-engine-logo]')?.getAttribute('data-engine-logo')).toBe('claude-code')
     await change('工具工作区目录', '/workspace'); await act(async () => modelTrigger().click())
     expect(request.mock.calls[0]?.[0]).toContain('/claude-code/models')
@@ -161,19 +161,21 @@ describe('development tools, real model choices and reusable agents', () => {
     await act(async () => button('用此工具创建 Agent').click()); expect(create).toHaveBeenCalledWith({ engineId: 'claude-code', modelId: 'large' })
     await act(async () => button('打开独立会话').click()); expect(session).toHaveBeenCalledWith('claude-code', '/workspace', 'large')
   })
-  it('discards a late model response after switching tools and disables unavailable tools', async () => {
+  it('discards a late model response after switching tools and hides launch actions until installed', async () => {
     let done!: (value: Response) => void
     const request = vi.fn((_path: string, _init?: RequestInit) => new Promise<Response>(resolve => { done = resolve }))
     vi.stubGlobal('fetch', request)
     await act(async () => root.render(<DevelopmentTools engines={engines} identity={key} refresh={vi.fn()} createAgent={vi.fn()} openSession={vi.fn()} />))
     await change('工具工作区目录', '/workspace'); await act(async () => modelTrigger().click())
-    await act(async () => container.querySelectorAll<HTMLButtonElement>('.lumo-dev-catalog button')[1]!.click())
+    const tool = (id: string) => container.querySelector<HTMLButtonElement>(`.lumo-dev-catalog [data-engine-logo="${id}"]`)!.closest('button')!
+    await act(async () => tool('codex').click())
     expect(container.querySelector('.lumo-dev-detail [data-engine-logo]')?.getAttribute('data-engine-logo')).toBe('codex')
     expect(request.mock.calls[0]![1]!.signal?.aborted).toBe(true)
     await act(async () => done(response({ models, identity })))
     expect(container.textContent).not.toContain('Thorough')
-    await act(async () => container.querySelectorAll<HTMLButtonElement>('.lumo-dev-catalog button')[2]!.click())
-    expect(modelTrigger().disabled).toBe(true); expect(button('用此工具创建 Agent').disabled).toBe(true)
+    await act(async () => tool('gemini').click())
+    expect(container.querySelector('.lumo-dev-detail .lumo-model-load')).toBeNull()
+    expect(container.querySelector('.lumo-dev-detail')?.textContent).not.toContain('用此工具创建 Agent')
     expect(container.textContent).toContain('找不到入口')
   })
   it.each([null, 'foreign'] as const)('handles absent capabilities or identity changes without showing invented models (%s)', async mode => {

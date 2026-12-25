@@ -13,6 +13,7 @@ import { RoleRooms } from './role-rooms.ts'
 import { AttachmentStore } from './attachment-store.ts'
 import { RoleRoomStore } from './role-room-store.ts'
 import { ManagedCliTools } from './managed-cli.ts'
+import { createTraeLogin } from './trae-login.ts'
 
 export { handleAcpRoute, ACP_PREFIX, type AcpRouteDeps } from './routes.ts'
 
@@ -31,9 +32,14 @@ export function createAcpEngines(options: { skills?: AgentSkills; recoveryIndexP
   const max = Number(env.LUMO_ACP_MAX_SESSIONS ?? 8)
   const asks = new SessionAskBroker()
   const cli = new ManagedCliTools(env.LUMO_CLI_HOME ?? join(options.recoveryIndexPath ? dirname(options.recoveryIndexPath) : '.lumo', 'cli-tools'))
-  const registry = new EngineRegistry(BUILTIN_ENGINES, disabled, { managed: id => cli.resolve(id) })
+  const traeLogin = createTraeLogin(env)
+  const engines = BUILTIN_ENGINES.map(engine => engine.id === 'trae' && traeLogin
+    ? { ...engine, authHint: '优先沿用 CLI 登录。未登录时自动尝试最近使用的 TRAE 国内版或国际版账号。' }
+    : engine)
+  const registry = new EngineRegistry(engines, disabled, { managed: id => cli.resolve(id) })
   const reporter = env.LUMO_ADAPTER_REGISTRY_URL ? new AdapterReporter({ url: env.LUMO_ADAPTER_REGISTRY_URL, token: env.LUMO_CONTROL_PLANE_TOKEN ?? '', realm: env.LUMO_REALM ?? '', nodeId: env.LUMO_NODE_ID ?? '', onError: error => console.warn('adapter refresh failed:', String(error)) }) : undefined
   const host = new EngineHost({ ...(reporter ? { onAdapterHandshake: manifest => reporter.publish(manifest), onClose: () => reporter.close(), onAdapterInventory: ids => reporter.retain(ids), onAdapterUnavailable: id => reporter.forget(id) } : {}),
+    traeLogin,
     ...(env.LUMO_CLI_AGENT_GATEWAY_URL ? { refreshAdapters: () => refreshCliAgents(registry, { url: env.LUMO_CLI_AGENT_GATEWAY_URL!, token: env.LUMO_CONTROL_PLANE_TOKEN ?? '', realm: env.LUMO_REALM ?? '' }) } : {}), ...(options.recoveryIndexPath ? { recoveryIndexPath: options.recoveryIndexPath } : {}), registry, asks, ...(options.runTree ? { runTree: options.runTree } : {}), ...(options.mcpServers ? { mcpServers: options.mcpServers } : {}), ...(options.onSessionClosed ? { onSessionClosed: options.onSessionClosed } : {}), ...(options.onSessionActivity ? { onSessionActivity: options.onSessionActivity } : {}), maxSessions: Number.isSafeInteger(max) && max > 0 ? max : 8 })
   const attachments = new AttachmentStore(options.recoveryIndexPath ? join(dirname(options.recoveryIndexPath), 'acp-attachments') : undefined)
   const rooms = new RoleRooms(host, new RoleRoomStore(options.recoveryIndexPath ? join(dirname(options.recoveryIndexPath), 'acp-role-rooms.json') : undefined), attachments, options.skills)

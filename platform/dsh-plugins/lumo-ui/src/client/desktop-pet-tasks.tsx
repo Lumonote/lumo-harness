@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { getDesktopPetServices, subscribeDesktopPetServices, type DesktopPetServices, type DesktopSessionSummary } from './desktop-pet.ts'
 import './desktop-pet-tasks.css'
+import { TaskSourcesPanel } from './task-sources-panel.tsx'
 
 const subscribeServices = (listener: () => void) => subscribeDesktopPetServices(window, listener)
 const getServices = () => getDesktopPetServices(window)
@@ -85,21 +86,27 @@ function SessionTasks({ services, onClose }: { services: DesktopPetServices; onC
   </>
 }
 
-/** A desktop-only view over real local Sessions; no cluster or scheduler API is required. */
-export function DesktopPetTasks({ onClose }: { onClose(): void }) {
+/** Local conversations remain usable without any external source configured. */
+export function DesktopPetTasks({ onClose, initialSources = false }: { onClose(): void; initialSources?: boolean }) {
+  const [sources, setSources] = useState(initialSources)
+  const title = sources ? '项目与任务来源' : '本机对话任务'
   const services = useSyncExternalStore(subscribeServices, getServices, () => undefined)
   const panel = useRef<HTMLElement>(null)
   const close = () => onClose()
-  return <div className="lumo-pet-task-backdrop"><section ref={panel} className="lumo-pet-tasks" role="dialog" aria-modal="true" aria-label="本机对话任务" onKeyDown={event => {
+  return <div className="lumo-pet-task-backdrop"><section ref={panel} className="lumo-pet-tasks" role="dialog" aria-modal="true" aria-label={title} onKeyDown={event => {
     if (event.key === 'Escape') { event.stopPropagation(); close() }
     if (event.key !== 'Tab') return
-    const focusable = [...panel.current?.querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLSelectElement>('button,input,select') ?? []].filter(element => !element.disabled)
+    const focusable = [...panel.current?.querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLSelectElement | HTMLAnchorElement>('button,input,select,a[href]') ?? []].filter(element => !element.matches(':disabled'))
     const first = focusable?.[0]; const last = focusable?.[focusable.length - 1]
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
   }}>
-    <header><h1>本机对话任务</h1><button type="button" autoFocus onClick={close} aria-label="关闭本机对话任务">×</button></header>
-    <main>{services === undefined ? <p className="lumo-pet-task-empty" role="status">本地工作台尚未就绪，请稍后重试。</p> : <SessionTasks services={services} onClose={close} />}</main>
-    <footer>“未在运行”不代表任务已完成。<button type="button" onClick={close}>返回对话</button></footer>
+    <header><h1>{title}</h1><button type="button" autoFocus onClick={close} aria-label={'关闭' + title}>×</button></header>
+    <main key={title}>{sources ? <TaskSourcesPanel /> : services === undefined ? <p className="lumo-pet-task-empty" role="status">本地工作台尚未就绪，请稍后重试。</p> : <SessionTasks services={services} onClose={close} />}</main>
+    <footer>
+      <button type="button" onClick={() => setSources(value => !value)}>{sources ? '本机对话任务' : '项目与任务来源'}</button>
+      <span>{sources ? '仅写入对话草稿，确认后再发送。' : '“未在运行”不代表任务已完成。'}</span>
+      <button type="button" onClick={close}>返回对话</button>
+    </footer>
   </section></div>
 }

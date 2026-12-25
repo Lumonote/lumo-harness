@@ -9,6 +9,7 @@ import { checkWorkbenchModule } from '../workbench-budgets.mjs'
 it.each([
   ['library-word-editor', 8_000_000],
   ['library-sheet-editor', 1_100_000],
+  ['inline-terminal-screen', 370_000],
   ['knowledge-surface', 300_000],
   ['new-view', 350_000],
 ] as const)('budgets %s independently of the workbench entry', (name, limit) => {

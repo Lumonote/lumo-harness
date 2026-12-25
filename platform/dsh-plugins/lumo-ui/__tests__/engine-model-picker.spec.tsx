@@ -42,8 +42,17 @@ it('keeps discovery failures actionable so the user can retry', async () => {
   render(<EngineModelPicker {...props} />)
   fireEvent.click(screen.getByRole('button', { name: '选择模型' }))
   expect((await screen.findByRole('alert')).textContent).toContain('请先登录 Codex')
-  fireEvent.click(screen.getByRole('button', { name: '选择模型' }))
+  fireEvent.click(screen.getByRole('button', { name: '重新读取模型' }))
   await waitFor(() => expect((screen.getByRole('combobox', { name: '模型' }) as HTMLSelectElement).disabled).toBe(false))
+})
+
+it('shows the default returned by TRAE without pinning a model', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ identity, models })))
+  render(<EngineModelPicker {...props} engineId="trae" />)
+  fireEvent.click(screen.getByRole('button', { name: '选择模型' }))
+  const select = await screen.findByRole('combobox', { name: '模型' }) as HTMLSelectElement
+  expect(select.selectedOptions[0]?.textContent).toBe('会话默认 · fast')
+  expect(select.value).toBe('')
 })
 
 it('disables an existing catalog while it is being refreshed', async () => {

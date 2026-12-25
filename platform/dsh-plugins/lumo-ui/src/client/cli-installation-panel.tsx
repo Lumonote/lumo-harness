@@ -5,9 +5,9 @@ import { acpTimedCall } from './acp-timed-request.ts'
 import { ChatButton } from './chat-button.tsx'
 import './cli-installation-panel.css'
 
-export function CliInstallationPanel({ engineId, available, onChanged }: { engineId: string; available: boolean; onChanged(): void }) {
-  const [open, setOpen] = useState(false)
-  return <details className="lumo-cli-installation" onToggle={event => setOpen(event.currentTarget.open)}>
+export function CliInstallationPanel({ engineId, available, onChanged, initiallyOpen = false }: { engineId: string; available: boolean; onChanged(): void; initiallyOpen?: boolean }) {
+  const [open, setOpen] = useState(initiallyOpen)
+  return <details className="lumo-cli-installation" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>CLI 安装</summary>
     {open ? <InstallationControls engineId={engineId} available={available} onChanged={onChanged} /> : null}
   </details>
@@ -51,7 +51,7 @@ function InstallationControls({ engineId, available, onChanged }: { engineId: st
     if (request.current || !tool) return
     poll.current?.abort()
     const controller = new AbortController(); request.current = controller; setBusy(true); setError('')
-    const selectedVersion = retryVersion || version.trim() || (action === 'reinstall' ? tool.installation?.version ?? 'latest' : 'latest')
+    const selectedVersion = tool.latestOnly ? 'latest' : retryVersion || version.trim() || (action === 'reinstall' ? tool.installation?.version ?? 'latest' : 'latest')
     const signature = `${action}:${selectedVersion}`
     if (pending.current?.signature !== signature) pending.current = { signature, id: crypto.randomUUID() }
     try {
@@ -70,13 +70,13 @@ function InstallationControls({ engineId, available, onChanged }: { engineId: st
     {tool ? <>
       <div className="lumo-cli-status"><span>{tool.installation ? `受管版本 ${tool.installation.version}` : available ? '使用本机已有入口' : '尚未安装'}</span><small>{tool.source}</small></div>
       {tool.supported ? <>
-        <label className="lumo-native-content">版本<Input aria-label="CLI 安装版本" placeholder="latest" value={version} disabled={busy || running} onChange={event => setVersion(event.target.value)} /></label>
+        {!tool.latestOnly ? <label className="lumo-native-content">版本<Input aria-label="CLI 安装版本" placeholder="最新版本" value={version} disabled={busy || running} onChange={event => setVersion(event.target.value)} /></label> : null}
         <div className="lumo-cli-actions">
-          <ChatButton type="button" disabled={busy || running} onClick={() => void mutate('install')}>{tool.installation || available ? '安装新版本' : '在线安装'}</ChatButton>
+          <ChatButton type="button" variant="primary" disabled={busy || running} onClick={() => void mutate('install')}>{tool.installation || available ? '安装新版本' : '在线安装'}</ChatButton>
           {tool.installation || available ? <ChatButton type="button" disabled={busy || running} onClick={() => void mutate('reinstall')}>重新安装</ChatButton> : null}
           {running ? <ChatButton type="button" disabled={busy} onClick={() => void mutate('cancel')}>取消安装</ChatButton> : null}
         </div>
-        <small className="lumo-muted">安装到 Lumo 管理目录，成功后新会话与群组自动使用。版本留空时安装最新版；重装沿用已管理版本。登录状态需连接确认。</small>
+        <small className="lumo-muted">安装后新会话与群组自动使用。{tool.latestOnly ? '官方仅提供最新版。' : '版本留空时安装最新版，重装沿用已管理版本。'}</small>
       </> : <p role="status">{tool.reason}</p>}
       <details className="lumo-cli-path"><summary>安装位置</summary><code>{tool.executable ?? tool.directory}</code></details>
       {tool.job ? <div className="lumo-cli-job" aria-label="CLI 安装进度" aria-busy={running}>

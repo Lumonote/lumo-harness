@@ -1,4 +1,6 @@
+import { canWriteSession } from './acp-session-state.ts'
 import { ChatComposer, chatCommands } from './chat-composer.tsx'
+import { ChatTerminalButton } from './chat-terminal-button.tsx'
 import { ChatButton } from './chat-button.tsx'
 import { AgentPermissionRequest } from './agent-permission-request.tsx'
 import { ChatRemoteExecution } from './chat-remote-execution.tsx'
@@ -24,7 +26,7 @@ import { createPortal } from 'react-dom'
 import { AgentMarkdown, AgentThought, UserChatMessage } from './agent-chat-message.tsx'
 import { useTranscriptWindow } from './acp-transcript-window.tsx'
 import { AgentModelSelect } from './agent-model-select.tsx'
-import './session-launch.css'
+import { SessionLaunch } from './session-launch.tsx'
 import { EngineModelPicker } from './engine-model-picker.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { LocalHandoffPreview } from './local-handoff-preview.tsx'
@@ -51,6 +53,7 @@ export function acpPanelEnabled(): boolean {
 }
 
 export interface EngineProbeView { adapterCapabilities?: import('../../../../shared/seam-contracts/adapter-manifest.ts').AdapterManifest['capabilities']; id: string; label: string; protocol: string; available: boolean; reason?: string; authHint?: string; launchKind?: 'installed' | 'on-demand'; homepage?: string; integration?: 'native' | 'community-adapter'
+  managedInstall?: boolean
   /** 工具自身配置（cc-switch 等切换工具写入）声明的当前模型；只读，用于解释工具实际会用哪个模型 */
   configModel?: ToolConfigModelLike }
 export function AcpEngineSelect({ engines, value, onChange, disabled }: { engines: EngineProbeView[]; value: string; onChange: (id: string) => void; disabled?: boolean }) {
@@ -77,7 +80,7 @@ export function AcpSessionSection() {
   return acpPanelEnabled() ? <Section title="引擎会话" meta="ACP 编码助手"><AcpSessionPanel key={identityKey} identityKey={identityKey} onIdentity={setIdentityKey} /></Section> : null
 }
 
-export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIdentity, initialEngineId, initialModelId, initialSessionId, initialToolCallId, readOnly = false, historyTarget, hideHistory = false, onSessions, onSelection }: { initialToolCallId?: string | undefined; hideHistory?: boolean; onSessions?(sessions: import('./acp-session-state.ts').SessionView[]): void; onSelection?(id: string): void; historyTarget?: HTMLElement | null; defaultCwd?: string; identityKey?: string; onIdentity?: (key: string) => void; initialEngineId?: string | undefined; initialModelId?: string | undefined; initialSessionId?: string | undefined; readOnly?: boolean }) {
+export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIdentity, initialEngineId, initialModelId, initialSessionId, initialToolCallId, readOnly = false, historyTarget, workspace = false, hideHistory = false, onSessions, onSelection }: { initialToolCallId?: string | undefined; workspace?: boolean; hideHistory?: boolean; onSessions?(sessions: import('./acp-session-state.ts').SessionView[]): void; onSelection?(id: string): void; historyTarget?: HTMLElement | null; defaultCwd?: string; identityKey?: string; onIdentity?: (key: string) => void; initialEngineId?: string | undefined; initialModelId?: string | undefined; initialSessionId?: string | undefined; readOnly?: boolean }) {
   const [engines, setEngines] = useState<EngineProbeView[]>([])
   const [engineId, setEngineId] = useState<string>(() => { try { return initialEngineId ?? localStorage.getItem(ACP_ENGINE_PREF) ?? 'claude-code' } catch { return 'claude-code' } })
   const [cwd, setCwd] = useState(defaultCwd)
@@ -161,6 +164,7 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
   if (unavailable) return <div className="lumo-workspace-note" role="status">ACP 引擎会话不可用：{unavailable}</div>
   const current = engines.find(e => e.id === engineId)
   const locked = readOnly || !!session?.room
+  const writable = session && !readOnly && canWriteSession(session)
   const toolConfig = (id?: string) => engines.find(e => e.id === id)?.configModel
   /** 展示用模型：会话/固定的 id 先解析成具体模型，没有就退回工具自己的当前模型。 */
   const modelText = (id?: string, engine?: string) => resolveToolModelId(toolConfig(engine), id) ?? toolDefaultModelId(toolConfig(engine)) ?? '工具默认模型'
@@ -186,29 +190,25 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
     {draftError || context.error || session?.storageError ? <div role="alert">{draftError || context.error || session?.storageError}</div> : null}
     {error ? <div role="alert" className="lumo-acp-error">{error}</div> : null}
   </>
-  if (!session && !readOnly) return <div className="lumo-acp-panel lumo-session-launch">
-    <section aria-label="独立会话" className="lumo-acp-toolbar">
-      <header><EngineLogo engineId={engineId} /><h2>新建独立会话</h2></header>
-      <div className="lumo-launch-fields">
-        <AcpEngineSelect engines={engines} value={engineId} onChange={choose} disabled={busy} />
-        <AgentProjectPicker value={cwd} onChange={setCwd} recent={sessions.map(s => s.cwd)} disabled={busy || attachments.sending} />
-        <EngineModelPicker key={`${engineId}:${resolvedIdentity}:${cwd}`} engineId={engineId} identity={resolvedIdentity ?? identityKey} available={!!current?.available} configModel={current?.configModel} cwd={cwd} setCwd={setCwd} hideWorkspace modelId={modelId} setModelId={setModelId} disabled={!ready || !resolvedIdentity || busy || attachments.sending} label="新会话模型" />
-      </div>
+  if (!session && !readOnly) return <SessionLaunch inline={workspace}
+    engineId={engineId} engineLabel={current?.label} cwd={cwd} setCwd={setCwd} recent={sessions.map(s => s.cwd)}
+    busy={busy || attachments.sending} preferChat={!!(initialEngineId || initialSessionId || initialModelId)}
+    chatEngine={<AcpEngineSelect engines={engines} value={engineId} onChange={choose} disabled={busy} />}
+    chatModel={<EngineModelPicker key={`${engineId}:${resolvedIdentity}:${cwd}`} engineId={engineId} identity={resolvedIdentity ?? identityKey} available={!!current?.available} configModel={current?.configModel} cwd={cwd} setCwd={setCwd} hideWorkspace modelId={modelId} setModelId={setModelId} disabled={!ready || !resolvedIdentity || busy || attachments.sending} label="新会话模型" />}>
       {notices}
       <footer>
         <small>{modelId ? `初始模型：${modelId}` : !cwd.trim() ? '请选择项目文件夹' : null}</small>
         <ChatButton type="button" variant="primary" onClick={() => void start()} disabled={!ready || busy || !current?.available || cwd.trim() === ''}>{busy ? '正在连接…' : '开始会话'}</ChatButton>
       </footer>
       {sessionHistory}
-    </section>
-  </div>
+  </SessionLaunch>
   const settings = session ? <div className="lumo-dock-settings">
       <ConversationManagement scopePath={`/lumo/api/acp/sessions/${session.id}`} title={session.title ?? session.engineId} archived={session.archived} pinned={session.pinned} disabled={busy || running || locked} save={value => void metadata(value)} remove={() => void action('delete')} />
       <ConversationSettingsSection title="工具与模型">
         <div className="lumo-settings-engine"><EngineLogo engineId={session.engineId} small /><strong>{engines.find(e => e.id === session.engineId)?.label ?? session.engineId}</strong><small>{session.historyOnly ? '待恢复' : running ? '运行中' : '已连接'}</small></div>
-        <AgentModelSelect models={session.models} disabled={locked || running || busy || session.historyOnly} label="会话模型" onChange={id => void setModel(id)} />
+        <AgentModelSelect models={session.models} disabled={!writable || running || busy} label="会话模型" onChange={id => void setModel(id)} />
         {sessionConfig ? <details className="lumo-model-help"><summary>工具当前模型：<code>{sessionToolModel}</code>{sessionDrift ? ` · 本会话仍在用 ${resolveToolModelId(sessionConfig, sessionModelId)}` : ''}</summary><small>{toolModelSource(sessionConfig)}</small></details> : null}
-        {sessionDrift ? sessionToolOption ? <ChatButton type="button" disabled={locked || running || busy || session.historyOnly} onClick={() => void setModel(sessionToolOption)}>切换到工具当前模型</ChatButton> : <small>工具当前模型不在此会话可切换的列表里，重连会话后才会生效。</small> : null}
+        {sessionDrift ? sessionToolOption ? <ChatButton type="button" disabled={!writable || running || busy} onClick={() => void setModel(sessionToolOption)}>切换到工具当前模型</ChatButton> : <small>工具当前模型不在此会话可切换的列表里，重连会话后才会生效。</small> : null}
         {session.modes ? <label>运行模式<select aria-label="引擎运行模式" value={session.modes.currentModeId} disabled={locked || running || busy || session.historyOnly} onChange={e => { void acpCall(`/lumo/api/acp/sessions/${session.id}/mode`, { method: 'POST', body: JSON.stringify({ modeId: e.target.value }) }).catch(e => setError(String(e))) }}>{session.modes.availableModes.map(mode => <option key={mode.id} value={mode.id}>{mode.name}</option>)}</select></label> : null}
       </ConversationSettingsSection>
       <ConversationSettingsSection title="工作区">
@@ -223,7 +223,9 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
       <AttachmentStorage />
   </div> : null
   return <div className="lumo-acp-panel lumo-acp-chat">
-    {!readOnly && session ? <header className="lumo-chat-header"><EngineLogo engineId={session.engineId} /><div><h2>{session.title ?? engines.find(e => e.id === session.engineId)?.label ?? '独立会话'}</h2><small>{session.cwd}</small></div></header> : <p className="lumo-muted">成员执行详情 · 可在群组中发送消息、停止任务和调整模型。</p>}
+    {!readOnly && session ? <header className="lumo-chat-header"><EngineLogo engineId={session.engineId} /><div><h2>{session.title ?? engines.find(e => e.id === session.engineId)?.label ?? '独立会话'}</h2><small>{session.cwd}</small></div>
+      {!workspace && writable ? <ChatTerminalButton key={session.id} cwd={session.cwd} engineIds={[session.engineId]} /> : null}
+    </header> : <p className="lumo-muted">成员执行详情 · 可在群组中发送消息、停止任务和调整模型。</p>}
     {sessionHistory}
     {readOnly && !session && !busy && ready ? <button type="button" onClick={() => { attached.current = ''; void refresh() }}>重新连接成员详情</button> : null}
     {notices}
@@ -232,7 +234,7 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
     <div className="lumo-acp-transcript" role="log" aria-live="polite" {...scroll}>
       {session?.handoff ? <details className="lumo-conversation-handoff" open><summary>承接的话题摘要</summary><AgentMarkdown text={session.handoff.summary} /></details> : null}
       {hasMore && !firstBlock ? <button type="button" onClick={async () => { if (await loadEarlier()) showFirst() }}>加载更早消息</button> : null}
-      {session && !items.length ? <div className="lumo-chat-empty"><EngineLogo engineId={session.engineId} /><h3>开始对话</h3>{!locked && !session.historyOnly ? <p>在下方输入消息。</p> : null}</div> : null}
+      {session && !items.length ? <div className="lumo-chat-empty"><EngineLogo engineId={session.engineId} /><h3>开始对话</h3>{writable ? <p>在下方输入消息。</p> : null}</div> : null}
       {blocks.map(block => block.kind === 'tools'
         ? <AgentToolGroup key={`tools:${block.indices[0]}`} items={block.items} indices={block.indices} focus={focus} />
         : <div key={block.index} data-activity-index={block.index} tabIndex={-1} className="lumo-chat-jump-target">{block.item.kind === 'text'
@@ -242,12 +244,15 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
     {!locked && asks.length > 0 ? <div ref={permissions} tabIndex={-1} className="lumo-role-permissions" role="group" aria-label="待确认的权限请求">
       {asks.map(ask => <AgentPermissionRequest key={ask.id} ask={ask} disabled={busy} answer={id => void answer(ask, id)} />)}
     </div> : null}
-    {session && !locked && !session.historyOnly ? <ChatComposer attachments={attachments} busy={busy} running={running} cwd={session.cwd}
+    {session && writable ? <ChatComposer attachments={attachments} busy={busy} running={running} cwd={session.cwd}
       project={() => { setCwd(session.cwd); setPanel('settings') }} stop={() => void cancel()} controls={session.models?.availableModels.length
         ? <AgentModelSelect models={session.models} compact disabled={busy || running} label="对话模型" onChange={id => void setModel(id)} />
         : <ChatButton type="button" variant="ghost" aria-label="选择对话模型" onClick={() => setPanel('settings')}>{modelText(sessionModelId, session.engineId)} ▾</ChatButton>}
       label="发送给引擎" value={text} onChange={setText} scopePath={`/lumo/api/acp/sessions/${session.id}`}
-      context={context.value} setContext={context.set} engineCommands={session.commands} send={() => void send()} commands={chatCommands(setPanel)} /> : null}
+      context={context.value} setContext={context.set} engineCommands={session.commands} send={() => void send()} commands={chatCommands(setPanel)} /> : session && !locked && session.historyOnly && !session.archived ?
+      <div className="lumo-history-actions"><span>此工具无法直接恢复原会话</span>
+        <ChatButton type="button" disabled={busy} onClick={() => { setContinuing(true); setHandoffEngine(session.engineId); setPanel('settings') }}>用摘要继续新话题</ChatButton>
+      </div> : null}
     </div>
     {!readOnly && session ? <AgentChatDock key={`${identityKey}:${session.id}`} panel={panel} onPanel={value => { if (value === 'settings') setCwd(session.cwd); setPanel(value) }}
       scopePath={`/lumo/api/acp/sessions/${session.id}`} cwd={session.cwd} context={context.value} setContext={context.set}

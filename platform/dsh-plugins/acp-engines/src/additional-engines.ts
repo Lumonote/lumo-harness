@@ -1,6 +1,6 @@
 import type { EngineDefinition } from './registry.ts'
 
-/** Vendor ACP entry points; ZCode explicitly uses a community adapter.
+/** Vendor ACP entry points and explicitly identified community adapters.
  * Keep documentation beside each command so installation and protocol changes can be checked. */
 export const ADDITIONAL_ENGINES: readonly EngineDefinition[] = [
   {
@@ -25,7 +25,13 @@ export const ADDITIONAL_ENGINES: readonly EngineDefinition[] = [
     id: 'grok-build', label: 'Grok Build', provider: 'grok', protocol: 'acp', integration: 'native',
     commands: [{ bin: 'grok', args: ['agent', 'stdio'] }],
     homepage: 'https://github.com/xai-org/grok-build',
-    authHint: '请先安装 Grok Build 并执行 grok login；使用 grok agent stdio 的 ACP 入口。',
+    authHint: '首次使用请运行 grok login 完成登录。',
+  },
+  {
+    id: 'antigravity', label: 'Antigravity', provider: 'google', protocol: 'acp', integration: 'native',
+    commands: [{ bin: process.platform === 'win32' ? 'agy.exe' : 'agy', args: ['acp'] }],
+    homepage: 'https://antigravity.google/docs/cli/acp/',
+    authHint: '使用 Antigravity CLI。首次连接请运行 agy 登录 Google 账号。',
   },
   {
     id: 'minimax-code', label: 'MiniMax Code', provider: 'minimax', protocol: 'acp', integration: 'native',
@@ -50,5 +56,29 @@ export const ADDITIONAL_ENGINES: readonly EngineDefinition[] = [
     commands: [{ bin: 'muse', args: ['acp'] }],
     homepage: 'https://meta-models.github.io/muse-code-sdk/next/guides/editors-acp/',
     authHint: '需要安装 Muse CLI，并先执行 muse login；模型沿用 Muse 自身配置。',
+  },
+  {
+    id: 'openclaw', label: 'OpenClaw', provider: 'openclaw', protocol: 'acp', integration: 'native',
+    commands: [{ bin: 'openclaw', args: ['acp'] }],
+    homepage: 'https://docs.openclaw.ai/cli/acp',
+    authHint: '首次使用请运行 openclaw onboard，并确认本机或远程 Gateway 已启动。',
+  },
+  {
+    id: 'pi', label: 'Pi', provider: 'pi', protocol: 'acp', integration: 'community-adapter',
+    commands: [{ bin: 'pi-acp', args: [] }],
+    homepage: 'https://github.com/svkozak/pi-acp',
+    authHint: '在线安装包含 Pi 和社区适配器 pi-acp。请在 Pi 中配置模型或使用 /login 登录。',
+  },
+  {
+    id: 'oh-my-pi', label: 'Oh My Pi', provider: 'oh-my-pi', protocol: 'acp', integration: 'native',
+    commands: [{ bin: 'omp', args: ['acp'] }],
+    homepage: 'https://github.com/can1357/oh-my-pi',
+    authHint: '在线安装包含 Bun。请在 Oh My Pi 中配置模型和登录信息。',
+  },
+  {
+    id: 'hermes', label: 'Hermes', provider: 'hermes', protocol: 'acp', integration: 'native',
+    commands: [{ bin: 'hermes', args: ['acp'] }, { bin: 'hermes-acp', args: [] }],
+    homepage: 'https://hermesagent.com/docs/getting-started/installation',
+    authHint: '请按官方说明安装 Hermes Agent，运行 hermes setup 并确认 hermes acp 可用。',
   },
 ]

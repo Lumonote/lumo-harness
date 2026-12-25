@@ -4,6 +4,8 @@ export const WORKBENCH_ENTRY_LIMIT = 4_000_000
 const moduleLimits = new Map([
   ['library-word-editor', 8_000_000],
   ['library-sheet-editor', 1_100_000],
+  // xterm 6 ESM, its stylesheet and the resize adapter, loaded on first use.
+  ['inline-terminal-screen', 370_000],
   ['knowledge-surface', 300_000],
 ])
 

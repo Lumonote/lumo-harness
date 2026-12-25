@@ -1,7 +1,13 @@
 import { promptContext, type PromptContext } from '../../../acp-engines/src/prompt-context.ts'
 import { attachmentRefs, type ChatAttachment } from '../../../acp-engines/src/chat-attachments.ts'
 import type { SessionModels } from '../../../acp-engines/src/session-models.ts'
-export interface SessionView { id: string; engineId: string; state: string; cwd: string; realm: string; userId: string; projectId?: string; createdAt?: string; updatedAt?: string; historyIncomplete?: boolean; handoff?: {sessionId: string; summary: string; createdAt?: string}; archived?: boolean; pinned?: boolean; historyOnly?: boolean; storageError?: string; commands?: Array<{name: string; description: string; input?: {hint: string}}>; modes?: {currentModeId: string; availableModes: Array<{id: string; name: string; description?: string}>}; title?: string; modelId?: string; models?: SessionModels; room?: { id: string; name: string; roleId: string; roleName: string } }
+export interface SessionView { capabilities?: { loadSession?: boolean }; id: string; engineId: string; state: string; cwd: string; realm: string; userId: string; projectId?: string; createdAt?: string; updatedAt?: string; historyIncomplete?: boolean; handoff?: {sessionId: string; summary: string; createdAt?: string}; archived?: boolean; pinned?: boolean; historyOnly?: boolean; storageError?: string; commands?: Array<{name: string; description: string; input?: {hint: string}}>; modes?: {currentModeId: string; availableModes: Array<{id: string; name: string; description?: string}>}; title?: string; modelId?: string; models?: SessionModels; room?: { id: string; name: string; roleId: string; roleName: string } }
+// A detached engine has no live process, but the saved conversation can continue.
+export function canWriteSession(session: SessionView) {
+  if (session.archived || session.room || session.state === 'starting') return false
+  if (session.state === 'detached') return session.capabilities?.loadSession !== false
+  return !session.historyOnly && session.state !== 'closed'
+}
 export interface SessionIdentity { realm: string; userId: string; projectId?: string }
 export interface AskView { id: string; title: string; detail?: string; status: string; options?: import('../../../../shared/seam-contracts/asks.ts').AskOption[]; source: { session_ref?: string } }
 export type TranscriptItem =
@@ -12,7 +18,7 @@ export type TranscriptItem =
   | { kind: 'plan'; entries: Array<{content: string; status: string; priority?: string}> }
   | { kind: 'notice'; text: string }
 export const scopeKey = (identity: SessionIdentity) => JSON.stringify([identity.realm, identity.userId, identity.projectId ?? null])
-export const historyNotice = '已恢复引擎上下文；历史聊天转写不完整，此处只显示恢复后的事件。'
+export const historyNotice = '历史聊天转写不完整，仅显示已保存的消息。'
 export async function acpCall<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, { credentials: 'same-origin', ...init, headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) } })
   const body = await res.json().catch(() => ({})) as T & { error?: string }
@@ -50,7 +56,6 @@ function newItem(event: Record<string, unknown>): TranscriptItem | undefined {
     case 'tool.call': return { ...toolFields(event), kind: 'tool', toolCallId: String(event.toolCallId), title: String(event.title ?? event.kind ?? '工具调用'), status: String(event.status ?? 'pending'),
       ...(typeof event.kind === 'string' && event.kind ? { toolKind: event.kind } : {}), ...(at ? { startedAt: at } : {}) }
     case 'turn.ended': return event.stopReason === 'end_turn' ? undefined : { kind: 'notice', text: `回合结束：${String(event.stopReason)}${event.error ? `（${String(event.error)}）` : ''}` }
-    case 'session.closed': return { kind: 'notice', text: '会话已关闭' }
     default: return undefined
   }
 }
