@@ -192,7 +192,7 @@ def project_check(name, row, opts, policy):
     elif name == 'release':
         evidence.exact(row, ('status', 'evidence_status', 'policy_digest', 'targets'))
         targets = row['targets']
-        evidence.exact(targets, evidence.load(HERE.parent / 'desktop/runtime-size-budgets.json')['targets'])
+        evidence.exact(targets, project.installer_budgets())
         for item in targets.values():
             evidence.exact(item, ('bytes', 'sha256'))
             require(integer(item['bytes'], 1) and sha(item['sha256']), 'invalid_installer')

@@ -131,6 +131,11 @@ func (c *Coalescer) Acquire(ctx context.Context, key string) error {
 	w := &waiter{ch: make(chan struct{})}
 
 	c.mu.Lock()
+	// Close may have drained the groups after the fast path above.
+	if c.closed.Load() {
+		c.mu.Unlock()
+		return nil
+	}
 	g := c.groups[key]
 	if g == nil {
 		g = &group{}
@@ -231,6 +236,7 @@ func (c *Coalescer) Close() {
 		if g.timer != nil {
 			g.timer.Stop()
 		}
+		c.waiting.Add(-int64(len(g.waiters)))
 		delete(c.groups, key)
 	}
 }

@@ -3,11 +3,23 @@
 set -euo pipefail
 umask 077
 usage() {
-  echo 'Usage: bash platform/deploy/upgrade-local.sh --execute NEW_OUTPUT_DIRECTORY' >&2
+  echo 'Usage: bash platform/deploy/upgrade-local.sh --execute NEW_OUTPUT_DIRECTORY [--cached-images] [--tmpfs-postgres]' >&2
   echo 'Runs Go and TypeScript regressions against temporary Docker PostgreSQL and Redis.' >&2
 }
 if [[ $# == 0 ]]; then usage; exit 0; fi
-if [[ $# != 2 || $1 != --execute || -z $2 ]]; then usage; exit 2; fi
+if [[ $# -lt 2 || $1 != --execute || -z $2 ]]; then usage; exit 2; fi
+destination="$2"
+shift 2
+cached=false
+pg_storage=()
+for option in "$@"; do
+  case "$option" in
+    --cached-images) cached=true ;;
+    # For local regression only. Data does not survive a database container stop.
+    --tmpfs-postgres) pg_storage=(--tmpfs /var/lib/postgresql/data:rw,size=2g) ;;
+    *) usage; exit 2 ;;
+  esac
+done
 platform="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 for cmd in docker go node pnpm git; do
   command -v "$cmd" >/dev/null || { echo "Missing $cmd" >&2; exit 2; }
@@ -21,14 +33,15 @@ case "$endpoint" in
   unix://*|npipe://*) ;;
   *) echo 'Use a local Docker engine, not a remote context.' >&2; exit 2 ;;
 esac
-mkdir -- "$2"
-out="$(cd -- "$2" && pwd)"
+mkdir -- "$destination"
+out="$(cd -- "$destination" && pwd)"
 cd "$platform"
 pin="$(node -p 'require("./dsh-pin.json").sha')"
 actual="$(git -C ../deepseek-harness rev-parse HEAD)"
 [[ "$actual" == "$pin" ]] || { echo 'Unexpected DSH revision. See the upgrade checklist.' >&2; exit 2; }
 {
   echo 'scope=local-integration'
+  echo "options=$*"
   echo "upstream=$actual"
   echo "platform_head=$(git rev-parse HEAD)"
   echo "node=$(node --version)"
@@ -47,10 +60,17 @@ done < <(compgen -e)
 
 image=pgvector/pgvector:pg16
 redis_image=redis:7-alpine
-docker pull "$image" > "$out/docker-pull.log"
-docker pull "$redis_image" >> "$out/docker-pull.log"
-docker image inspect "$image" --format '{{.Id}}' > "$out/image.txt"
-docker image inspect "$redis_image" --format '{{.Id}}' > "$out/redis-image.txt"
+if [[ "$cached" == true ]]; then
+  echo 'Using local images only' > "$out/docker-pull.log"
+else
+  docker pull "$image" > "$out/docker-pull.log"
+  docker pull "$redis_image" >> "$out/docker-pull.log"
+fi
+# Use the inspected IDs even if another process refreshes the tags mid-run.
+image="$(docker image inspect "$image" --format '{{.Id}}')"
+redis_image="$(docker image inspect "$redis_image" --format '{{.Id}}')"
+printf '%s\n' "$image" > "$out/image.txt"
+printf '%s\n' "$redis_image" > "$out/redis-image.txt"
 secret="$(node -p 'require("node:crypto").randomBytes(24).toString("hex")')"
 container=
 redis_container=
@@ -66,9 +86,9 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 # Do not put the generated password in the argument list or saved reports.
-container="$(POSTGRES_PASSWORD="$secret" docker run --detach --publish 127.0.0.1::5432 \
+container="$(POSTGRES_PASSWORD="$secret" docker run --pull=never --detach --publish 127.0.0.1::5432 \
   --env POSTGRES_PASSWORD --env POSTGRES_USER=lumo_test --env POSTGRES_DB=postgres \
-  --label lumo.scope=upgrade-local "$image" -c max_wal_size=256MB)"
+  --label lumo.scope=upgrade-local ${pg_storage[@]+"${pg_storage[@]}"} "$image" -c max_wal_size=256MB)"
 printf '%s\n' "$container" > "$out/container.txt"
 for ((n=0; n<90; n++)); do
   if docker exec "$container" pg_isready -h 127.0.0.1 -U lumo_test -d postgres >/dev/null 2>&1; then break; fi
@@ -78,7 +98,7 @@ docker exec "$container" pg_isready -h 127.0.0.1 -U lumo_test -d postgres
 endpoint="$(docker port "$container" 5432/tcp)"
 [[ "$endpoint" =~ ^127\.0\.0\.1:[0-9]+$ ]] || { echo 'Unexpected database port' >&2; exit 1; }
 # Collaborator's legacy WAL import regression needs an actual Redis endpoint.
-redis_container="$(docker run --detach --publish 127.0.0.1::6379 --label lumo.scope=upgrade-local \
+redis_container="$(docker run --pull=never --detach --publish 127.0.0.1::6379 --label lumo.scope=upgrade-local \
   "$redis_image" redis-server --save '' --appendonly no)"
 printf '%s\n' "$redis_container" > "$out/redis-container.txt"
 for ((n=0; n<30; n++)); do
@@ -151,6 +171,6 @@ run_specs dispatch dsh-plugins/agent-teams/__tests__/thread*.spec.ts \
 run_specs runtime dsh-plugins/subagent-host/__tests__/{governed*,run-review*}.spec.ts
 run_specs worktrees dsh-plugins/acp-engines/__tests__/project*.spec.ts \
   dsh-plugins/acp-engines/__tests__/worktree-clone.spec.ts
-run_specs workbench dsh-plugins/lumo-ui/__tests__/{delivery-checks,task-questions,thread-attention-panel,workbench-responsiveness,visual-evidence,plan-delivery,worktree-review,project-workflow-panel}.spec.tsx \
+run_specs workbench dsh-plugins/lumo-ui/__tests__/{delivery-checks,task-questions,thread-attention-panel,workbench-responsiveness,visual-evidence,plan-delivery,worktree-review,project-workflow-panel,history-scale,conversation-durability,team-launcher,chat-remote-execution}.spec.tsx \
   dsh-plugins/lumo-ui/__tests__/{thread-attention,task-evidence-proxy,management-progress-api}.spec.ts
 printf 'Local regression completed. Separate release evidence is required.\n' | tee "$out/local-completed.txt"

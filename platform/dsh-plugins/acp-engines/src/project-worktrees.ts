@@ -61,16 +61,22 @@ async function assertClean(cwd: string): Promise<void> {
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
   }
 }
-async function topology(cwd: string): Promise<{ root: string; commonDir: string }> {
-  const root = await realpath((await git(cwd, ['rev-parse', '--show-toplevel'])).stdout.trim())
-  const commonDir = await realpath((await git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).stdout.trim())
-  return { root, commonDir }
+async function topology(cwd: string, base?: string): Promise<{ root: string; commonDir: string }> {
+  // Resolve both paths and the optional baseline in a single Git process.
+  // Fail closed if a path contains a newline that makes the fields ambiguous.
+  const args = ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir']
+  if (base) args.push('--verify', `${base}^{commit}`)
+  const fields = (await git(cwd, args)).stdout.replace(/\r?\n$/u, '').split(/\r?\n/u)
+  const [root, commonDir, commit] = fields
+  if (fields.length !== (base ? 3 : 2) || !root || !commonDir || !isAbsolute(root) || !isAbsolute(commonDir) || commit !== base) {
+    throw new Error('无法核对 Git 工作区位置或基线提交')
+  }
+  return { root: await realpath(root), commonDir: await realpath(commonDir) }
 }
 async function checkRepository(repo: ProjectRepository): Promise<void> {
   if (!repo || !isAbsolute(repo.root) || !isAbsolute(repo.commonDir) || !SHA.test(repo.baseCommit) || !repo.branch || /[\x00-\x1f]/u.test(repo.branch)) throw new Error('项目仓库快照无效')
-  const current = await topology(repo.root)
+  const current = await topology(repo.root, repo.baseCommit)
   if (current.root !== repo.root || current.commonDir !== repo.commonDir) throw new Error('项目仓库位置已变化，不能恢复此流程')
-  await git(repo.root, ['cat-file', '-e', `${repo.baseCommit}^{commit}`])
 }
 function identity(repo: ProjectRepository, runId: string, taskId: string) {
   if (!ID.test(runId) || !ID.test(taskId)) throw new Error('工作流或任务标识无效')

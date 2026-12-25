@@ -120,23 +120,20 @@ func TestQuestionConcurrentDeliveryAndReplay(t *testing.T) {
 	}
 }
 
-func TestQuestionTransferRevocationAndStaleRun(t *testing.T) {
+func transferredQuestion(t *testing.T, s *Store) (domain.QuestionReceipt, domain.QuestionCommand) {
+	t.Helper()
 	ctx := context.Background()
-	s := progressTestStore(t)
 	seedResultTask(t, s, "clarify", "")
-	exec := func(sql string) {
-		t.Helper()
-		if _, err := s.pool.Exec(ctx, sql); err != nil {
-			t.Fatal(err)
-		}
-	}
-	exec(`INSERT INTO governance_users(realm,id,display_name,status) VALUES ('realm','peer','Peer','active');
+	_, err := s.pool.Exec(ctx, `INSERT INTO governance_users(realm,id,display_name,status) VALUES ('realm','peer','Peer','active');
     INSERT INTO governance_user_roles(realm,user_id,role_id,granted_by) VALUES ('realm','peer','progress-writer','manager');
     CREATE TABLE projects(id TEXT PRIMARY KEY,realm TEXT,status TEXT);
     CREATE TABLE project_members(project_id TEXT,user_id TEXT,role TEXT,PRIMARY KEY(project_id,user_id));
     INSERT INTO projects VALUES ('p','realm','active');
     INSERT INTO project_members VALUES ('p','employee','editor'),('p','manager','owner'),('p','peer','editor');
     UPDATE governance_delegation_tasks SET project_id='p' WHERE id='clarify';`)
+	if err != nil {
+		t.Fatal(err)
+	}
 	q := newQuestion(t, s, 1)
 	offer := questionCmd("manager", "offer", 2, q.ID, 1)
 	offer.TargetUserID = "peer"
@@ -155,19 +152,67 @@ func TestQuestionTransferRevocationAndStaleRun(t *testing.T) {
 		t.Fatal(page, err)
 	}
 	accept := questionCmd("peer", "accept", 3, q.ID, 2)
-	if _, err = s.ActOnQuestion(ctx, "realm", "clarify", "peer", accept); err != nil {
-		t.Fatal(err)
+	accepted, err := s.ActOnQuestion(ctx, "realm", "clarify", "peer", accept)
+	if err != nil || accepted.Revision != 3 {
+		t.Fatal(accepted, err)
+	}
+	return accepted, accept
+}
+
+func TestQuestionConcurrentAnswersAfterTransfer(t *testing.T) {
+	ctx := context.Background()
+	s := progressTestStore(t)
+	q, _ := transferredQuestion(t, s)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, actor := range []string{"manager", "peer"} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cmd := questionCmd(actor, "answer", 10+i, q.ID, q.Revision)
+			cmd.Text = "reply from " + actor
+			<-start
+			out, err := s.ActOnQuestion(ctx, "realm", "clarify", actor, cmd)
+			if actor == "peer" {
+				if err != nil || out.Status != "answered" || out.Revision != q.Revision+1 {
+					t.Errorf("new owner: %+v %v", out, err)
+				}
+			} else if !errors.Is(err, ErrConflict) && !errors.Is(err, ErrForbidden) {
+				t.Errorf("old owner: %+v %v", out, err)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	var answer string
+	var receipts int
+	err := s.pool.QueryRow(ctx, `SELECT answer, (SELECT count(*) FROM governance_task_question_operations
+		WHERE question_id=q.id AND action='answer') FROM governance_task_questions q WHERE id=$1`, q.ID).Scan(&answer, &receipts)
+	if err != nil || answer != "reply from peer" || receipts != 1 {
+		t.Fatal(answer, receipts, err)
+	}
+}
+
+func TestQuestionTransferRevocationAndStaleRun(t *testing.T) {
+	ctx := context.Background()
+	s := progressTestStore(t)
+	q, accept := transferredQuestion(t, s)
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := s.pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
 	}
 	old := questionCmd("manager", "answer", 4, q.ID, 3)
 	old.Text = "too late"
-	if _, err = s.ActOnQuestion(ctx, "realm", "clarify", "manager", old); !errors.Is(err, ErrForbidden) {
+	if _, err := s.ActOnQuestion(ctx, "realm", "clarify", "manager", old); !errors.Is(err, ErrForbidden) {
 		t.Fatal(err)
 	}
 	exec(`DELETE FROM project_members WHERE user_id='peer'`)
-	if _, err = s.ActOnQuestion(ctx, "realm", "clarify", "peer", accept); !errors.Is(err, ErrForbidden) {
+	if _, err := s.ActOnQuestion(ctx, "realm", "clarify", "peer", accept); !errors.Is(err, ErrForbidden) {
 		t.Fatal("revoked member replay", err)
 	}
-	page, err = s.QuestionPage(ctx, "realm", "peer", "", "")
+	page, err := s.QuestionPage(ctx, "realm", "peer", "", "")
 	if err != nil || len(page.Items) != 0 {
 		t.Fatal(page, err)
 	}

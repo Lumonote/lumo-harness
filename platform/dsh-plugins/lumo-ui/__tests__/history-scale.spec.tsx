@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react'
+import { AgentChatHistory } from '../src/client/agent-chat-history.tsx'
 import { useAcpSession } from '../src/client/use-acp-session.ts'
 import { useTranscriptWindow } from '../src/client/acp-transcript-window.tsx'
 import { AgentToolGroup } from '../src/client/agent-execution-content.tsx'
@@ -104,6 +105,36 @@ it('bounds 1,500 messages and 1,000 tools, jumps across both windows and stays o
   fireEvent.click(screen.getByText('更早消息'))
   rerender(<Transcript items={items} scope="new" />)
   expect(screen.getByText('2499')).toBeTruthy()
+})
+
+it.each([100, 1000, 10000])('pages, searches and restores the selected conversation among %d sessions', count => {
+  const title = (index: number) => '对话 ' + String(index).padStart(5, '0')
+  const sessions = Array.from({ length: count }, (_, i) => ({
+    id: String(i), realm: 'local', userId: 'owner', state: 'idle', engineId: 'codex',
+    cwd: i < count / 2 ? '/first' : '/second', title: title(i),
+  }))
+  const open = vi.fn(), last = count - 1
+  const view = (selected: number, query = '', entries = sessions) => <AgentChatHistory rooms={[]} sessions={entries}
+    selected={'session:' + selected} query={query} disabled={false} openRoom={vi.fn()} openSession={open} />
+  const { rerender } = render(view(0))
+  const project = within(screen.getByLabelText('项目'))
+  const active = () => project.getByRole('button', { current: 'page' })
+  expect(project.getAllByLabelText(/^打开对话 /)).toHaveLength(48)
+  fireEvent.click(project.getByLabelText('项目对话下一页'))
+  expect(project.getAllByLabelText(/^打开对话 /)[0]!.textContent).toContain(title(48))
+  expect(project.queryByLabelText('打开对话 ' + title(last))).toBeNull()
+  rerender(view(0, title(last)))
+  fireEvent.click(project.getByLabelText('打开对话 ' + title(last)))
+  expect(open).toHaveBeenCalledWith(String(last))
+  rerender(view(last))
+  expect(active().textContent).toContain(title(last))
+  rerender(view(last, '', []))
+  rerender(view(last))
+  expect(active().textContent).toContain(title(last))
+  fireEvent.click(within(screen.getByLabelText('最近对话记录')).getByLabelText('打开对话 ' + title(0)))
+  expect(open.mock.calls).toEqual([[String(last)], ['0']])
+  rerender(view(0))
+  expect(active().textContent).toContain(title(0))
 })
 
 it('limits file list size, debounces rapid query changes and cancels stale previews on navigation', async () => {

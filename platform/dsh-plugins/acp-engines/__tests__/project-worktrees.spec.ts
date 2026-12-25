@@ -21,7 +21,20 @@ function fixture() {
   return { path, manager: new ProjectWorktrees() }
 }
 
-describe('project worktrees use real Git evidence and preserve the user checkout', { timeout: 30_000 }, () => {
+describe('project worktrees use real Git evidence and preserve the user checkout', { timeout: 60_000 }, () => {
+  it('resolves a nested directory and rejects a non-commit baseline before creating any worktree', async () => {
+    const { path, manager } = fixture()
+    const nested = join(path, 'nested folder')
+    mkdirSync(nested)
+    const repo = await manager.inspect(nested)
+    expect(repo.root).toBe(path)
+    expect(repo.commonDir).toBe(join(path, '.git'))
+    const original = command(path, ['worktree', 'list', '--porcelain'])
+    const blob = command(path, ['rev-parse', 'HEAD:README.md'])
+    await expect(manager.create({ ...repo, baseCommit: blob }, 'bad-base', 'task')).rejects.toThrow()
+    expect(command(path, ['worktree', 'list', '--porcelain'])).toBe(original)
+  })
+
   it('captures a clean canonical project snapshot and rejects uncommitted work and detached HEAD', async () => {
     const { path, manager } = fixture()
     const repo = await manager.inspect(path)

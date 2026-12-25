@@ -382,7 +382,7 @@ describe('fixed-node Thread execution through public Agent APIs', () => {
   })
 })
 
-it('collects independent real Agent sessions without leaking the oracle and persists idempotent quality evidence', async () => {
+it('collects independent real Agent sessions without leaking the oracle and persists idempotent quality evidence', { timeout: 40_000 }, async () => {
   const { AgentTeamsQuality } = await import('../src/quality.ts')
   const { QualityStore } = await import('../src/quality-store.ts')
   const { parseSuite, artifactDigest } = await import('../eval/schema.ts')
@@ -390,7 +390,9 @@ it('collects independent real Agent sessions without leaking the oracle and pers
   const records = new Map<string, unknown>()
   const facet = { kv: { open: async () => ({ getRecord: async (_t: string,k: string) => structuredClone(records.get(k)), compareAndSetRecord: async (_t: string,k: string,old: unknown,next: unknown) => { if(JSON.stringify(records.get(k))!==JSON.stringify(old))return false;records.set(k,structuredClone(next));return true },loadAll: async()=>({tables:{collections:Object.fromEntries(records)},global:null}),putRecord:async()=>{},deleteRecord:async()=>{},close:async()=>{} }) } }
   const suite=parseSuite({schema_version:'lumo-team-quality-suite/v1',id:'test',revision:1,cases:[{id:'one',title:'one',category:'business',topology:'planner-worker',task:'Use public evidence',context:[{id:'s',text:'public'}],output_contract:'{"answer":string}',expected:{answer:'HIDDEN_ORACLE'}}]})
-  const runtime={ctx:f.ctx,realm:'r',userId:'u',projectId:'p',timeoutMs:1000,meterScope:f.meters,meterEvidence:{read:async(request:{sessionRef:string})=>({complete:true,microusd:5,refs:[`test-only:meter:${request.sessionRef}`]})},authorize:async()=>{}}
+  // The mock model is immediate, but each real session opens and flushes JSONL.
+  // This test asserts receipt isolation and idempotency, not a one-second latency budget.
+  const runtime={ctx:f.ctx,realm:'r',userId:'u',projectId:'p',timeoutMs:10_000,meterScope:f.meters,meterEvidence:{read:async(request:{sessionRef:string})=>({complete:true,microusd:5,refs:[`test-only:meter:${request.sessionRef}`]})},authorize:async()=>{}}
   const service=new AgentTeamsQuality({runtime:()=>runtime,store:new QualityStore(()=>facet,{realm:'r',userId:'u',projectId:'p'}),scope:{realm:'r',ownerUserId:'u',projectId:'p'},available:()=>true,suites:[suite],configurations:[{id:'candidate',topology:'planner-worker',members:['planner','worker','reviewer'].map(role=>({role,provider:'mock',model:'mock',presetId:role,presetRevision:1,systemPrompt:`Role ${role}`,skills:[{id:'s',version:'1',content:'Read public evidence'}]}))}]})
   const input={id:'11111111-1111-4111-8111-111111111111',suiteId:'test',configurationId:'candidate',repetitions:1}
   const result=await service.collect(input)
