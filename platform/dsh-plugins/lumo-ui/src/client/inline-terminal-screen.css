@@ -1,0 +1,56 @@
+.lumo-inline-terminal {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  overflow: hidden;
+  background: var(--dsw-alias-bg-base, var(--lumo-bg));
+}
+.lumo-inline-terminal[hidden] { display: none; }
+.lumo-inline-terminal-host {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  isolation: isolate;
+  color: var(--dsw-alias-label-primary, var(--lumo-ink));
+  background: inherit;
+  font-size: var(--dsh-terminal-font-size, 13px);
+  font-family: var(--dsh-font-family-terminal, ui-monospace), SFMono-Regular, Menlo, Consolas, monospace;
+}
+.lumo-inline-terminal-host .xterm { height: 100%; }
+.lumo-inline-terminal-host .xterm .xterm-helper-textarea {
+  padding: 0;
+  border: 0;
+  outline: none;
+  box-shadow: none;
+  resize: none;
+}
+.lumo-inline-terminal-host .xterm .composition-view,
+.lumo-inline-terminal-host .xterm .xterm-viewport {
+  background: var(--dsw-alias-bg-base, var(--lumo-bg));
+  color: var(--dsw-alias-label-primary, var(--lumo-ink));
+}
+.lumo-inline-terminal-status {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 6px 8px;
+  font-size: 12px;
+  color: var(--lumo-muted);
+  overflow-wrap: anywhere;
+}
+.lumo-inline-terminal-status button {
+  flex: none;
+  padding: 3px 8px;
+  border: 1px solid var(--lumo-line);
+  border-radius: 6px;
+  background: var(--lumo-panel);
+  color: var(--lumo-ink);
+  cursor: pointer;
+}
+.lumo-inline-terminal-status button:hover { background: var(--lumo-panel-raised); }

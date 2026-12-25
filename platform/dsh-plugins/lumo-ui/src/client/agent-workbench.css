@@ -27,6 +27,13 @@
 .lumo-dev-detail > .lumo-role-toolbar { margin: 2px 0; }
 .lumo-dev-detail > .lumo-cli-installation { border-bottom: 0; padding-bottom: 0; }
 .lumo-dev-detail > button { justify-self: start; }
+.lumo-dev-links { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 13px; }
+.lumo-dev-detail a.lumo-dev-download {
+  display: inline-flex; align-items: center; gap: 8px; min-height: var(--lumo-toolbar-size);
+  justify-self: start; padding: 4px 11px; font-size: 13px; font-weight: 500; color: var(--lumo-ink);
+  border: 1px solid var(--lumo-line); border-radius: var(--lumo-control-radius); text-decoration: none;
+}
+.lumo-dev-detail a.lumo-dev-download:hover { background: var(--lumo-panel-raised); }
 .lumo-agent-model small { font-size: 12px; line-height: 1.5; color: var(--lumo-muted); }
 .lumo-agent-model { min-width: 0; }
 .lumo-agent-model > :is(select, button) { box-sizing: border-box; min-width: 0; max-width: 100%; text-overflow: ellipsis; }

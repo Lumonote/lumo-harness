@@ -401,7 +401,15 @@ export function SkillHubSurface({ onClose }: { onClose: () => void }) {
         event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus()
       }}>{SKILLHUB_TABS.map(item => <button type="button" role="tab" id={`${tabsId}-${item}`} aria-controls={`${tabsId}-results`} tabIndex={item === tab ? 0 : -1} aria-label={item} aria-selected={item === tab} key={item} className={item === tab ? 'active' : ''} onClick={() => switchTab(item)}><b><Glyph surface={item === '专家' ? 'agents' : 'skills'} />{item}<span>{catalog ? metricValue(item === '技能' ? catalog.counts.skills : catalog.counts.packs + experts.length) : '–'}</span></b></button>)}</div>
       <SkillHubLifecyclePanel request={api} revision={catalog?.generatedAt ?? ''} onChanged={refresh} />
-      <div className="lumo-skillhub-mode-actions">{tab === '专家' ? <button type="button" className="lumo-button lumo-primary lumo-new-expert-button" disabled={expertDirectoryState !== 'ok' || savingExpert} title={expertDirectoryState === 'ok' ? undefined : expertDirectoryMessage} onClick={() => { setEditingExpert(null); setCreateExpertOpen(open => !open) }}>{createExpertOpen ? '收起创建' : '＋ 新建专家'}</button> : <button type="button" className="lumo-button lumo-secondary" onClick={() => openSurface('skills')}>管理已安装技能</button>}<BusyButton className="lumo-secondary" busy={loading || searching} onClick={refresh}>刷新</BusyButton></div>
+      <div className="lumo-skillhub-mode-actions">
+        <BusyButton className="lumo-secondary lumo-refresh-directory" aria-label="刷新" title="刷新" busy={loading || searching} onClick={refresh}>
+          {loading || searching ? null : <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M20 4v6h-6M20 10a8 8 0 1 0-.8 6" />
+          </svg>}
+        </BusyButton>
+        {tab === '专家' ? <button type="button" className="lumo-button lumo-primary lumo-new-expert-button" disabled={expertDirectoryState !== 'ok' || savingExpert} title={expertDirectoryState === 'ok' ? undefined : expertDirectoryMessage} aria-expanded={createExpertOpen} onClick={() => { setEditingExpert(null); setCreateExpertOpen(open => !open) }}>{createExpertOpen ? '收起创建' : '＋ 新建专家'}</button>
+          : <button type="button" className="lumo-button lumo-secondary" onClick={() => openSurface('skills')}>管理已安装技能</button>}
+      </div>
     </div>
 
     {tab === '专家' && createExpertOpen ? <form className="lumo-expert-create" onSubmit={createExpert}>

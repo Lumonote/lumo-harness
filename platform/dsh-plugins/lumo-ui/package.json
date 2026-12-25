@@ -61,6 +61,8 @@
     "react": "link:../../../deepseek-harness/packages/client/ui-jobs/node_modules/react"
   },
   "devDependencies": {
+    "@xterm/addon-fit": "link:../../../deepseek-harness/packages/client/ui-sidebar-terminal/node_modules/@xterm/addon-fit",
+    "@xterm/xterm": "link:../../../deepseek-harness/packages/client/ui-sidebar-terminal/node_modules/@xterm/xterm",
     "@types/node": "link:../../../deepseek-harness/node_modules/@types/node",
     "@types/react-dom": "link:../../../deepseek-harness/node_modules/@types/react-dom",
     "@types/react": "link:../../../deepseek-harness/node_modules/@types/react"

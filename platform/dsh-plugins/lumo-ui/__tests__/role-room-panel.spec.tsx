@@ -25,6 +25,17 @@ beforeEach(() => { localStorage.clear(); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); history.replaceState({}, '', '/') })
 
 describe('role creation and multi-engine conversation', () => {
+  it('accepts the first embedded toolbar selection only once the workspace identity is ready', async () => {
+    let finish!: (result: Response) => void
+    const loading = new Promise<Response>(resolve => { finish = resolve })
+    vi.stubGlobal('fetch', async (url: string) => url.includes('/rooms?') ? loading : response({ engines }))
+    await act(async () => root.render(<RoleRoomSurface embedded onClose={vi.fn()} />))
+    expect(container.querySelector('.lumo-native-agent-toolbar')).toBeNull()
+    await act(async () => finish(response({ rooms: [], identity: { realm: 'local', userId: 'me' } })))
+    await act(async () => button('工具与模型').click())
+    expect(field('开发工具与模型')).toBeTruthy()
+  })
+
   it('keeps round boundaries when filtering repeated calls and locates the right collapsed tool group', async () => {
     const turns = ['一', '二'].map((label, index) => ({ id: `t${index}`, text: `任务${label}`, mode: 'relay' as const, state: 'completed' as const, createdAt: room.createdAt,
       steps: room.roles.map(role => ({ roleId: role.id, purpose: 'reply' as const, state: 'completed' as const, text: `回复${label}`,

@@ -21,6 +21,7 @@ import type { AskView } from './acp-session-state.ts'
 import { ProjectWorkflowPanel, WorkflowChecks, projectWorkflowStateLabels, type WorkflowAction } from './project-workflow-panel.tsx'
 import { resolveToolModelId, toolDefaultModelId } from '../../../acp-engines/src/tool-model-view.ts'
 import { RoomMembers, type MemberControls } from './room-members.tsx'
+import { RoomUsageMenu } from './room-usage-menu.tsx'
 import { RoomStepStream } from './room-step-stream.tsx'
 import { DiffReviewPanel } from './diff-review-panel.tsx'
 import { WorktreeReviewPanel } from './worktree-review-panel.tsx'
@@ -132,7 +133,9 @@ export const RoleRoomConversation = ({ room, asks, busy, send, action, answer, c
   return <section className="lumo-role-conversation" aria-label="角色协同对话">
     <header className="lumo-chat-header"><RoomLogo appearance={room.appearance} engines={room.roles.map(r => r.engineId)} /><div><h2>{room.name}</h2><small>{room.roles.length} 位成员 · {new Set(room.roles.map(r => r.engineId)).size} 个工具{room.busy ? ' · 正在回复' : ''}</small></div>
       <nav className="lumo-room-views" aria-label="群组视图">{([['chat', '对话'], ['trajectory', '轨迹'], ['context', '上下文']] as const).map(([id, label]) =>
-        <ChatButton type="button" key={id} variant="ghost" aria-pressed={view === id} onClick={() => { setPanel(null); setView(id) }}>{label}</ChatButton>)}</nav>
+        <ChatButton type="button" key={id} variant="ghost" aria-pressed={view === id} onClick={() => { setPanel(null); setView(id) }}>{label}</ChatButton>)}
+        <RoomUsageMenu key={draftKey} roomId={room.id} engines={engines} />
+      </nav>
     </header>
     {view==='chat' && selectedResult ? <div className="lumo-room-results">
       <select value={selectedResult.id} aria-label="选择群组任务" onChange={e=>setResultKey(e.target.value)}>

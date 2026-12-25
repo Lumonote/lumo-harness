@@ -22,8 +22,12 @@ import { sameScope, type SessionScope } from './session-scope.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { dirname, isAbsolute, join } from 'node:path'
 import { statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { RoomUsageReader } from './room-usage.ts'
+import { resolveInteractiveCli } from './interactive-cli.ts'
 
-import { JsonRpcConnection, type MessageTransport } from './jsonrpc.ts'
+import { JsonRpcConnection, RpcRemoteError, type MessageTransport } from './jsonrpc.ts'
+import type { TraeLogin } from './trae-login.ts'
 import { ACP_METHODS, ACP_PROTOCOL_VERSION, textOf, type ContentBlock, type InitializeResponse, type NewSessionResponse, type PromptResponse, type RequestPermissionRequest, type RequestPermissionResponse, type SessionNotification, type StopReason } from './acp-protocol.ts'
 import { registerNativeInteractions } from './native-interactions.ts'
 import { bridgeCodexToAcp } from './codex-bridge.ts'
@@ -75,6 +79,7 @@ export interface SessionReplayInfo {
 }
 
 export interface EngineHostOptions {
+  traeLogin?: TraeLogin | undefined
   refreshAdapters?: () => Promise<void>
   onAdapterInventory?: (ids: ReadonlySet<string>) => void
   onAdapterUnavailable?: (id: string) => void
@@ -118,6 +123,12 @@ interface Live {
 }
 
 export class EngineHost {
+  readonly roomUsage = new RoomUsageReader(() => {
+    const engine = this.resolve('codex')
+    if (engine.definition.protocol !== 'codex-app-server') throw new Error('Codex app-server 不可用')
+    // Reading account limits never opens a thread or loads the group's project.
+    return this.transport(engine, homedir())
+  }, () => this.resolve('antigravity'))
   private readonly sessions = new Map<string, Live>()
   private readonly adapterManifests = new Map<string, import('../../../shared/seam-contracts/adapter-manifest.ts').AdapterManifest>()
   private readonly unsavedClosed = new Map<string, Live>()
@@ -220,6 +231,12 @@ export class EngineHost {
     this.options.onAdapterInventory?.(ids)
     for (const id of this.adapterManifests.keys()) if (!ids.has(id)) this.adapterManifests.delete(id)
   }
+  interactiveCli(id: string) { return resolveInteractiveCli(id, this.options.registry) }
+  terminalTools() {
+    return this.options.registry.list()
+      .filter(engine => engine.id !== 'codex-acp' && this.interactiveCli(engine.id))
+      .map(({ id, label }) => ({ id, label }))
+  }
   probeStatic(): EngineProbe[] { return this.options.registry.probeStatic().map(engine => { const manifest = this.adapterManifests.get(engine.id); return manifest ? { ...engine, adapterCapabilities: { ...manifest.capabilities }, ...(manifest.rateLimits ? { rateLimits: { ...manifest.rateLimits } } : {}) } : engine }) }
 
   /** 握手探测：拉起一次引擎，只做 initialize 读能力，然后关掉。 */
@@ -230,7 +247,7 @@ export class EngineHost {
     if (!base.available) return base
     let rpc: JsonRpcConnection | undefined
     try {
-      rpc = this.open(engineId, cwd).rpc
+      rpc = this.open(this.resolve(engineId), cwd).rpc
       const init = await this.initialize(rpc)
       await this.recordAdapter(engineId, init)
       const c = init.agentCapabilities ?? {}
@@ -285,10 +302,15 @@ export class EngineHost {
     if (this.options.refreshAdapters) await this.refreshAdapters()
     if (generation !== this.shutdownGeneration) throw new Error('会话建立已取消')
     if (signal?.aborted) throw new Error('请求已取消')
-    this.ensureCapacity(1, input, saved ? [saved.id] : [])
     if (!isAbsolute(input.cwd) || !isDirectory(input.cwd)) throw new Error('需要已有的本机工作区目录（绝对路径）')
+    const resolved = this.resolve(input.engineId)
+    if (input.engineId === 'trae' && this.options.traeLogin) {
+      await this.options.traeLogin(resolved, signal)
+      if (generation !== this.shutdownGeneration || signal?.aborted) throw new Error('会话建立已取消')
+    }
+    this.ensureCapacity(1, input, saved ? [saved.id] : [])
     const id = saved?.id ?? newId ?? randomUUID()
-    const { rpc } = this.open(input.engineId, input.cwd)
+    const { rpc } = this.open(resolved, input.cwd)
     const previous = saved ? this.journal.get(id) : undefined
     const summary: SessionSummary = { ...(previous ?? {}), id, engineId: input.engineId, engineSessionId: saved?.engineSessionId ?? '', cwd: input.cwd,
       ...(input.remoteParentSessionId ? { remoteParentSessionId: input.remoteParentSessionId } : {}), ...(input.remoteRequestId ? { remoteRequestId: input.remoteRequestId } : {}),
@@ -346,18 +368,28 @@ export class EngineHost {
       const mcpServers = await this.mcpServersFor(input, id)
       active()
       preparingMcp = false
-      if (saved) {
-        const loaded = await rpc.request(ACP_METHODS.sessionLoad, { sessionId: saved.engineSessionId, cwd: input.cwd, mcpServers }, this.options.initTimeoutMs ?? 60_000)
-        summary.models = readSessionModels(loaded)
-        summary.modes = sessionModes(loaded)
-      } else {
+      const createThread = async () => {
         const created = await rpc.request<NewSessionResponse>(ACP_METHODS.sessionNew, { cwd: input.cwd, mcpServers }, this.options.initTimeoutMs ?? 60_000)
         if (typeof created?.sessionId !== 'string' || created.sessionId === '') throw new Error('引擎未返回 sessionId')
         summary.engineSessionId = created.sessionId
-        summary.models = readSessionModels(created)
-        summary.modes = sessionModes(created)
+        return created
       }
+      const loaded = saved ? await rpc.request(ACP_METHODS.sessionLoad, { sessionId: saved.engineSessionId, cwd: input.cwd, mcpServers }, this.options.initTimeoutMs ?? 60_000).catch(error => {
+        // Codex can omit the rollout until the first turn. Only replace a proven
+        // empty thread, preserving the Lumo record, project and selected model.
+        if (input.engineId !== 'codex' || !(error instanceof RpcRemoteError)
+          || error.message !== `no rollout found for thread id ${saved.engineSessionId}`) throw error
+        active()
+        if (!previous || previous.historyIncomplete || previous.storageError || !live.seq || live.events.length !== live.seq
+          || !live.events.some(({ event }) => event.type === 'session.started' && event.engineSessionId === saved.engineSessionId)
+          || !live.events.every(({ seq, event }, i) => seq === i + 1 && ['session.started', 'session.closed', 'session.models', 'session.modes', 'session.commands'].includes(event.type))) {
+          throw new Error('Codex 找不到原会话的上下文。历史记录已保留，可在会话设置中用摘要继续新话题。')
+        }
+        return createThread()
+      }) : await createThread()
       active()
+      summary.models = readSessionModels(loaded)
+      summary.modes = sessionModes(loaded)
       // Only follow the desktop preference for new, unpinned WorkBuddy sessions.
       const preferred = input.engineId === 'workbuddy' && !saved && !input.modelId ? toolConfigModel('workbuddy')?.modelId : undefined
       const selected = input.modelId ?? summary.models?.availableModels.find(model => model.id === preferred)?.id
@@ -379,6 +411,11 @@ export class EngineHost {
       // MCP 生成可能在 abort 后才完成；再次撤销，覆盖后生成的临时 token。
       if (alreadyClosed && preparingMcp) {
         try { this.options.onSessionClosed?.(id) } catch { /* 清理不可覆盖原始失败 */ }
+      }
+      if (input.engineId === 'trae' && error instanceof RpcRemoteError && error.code === -32000 && /authentication required/iu.test(error.message)) {
+        throw new Error(this.options.traeLogin
+          ? 'TRAE CLI 未登录。请先登录 TRAE 国内版或国际版，再重试。也可运行 traecli login。'
+          : '请先在引擎所在的电脑上运行 traecli login，然后重试。')
       }
       throw error
     } finally { signal?.removeEventListener('abort', abort); this.startingIds.delete(id) }
@@ -514,7 +551,7 @@ export class EngineHost {
     return true
   }
   /** Runtime shutdown stops processes while preserving journals and recovery metadata. */
-  closeAll(): void { this.shutdownGeneration++; for (const live of [...this.sessions.values()]) this.dispose(live, 'cancelled'); this.options.onClose?.() }
+  closeAll(): void { this.shutdownGeneration++; this.roomUsage.close(); for (const live of [...this.sessions.values()]) this.dispose(live, 'cancelled'); this.options.onClose?.() }
 
   private dispose(live: Live, reason: 'completed' | 'cancelled' | 'failed' | 'terminated'): void {
     if (live.summary.state === 'closed') return
@@ -546,19 +583,24 @@ export class EngineHost {
     return live
   }
 
-  private open(engineId: string, cwd: string): { rpc: JsonRpcConnection } {
+  private resolve(engineId: string): ResolvedEngine {
     const resolved = this.options.registry.resolve(engineId)
     if ('error' in resolved) throw new Error(resolved.error)
+    return resolved
+  }
+
+  private transport(resolved: ResolvedEngine, cwd: string): MessageTransport {
+    const engineId = resolved.definition.id
     // 工具自己配置里的模型选择键（如 cc-switch 写进 ~/.claude/settings.json 的 env 块）必须交给子进程：
     // Claude Code 的 ACP 适配器不读设置文件的 env 块，只认进程环境变量，缺了就会跑在旧模型上。
     const env = { ...engineEnv(resolved.definition, process.env, dirname(resolved.bin)), ...toolConfigEnv(engineId) }
     const spec: SpawnSpec = { bin: resolved.bin, args: resolved.args, cwd, env }
-    let transport: MessageTransport
-    if (this.options.connect) transport = this.options.connect(resolved, spec)
-    else {
-      const raw = spawnStdioTransport(spec, this.options.spawner)
-      transport = resolved.definition.protocol === 'codex-app-server' ? bridgeCodexToAcp(raw) : raw
-    }
+    return this.options.connect ? this.options.connect(resolved, spec) : spawnStdioTransport(spec, this.options.spawner)
+  }
+
+  private open(resolved: ResolvedEngine, cwd: string): { rpc: JsonRpcConnection } {
+    const raw = this.transport(resolved, cwd)
+    const transport = !this.options.connect && resolved.definition.protocol === 'codex-app-server' ? bridgeCodexToAcp(raw) : raw
     return { rpc: new JsonRpcConnection(transport) }
   }
 

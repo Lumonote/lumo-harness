@@ -29,10 +29,11 @@ import { validModelId } from './session-models.ts'
 import { toolConfigModel } from './tool-config-model.ts'
 import { ENGINE_ID } from './registry.ts'
 import { handleRoleRoomRoute } from './role-room-routes.ts'
+import { RoomError } from './role-room-model.ts'
 import type { RoleRooms } from './role-rooms.ts'
 import { loadProjectRules, projectRulesPrompt } from './project-practice-rules.ts'
 import { workflowSessions } from './project-workflow-model.ts'
-import { handleCliInstallRoute } from './cli-install-routes.ts'
+import { handleCliInstallRoute, localCliRequest } from './cli-install-routes.ts'
 import type { ManagedCliTools } from './managed-cli.ts'
 
 export type { SessionScope as AcpIdentity } from './session-scope.ts'
@@ -96,6 +97,21 @@ export async function handleAcpRoute(req: IncomingMessage, res: ServerResponse, 
   }
 
   if (handleCliInstallRoute(req, res, sub, input, deps.cli)) return true
+  // The native terminal controller owns the PTY. Only resolve known CLI
+  // entry points here. No command text, arguments or environment from HTTP.
+  if (sub === '/terminal-tools') {
+    if (!localCliRequest(req)) { json(res, 403, { error: '仅限本机工作台使用终端。' }); return true }
+    if (method === 'GET') { json(res, 200, { tools: process.platform === 'win32' ? [] : host.terminalTools() }); return true }
+    if (method !== 'POST' || !req.headers['content-type']?.startsWith('application/json')
+      || typeof input.engineId !== 'string' || Object.keys(input).length !== 1 || process.platform === 'win32') {
+      json(res, 400, { error: '请选择可交互的本机工具。' })
+      return true
+    }
+    const tool = host.interactiveCli(input.engineId)
+    if (!tool) json(res, 404, { error: '本机找不到此工具的交互入口，请先在工具与模型中安装。' })
+    else json(res, 200, { bin: tool.bin, args: tool.args, path: tool.env.PATH })
+    return true
+  }
 
   if (sub === '/attachments' && method === 'POST') {
     if (!deps.attachments) { json(res, 503, { error: '附件服务未启用' }); return true }
@@ -123,6 +139,19 @@ export async function handleAcpRoute(req: IncomingMessage, res: ServerResponse, 
         'content-disposition': `${/^image\/(png|jpeg|webp|gif)$/u.test(file.mimeType) ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(file.name)}` })
       res.end(bytes)
     } catch { json(res, 404, { error: '附件不存在或不可访问' }) }
+    return true
+  }
+  const usageRoute = /^\/rooms\/([A-Za-z0-9_-]{1,80})\/usage$/u.exec(sub)
+  if (usageRoute && method === 'GET') {
+    if (!localCliRequest(req)) { json(res, 403, { error: '账户用量仅允许本机同源页面访问' }); return true }
+    if (!deps.rooms) { json(res, 501, { error: '角色协作未启用' }); return true }
+    try {
+      const room = deps.rooms.view(usageRoute[1]!, identity)
+      const usage = await whileConnected(res, signal => host.roomUsage.read(room.roles.map(role => role.engineId), signal))
+      json(res, 200, usage)
+    } catch (error) {
+      if (!res.destroyed) json(res, error instanceof RoomError ? error.status : 503, { error: error instanceof RoomError ? error.message : '暂时无法读取用量' })
+    }
     return true
   }
   const toolsRoute = /^\/(sessions|rooms)\/([A-Za-z0-9_-]{1,80})\/tools$/u.exec(sub)
@@ -157,7 +186,12 @@ export async function handleAcpRoute(req: IncomingMessage, res: ServerResponse, 
   }
   if (await handleRoleRoomRoute(sub, method, input, identity, deps.rooms, res, req.url, req.headers?.['last-event-id'])) return true
   if (method === 'GET' && sub === '/engines') {
-    try { await host.refreshAdapters(); json(res, 200, { engines: host.probeStatic() }) }
+    try {
+      await host.refreshAdapters()
+      const cli = localCliRequest(req) ? deps.cli : undefined
+      const engines = host.probeStatic().map(engine => cli ? { ...engine, managedInstall: cli.canInstall(engine.id) } : engine)
+      json(res, 200, { engines })
+    }
     catch (error) { json(res, 503, { error: error instanceof Error ? error.message : '引擎目录不可用' }) }
     return true
   }
@@ -212,7 +246,13 @@ export async function handleAcpRoute(req: IncomingMessage, res: ServerResponse, 
     if (action !== 'attach' && deps.rooms?.sessionOwner(id, identity)) { json(res, 409, { error: '此会话属于 Agent 群组，请从群组操作成员、模型与回合' }); return true }
     if (action === 'attach' || action === 'resume') {
       try {
-        const session = action === 'resume' ? await whileConnected(res, signal => host.resume(id, identity, signal)) : host.get(id, identity)
+        // A different window may have resumed this record since it was opened.
+        const current = action === 'attach' || input.ifDetached === true ? host.get(id, identity) : undefined
+        if (action === 'resume' && input.ifDetached === true && current?.archived) {
+          json(res, 409, { error: '请先取消归档再继续对话' }); return true
+        }
+        const session = action === 'resume' && (!current || current.historyOnly)
+          ? await whileConnected(res, signal => host.resume(id, identity, signal)) : current
         if (!session || session.state === 'starting') { json(res, 409, { error: '会话不可连接，请刷新列表' }); return true }
         json(res, 200, { session: withRoom(session) })
       } catch (error) { json(res, 422, { error: error instanceof Error ? error.message : String(error) }) }

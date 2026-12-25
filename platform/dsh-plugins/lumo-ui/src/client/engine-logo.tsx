@@ -16,7 +16,7 @@ const tileLabel = (id: string): string => id.split(/[-._]/u).filter(Boolean).sli
 
 /** Decorative: the adjacent engine or Agent name supplies the accessible label. */
 export const EngineLogo = ({ engineId, small = false }: { engineId: string; small?: boolean }) => {
-  const brand = engineId === 'codex-acp' ? 'codex' : engineId === 'deepseek-harness' ? 'deepseek' : engineId
+  const brand = engineId === 'codex-acp' ? 'codex' : engineId === 'deepseek-harness' ? 'deepseek' : engineId === 'claude-desktop' ? 'claude-code' : engineId
   const logo = Object.hasOwn(LOGOS, brand) ? LOGOS[brand] : undefined
   return <span className={`lumo-engine-logo${small ? ' lumo-engine-logo-small' : ''}`} data-engine-logo={logo || brand === 'deepseek' ? brand : 'tile'} aria-hidden="true">
     {brand === 'deepseek' ? <FishLogo /> : logo ? logo.monochrome

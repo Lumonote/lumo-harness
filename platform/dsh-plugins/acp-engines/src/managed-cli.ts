@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { CLI_RECIPES, CLI_VERSION, RELEASE_ID, type CliInstallation, type CliInstallJob, type CliToolView } from './cli-install-catalog.ts'
+import { CLI_RECIPES, CLI_VERSION, LEGACY_DSH, RELEASE_ID, type CliInstallation, type CliInstallJob, type CliToolView } from './cli-install-catalog.ts'
 import { installCli, installedCommand, type CliCommand, type CliInstaller } from './cli-install-runner.ts'
 
 interface State { version: 1; installation?: CliInstallation; job?: CliInstallJob }
@@ -23,11 +23,14 @@ export class ManagedCliTools {
   constructor(root: string, private readonly options: { install?: CliInstaller; freeSpace?: (path: string) => number; platform?: NodeJS.Platform } = {}) {
     this.root = resolve(root)
   }
-  private recipe(id: string) { return CLI_RECIPES.find(recipe => recipe.engineId === id) }
+  private recipe(id: string) { return id === LEGACY_DSH.engineId ? LEGACY_DSH : CLI_RECIPES.find(recipe => recipe.engineId === id) }
+  canInstall(id: string): boolean { return this.supported(id) === undefined }
   private supported(id: string): string | undefined {
+    if (id === LEGACY_DSH.engineId) return 'Lumo 普通对话已内置 DeepSeek Harness，无需安装。'
     const recipe = this.recipe(id), platform = this.options.platform ?? process.platform
     if (!recipe) return id === 'workbuddy' ? 'WorkBuddy 随桌面应用提供；安装应用后重新检测。' : '此工具尚未提供受管在线安装方式；可检测本机已有 CLI。'
     if (recipe.method === 'trae' && !['darwin', 'linux'].includes(platform)) return 'TRAE 在线安装目前支持 macOS 和 Linux。'
+    if ((id === 'grok-build' || id === 'antigravity') && (!['darwin', 'linux', 'win32'].includes(platform) || !['arm64', 'x64'].includes(process.arch))) return '在线安装支持 macOS、Linux 和 Windows 的 x64 或 ARM64 版本。'
     return undefined
   }
   private directory(id: string, releaseId: string): string { return join(this.root, id, 'releases', releaseId) }
@@ -66,7 +69,8 @@ export class ManagedCliTools {
   view(id: string): CliToolView {
     const recipe = this.recipe(id), reason = this.supported(id), state = this.state(id), command = this.resolve(id)
     return { engineId: id, supported: !reason, ...(reason ? { reason } : {}), directory: join(this.root, id),
-      source: recipe?.method === 'npm' ? `npm · ${recipe.packageName}` : recipe?.method === 'trae' ? 'TRAE 官方安装器' : '本机程序',
+      source: recipe?.method === 'npm' ? `npm · ${recipe.packageName}` : recipe?.method === 'trae' ? 'TRAE 官方安装器' : recipe?.method === 'antigravity' ? 'Google 官方发行版' : '本机程序',
+      ...(recipe?.method === 'antigravity' ? { latestOnly: true } : {}),
       ...(state.installation ? { installation: { ...state.installation } } : {}), ...(state.job ? { job: { ...state.job } } : {}),
       ...(command && !('error' in command) ? { executable: command.bin } : {}),
     }
@@ -92,6 +96,7 @@ export class ManagedCliTools {
     if (this.disposed) throw new Error('运行时正在关闭')
     const recipe = this.recipe(id), reason = this.supported(id)
     if (!recipe || reason) throw new Error(reason ?? '不支持此工具的在线安装')
+    if (recipe.method === 'antigravity' && input.version !== 'latest') throw new TypeError('Antigravity 仅支持安装最新版本')
     if (!RELEASE_ID.test(input.requestId) || !CLI_VERSION.test(input.version) || !['install', 'reinstall'].includes(input.action)) throw new TypeError('安装请求或版本无效')
     const state = this.state(id)
     if (state.job?.id === input.requestId) {

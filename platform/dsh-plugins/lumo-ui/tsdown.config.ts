@@ -27,11 +27,17 @@ const browser = {
   alias: { exceljs: createRequire(import.meta.url).resolve('exceljs/dist/exceljs.min.js'), fflate: createRequire(import.meta.url).resolve('fflate/browser') },
   define: { 'import.meta.env': '{"DEV":false}' },
   deps: {
-    alwaysBundle: [/^@docx-editor\.dev\//u, /^(?:exceljs|dompurify|marked|fflate)(?:\/|$)/u],
+    alwaysBundle: [/^@xterm\//u, /^@docx-editor\.dev\//u, /^(?:exceljs|dompurify|marked|fflate)(?:\/|$)/u],
     neverBundle: [/^react(?:\/|$)/u, /^react-dom(?:\/|$)/u, /^@deepseek-ai\/dsh-client-ui-primitives$/u, /^@deepseek-ai\/dsh-client-ui-renderer(\/|$)/u, /^@deepseek-ai\/dsh-client-ui-theme(\/|$)/u,
       /^@deepseek-ai\/dsh-client-ui-sidebar-documentpreview\/client$/u],
   },
   plugins: [cssPlugin, {
+    name: 'lumo-terminal-esm',
+    resolveId(source: string) {
+      // Avoid shipping the larger UMD runtime alongside the lazy terminal view.
+      if (source === '@xterm/xterm') return createRequire(import.meta.url).resolve('@xterm/xterm/lib/xterm.mjs')
+    },
+  }, {
     name: 'lumo-word-shaper',
     resolveDynamicImport(source: string, importer: string) {
       // The upstream font shaper is an async ESM module. Keep its native import

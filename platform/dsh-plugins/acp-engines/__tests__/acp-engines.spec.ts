@@ -76,12 +76,16 @@ describe('registry', () => {
     ['qoder', 'qoder', ['--acp']], ['zcode', 'zcode-acp-server', []],
     ['kimi-code', 'kimi', ['acp']], ['kilo', 'kilo', ['acp']],
     ['muse', 'muse', ['acp']],
-    ['deepseek-harness', 'dsh', ['--profile', 'acp']],
     ['grok-build', 'grok', ['agent', 'stdio']], ['minimax-code', 'mcode', ['acp']],
   ] as const)('connects the installed %s tool through its ACP entry', (id, bin, args) => {
     const registry = new EngineRegistry(BUILTIN_ENGINES, new Set(), { pathEnv: '', home: '/nonexistent', isExecutable: path => path === `/opt/homebrew/bin/${bin}` })
     expect(registry.resolve(id)).toMatchObject({ bin: `/opt/homebrew/bin/${bin}`, args: [...args], definition: { protocol: 'acp' } })
     expect(registry.probeStatic().find(engine => engine.id === id)).toMatchObject({ available: true, launchKind: 'installed', homepage: expect.stringMatching(/^https:\/\//u) })
+  })
+  it('keeps legacy DSH sessions resolvable without offering a second copy of the host engine', () => {
+    const registry = new EngineRegistry(BUILTIN_ENGINES, new Set(), { isExecutable: path => path.endsWith('/dsh') })
+    expect(registry.resolve('deepseek-harness')).toMatchObject({ args: ['--profile', 'acp'] })
+    expect(registry.probeStatic().some(engine => engine.id === 'deepseek-harness')).toBe(false)
   })
   it('keeps uninstalled ZCode and Qoder visible and identifies the community adapter', () => {
     const registry = new EngineRegistry(BUILTIN_ENGINES, new Set(), { isExecutable: () => false })

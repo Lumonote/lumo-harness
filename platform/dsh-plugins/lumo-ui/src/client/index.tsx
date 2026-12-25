@@ -15,7 +15,7 @@ import { installEnvironmentConnection, type EnvironmentConnection } from './envi
 import { EnvironmentEntry } from './environment-panel.tsx'
 import type { Surface, DeploymentState } from './surface-types.ts'
 import { ApiError, api } from './api.ts'
-import { surfaceMeta, availableSurfaces, navigationSurfaces, OPEN_EVENT, CLOSE_EVENT, querySurface, setQuerySurface, openSurface, allowWorkbenchNavigation } from './surface-navigation.ts'
+import { surfaceMeta, availableSurfaces, navigationSurfaces, OPEN_EVENT, TASK_SOURCES_EVENT, CLOSE_EVENT, querySurface, setQuerySurface, openSurface, allowWorkbenchNavigation } from './surface-navigation.ts'
 import { Glyph, WorkbenchRail, ClickSpark, Empty } from './surface-shell.tsx'
 import { useFocusTrap } from './focus-trap.ts'
 import { SettingsManagement } from './settings-management.tsx'
@@ -210,7 +210,7 @@ export function LumoOverlay(_props: OverlayProps) {
   // now an on-demand operations workbench rather than a full-screen takeover.
   const [surface, setSurface] = useState<Surface | null>(() => querySurface())
   const [commandOpen, setCommandOpen] = useState(false)
-  const [desktopTasks, setDesktopTasks] = useState(false)
+  const [desktopTasks, setDesktopTasks] = useState<false | 'local' | 'sources'>(false)
   const openerRef = useRef<HTMLElement | null>(null)
   const openedRef = useRef(surface !== null)
   const captureOpener = () => {
@@ -238,16 +238,21 @@ export function LumoOverlay(_props: OverlayProps) {
       } else if (event.key === 'Escape') { if (commandOpen) setCommandOpen(false); else closeWorkbench() }
     }
     window.addEventListener(OPEN_EVENT, open); window.addEventListener(CLOSE_EVENT, closeWorkbench); window.addEventListener('keydown', key)
+    const openSources = () => {
+      if (!allowWorkbenchNavigation()) return
+      captureOpener(); setCommandOpen(false); setDesktopTasks('sources')
+    }
+    window.addEventListener(TASK_SOURCES_EVENT, openSources)
     const stopPetSurface = registerDesktopPetSurface(window, target => {
       if (!window.dispatchEvent(new CustomEvent(CLOSE_EVENT, { cancelable: true }))) return
-      if (target === 'tasks') { captureOpener(); setCommandOpen(false); setDesktopTasks(true) }
+      if (target === 'tasks') { captureOpener(); setCommandOpen(false); setDesktopTasks('local') }
     })
-    return () => { stopPetSurface(); window.removeEventListener(OPEN_EVENT, open); window.removeEventListener(CLOSE_EVENT, closeWorkbench); window.removeEventListener('keydown', key) }
+    return () => { stopPetSurface(); window.removeEventListener(TASK_SOURCES_EVENT, openSources); window.removeEventListener(OPEN_EVENT, open); window.removeEventListener(CLOSE_EVENT, closeWorkbench); window.removeEventListener('keydown', key) }
   }, [commandOpen])
   const close = () => { if (allowWorkbenchNavigation()) { setSurface(null); setQuerySurface(null) } }
   const select = (next: Surface) => { if (allowWorkbenchNavigation()) { setSurface(next); setQuerySurface(next) } }
   const toggleCommand = () => setCommandOpen(current => !current)
-  return <ClickSpark>{desktopTasks ? <DesktopPetTasks onClose={() => window.dispatchEvent(new CustomEvent(CLOSE_EVENT))} /> : surface === null ? null : <Workbench surface={surface} close={close} select={select} commandOpen={commandOpen} toggleCommand={toggleCommand} />}</ClickSpark>
+  return <ClickSpark>{desktopTasks ? <DesktopPetTasks key={desktopTasks} initialSources={desktopTasks === 'sources'} onClose={() => window.dispatchEvent(new CustomEvent(CLOSE_EVENT))} /> : surface === null ? null : <Workbench surface={surface} close={close} select={select} commandOpen={commandOpen} toggleCommand={toggleCommand} />}</ClickSpark>
 }
 
 /** 原生 `/` 触发源的最小结构投影；同样不把 ui-input-trigger 的源码项目拉进本包。 */

@@ -4,7 +4,7 @@ import { removeConversationDraft, readDraft, useConversationDraft, writeDraft } 
 import type { PromptContext } from '../../../acp-engines/src/prompt-context.ts'
 import type { ChatAttachment } from '../../../acp-engines/src/chat-attachments.ts'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { acpCall, historyNotice, mergeHistory, reduceTranscript, replayTranscript, scopeKey, type HistoryEvent, type AskView, type SessionIdentity, type SessionView, type TranscriptItem } from './acp-session-state.ts'
+import { acpCall, canWriteSession, historyNotice, mergeHistory, reduceTranscript, replayTranscript, scopeKey, type HistoryEvent, type AskView, type SessionIdentity, type SessionView, type TranscriptItem } from './acp-session-state.ts'
 
 const errorText = (e: unknown) => e instanceof Error ? e.message : String(e)
 const post = (body: unknown = {}, signal?: AbortSignal): RequestInit => ({ method: 'POST', body: JSON.stringify(body), ...(signal ? { signal } : {}) })
@@ -87,7 +87,7 @@ export function useAcpSession(identityKey: string, onIdentity?: (key: string) =>
     const epoch = generation.current; const id = session.id
     const events = new EventSource(`/lumo/api/acp/sessions/${id}/events?after=${seq.current}`)
     source.current = events
-    const current = () => alive.current && generation.current === epoch && selected.current?.id === id
+    const current = () => alive.current && generation.current === epoch && selected.current?.id === id && source.current === events
     events.addEventListener('session', (raw: MessageEvent) => {
       if (!current() || !/^\d+$/u.test(raw.lastEventId)) return
       const next = Number(raw.lastEventId)
@@ -107,7 +107,11 @@ export function useAcpSession(identityKey: string, onIdentity?: (key: string) =>
         if (event.type === 'turn.started') setRunning(true)
         if (event.type === 'turn.ended') setRunning(false)
         if (event.type === 'permission.ask' || event.type === 'permission.resolved') void refreshAsks(epoch, id)
-        if (event.type === 'session.closed' && selected.current) { selected.current = { ...selected.current, state: 'closed', historyOnly: true }; setSession(selected.current); setRunning(false); refreshConversationCatalog(); void refresh() }
+        if (event.type === 'session.closed' && selected.current) {
+          const state = selected.current.capabilities?.loadSession ? 'detached' : 'closed'
+          selected.current = { ...selected.current, state, historyOnly: true }
+          setSession(selected.current); setRunning(false); setAsks([]); refreshConversationCatalog(); void refresh()
+        }
       } catch { setError('会话事件无法解析，请重新连接') }
     })
     events.addEventListener('reset', (raw: MessageEvent) => {
@@ -173,18 +177,47 @@ export function useAcpSession(identityKey: string, onIdentity?: (key: string) =>
     if (!ready || scopeKey(entry) !== identity.current || selected.current?.id === entry.id) return
     return connect(`/lumo/api/acp/sessions/${entry.id}/attach`, {}, entry.id)
   }
+  // Browsing history must not start a CLI. Restore in place on the first
+  // explicit action, keeping the draft, loaded pages and event cursor intact.
+  const resume = async (entry: SessionView, controller: AbortController) => {
+    const epoch = generation.current
+    source.current?.close(); source.current = undefined
+    setBusy(true); setConnection('正在恢复会话…')
+    try {
+      const { session: restored } = await acpCall<{ session: SessionView }>(
+        `/lumo/api/acp/sessions/${entry.id}/resume`, post({ ifDetached: true }, controller.signal))
+      if (controller.signal.aborted || !alive.current || epoch !== generation.current || selected.current?.id !== entry.id) return false
+      if (restored.id !== entry.id || scopeKey(restored) !== identity.current || restored.engineId !== entry.engineId
+        || restored.cwd !== entry.cwd || restored.state !== 'idle' || !canWriteSession(restored)) {
+        throw new Error('原会话尚未就绪，请重新打开后再试。')
+      }
+      selected.current = restored; setSession(restored)
+      setStreamEpoch(value => value + 1)
+      refreshConversationCatalog(); void refresh()
+      return true
+    } finally {
+      if (alive.current && epoch === generation.current) { setBusy(false); setConnection('') }
+    }
+  }
   const action = async (kind: 'prompt' | 'cancel' | 'close' | 'release' | 'delete' | 'resume', entry = selected.current, attachments: ChatAttachment[] = [], context: PromptContext = {}) => {
     if (!entry || entry.room || scopeKey(entry) !== identity.current) return
-    if (kind === 'prompt' && (operation.current || selected.current?.id !== entry.id || running || (!text.trim() && !attachments.length && !context.skills?.length && !context.files?.length))) return false
+    if ((kind === 'prompt' || kind === 'resume') && (operation.current || selected.current?.id !== entry.id || running || entry.archived)) return false
+    if (kind === 'prompt' && (!canWriteSession(entry) || (!text.trim() && !attachments.length && !context.skills?.length && !context.files?.length))) return false
     const signature = JSON.stringify([text, attachments.map(file => file.id), context])
     const prior = readDraft<{signature: string; id: string} | null>(draftKey, 'request', null)
     const request = prior?.signature === signature ? prior : { signature, id: crypto.randomUUID() }
     if (kind === 'prompt') writeDraft(draftKey, 'request', request)
     const epoch = generation.current; setError(undefined)
     const controller = new AbortController()
-    if (kind === 'prompt') { operation.current = controller; pendingPrompt.current = controller; setRunning(true) }
+    if (kind === 'prompt' || kind === 'resume') operation.current = controller
     if (kind === 'cancel' && selected.current?.id === entry.id) { pendingPrompt.current?.abort(); pendingPrompt.current = undefined }
     try {
+      if (kind === 'resume') return await resume(entry, controller)
+      if (kind === 'prompt') {
+        if (entry.state === 'detached' && !await resume(entry, controller)) return false
+        controller.signal.throwIfAborted()
+        pendingPrompt.current = controller; setRunning(true)
+      }
       await acpCall(`/lumo/api/acp/sessions/${entry.id}/${kind}`, post(kind === 'prompt' ? { text, clientMessageId: request.id, ...context, ...(attachments.length ? { attachments } : {}) } : {}, controller.signal))
       if (!alive.current || generation.current !== epoch) return
       if (kind === 'prompt' && controller.signal.aborted) return false
@@ -194,7 +227,7 @@ export function useAcpSession(identityKey: string, onIdentity?: (key: string) =>
         if (selected.current?.id === entry.id || pendingSessionId.current === entry.id) clear()
         refreshConversationCatalog(); void refresh()
       }
-      if (kind === 'release' || kind === 'close' || kind === 'resume') {
+      if (kind === 'release' || kind === 'close') {
         if (pendingSessionId.current === entry.id) clear()
         else if (selected.current?.id === entry.id) await connect(`/lumo/api/acp/sessions/${entry.id}/attach`, {}, entry.id)
         refreshConversationCatalog(); void refresh()
@@ -206,10 +239,13 @@ export function useAcpSession(identityKey: string, onIdentity?: (key: string) =>
   }
   const setModel = async (modelId: string) => {
     const entry = selected.current
-    if (!entry || entry.room || running || operation.current) return
+    if (!entry || !canWriteSession(entry) || running || operation.current) return
     const epoch = generation.current, controller = new AbortController()
     operation.current = controller; setBusy(true); setError(undefined)
     try {
+      if (entry.state === 'detached' && !await resume(entry, controller)) return
+      controller.signal.throwIfAborted()
+      setBusy(true)
       const result = await acpCall<{ session: SessionView }>(`/lumo/api/acp/sessions/${entry.id}/model`, post({ modelId }, controller.signal))
       if (!alive.current || generation.current !== epoch || scopeKey(result.session) !== identity.current) return
       selected.current = result.session; setSession(result.session); refreshConversationCatalog(); void refresh()

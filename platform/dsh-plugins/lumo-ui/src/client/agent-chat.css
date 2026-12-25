@@ -208,3 +208,14 @@
 .lumo-chat-image-preview > header a { flex: none; color: inherit; }
 .lumo-chat-image-preview > header button { display: grid; place-items: center; width: 28px; height: 28px; border: 0; background: none; color: inherit; cursor: pointer; }
 .lumo-chat-image-preview > img { display: block; max-width: 100%; max-height: 75vh; margin-inline: auto; object-fit: contain; }
+
+.lumo-history-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--lumo-muted);
+  font-size: 12px;
+  padding: 10px;
+}

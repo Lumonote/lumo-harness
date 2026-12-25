@@ -61,7 +61,7 @@ describe('project and recent conversation navigation', () => {
     await act(async () => done(Response.json({ identity, sessions })))
     expect(container.textContent).toBe('')
   })
-  it('opens detached history without starting an engine or sending a prompt', async () => {
+  it('lets users compose in detached history without starting an engine or sending a prompt', async () => {
     const entry = sessions[1]!
     vi.stubGlobal('EventSource', class { addEventListener() {} close() {} })
     const request = vi.fn(async (url: string) => Response.json(url.endsWith('/engines') ? { engines: [{ id: 'claude-code', label: 'Claude', available: true }] }
@@ -71,6 +71,6 @@ describe('project and recent conversation navigation', () => {
     expect(request.mock.calls.some(([url]) => url.endsWith('/latest/attach'))).toBe(true)
     expect(request.mock.calls.some(([url]) => url.endsWith('/prompt'))).toBe(false)
     expect(request.mock.calls.some(([url]) => url.endsWith('/resume'))).toBe(false)
-    expect(container.querySelector('[aria-label="发送给引擎"]')).toBeNull()
+    expect(container.querySelector<HTMLTextAreaElement>('[aria-label="发送给引擎"]')?.disabled).toBe(false)
   })
 })

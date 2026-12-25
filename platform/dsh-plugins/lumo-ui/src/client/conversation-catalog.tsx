@@ -15,7 +15,8 @@ import './conversation-catalog.css'
 
 import { CATALOG_CHANGED, refreshConversationCatalog, useCatalogSelection } from './conversation-events.ts'
 
-export function ConversationCatalog({ wide, expandSidebar, useSectionScroller }: {
+export function ConversationCatalog({ wide, expandSidebar, useSectionScroller, terminalDocked }: {
+  terminalDocked?: boolean
   wide: boolean; expandSidebar(): void; useSectionScroller?(): { bindScrollerRef: RefCallback<HTMLElement> }
 }) {
   const scroller = useSectionScroller?.()
@@ -104,6 +105,6 @@ export function ConversationCatalog({ wide, expandSidebar, useSectionScroller }:
     {native.more ? <small role="status">搜索结果较多，请缩小关键词范围。</small> : null}
     <AgentChatHistory native={native.entries} rooms={search.result?.rooms ?? external.rooms} sessions={search.result?.sessions ?? external.sessions} query={query} searched={!!search.result}
       projects={native.projects} openProject={id => source?.uiWorkspace.startSession(id)}
-      selected={native.activePanel === 'lumo-agents' ? selection.identity === external.identity ? selection.key : '' : native.activePanel === null ? `native:${native.entries.find(entry => entry.retainedBy?.mainView)?.id ?? ''}` : ''} disabled={false} openNative={openNative} openRoom={id => openAgentRoom(id, external.identity)} openSession={id => openAgentSession(id, external.identity)} manage={manage} />
+      selected={terminalDocked || native.activePanel === 'lumo-agents' ? selection.identity === external.identity ? selection.key : '' : native.activePanel === null ? `native:${native.entries.find(entry => entry.retainedBy?.mainView)?.id ?? ''}` : ''} disabled={false} openNative={openNative} openRoom={id => openAgentRoom(id, external.identity)} openSession={id => openAgentSession(id, external.identity)} manage={manage} />
   </section>
 }

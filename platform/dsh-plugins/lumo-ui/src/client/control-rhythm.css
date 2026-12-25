@@ -1,7 +1,7 @@
 /* Shared geometry for Lumo forms. Message renderers, the composer, swatches,
    navigational rows and native listboxes keep their own interaction sizes. */
 @media (pointer: coarse), (max-width: 600px) {
-  :root { --lumo-control-size: 44px; --lumo-control-type: 16px; }
+  :root { --lumo-control-size: 44px; --lumo-toolbar-size: 44px; --lumo-control-type: 16px; }
 }
 
 /* Resolve at the surface, below the host's theme boundary. A text field
@@ -232,6 +232,25 @@ body.lumo-native-agent-panel[data-ds-dark-theme] {
   }
   &:enabled:active { background:var(--ui-canvas); box-shadow:var(--ui-inset); }
   &:disabled { box-shadow:none; border-color:var(--ui-panel-edge); color:var(--lumo-muted); background:var(--ui-canvas); opacity:.72; }
+}
+/* Page actions stay level with the tabs. Keep the larger form controls
+   and the small buttons inside the expanded version list independent. */
+.lumo-surface :is(.lumo-workspace-toolbar, .lumo-skillhub-versions, .lumo-skillhub-mode-actions,
+    .lumo-skillhub-actions, .lumo-section-title, .lumo-section-title .lumo-surface-actions)
+    > button.lumo-button:not(.lumo-small, .lumo-quiet, .lumo-danger) {
+  box-sizing: border-box; min-height: var(--lumo-toolbar-size); max-width: 100%;
+  padding: 5px 11px; border-radius: var(--lumo-control-radius); box-shadow: none;
+  font-size: var(--lumo-fs-xs-13); font-weight: var(--lumo-fw-medium); line-height: 1.4;
+  &:not(.lumo-primary) {
+    background: var(--lumo-panel); border-color: var(--lumo-line); color: var(--lumo-muted);
+    &:enabled:hover, &[aria-expanded=true] { color: var(--lumo-ink); background: var(--lumo-panel-raised); border-color: var(--lumo-line-strong); box-shadow: none; }
+  }
+  &.lumo-primary { font-weight: var(--lumo-fw-semibold); }
+  &.lumo-refresh-directory { width: var(--lumo-toolbar-size); padding: 0; }
+}
+.lumo-skillhub-mode-actions .lumo-new-expert-button {
+  background: var(--lumo-mint); border-color: transparent;
+  &:enabled:hover { background: var(--lumo-accent-hover); border-color: transparent; }
 }
 .pm-work button.pm-primary:enabled, .lumo-sheet .lumo-button.lumo-danger:enabled {
   box-shadow:inset 0 1px 0 rgb(255 255 255 / 22%),0 2px 3px var(--ui-depth);

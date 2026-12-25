@@ -26,8 +26,8 @@ export const EngineModelPicker = ({ engineId, identity, available, cwd, setCwd, 
   const workBuddy = engineId === 'workbuddy'
   const config = workBuddy && catalog ? catalog.configModel : configModel
   const desktop = toolDefaultModelId(config)
-  const actual = workBuddy ? models?.currentModelId : undefined
-  const defaultLabel = actual ? `${actual === desktop ? '跟随 WorkBuddy' : '会话默认'} · ${actual}` : undefined
+  const actual = workBuddy || engineId === 'trae' ? models?.currentModelId : undefined
+  const defaultLabel = actual ? `${workBuddy && actual === desktop ? '跟随 WorkBuddy' : '会话默认'} · ${actual}` : undefined
   const request = useRef<AbortController | undefined>(undefined)
   const autoLoadAttempted = useRef(false)
   const element = useRef<HTMLDivElement>(null)
@@ -65,10 +65,10 @@ export const EngineModelPicker = ({ engineId, identity, available, cwd, setCwd, 
         : '。'}
     </p> : null}
     {!workBuddy && config ? <p className="lumo-muted">工具当前模型：<code>{desktop}</code>{modelId && toolModelDrifted(config, modelId) ? ' · 已固定其他模型，会覆盖工具当前选择' : ''}</p> : null}
-    {busy || modelId || models !== undefined ? <div className="lumo-model-actions">
+    {busy || error || modelId || models !== undefined ? <div className="lumo-model-actions">
       {busy ? <button type="button" onClick={reset}>取消读取模型</button> : null}
       {modelId ? <button type="button" disabled={disabled || busy} onClick={() => setModelId('')}>跟随工具当前模型</button> : null}
-      {models !== undefined && !busy ? <button type="button" disabled={disabled || !available} onClick={() => void inspect()}>重新读取模型</button> : null}
+      {(models !== undefined || error) && !busy ? <button type="button" disabled={disabled || !available} onClick={() => void inspect()}>重新读取模型</button> : null}
     </div> : null}
     {config || !sharedNotice ? <details className="lumo-model-help">
       <summary>{config ? '模型来源' : '连接说明'}</summary>

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react'
+import { fireEvent } from '@testing-library/react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AcpSessionPanel, AcpSessionSection } from '../src/client/acp-session-panel.tsx'
@@ -34,6 +35,70 @@ beforeEach(() => {
   localStorage.clear(); sessionStorage.clear(); container = document.createElement('div'); document.body.append(container); root = createRoot(container)
 })
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); Source.instances = []; vi.unstubAllGlobals() })
+
+describe('reopening Codex history from the project list', () => {
+  const saved = { ...session, engineId: 'codex', state: 'detached', historyOnly: true, capabilities: { loadSession: true } }
+  const active = { ...saved, state: 'idle', historyOnly: false }
+  const path = '/lumo/api/acp/sessions/s1'
+  const input = () => container.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给引擎"]')
+  async function open(entry: typeof session, resume?: () => Promise<Response>, readOnly = false) {
+    let current = entry
+    const request = setup({ sessions: [entry], override: (url, init) => {
+      if (url === '/lumo/api/acp/engines') return Promise.resolve(response({ engines: [{ id: 'codex', label: 'Codex', available: true }] }))
+      if (url === '/lumo/api/acp/sessions' && init?.method !== 'POST') return Promise.resolve(response({ identity, sessions: [current] }))
+      if (url === path + '/attach') return Promise.resolve(response({ session: current }))
+      if (url.startsWith(path + '/history?')) return Promise.resolve(response({ seq: 2, hasMore: false, events: [
+        { seq: 1, event: { type: 'message.chunk', sessionId: entry.id, role: 'agent', text: '前一轮回复' } },
+        { seq: 2, event: { type: 'session.closed', sessionId: entry.id, reason: 'cancelled' } },
+      ] }))
+      if (url === path + '/resume' && resume) return resume().then(result => { if (result.ok) current = active; return result })
+      if (url === path + '/prompt') return Promise.resolve(response({ ok: true }))
+      return undefined
+    } })
+    await act(async () => root.render(<AcpSessionPanel initialSessionId={entry.id} hideHistory readOnly={readOnly} />))
+    await act(async () => Source.instances[0]?.emit('hello', { session: entry, seq: 2 }))
+    expect(container.textContent).toContain('前一轮回复')
+    return () => request.mock.calls.filter(([url, init]) => init?.method === 'POST' && url !== path + '/attach')
+  }
+  it('waits for the first send, resumes the same session once and keeps the previous messages', async () => {
+    let finish!: (result: Response) => void
+    const posts = await open(saved, () => new Promise(resolve => { finish = resolve }))
+    expect(posts()).toEqual([])
+    expect(container.textContent).not.toContain('会话已关闭')
+    expect(input()?.disabled).toBe(false)
+    fireEvent.change(input()!, { target: { value: '继续' } })
+    const send = button('发送')
+    await act(async () => { send.click(); send.click() })
+    expect(posts().map(([url]) => url)).toEqual([path + '/resume'])
+    await act(async () => finish(response({ session: active })))
+    expect(posts().map(([url]) => url)).toEqual([path + '/resume', path + '/prompt'])
+    expect(JSON.parse(String(posts()[1]![1]?.body))).toMatchObject({ text: '继续' })
+    expect(container.textContent).toContain('前一轮回复')
+    expect(Source.instances.at(-1)?.closed).toBe(false)
+    await act(async () => Source.instances.at(-1)?.emit('session', { type: 'message.chunk', sessionId: saved.id, role: 'agent', text: '恢复后回复' }, '4'))
+    expect(container.textContent).toContain('恢复后回复')
+  })
+  it('keeps the unsent draft and does not prompt if recovery fails', async () => {
+    const posts = await open(saved, async () => response({ error: '引擎暂不可用' }, 422))
+    expect(input()?.disabled).toBe(false)
+    fireEvent.change(input()!, { target: { value: '保留草稿' } })
+    await act(async () => button('发送').click())
+    expect(posts().map(([url]) => url)).toEqual([path + '/resume'])
+    expect(container.textContent).toContain('前一轮回复')
+    expect(container.textContent).toContain('引擎暂不可用')
+    expect(input()?.value).toBe('保留草稿')
+    expect(button('发送').disabled).toBe(false)
+  })
+  it.each([
+    { name: 'group member', entry: { ...saved, room: { id: 'room', name: 'Team', roleId: 'role', roleName: 'Coder' } }, readOnly: true },
+    { name: 'archived', entry: { ...saved, archived: true }, readOnly: false },
+    { name: 'non-resumable', entry: { ...saved, state: 'closed', capabilities: { loadSession: false } }, readOnly: false },
+  ])('leaves $name history read-only', async ({ entry, readOnly }) => {
+    const posts = await open(entry, undefined, readOnly)
+    expect(input()).toBeNull()
+    expect(posts()).toEqual([])
+  })
+})
 
 describe('ACP session recovery controls', () => {
   it('switches models directly from the conversation composer', async () => {

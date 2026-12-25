@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { ManagedCliTools } from './managed-cli.ts'
 import { CLI_VERSION, RELEASE_ID } from './cli-install-catalog.ts'
 
-function localRequest(req: IncomingMessage): boolean {
+export function localCliRequest(req: IncomingMessage): boolean {
   if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket?.remoteAddress ?? '')) return false
   try {
     const protocol = (req.socket as { encrypted?: boolean }).encrypted ? 'https:' : 'http:'
@@ -21,7 +21,7 @@ export function handleCliInstallRoute(req: IncomingMessage, res: ServerResponse,
   if (!match) return false
   const json = (status: number, data: unknown) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(data)) }
   if (!cli) { json(501, { error: '本机 CLI 安装管理未启用' }); return true }
-  if (!localRequest(req)) { json(403, { error: 'CLI 安装管理仅允许本机同源页面访问' }); return true }
+  if (!localCliRequest(req)) { json(403, { error: 'CLI 安装管理仅允许本机同源页面访问' }); return true }
   const id = match[1]!, action = match[2]
   try {
     if (!action && req.method === 'GET') json(200, { tool: cli.view(id) })
