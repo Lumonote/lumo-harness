@@ -81,7 +81,7 @@ test('the desktop UI emits its type entrypoints and activates the copied browser
     const evidence = verifyWorkbenchClient(root)
     assert.ok(evidence.assets.bytes < 4_000_000)
     assert.ok(evidence.assets.gzipBytes < 1_000_000)
-    for (const page of ['library-word-editor', 'library-sheet-editor', 'knowledge-surface', 'market-surface', 'role-room-surface']) {
+    for (const page of ['library-word-editor', 'library-sheet-editor', 'knowledge-surface', 'market-surface', 'role-room-surface', 'inline-terminal-screen']) {
       assert.ok(evidence.assets.modules[page] > 0, 'Missing lazy module ' + page)
     }
     const assets = join(root, 'lib/ui-assets')
