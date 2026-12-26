@@ -1,12 +1,17 @@
-import { lazy, Suspense, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
+import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { useChatTerminal } from './chat-terminal.ts'
 import { emptyTerminals, type TerminalTabs } from './inline-terminal-tabs.ts'
 import { EngineLogo } from './engine-logo.tsx'
 import { ChatTerminalButton } from './chat-terminal-button.tsx'
 import { CloseIcon } from './chat-icons.tsx'
+import { lazySurface } from './lazy-surface.tsx'
+import type { InlineTerminalModel } from './inline-terminal-screen.tsx'
 import './inline-terminal-workspace.css'
 
-const Screen = lazy(() => import('./inline-terminal-screen.tsx').then(m => ({ default: m.InlineTerminalScreen })))
+const Screen = lazySurface<{ model: InlineTerminalModel; visible: boolean }>(
+  () => import('./inline-terminal-screen.tsx').then(m => m.InlineTerminalScreen),
+  { label: '本机终端' },
+)
 const idle = () => () => {}
 const empty = () => emptyTerminals
 
@@ -55,9 +60,7 @@ function TerminalPanel({ tabs, state }: { tabs: TerminalTabs; state: typeof empt
       {selected ? <ChatTerminalButton addTab cwd={selected.cwd} engineIds={selected.engineId ? [selected.engineId] : []} /> : null}
     </div>
     {state.tabs.map(tab => <div key={tab.id} className="lumo-terminal-page" hidden={tab.id !== state.selected}>
-      <Suspense fallback={<small role="status">正在连接本机终端…</small>}>
-        <Screen model={tab.model} visible={state.visible && tab.id === state.selected} />
-      </Suspense>
+      <Screen model={tab.model} visible={state.visible && tab.id === state.selected} />
     </div>)}
   </section>
 }
