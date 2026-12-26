@@ -1,6 +1,6 @@
 [package]
 name = "lumo-desktop"
-version = "2.0.0"
+version = "2.0.1"
 description = "Lumo local-first desktop workspace"
 authors = ["Lumo"]
 license = "MIT"
