@@ -27,15 +27,32 @@ function compare(a, b) {
   return 0
 }
 
-// Git tags alone can denote failed builds or drafts. Use only published assets.
+const installation = /\.(?:dmg|exe|tar\.gz)$/u
+
+// Some historical releases only published receipts. Their schemas still matter,
+// but neither a receipt nor GitHub's generated source archives can be installed.
 export function previousRelease(pages, tag) {
   const published = pages.flat().filter(item => item.draft === false)
   assert(!published.some(item => item.tag_name === tag), 'Published tags cannot be overwritten. Use a new patch tag.')
-  const release = published.filter(item => item.prerelease === false && stable.test(item.tag_name) && compare(item.tag_name, tag) < 0)
-    .sort((a, b) => compare(b.tag_name, a.tag_name))[0]
-  assert(release, 'No prior published stable release available for rollback')
+  const candidates = published.filter(item => item.prerelease === false && stable.test(item.tag_name) && compare(item.tag_name, tag) < 0)
+    .sort((a, b) => compare(b.tag_name, a.tag_name))
+  assert(candidates.length, 'No prior published stable release available for rollback')
+  const skippedTags = []
+  for (const release of candidates) {
+    assert(Array.isArray(release.assets), 'Missing rollback release inventory')
+    const assets = rollbackAssets(release.assets)
+    if (!assets.some(file => installation.test(file.name))) {
+      skippedTags.push(release.tag_name)
+      continue
+    }
+    return { tag: release.tag_name, assets, skippedTags }
+  }
+  assert.fail('No prior published stable release with installation artifacts: ' + skippedTags.join(', '))
+}
+
+function rollbackAssets(files) {
   const names = new Set()
-  const assets = release.assets.map(({ id, name, state, size, digest }) => {
+  return files.map(({ id, name, state, size, digest }) => {
     const key = assetKey(name)
     assert(!names.has(key) && state === 'uploaded', 'Duplicate or incomplete rollback artifact')
     names.add(key)
@@ -43,8 +60,14 @@ export function previousRelease(pages, tag) {
     assert.match(digest, /^sha256:[a-f0-9]{64}$/u, 'Prior artifact is missing a GitHub SHA-256 digest')
     return { id, name, bytes: size, sha256: digest.slice(7) }
   }).sort((a, b) => a.id - b.id)
-  assert(assets.some(file => /\.(?:dmg|exe|tar\.gz)$/u.test(file.name)), 'Rollback release has no installation artifacts')
-  return { tag: release.tag_name, assets }
+}
+
+export function recoveryPlans(previous, planFor = migrationPlan) {
+  // Preserve the binding between each rollback installer and its schema.
+  const plans = { drill: planFor(previous.tag) }
+  const latest = previous.skippedTags[0]
+  if (latest) plans.upgradeDrill = planFor(latest)
+  return plans
 }
 
 async function measure(path) {
@@ -64,7 +87,7 @@ export async function verifyPrevious(manifest, directory) {
   assert.equal(manifest.drill.previousTag, tag)
   assert.match(manifest.drill.previousCommit, /^[a-f0-9]{40}$/u)
   assert(compare(tag, manifest.tag) < 0 && assets.length > 0)
-  assert(assets.some(file => /\.(?:dmg|exe|tar\.gz)$/u.test(file.name)))
+  assert(assets.some(file => installation.test(file.name)))
   const names = new Set()
   for (const { name, bytes, sha256 } of assets) {
     const key = assetKey(name)
@@ -104,6 +127,7 @@ export async function verifyBackup(directory, shape) {
 }
 
 export function checkDrill(drill, plan) {
+  assert(drill, 'Missing release drill for ' + plan.previousTag)
   for (const [key, value] of Object.entries(plan)) assert.deepEqual(drill[key], value, 'Wrong release drill ' + key)
   assert.equal(drill.image, 'pgvector/pgvector:pg16')
   assert.match(drill.imageId, /^sha256:[a-f0-9]{64}$/u)
@@ -219,18 +243,26 @@ async function main([action, file, other, ...paths]) {
     verifyDraft(read(file), manifest, await Promise.all(['lumo-release.json', 'LUMO-SHA256SUMS'].map(measure)))
     return { verified: tag }
   }
-  const plan = migrationPlan(previous.tag)
-  assert.equal(plan.commit, process.env.GITHUB_SHA)
+  const plans = recoveryPlans(previous)
+  if (previous.skippedTags.length) {
+    console.log('Stable releases without installers: ' + previous.skippedTags.join(', ') + '. Rollback target: ' + previous.tag)
+  }
+  for (const plan of Object.values(plans)) assert.equal(plan.commit, process.env.GITHUB_SHA)
   if (action === 'rehearse' && !paths.length) {
-    const drill = await rehearse(plan)
-    checkDrill(drill, plan)
-    writeFileSync(other, JSON.stringify({ previous, drill }) + '\n', { flag: 'wx' })
-    return { previous: previous.tag, upgraded: plan.migrations.length, restored: plan.previousCount }
+    const evidence = { previous }
+    for (const [key, plan] of Object.entries(plans)) {
+      console.log('Rehearsing migrations and restore from ' + plan.previousTag)
+      evidence[key] = await rehearse(plan)
+      checkDrill(evidence[key], plan)
+    }
+    writeFileSync(other, JSON.stringify(evidence) + '\n', { flag: 'wx' })
+    return { previous: previous.tag, upgraded: plans.drill.migrations.length, restored: plans.drill.previousCount }
   }
   assert.equal(action, 'seal')
-  const { previous: retained, drill } = read(other)
-  assert.deepEqual(previous, retained, 'Previous release changed during this run')
-  checkDrill(drill, plan)
+  const evidence = read(other)
+  assert.deepEqual(previous, evidence.previous, 'Previous release changed during this run')
+  for (const [key, plan] of Object.entries(plans)) checkDrill(evidence[key], plan)
+  const plan = plans.drill
   const notes = execFileSync('bash', ['.github/scripts/release-notes.sh', pin.lumoVersion], { cwd: root, encoding: 'utf8' })
   const pkg = read(join(root, 'platform/package.json'))
   const inputs = ['platform/pnpm-lock.yaml', 'platform/desktop/Cargo.lock', 'platform/dsh-pin.json', 'platform/tools/release-drill-bootstrap.sql']
@@ -242,7 +274,7 @@ async function main([action, file, other, ...paths]) {
     schema: 'lumo-release/v1', tag, commit: plan.commit, repository: process.env.GITHUB_REPOSITORY,
     run: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT,
     upstream: { sha: pin.sha, tag: pin.tag }, node: process.version, packageManager: pkg.packageManager,
-    locked, toolchains, notes, previous, drill, assets,
+    locked, toolchains, notes, previous, drill: evidence.drill, upgradeDrill: evidence.upgradeDrill, assets,
   }
   writeFileSync('lumo-release.json', JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx' })
   const entries = [...assets, await measure('lumo-release.json')]

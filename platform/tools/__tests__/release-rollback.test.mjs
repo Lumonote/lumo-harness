@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
 import { migrationPlan } from '../release-drill.mjs'
-import { auditFiles, checkDrill, previousRelease, verifyBackup, verifyDraft, verifyPrevious } from '../release-rollback.mjs'
+import { auditFiles, checkDrill, previousRelease, recoveryPlans, verifyBackup, verifyDraft, verifyPrevious } from '../release-rollback.mjs'
 
 const hash = content => createHash('sha256').update(content).digest('hex')
 const identity = { tag: 'v1.10.0', commit: 'a'.repeat(40), upstream: 'b'.repeat(40) }
@@ -27,6 +27,30 @@ test('published stable is selected from all pages by numeric version and cannot 
   assert.throws(() => previousRelease([], identity.tag))
   for (const assets of [[], [asset, asset], [{ ...asset, state: 'open' }], [{ ...asset, name: '../evil' }], [{ ...asset, digest: null }]]) {
     assert.throws(() => previousRelease([[{ ...release, assets }]], identity.tag))
+  }
+})
+
+test('receipt-only and source-only releases keep their latest upgrade path without masquerading as rollback installers', () => {
+  const receipts = { ...release, tag_name: 'v1.2.3', assets: [{ ...asset, name: 'desktop.dmg.release.json' }] }
+  const empty = { ...release, tag_name: 'v1.2.2', assets: [] }
+  const older = { ...release, tag_name: 'v1.1.1' }
+  const draft = { ...release, tag_name: 'v2.0.0', draft: true }
+  const inventory = [[empty, older], [draft, receipts]]
+  const previous = previousRelease(inventory, 'v2.0.1')
+  assert.equal(previous.tag, older.tag_name)
+  assert.deepEqual(previous.skippedTags, ['v1.2.3', 'v1.2.2'])
+  assert.deepEqual(previous.assets.map(file => file.name), [asset.name])
+  const plan = previousTag => ({ previousTag })
+  assert.deepEqual(recoveryPlans(previous, plan), { drill: plan('v1.1.1'), upgradeDrill: plan('v1.2.3') })
+  assert.deepEqual(recoveryPlans(previousRelease([[older]], 'v2.0.1'), plan), { drill: plan('v1.1.1') })
+  assert.throws(() => previousRelease([[receipts, empty]], 'v2.0.1'), /no prior.*installation artifacts/iu)
+  assert.throws(() => checkDrill(undefined, plan('v1.2.3')), /Missing release drill for v1.2.3/u)
+})
+
+test('a valid older installer never masks a corrupt or incomplete newer inventory', () => {
+  for (const assets of [null, [asset, asset], [{ ...asset, state: 'open' }], [{ ...asset, digest: null }],
+    [{ ...asset, size: 0 }], [{ ...asset, name: '../evil.exe' }]]) {
+    assert.throws(() => previousRelease([[release], [{ ...release, tag_name: 'v1.9.9', assets }]], identity.tag))
   }
 })
 

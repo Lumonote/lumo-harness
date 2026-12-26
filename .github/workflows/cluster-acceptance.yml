@@ -71,6 +71,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: '1.25.x'
+          cache-dependency-path: 'platform/control-plane/**/go.sum'
       - name: Verify all upstream overlay anchors before image downloads
         run: node platform/dsh-overrides/check-compatibility.mjs deepseek-harness
       - name: Install and build test runtime
