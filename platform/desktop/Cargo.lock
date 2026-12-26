@@ -2300,7 +2300,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lumo-desktop"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "arboard",
  "base64 0.22.1",

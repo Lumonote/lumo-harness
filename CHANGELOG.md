@@ -5,6 +5,16 @@
 
 ## [未发布]
 
+## [2.0.1] - 2026-12-26
+
+本版包含 [v2.0.0 的工作台、终端和群组更新](https://github.com/Lumonote/lumo-harness/blob/v2.0.1/CHANGELOG.md#200---2026-12-26)。桌面用户升级前请保存终端任务并退出 Lumo。服务器用户请先备份，按[升级与回滚说明](https://github.com/Lumonote/lumo-harness/blob/v2.0.1/docs/release-rollback.md)执行迁移。
+
+- **发布与回退**　回退目标选用最近提供安装包的稳定版。遇到仅有元数据的版本，仍会验证最新稳定版的数据库升级和独立还原。校验和缺失或安装包上传不完整会阻止发布。
+- **PDF 预览**　沿用 DeepSeek Harness 的 PDF 状态和操作接口，兼容现有发布版和新版的页码、阅读位置与缩放处理。
+- **内嵌终端**　使用工作台的按需加载组件。加载失败时可以在当前页重试，打包时检查终端模块是否随应用发布。
+- **群组验收**　更新通讯录人数和工具进度的检查。运行中的工具显示摘要，点击可查看详情，失败项自动展开。
+- **集群验收**　根据控制面各模块的 Go 依赖清单恢复缓存。
+
 ## [2.0.0] - 2026-12-26
 
 本版汇总自 v1.2.3 以来的变更。Lumo 普通对话继续使用内置的 DeepSeek Harness，正式构建固定到 `dsh-v0.3.0-rc.4`。
@@ -563,7 +573,8 @@ README 补充 AI 定制服务与联系方式。
 - **lumo-ui**: 放大 SkillHub 市场字号与控件尺寸 (`c6d963d0`)
 - Initial commit (`41dbf440`)
 
-[2.0.0]: https://github.com/Lumonote/lumo-harness/releases/tag/v2.0.0
+[2.0.1]: https://github.com/Lumonote/lumo-harness/releases/tag/v2.0.1
+[2.0.0]: https://github.com/Lumonote/lumo-harness/tree/v2.0.0
 [1.2.3]: https://github.com/Lumonote/lumo-harness/releases/tag/v1.2.3
 [1.2.2]: https://github.com/Lumonote/lumo-harness/releases/tag/v1.2.2
 [1.2.1]: https://github.com/Lumonote/lumo-harness/releases/tag/v1.2.1
