@@ -1,365 +1,198 @@
-# Lumo Harness
-
-<div align="center">
-  <p><strong>基于 DeepSeek Harness 的本地工作台与多智能体协作平台</strong></p>
-  <p>本地单机 · 服务器单例 · 服务器集群</p>
-
-  <p>
-    <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?logo=opensourceinitiative&logoColor=white" alt="License: MIT"></a>
-    <a href="https://v2.tauri.app/"><img src="https://img.shields.io/badge/Tauri-2-FFC131?logo=tauri&logoColor=black" alt="Tauri 2"></a>
-    <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go&logoColor=white" alt="Go 1.25+"></a>
-    <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node-%5E22.19%20%7C%7C%20%3E%3D24-339933?logo=nodedotjs&logoColor=white" alt="Node ^22.19 || &gt;=24"></a>
-    <a href="https://www.docker.com/"><img src="https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white" alt="Docker Compose"></a>
-    <a href="https://kubernetes.io/"><img src="https://img.shields.io/badge/Kubernetes-Helm-326CE5?logo=kubernetes&logoColor=white" alt="Kubernetes + Helm"></a>
-    <a href="./.github/workflows/ci.yml"><img src="./docs/assets/badges/ci.svg" alt="CI"></a>
-    <a href="./.github/workflows/release.yml"><img src="./docs/assets/badges/release.svg" alt="Release"></a>
-  </p>
-</div>
-
 <p align="center">
-  <img src="./docs/guide/assets/promo/promo-2350x1000.png" alt="Lumo Harness：把「一切皆插件」的智能体内核装进一台电脑" width="100%">
+  <img src="./platform/desktop-assets/lumo-logo.png" width="76" alt="Lumo">
 </p>
 
-Lumo 把普通对话、本机命令行工具和多成员协作放在同一个工作台里。普通对话使用内置的 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)，无需另装。桌面版在本机保存数据，团队可用服务器单例或集群集中管理任务、权限和执行节点。
+<h1 align="center">Lumo Harness</h1>
 
-[下载桌面版](https://github.com/Lumonote/lumo-harness/releases) · [本地工作台指南](./docs/guide/local-agent-workbench.md) · [版本变化与升级说明](./CHANGELOG.md) · [服务器部署](./platform/deploy/README.md)
-
-| 我想做什么 | 在 Lumo 中打开 |
-| --- | --- |
-| 开始普通对话 | 侧栏的 **新会话** |
-| 在项目中使用 Codex、Claude Code 等工具 | **对话与群组 → 新建对话**，选择 **聊天** 或 **终端** |
-| 接着上次的工作 | 左侧 **项目** 或 **最近对话**，打开可恢复的记录，发送时重新连接 |
-| 让多个 Agent 协作 | **对话与群组 → 新建群组**，检查成员与首轮任务后发送 |
-| 从 GitHub、GitLab、Linear 或 Jira 引入工单 | **设置 → 管理工作台 → 项目与任务来源**，选择工单并写入草稿 |
-
-聊天和终端可以随时切换。聊天保留未发的草稿，终端保留仍在运行的进程。两者各自管理上下文，切换时不会自动把消息发给命令行工具。
-
-## 为什么使用 Lumo Harness
-
-- **上游独立维护**：dsh 作为独立依赖保留，平台插件和构建覆盖层位于 `platform/`；版本升级由固定提交与覆盖层兼容检查约束。
-- **三档同一引擎**：本地单机、服务器单例、服务器集群共用一套引擎与契约，差异只允许出现在装配层与部署清单——业务代码里没有 `if (standalone)`。
-- **能力即插件**：技能、专家包、插件市场、PPT、开放设计、知识库都以 Cordis 插件 / 技能分发，可单独装卸，单个插件崩溃不影响兄弟插件。
-- **本地优先**：单机版不启动任何网络中间件，状态只落本机 SQLite；缺失的能力显式返回 `CapabilityUnavailable`，不用别的东西静默模拟。
-- **可观测到上下文级**：Token、耗时、系统提示词 / 工具定义 / 注入内容各占多少都可查；可观测性本身也是一个插件。
-- **企业级控制面**：RBAC / OPA / Vault、注册表签名与灰度对账、连接器托管 OAuth、企业 OIDC、TOTP 与 Passkey、计量与双树预算。
-
-## 核心能力
-
-| 模块 | 能力 |
-| --- | --- |
-| 本地单机工作台 | Tauri 2 桌面壳 + 本机 DSH Web worker；SQLite 存储；不装配 PG / Redis / Nacos / MinIO / RocketMQ |
-| 技能市场 SkillHub | 技能与专家包分桶（办公 / 内容创作 / 开发编程 / AI Agent / 行业），入口是 `ctx.skills` seam 与渐进式披露的 `SKILL.md`，目录由脚本生成而非手写数组 |
-| 插件市场 | 界面内搜索、分类、一键安装；本质是把 `cordis.patch.yml` 以「insert 一行插件」叠进插件树，装完重启生效，另有收藏 / 已安装 / 任务管理与实时更新检查 |
-| 创造模式 | 一句话提需求改造工作台：先巡视注册表（服务、导航协议、webServer 接口），再端到端规划，随后改插件 / 加路由 / 加分页，改完即生效 |
-| PPT 生成 | 内容层 × 视觉层分离：agent 负责叙事，模板负责字体 / 配色 / 版式，模板本身是可替换提供方 |
-| 开放设计 | 从一句话生成**可编辑的设计结构**（布局、组件、信息层级），而不是静态图，可继续迭代 |
-| 知识库 | 图 + 向量双 seam（`ctx.knowledge.graph` / `ctx.knowledge.vector`），支持版本化来源、共享编辑与 realm 级隔离 |
-| 会话可观测 | Token / 耗时 / 上下文浏览器；历史、fork、resume 与审计全部从 append-only 的 SessionEvent 日志派生 |
-| 项目与协作 | 项目实体与成员角色、用量聚合、项目内制品 / 空间 / 自动化；用户自定义流程带 DAG 防环护栏与审核提升 |
-| 流程与自动化 | Go FlowEngine：DAG 拓扑执行、事件入口、持久 outbox；手动运行支持幂等去重、节点回执和断连后查询，结果未知时需核对外部操作后再决定是否重试 |
-| 注册表与分发 | 制品签名安装计划、依赖闭包、Stable 通道灰度与回滚；Provisioner 验签、对账并原子物化到节点 |
-| 治理与安全 | 组织 / 角色 / 部门与授权期限、技能授权、连接器凭证入 Vault、OPA 策略、企业 OIDC、TOTP、Passkey |
-| 计量与预算 | 计量收敛在 `ctx.llm` 单一截面；用户树与项目树同事务扣减，任一超限即拒 |
-| 集群调度 | Scheduler 支持 EDF 截止时间、加权公平队列、能力值匹配、硬反亲和与安全抢占 |
-| 跨节点协同 | Seam Proxy 把平台新增的能力 seam 网络可达；远程子智能体放置、`ctx.jobs` 跨节点取消、复制的会话日志 |
-
-本轮授权、运行恢复、跨设备同步和发布输入修复的覆盖范围、测试证据与待验收事项，见[审计修复与验收记录](docs/plans/2026-11-25-audit-reliability-fixes.md)。历史实施记录中的测试结果只对应当时版本。
-
-## AI 软件定制 · 智能体开发 · 业务自动化
-
-让 AI 接入你的业务，把重复工作交给自动化。
-
-面向个人、团队和企业，承接：
-
-- **AI 软件定制**：企业知识库、智能客服、数据分析、文档与报告生成、内部工作台。
-- **智能体开发**：业务助手、专业领域 Agent、多智能体协作、工具调用与企业系统集成。
-- **业务自动化**：数据采集与整理、表格处理、消息通知、流程审批、定时任务与跨系统联动。
-
-从需求梳理、方案设计到开发部署，围绕实际业务场景提供定制服务，可按需选择本地部署、私有化部署或云端运行。
-
-**合作咨询**：扫描下方微信二维码，添加时请备注「AI 定制 + 需求简述」。
-
+<p align="center"><strong>从本机对话、命令行工具到多智能体协作与项目交付</strong></p>
 <p align="center">
-  <img src="./docs/assets/wechat_contact_qr.png" width="300" alt="AI 软件定制、智能体开发与业务自动化合作咨询微信二维码">
+  <a href="https://github.com/Lumonote/lumo-harness/releases">下载桌面版</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="./docs/guide/README.md">图文操作手册</a> ·
+  <a href="./docs/guide/README.md#截图导览">截图导览</a> ·
+  <a href="./platform/deploy/README.md">部署与运维</a> ·
+  <a href="./CHANGELOG.md">版本记录</a>
+</p>
+<p align="center">
+  <a href="./LICENSE"><img src="./docs/assets/badges/license-mit.svg" alt="MIT License"></a>
+  <a href="./.github/workflows/ci.yml"><img src="./docs/assets/badges/ci.svg" alt="GitHub Actions CI 工作流"></a>
+  <a href="https://v2.tauri.app/"><img src="https://img.shields.io/badge/Tauri-2-FFC131?logo=tauri&logoColor=black" alt="Tauri 2"></a>
+  <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go&logoColor=white" alt="Go 1.25+"></a>
+  <a href="./platform/package.json"><img src="https://img.shields.io/badge/Node.js-24-417E38?logo=nodedotjs&logoColor=white" alt="Node.js 24 构建基线"></a>
 </p>
 
-## 产品一览
+Lumo 把内置的 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)、本机终端和 Codex、Claude Code 等工具放在同一个工作台里。个人可以在项目目录中对话、改代码、查资料、做演示。团队可以把群组草稿转成项目计划，分配给成员或 Agent，跟踪每次运行，审核文件和交付结果。
 
-以下推广图概览工作台与核心能力，点击图片可查看原图；真实运行截图见下方「界面与功能」。
+[![订单导出发布复核，左侧选择项目和历史，中间核对三位成员的回复，右侧管理工具与发言顺序](./docs/guide/assets/workbench/group.png)](./docs/guide/assets/workbench/group.png)
 
-[![工作台与上下文统计](./docs/guide/assets/ads/deepseek-harness-ad-01-workbench.png)](./docs/guide/assets/ads/deepseek-harness-ad-01-workbench.png)
+*图为 v2.0.1 工作台的「角色接力」。三位成员分别使用 Claude Code、Codex 和 Gemini CLI。截图来自当前源码在 Chromium 中渲染的界面，使用隔离演示数据。点击图片查看原图。*
 
-[![技能市场 / 插件市场](./docs/guide/assets/ads/deepseek-harness-ad-02-marketplace.png)](./docs/guide/assets/ads/deepseek-harness-ad-02-marketplace.png)
-
-[![PPT 与开放设计](./docs/guide/assets/ads/deepseek-harness-ad-03-ppt-design.png)](./docs/guide/assets/ads/deepseek-harness-ad-03-ppt-design.png)
-
-[![创造模式：一句话生成插件](./docs/guide/assets/ads/deepseek-harness-ad-04-creation-mode.png)](./docs/guide/assets/ads/deepseek-harness-ad-04-creation-mode.png)
-
-[![桌面架构拆解](./docs/guide/assets/ads/deepseek-harness-ad-05-architecture.png)](./docs/guide/assets/ads/deepseek-harness-ad-05-architecture.png)
-
-[![智能体能力与工作流程](./docs/guide/assets/ads/deepseek-harness-ad-06-agent-capabilities.png)](./docs/guide/assets/ads/deepseek-harness-ad-06-agent-capabilities.png)
-
-## 界面与功能
-
-以下截图取自本地单机版的真实运行态。截图中的技能 / 插件数量与版本是运行快照，以实际版本为准。
-
-### 工作台与会话
-
-| 界面 | 说明 |
-| --- | --- |
-| <img src="./docs/guide/assets/standalone-dsh/06b-session-workspace.jpg" alt="会话工作台" width="600"> | **会话工作台**：左侧是会话与轨道（对话、一次次工具调用与轨迹），右侧直接在浏览器里预览产物，底部是上下文、耗时与缓存命中率统计。 |
-| <img src="./docs/guide/assets/standalone-dsh/06-session-log.jpg" alt="会话日志与上下文" width="600"> | **上下文可观测**：系统提示词、工具定义、用户消息、注入内容各占多少一目了然。能看见上下文被怎么消耗，才谈得上压缩、瘦身，把它变成可靠的生产工具。 |
-
-### 技能市场与专家包
-
-| 界面 | 说明 |
-| --- | --- |
-| <img src="./docs/guide/assets/standalone-dsh/02-skill-market.jpg" alt="技能市场" width="600"> | **技能市场**：技能按办公 / 内容创作 / 开发编程 / AI Agent / 行业分桶，可查看、安装与更新。 |
-| <img src="./docs/guide/assets/standalone-dsh/03-expert-packs.jpg" alt="专家包" width="600"> | **专家包**：分层为 Skill → Expert（技能 + MCP + 知识 + Harness 配置）→ Expert Group。装一个专家包，本地 Agent 立刻获得该领域的技能组合。 |
-
-### 插件市场与更新
-
-| 界面 | 说明 |
-| --- | --- |
-| <img src="./docs/guide/assets/standalone-dsh/07-plugin-market.jpg" alt="插件市场" width="600"> | **插件市场**：界面内搜索、按分类筛选、点「安装」在线装插件；卡片显示作者、下载量与版本要求，并有收藏 / 已安装 / 任务管理。 |
-| <img src="./docs/guide/assets/standalone-dsh/08-update-check.jpg" alt="检查更新" width="600"> | **实时更新**：底座与已装插件都支持检查更新，列出版本号与更新说明，由你主动确认后升级，也可以先核对组件版本。 |
-
-### 创造模式与知识库
-
-| 界面 | 说明 |
-| --- | --- |
-| <img src="./docs/guide/assets/standalone-dsh/09-create-mode.jpg" alt="创造模式" width="600"> | **创造模式**：它不只「用」插件，还能「造」插件——巡视注册表 → 端到端规划 → 改插件 / 加路由 / 加分页，改完即生效；工具调用、思考链路与耗时全程可见。 |
-| <img src="./docs/guide/assets/standalone-dsh/09b-kb-viewer.jpg" alt="知识库工作台" width="600"> | **知识库工作台**：把库内文档做成可浏览、可阅读、可检索的本地工作台（总览 / 主题 / 文档 / 阅读 / 检索 / 配置）。 |
-
-### 生成 PPT 与开放设计
-
-| 界面 | 说明 |
-| --- | --- |
-| <img src="./docs/guide/assets/standalone-dsh/04-ppt-master.jpg" alt="PPT 生成" width="600"> | **PPT 生成**：同样的内容套不同模板会产出气质完全不同的结果；模板本身也是一种可替换提供方。 |
-| <img src="./docs/guide/assets/standalone-dsh/05-open-design.jpg" alt="开放设计" width="600"> | **开放设计**：界面原型 / 线框图 / 移动应用 / 品牌视觉 / 演示文稿 / 文档，生成的是可继续迭代的设计结构，而非静态图。 |
-
-### 设置与主题
-
-| 界面 | 说明 |
-| --- | --- |
-| <img src="./docs/guide/assets/standalone-dsh/01-settings.jpg" alt="设置与主题" width="600"> | **插件化前端**：皮肤、强调色、壁纸皆为可配置项。前端用 React + Vite，数据来自 Session 事件流投影，Slot 渲染器让单个插件崩溃不影响兄弟插件。 |
-
-更多推广图、高清原图与导览正文见 [`docs/guide/README.md`](./docs/guide/README.md)。
-
-## 架构
-
-```text
-Lumo Harness
-│
-├── 控制面 · 独立 Go 服务，可水平扩展
-│   ├── scheduler · registry · llm-gateway · connector-gateway
-│   ├── governance · usage-ledger · flows · projects · collaborator
-│   └── 中间件：Nacos（注册/配置）· RocketMQ（消息/A2A）· OPA · Vault
-│
-├── 数据面 · dsh 承载节点
-│   ├── 每个节点跑一份未修改的 dsh，并挂载平台新增的能力 seam provider
-│   └── 存储：PostgreSQL · Doris · Nebula · Milvus · MinIO · Redis
-│
-├── 协同面
-│   ├── 复制的 SessionEvent 日志：模型上下文 / 审计 / 跨节点状态的同一份真相
-│   └── 事件总线（RocketMQ A2A）· 异步挂起恢复 · 多端协作
-│
-└── 界面 · 不修改 dsh 源码
-    ├── 以 dsh.client 扩展机制挂载进 dsh 原生 AppFrame
-    │   └── 右下角「Lumo 运营面」：项目 · 权限 · 流程 · 连接器 · 集群 · 插件能力
-    └── 桌面单机形态：Tauri 2 壳 + 本机 DSH Web worker + SQLite（无任何中间件）
-```
-
-界面在 dsh 原生 AppFrame 内以 `dsh.client` 扩展机制挂载：右下角「Lumo 运营面」把项目、权限、流程、连接器、集群与插件能力收在同一个 DSH Web 页面里，不修改 `deepseek-harness/` 源码。
-
-三档形态的取舍是：**本地单机不启动任何网络中间件**；服务器单例把中间件收敛到单实例；服务器集群把自研服务多实例化，用于生产以及在本机调试分布式行为。
-
-> 完整设计（分层、硬规矩、安全模型、SLO、故障预案）见 [`docs/architecture.md`](./docs/architecture.md)——README 不重复设计结论。
-
-## 三档产品形态
-
-| 形态 | 载体 | 存储 | 中间件 | 适用范围 |
-| --- | --- | --- | --- | --- |
-| 本地单机 | Rust/Tauri 桌面包（`platform/desktop`） | SQLite | 无 | 个人工作台、本机 Agent、离线技能 |
-| 服务器单例 | Docker Compose（`platform/deploy/compose.standalone.yml`） | PostgreSQL | Redis / MinIO / RocketMQ / Nacos | 单服务器团队服务 |
-| 服务器集群 | Compose + Helm（`platform/deploy/compose.cluster.yml`、`helm/lumo-platform`） | PostgreSQL | Redis / MinIO / RocketMQ / Nacos | 跨用户委派、桌面节点、弹性调度 |
+在本地用浏览器打开 [docs/guide/index.html](./docs/guide/index.html) 可以翻阅全部 18 张截图和操作步骤。无需安装依赖或启动服务。
 
 ## 快速开始
 
-### 1. 下载安装包（推荐）
+### 在自己的电脑上使用
 
-在 [GitHub Releases](https://github.com/Lumonote/lumo-harness/releases) 选择有安装包的版本。macOS 根据芯片选择 Apple Silicon（arm64）或 Intel（x64）的 `.dmg`，打开后将 `Lumo.app` 拖入「应用程序」。Windows x64 使用 NSIS `.exe` 安装器。
+1. 在 [GitHub Releases](https://github.com/Lumonote/lumo-harness/releases) 选择有安装包的稳定版本。macOS 按芯片选 arm64 或 x64 的 DMG，Windows x64 选 NSIS 安装器。对照同版 `LUMO-SHA256SUMS` 和 `*.release.json` 检查文件与签名。Linux 另见[独立构建与验收](./docs/linux-desktop.md)。
+2. 安装并启动 Lumo，在 **环境与连接** 确认「本地单机」。按引导或在 **设置 → 模型** 配置自己的模型提供商和凭据，点 **新会话** 发送一条测试消息。安装包内置 DSH，无需另装 Docker。调用在线模型仍需网络和可用额度。
+3. 要操作项目，打开 **对话与群组 → 工具与模型**，完成外部工具安装和登录。点 **新建对话**，选 **聊天** 或 **终端**，核对项目文件夹。只想使用 Shell 时可直接选择 **本机 Shell**。
 
-下载后将安装包的 SHA-256 与同版 `LUMO-SHA256SUMS` 核对。`lumo-release.json` 记录发布清单，安装器旁的 `*.release.json` 记录签名状态。名称带 `unsigned` 的安装包未使用发行证书，详见[签名与发布说明](./docs/ci-release-contract.md)。
+[![智能体打开方式，在同一个项目中选择聊天或终端](./docs/guide/assets/workbench/chat-mode.png)](./docs/guide/assets/workbench/chat-mode.png)
 
-**升级前**先保存终端中的工作并退出 Lumo，备份系统应用数据目录中的 `lumo.sqlite`、`dsh/` 和 `runtime/`。macOS 默认目录为 `~/Library/Application Support/io.lumo.desktop/`。服务器升级另见[迁移与回滚](./docs/release-rollback.md)。
+**已有用户升级前**先保存编辑内容和终端任务结果，完全退出 Lumo，备份应用数据目录和项目文件。调试版与安装版可能使用相同数据目录。[桌面安装、备份和回退](./platform/desktop/README.md) · [第一次对话与工具配置](./docs/guide/local-agent-workbench.md)
 
-### 2. 从源码运行（本地单机）
+### 选择部署方式
 
-macOS 示例从仓库根目录开始。准备 Node `24.22.3`、上游 pnpm `11.28.5`、平台 pnpm `11.7.0`、Rust stable、Tauri CLI 2、Xcode、Go 和 uv。首次构建需要安装[桌面构建依赖](./platform/desktop/README.md)并准备[固定版本的上游源码](./docs/dsh-compat.md)。
+| 使用场景 | 形态 | 运行与存储 | 入口 |
+| --- | --- | --- | --- |
+| 个人对话、项目 CLI、群组协作 | 本地单机 `local` | Tauri 2、本机 DSH Web 进程、SQLite 与本机文件 | [桌面应用](./platform/desktop/README.md) |
+| 在一台服务器上管理成员、项目和流程 | 服务器单例 `standalone` | Compose、PostgreSQL、Redis、MinIO、RocketMQ、Nacos | [单例部署](./platform/deploy/README.md#部署与日常操作) |
+| 跨节点调度、设备接单、分布式协作 | 服务器集群 `cluster` | Compose 或 Helm，按拓扑部署控制面、执行节点和存储 | [集群部署](./platform/deploy/README.md#启动和验收) · [设备接入](./docs/desktop-devices.md) |
+
+**连接已有服务器**时，点 **环境与连接 → 切换到服务器模式**，添加服务器来源并 **登录并连接**。仅登录不会开放本机目录或自动接单。要让团队调用本机工具，还需[绑定项目、授权并激活设备](./platform/desktop/README.md#本机接入分布式服务器)。
+
+### 准备固定上游源码
+
+以下命令供源码构建和服务器部署使用，均从本仓库根目录执行。桌面安装包用户可跳过。本仓库的 [v2.0.1](./CHANGELOG.md) 固定到 [DSH v0.3.0-rc.4](./platform/dsh-pin.json)。已有 `deepseek-harness/` 时只核对提交和状态，保留未提交的工作。
 
 ```sh
-# 仅在没有 deepseek-harness 目录时执行这两行
-git clone https://github.com/deepseek-ai/deepseek-harness.git deepseek-harness
-git -C deepseek-harness checkout --detach "$(node -p "require('./platform/dsh-pin.json').sha")"
+# 仅在目录不存在时克隆并检出固定提交
+if [ ! -e deepseek-harness ]; then
+  git clone https://github.com/deepseek-ai/deepseek-harness.git deepseek-harness &&
+    git -C deepseek-harness checkout --detach "$(node platform/tools/resolve-upstream-ref.mjs)"
+fi
 
-node platform/tools/doctor.mjs
-pnpm --dir deepseek-harness install --frozen-lockfile
-pnpm --dir platform install --frozen-lockfile
+# 前两行输出应相同，最后一条应无输出
+node platform/tools/resolve-upstream-ref.mjs
+git -C deepseek-harness rev-parse HEAD
+git -C deepseek-harness status --porcelain -uno
+```
+
+若提交不符或有本地修改，在独立工作目录准备正确版本。详见[兼容矩阵](./docs/dsh-compat.md)。
+
+<details>
+<summary><strong>从源码预览 macOS 桌面版</strong></summary>
+
+先按[桌面构建手册](./platform/desktop/README.md#构建)准备 Xcode、Node 24.22.3 与 Corepack、Rust stable、Tauri CLI 2、Go 和 uv。两个工作区使用各自的 pnpm 版本。组件脚本会为平台安装依赖。
+
+```sh
+(cd deepseek-harness && corepack pnpm install --frozen-lockfile)
 uv python install 3.13
 export LUMO_PPT_BOOTSTRAP_PYTHON="$(uv python find 3.13)"
-(cd platform/upstream && ./install-components.sh)
-cd platform/desktop
-cargo tauri build --debug --bundles app
-./preview-local.sh
+bash platform/upstream/install-components.sh
+node platform/tools/doctor.mjs
 ```
 
-已有上游目录时，请先核对提交与工作区状态，保留未提交的修改。`preview-local.sh` 使用已构建的调试应用。诊断端口、版本和缓存见[开发环境检查](./docs/doctor.md)。Windows 在 Git Bash 中安装组件时需加 `--target win-x64`。
-
-### 3. 服务器单例 / 集群
+确认必要检查通过并完成数据备份后，构建并打开预览。
 
 ```sh
-./platform/deploy/up.sh standalone -d --build     # 单例
-./platform/deploy/up.sh cluster -d --build        # 集群（自研服务多实例）
+(cd platform/desktop && cargo tauri build --debug --bundles app && ./preview-local.sh)
 ```
 
-启动后打开 <http://127.0.0.1:4173>；Lumo 插件会在 DSH 原生页面内提供右下角「Lumo 运营面」，运营入口为 <http://127.0.0.1:4173/lumo/ops>。生产用 Helm 渲染：
+</details>
+
+### 在开发机试用团队服务
+
+先准备固定上游、Docker Engine 和 Compose，核对[测试栈的端口与凭据](./platform/deploy/README.md#隔离的服务器开发栈)。使用隔离网络及未继承正式部署变量的终端，部分中间件端口会发布到其他网卡。首次执行会生成本机开发凭据文件。
 
 ```sh
-helm template lumo platform/deploy/helm/lumo-platform
+./platform/deploy/dev-stack.sh config --quiet &&
+  ./platform/deploy/dev-stack.sh up -d --build &&
+  ./platform/deploy/dev-stack.sh ps &&
+  ./platform/deploy/dev-stack.sh smoke
 ```
 
-启动前建议先跑只读预检（不启动容器、不读取 Secret 正文），`--strict` 会拒绝开发默认凭据：
+检查通过后打开 [开发栈登录页](http://127.0.0.1:14173/auth/login)，按手册登录并修改初始密码。结束试用执行 `./platform/deploy/dev-stack.sh down`，默认保留命名卷。常规服务器单例与集群默认使用 `4173`，请按[部署与日常操作](./platform/deploy/README.md#部署与日常操作)独立配置凭据、执行预检和验收。
 
-```sh
-./platform/deploy/preflight-deployment.sh cluster --strict
-```
+> **服务器升级提示**　v2.0.1 的 `backup.sh` 会在清单记录 `runtime-images.txt`，同版 `verify-backup` 会拒绝该条目。校验失败时保留完整备份并暂停升级，切勿删改清单绕过校验。详见[升级前核对](./docs/release-rollback.md#升级前)。
 
-部署清单、三档形态与设备 TLS 接入见 [`platform/deploy/README.md`](./platform/deploy/README.md)，全部环境变量与配置契约见 [`docs/configuration.md`](./docs/configuration.md)。
+## 界面与功能
 
-## 仓库结构
+### 从工单到协作
 
-| 路径 | 内容 |
+| 想完成的工作 | 操作入口 | 操作手册 |
+| --- | --- | --- |
+| 继续上次的项目 | 左侧 **项目 / 最近对话**，打开记录，发送或切换模型时恢复 | [历史与草稿](./docs/guide/local-agent-workbench.md#从历史记录继续) |
+| 引入 GitHub、GitLab、Linear 或 Jira 工单 | **设置 → 管理工作台 → 项目与任务来源**，确认后写入对话草稿 | [只读工单接入](./docs/guide/local-agent-workbench.md#把外部工单写入普通对话) |
+| 组织多工具协作 | **新建群组**，选择场景、角色和工具，核对第一条消息再发送 | [创建群组](./docs/guide/local-agent-workbench.md#创建群组并分工) |
+| 找出一次操作由谁执行 | 在 **轨迹** 查工具调用，在 **上下文** 看窗口占用，在 **使用量** 看账户额度 | [轨迹与用量](./docs/guide/local-agent-workbench.md#追踪执行与查看用量) |
+
+### 从资料到成果
+
+在 **资料库** 核对来源版本，选中片段或全文后生成报告、PPT 或设计稿。支持对符合格式要求的 Word、Excel、Markdown 和 HTML 文件进行版本化编辑。通过 **技能中心** 安装技能和配置专家，在 **技能管理** 确认运行时权限。
+
+| [资料检索与创作](./docs/guide/knowledge-and-creation.md#检索与核对引用) | [开放设计与演示文稿](./docs/guide/knowledge-and-creation.md#生成与核对成果) |
 | --- | --- |
-| `platform/control-plane/` | Go 控制面服务：scheduler、registry、llm-gateway、connector-gateway、governance、usage-ledger、flows、projects、collaborator（`observability` 是共享库） |
-| `platform/data-plane/dsh-node/` | dsh 承载节点 |
-| `platform/dsh-plugins/` | 以 Cordis 插件形态挂载的业务能力（技能、连接器、知识库、计量、Lumo 运营面……） |
-| `platform/desktop/` | Rust/Tauri 本地单机壳与 runtime 装配 |
-| `platform/desktop-assets/` | 桌面壳使用的前端产物与图标素材 |
-| `platform/dsh-overrides/` | 运行时覆盖层（不修改 dsh 源码的装配入口） |
-| `platform/deploy/` | Compose 拓扑、Helm chart、迁移与预检脚本 |
-| `platform/console/` | 控制台前端 |
-| `platform/shared/`、`platform/upstream/` | seam 契约 / 清单，与上游组件快照安装 |
-| `docs/` | 中文设计文档：架构、路线图、评审、编号专题规格 |
-| `docs/guide/` | 产品导览与物料（导览正文、推广图、截图素材） |
-| `deepseek-harness/` | 上游 dsh 只读 checkout，**不提交 Git**（`.gitignore` 首行忽略） |
+| [![按空间检索资料并选择创作来源](./docs/guide/assets/workbench/library.png)](./docs/guide/assets/workbench/library.png) | [![开放设计界面原型与工作区选择](./docs/guide/assets/workbench/design.png)](./docs/guide/assets/workbench/design.png) |
+
+### 从计划到交付
+
+在服务器打开 **管理工作台 → 项目与任务 → 项目资产**。可新建计划或从本机移交群组流程。检查负责人、依赖、工期与验收条款，再启动派单。项目成员从看板和甘特图查阻塞，评审人回到当前运行，核对交付物和独立审核记录。
+
+[![搜索功能发布的甘特图，关键路径从搜索页面到跨节点联调](./docs/guide/assets/workbench/schedule.png)](./docs/guide/assets/workbench/schedule.png)
+
+[建立计划](./docs/guide/project-delivery.md#建立计划) · [任务看板](./docs/guide/project-delivery.md#启动派单与看板) · [问答与自动化](./docs/guide/project-delivery.md#问答与自动化) · [多仓与交付验收](./docs/guide/project-delivery.md#审阅与交付) · [回执核查与恢复](./docs/guide/project-delivery.md#断线与异常恢复)
+
+## 架构与仓库结构
+
+工作台运行在 DSH 原生界面里。桌面版在本机加载插件和存储。服务器通过身份、项目与空间授权控制访问，控制面负责派单、流程、计量和审核，节点执行任务并写回结果。部署形态和已启用的服务决定可用能力。
+
+| 路径 | 职责 |
+| --- | --- |
+| [platform/desktop](./platform/desktop/) · [desktop-assets](./platform/desktop-assets/) | Rust/Tauri 桌面壳、运行时装配、启动页、桌面伙伴和设备接入 |
+| [platform/dsh-plugins](./platform/dsh-plugins/) | Cordis 插件，包括 [Lumo UI](./platform/dsh-plugins/lumo-ui/README.md)、[CLI 引擎](./platform/dsh-plugins/acp-engines/README.md)、Agent 团队、知识库、技能、创作、连接器和[电脑操作](./platform/dsh-plugins/computer-use/README.md) |
+| [platform/control-plane](./platform/control-plane/) | Go 服务，包含项目与治理、协作、调度、流程、注册表、用量账本、模型与连接器网关、终端及会话控制 |
+| [platform/data-plane/dsh-node](./platform/data-plane/dsh-node/) | DSH 执行节点和运行环境 |
+| [platform/shared](./platform/shared/) · [platform/deploy](./platform/deploy/) | 共享接口与契约、连接器示例、Compose、Helm、数据库迁移和运维脚本 |
+| [platform/upstream](./platform/upstream/README.md) · [dsh-overrides](./platform/dsh-overrides/README.md) | 固定依赖和构建覆盖层。上游源码单独检出到 `deepseek-harness/`，保持只读，覆盖层应用在隔离副本 |
+| [platform/console](./platform/console/README.md) | 已退役的静态迁移页。当前服务器工作台通过 DSH Web 与 `/lumo/ops` 访问 |
+
+**数据与权限。** 本地模式把会话与运行数据保存在本机，外部模型、CLI 和连接器仍按配置传输数据。服务器可按租户、项目与知识空间授权。模型网关和用量账本用于路由、计量与预算。凭据、工具审批、托管制品和设备信任需分别配置。电脑操作属于可选能力，需要受支持的发行包和显式授权。
+
+[架构设计](./docs/architecture.md) · [配置说明](./docs/configuration.md) · [权限判定](./docs/authorization-contract.md) · [企业身份](./docs/enterprise-identity-2026-12-03.md) · [集群管理](./docs/cluster-management.md) · [全部文档](./docs/README.md)
 
 ## 构建与发布
 
-### 一键构建：`platform/build.sh`
-
-本地与 CI 共用这一份脚本，避免「本地能跑、CI 产出不一样」。
+准备固定上游和对应目标的工具链后，从仓库根目录选择构建目标。
 
 ```sh
-./platform/build.sh                            # 12 个 Docker 镜像（默认）
-./platform/build.sh --targets darwin-arm64     # macOS 桌面包（dmg）
-./platform/build.sh --targets win-x64          # Windows NSIS 安装包
-./platform/build.sh --targets all              # 镜像 + 宿主架构桌面包
-./platform/build.sh --dry-run --targets all    # 只打印将执行的命令
+./platform/build.sh --dry-run --targets all    # 查看本机将执行的步骤
+./platform/build.sh --targets images           # control-plane、provisioner、console、dsh-node
+./platform/build.sh --targets darwin-arm64     # Apple Silicon，Intel 使用 darwin-x64
+./platform/build.sh --targets win-x64          # Windows x64 NSIS
 ```
 
-`--push` 需配合 `--registry`，推送前会校验 `platform/package.json`、`Chart.yaml`、`tauri.conf.json` 三处版本一致，不一致直接拒绝。桌面包必须在同平台同架构宿主上构建（native Python wheel 与 Rust 壳都不可跨架构）。Windows 只产出 NSIS 安装包：runtime 约 1.3GB，WiX `light.exe` 生成 CAB 会失败，NSIS 可正常打包同一份 payload。
+桌面包在目标平台与架构上构建。`all` 包含镜像和宿主机桌面包。多个 Go 服务共用 `control-plane` 镜像。发布前同步平台、DSH 固定版本清单、桌面与 Helm 版本，更新 [CHANGELOG](./CHANGELOG.md)。推送正式 `v*` 标签触发[发布工作流](./.github/workflows/release.yml)，版本校验、升级演练、基础 CI、集群验收及服务端和桌面打包结果共同决定能否公开发行。
 
-### 自动构建与正式发布
+[发布与签名](./docs/ci-release-contract.md) · [升级与回滚](./docs/release-rollback.md) · [升级验收](./platform/deploy/upgrade-acceptance.md) · [执行环境与证据](./docs/production-evidence-contract.md)
 
-| 触发方式 | 结果 |
-| --- | --- |
-| 推送 `v*` 标签 | 运行[发布工作流](./.github/workflows/release.yml)，通过检查并验证产物后公开同名 GitHub Release |
-| 手动在 `main` 运行 `release` | 桌面安装包保存为 Actions 构建产物 |
-| 推送 `dev` 或手动构建其他开发分支 | 生成名称带 `-test` 的桌面测试包 |
+## 测试与贡献
 
-发布前同步产品版本并在 [CHANGELOG](./CHANGELOG.md) 中写入对应版本的变更和升级说明。[正文同步工作流](./.github/workflows/changelog-release.yml)可以先创建草稿。正式发布还需要基础 CI、集群验收、服务端和桌面构建全部通过，详见[版本校验与发布流程](./docs/ci-release-contract.md)。
-
-## 测试与质量检查
-
-平台 TS 侧：
+先按 [CI 准备步骤](./docs/ci-release-contract.md#全新-checkout-的准备与依赖就绪)准备两个工作区及上游构建产物，再按改动范围执行检查。以下使用项目服务作为 Go 模块示例。
 
 ```sh
-cd platform
-pnpm install
-pnpm run test        # vitest 单元测试
-pnpm run typecheck   # tsc 严格模式
+node platform/tools/doctor.mjs
+(cd platform && pnpm run typecheck && pnpm run typecheck:client && pnpm run guard)
+(cd platform && pnpm run test)
+(cd platform/control-plane/projects && go build ./... && go vet ./... && go test ./...)
 ```
 
-Go 服务按模块各自校验：
+提交前阅读[开发约定](./platform/CONTRIBUTING.md)。保留上游源码不变，拓扑差异由装配层和部署清单处理，缺少能力时明确返回 `CapabilityUnavailable`。共享接口变更需补充本地和服务器实现的[契约测试](./platform/shared/seam-contracts/)。PR 请附复现步骤、验证结果与未覆盖环境。
 
-```sh
-cd platform/control-plane/<service>
-go build ./... && go vet ./... && go test ./...
-```
+[浏览器验收与截图](./docs/workbench-verification.md) · [打包后桌面验收](./docs/desktop-packaged-acceptance.md) · [上游候选验证](./docs/upstream-candidate.md) · [历史回归记录](./docs/review-evidence/2026-12-25-docker.md)
 
-涉及 seam 的改动，必须同时补充 `platform/shared/seam-contracts/` 的契约测试，并保证 Local 与 Standalone Provider 双向通过。提交 PR 前请自行跑通受影响模块的测试与类型检查。
+## 合作与支持
 
-## 文档
+提供 AI 软件定制、智能体开发与业务自动化服务，包括企业知识库、客服、数据分析、文档生成、工具集成和流程审批。咨询时请备注「AI 定制 + 需求简述」。自愿赞赏用于补贴模型推理、构建、签名与分发成本，不影响功能或授权。
 
-| 场景 | 使用说明 |
-| --- | --- |
-| 切换聊天与终端、恢复历史、选择工具模型、查看额度或引入工单 | [本地工作台指南](./docs/guide/local-agent-workbench.md) |
-| 排查服务、Agent 运行与浏览器验收问题 | [工作台诊断与验收](./docs/workbench-verification.md) |
-| 检查候选上游版本 | [检测、验收和回退补丁](./docs/upstream-candidate.md) |
-| 处理大文件、长对话和大型代码变更 | [编辑器与草稿恢复](./docs/editor-performance.md) · [历史记录基准](./docs/scale-performance.md) |
-| 验证安装、升级和恢复 | [集群与桌面演练](./docs/recovery-acceptance.md) · [Linux 桌面包](./docs/linux-desktop.md) · [发布与回滚](./docs/release-rollback.md) |
+| 合作咨询 | 捐赠一点 token |
+| :---: | :---: |
+| <img src="./docs/assets/wechat_contact_qr.png" width="180" alt="合作咨询微信二维码"> | <img src="./docs/assets/wechat_appreciation_qr.jpg" width="180" alt="微信赞赏码"> |
 
-| 文档 | 内容 |
-| --- | --- |
-| [`CHANGELOG.md`](./CHANGELOG.md) | 版本变更记录（按版本与类型分组） |
-| [`docs/README.md`](./docs/README.md) | 文档地图与阅读路径（**从这里开始**） |
-| [`docs/architecture.md`](./docs/architecture.md) | 唯一权威技术规范（§0–§15） |
-| [`docs/roadmap.md`](./docs/roadmap.md) | 实施蓝图与端到端流程（§16–§17） |
-| [`docs/design-review.md`](./docs/design-review.md) | 独立评审：P0 风险与替代落地顺序 |
-| [`docs/implementation-status.md`](./docs/implementation-status.md) | 已落地能力与外部集成边界 |
-| [`docs/current-readiness-2026-12-10.md`](./docs/current-readiness-2026-12-10.md) | 当前工作区验证、固定版本构建与真实环境发布验收清单 |
-| [`docs/dsh-compat.md`](./docs/dsh-compat.md) | dsh 钉版与兼容矩阵、升级流程 |
-| [`docs/configuration.md`](./docs/configuration.md) | 全部环境变量与配置契约 |
-| [`docs/cluster-management.md`](./docs/cluster-management.md) | 集群管理接口与权限边界 |
-| [`platform/deploy/README.md`](./platform/deploy/README.md) | 部署清单、三档形态、设备 TLS 接入 |
-| [`platform/desktop/README.md`](./platform/desktop/README.md) | 桌面打包边界与构建细节 |
-| [`platform/CONTRIBUTING.md`](./platform/CONTRIBUTING.md) | `platform/` 开发约定 |
-| [`docs/guide/2026-single-node-deepseek-harness.md`](./docs/guide/2026-single-node-deepseek-harness.md) | 产品导览《把「一切皆插件」装进一台电脑》 |
-| [`docs/guide/README.md`](./docs/guide/README.md) | 导览物料索引（截图、高清原图、推广图） |
+[产品导览与宣传素材](./docs/guide/README.md#早期导览与宣传素材)
 
-## 贡献
+## 许可与使用边界
 
-欢迎提交 Issue、改进文档和 Pull Request。动手之前请先读 [`platform/CONTRIBUTING.md`](./platform/CONTRIBUTING.md)（`platform/` 开发约定），并注意三条硬约束：
+本项目按 [MIT License](./LICENSE) 发布，Copyright © 2026 Lumonote。上游 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 使用 MIT。[OpenDesign 插件](./platform/dsh-plugins/open-design/) 保留上游 [OpenDesign](https://github.com/nexu-io/open-design) 的 Apache-2.0 许可。技能快照按各自的[来源和许可](./platform/upstream/skill-sources.json)分发。
 
-1. **保持 `deepseek-harness/` 源码只读。** 优先使用 Cordis 插件、配置和公开扩展点。构建使用 [dsh-pin.json](./platform/dsh-pin.json) 中的提交，[界面覆盖层](./platform/dsh-overrides/README.md)只在隔离副本应用。升级时需检查覆盖层锚点与上游的兼容性。
-2. **同引擎不同拓扑。** 业务代码禁止出现 `if (standalone)` 一类分支，差异只允许存在于装配层与部署清单；缺失能力显式拒绝（`CapabilityUnavailable`），严禁静默模拟。
-3. **每个 seam 必须配契约测试**，Local 与 Standalone Provider 双向通过。
-
-请保持改动聚焦（一个 PR 只做一件事），在描述里给出复现步骤与验证结果，并确认 `git -C deepseek-harness status --porcelain -uno` 无输出，`git -C deepseek-harness rev-parse HEAD` 与固定提交一致。
-
-## 捐赠一点 token
-
-Lumo Harness 是靠 token 喂大的——每一次上下文压缩、每一轮多智能体协作，背后都是实打实的模型推理开销。
-
-如果它帮到了你，欢迎**捐赠一点 token**：所有打赏都会用来补贴模型推理与构建、签名、分发的成本，让它能继续跑下去。
-
-完全自愿，不构成任何服务对价，不影响功能与授权。
-
-<p align="center">
-  <img src="./docs/assets/wechat_appreciation_qr.jpg" width="300" alt="微信赞赏码 · 捐赠一点 token">
-</p>
-
-## 许可
-
-本项目以 [MIT License](./LICENSE) 发布，Copyright (c) 2026 Lumonote。
-
-例外与归属：
-
-- `platform/dsh-plugins/open-design/` 保持 **Apache-2.0**——它封装的上游 [OpenDesign](https://github.com/nexu-io/open-design) 项目为 Apache-2.0，单方面改为 MIT 会抹掉来源归属。
-- 上游 [`deepseek-harness`](https://github.com/deepseek-ai/deepseek-harness) 自身亦为 MIT。
-- `platform/upstream/skills/` 下的技能快照按各自上游许可证分发，来源仓库、pin 提交与许可证见 [`platform/upstream/skill-sources.json`](./platform/upstream/skill-sources.json)。
-
-## 免责声明
-
-Lumo Harness 是开源软件，本身**不提供**任何模型服务、数据源或云资源。你需要自行准备 LLM Provider 凭据并遵守其服务条款；模型输出可能不准确，请人工核验后再用于生产环境。部署方需自行负责凭据保管、数据合规、访问审计与容量规划——生产上线前请按 [`docs/architecture.md`](./docs/architecture.md) 的安全模型与 [`platform/deploy/README.md`](./platform/deploy/README.md) 的上线门槛逐项核对。本项目不构成任何形式的商业承诺或专业建议。
+项目本身不提供模型服务、数据源或云资源。请自行准备所需凭据，核验模型输出，并遵守服务条款。部署方负责凭据管理、数据合规、访问审计和容量规划。上线前按[部署手册](./platform/deploy/README.md)在目标环境验收。本项目不构成商业承诺或专业建议。

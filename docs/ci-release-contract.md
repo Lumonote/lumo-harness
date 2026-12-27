@@ -1,4 +1,6 @@
-# CI 与## 发布前检查
+# CI 与正式发布
+
+## 发布前检查
 
 正式标签采用 `v` 加规范语义版本号，例如 `v2.0.1`。[版本检查脚本](../platform/tools/verify-release-version.mjs)会核对以下六个文件。版本不一致，或 [CHANGELOG](../CHANGELOG.md) 中缺少唯一且非空的对应小节，都会阻止正式构建。
 
@@ -100,6 +102,26 @@ Playwright 的浏览器与系统依赖安装器会拒绝执行，因此不使用
 该浏览器证据标识为源码 fixture，与目标部署、模型、原生系统验收分别记录。
 
 ## 全新 checkout 的准备与依赖就绪
+
+从仓库根目录按[固定上游步骤](../README.md#准备固定上游源码)准备干净的检出。使用 Node 24.22.3、Corepack、原生编译工具链及对应工作区的 pnpm。以下按 [CI 的 build-client 作业](../.github/workflows/ci.yml)列出平台类型检查与浏览器验收前的准备命令。进入正确的工作目录后再启动 pnpm，确保上游使用 11.28.5、平台使用 11.7.0。
+
+```sh
+(
+  set -e
+  (cd deepseek-harness && corepack pnpm install --frozen-lockfile)
+  cd platform
+  corepack pnpm install --frozen-lockfile
+  node dsh-overrides/build-host.mjs ../deepseek-harness
+  node dsh-overrides/build-client.mjs ../deepseek-harness
+  cd ../deepseek-harness
+  corepack pnpm --dir packages/client/ui-primitives exec tsdown
+  corepack pnpm --dir packages/client/ui-theme exec tsdown
+  corepack pnpm --dir packages/client/ui-slots exec tsdown
+  corepack pnpm --filter @deepseek-ai/dsh-client-ui-renderer run bundle
+)
+```
+
+接下来按目标运行[平台检查](../README.md#测试与贡献)或[浏览器验收](./workbench-verification.md#本地运行)。完整 CI 还需准备技能快照、文档依赖和相应的测试服务。桌面包按[桌面构建手册](../platform/desktop/README.md#构建)准备原生依赖。
 
 `platform/upstream/skills/` 是忽略提交的快照目录。基础 CI 在安装文档 Python 依赖前，
 先执行 `upstream/install-components.sh --snapshots-only`，按 `skill-sources.json` 的固定

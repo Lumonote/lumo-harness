@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>界面导览 · Lumo Harness</title>
+<style>
+  :root { --ink:#17202d; --soft:#546375; --line:#cbd3dc; --accent:#174cca; --paper:#f4f6f9 }
+  * { box-sizing:border-box }
+  body { margin:0; color:var(--ink); background:var(--paper); font:15px/1.65 "Avenir Next","PingFang SC","Microsoft YaHei",sans-serif }
+  a { color:inherit; text-decoration:none }
+  button { border:none; padding:0; background:none; color:inherit; cursor:pointer; font:inherit }
+  a:focus-visible, button:focus-visible { outline:3px solid var(--accent); outline-offset:4px }
+  .wrap { width:min(94%,1680px); margin:auto }
+  header,.brand,.pages,.actions,footer,.categories { display:flex; align-items:center }
+  header { min-height:76px; justify-content:space-between; border-bottom:1px solid var(--line) }
+  .brand { gap:12px; letter-spacing:-.04em; font-weight:700; font-size:21px }
+  .brand img { width:38px; height:38px }
+  .brand span { font-size:15px; letter-spacing:.08em; padding-left:16px; margin-left:5px; font-weight:500; border-left:1px solid var(--line) }
+  .pages { gap:16px }
+  .pages button,.actions a,dialog button { display:inline-flex; align-items:center; justify-content:center; min-width:40px; min-height:40px; border-radius:50%; border:1px solid var(--line) }
+  .pages button:hover,.actions a:hover,dialog button:hover { color:white; background:var(--accent); border-color:var(--accent) }
+  .mono,.num { font-family:"SF Mono",Consolas,monospace; font-variant-numeric:tabular-nums }
+  .num { font-size:14px; letter-spacing:.07em }
+  .categories { margin:28px 0 0; gap:26px }
+  .categories button { border-bottom:2px solid transparent; padding:4px 0; color:var(--soft) }
+  .categories button:is([aria-current],:hover) { color:var(--accent); border-color:currentColor; font-weight:600 }
+  main { display:grid; grid-template-columns:minmax(246px,23%) minmax(0,1fr); gap:4.5%; margin:28px 0 37px; align-items:center }
+  .caption { padding:12px 0 }
+  .kicker { display:flex; align-items:center; gap:12px; color:var(--accent); font-size:13px; font-weight:600; letter-spacing:.095em }
+  .kicker::after { content:""; width:46px; height:1px; background:currentColor }
+  h1 { font-size:clamp(30px,2.8vw,46px); font-weight:650; line-height:1.2; margin:15px 0 20px; letter-spacing:-.025em; text-wrap:balance }
+  p { margin:0; color:var(--soft) }
+  .caption p { font-size:16px; line-height:1.9; text-wrap:pretty }
+  ol { margin:26px 0 28px; padding:0; counter-reset:step; list-style:none }
+  li { padding:11px 0 11px 33px; position:relative; border-top:1px solid var(--line); counter-increment:step }
+  li:before { position:absolute; left:0; top:14px; content:counter(step,decimal-leading-zero); color:var(--accent); font:12px/1.7 "SF Mono",Consolas,monospace }
+  .actions { gap:18px; font-size:14px; flex-wrap:wrap }
+  .actions a { border-radius:5px; padding:6px 15px; gap:10px }
+  .actions a:first-child { background:var(--ink); color:white; border-color:var(--ink) }
+  .actions a:first-child:hover { background:var(--accent) }
+  .stage { display:grid; place-items:center; min-height:clamp(440px,calc(100svh - 347px),850px); background:radial-gradient(#c1cbd970 .8px,transparent .95px) 0 0/12px 12px }
+  #preview { display:block; cursor:zoom-in; width:fit-content; max-width:100%; border-radius:10px; box-shadow:0 20px 32px -20px #20344d70, 0 3px 9px #0d203524 }
+  #preview img { display:block; max-height:clamp(440px,calc(100svh - 347px),850px); width:auto; max-width:100%; border-radius:inherit }
+  .strip { display:flex; align-items:flex-start; gap:16px; overflow-x:auto; padding:6px 4px 12px; scrollbar-width:thin; scrollbar-color:#b9c4d5 transparent }
+  .strip button { flex:0 0 clamp(112px,10.9vw,178px); text-align:left; color:var(--soft); font-size:13px }
+  .strip img { display:block; width:100%; aspect-ratio:1.68; object-fit:cover; object-position:top; border-radius:5px; background:#e7ebf1; margin-bottom:8px }
+  .strip .mono { font-size:11px; margin-right:6px }
+  .strip button:is([aria-current],:hover) { color:var(--accent); font-weight:600 }
+  .strip button:is([aria-current],:hover) img { outline:2px solid var(--accent); outline-offset:2px }
+  footer { border-top:1px solid var(--line); padding:13px 0 22px; margin-top:9px; font-size:12px; color:var(--soft); justify-content:space-between; gap:10px; flex-wrap:wrap }
+  dialog { position:fixed; inset:0; background:#101217; color:#fff; border:0; padding:0; margin:0; max-width:none; max-height:none; width:100%; height:100%; overflow:auto }
+  dialog::backdrop { background:#101217 }
+  dialog img { display:block; margin:auto }
+  dialog button { color:white; position:fixed; right:19px; top:18px; background:#17202def; font-size:23px; border-color:#8190a4 }
+  body:has(dialog[open]) { overflow:hidden }
+  @media(max-width:900px){
+    .wrap { width:91% }
+    header { min-height:66px }
+    .brand { font-size:18px; gap:8px }
+    .brand img { width:32px; height:32px }
+    .brand span,footer span:last-child { display:none }
+    .pages { gap:7px }
+    .pages button { min-width:34px; min-height:34px }
+    .num { font-size:12px; letter-spacing:0 }
+    .categories { justify-content:space-between; gap:8px; margin-top:15px; font-size:14px }
+    main { grid-template-columns:1fr; margin:20px 0 14px; gap:0 }
+    .caption { display:contents }
+    .stage { grid-row:3; min-height:0; margin:0 0 20px }
+    #preview img { max-height:none }
+    h1 { font-size:28px; margin:6px 0 18px }
+    .kicker { font-size:11px }
+    .caption p { font-size:15px; line-height:1.7 }
+    ol { margin:15px 0 18px }
+    li { padding-block:8px; font-size:14px }
+    li::before { top:10px }
+    .actions { gap:12px }
+  }
+  @media(prefers-reduced-motion:no-preference) {
+    #preview img { animation:appear .22s ease-out }
+    @keyframes appear { from { opacity:.65; transform:translateY(3px) } }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand"><img src="../../platform/desktop-assets/lumo-logo.png" alt="">Lumo Harness<span>界面导览</span></div>
+    <div class="pages">
+      <button type="button" id="prev" aria-label="上一张" title="上一张（←）"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m14 6-6 6 6 6"/></svg></button>
+      <span class="num" id="count"></span>
+      <button type="button" id="next" aria-label="下一张" title="下一张（→）"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m10 6 6 6-6 6"/></svg></button>
+    </div>
+  </header>
+  <nav class="categories" aria-label="操作场景"></nav>
+  <main>
+    <div class="caption" aria-live="polite" aria-atomic="true">
+      <div class="kicker" id="section"></div>
+      <h1 id="title">工作台截图</h1>
+      <p id="lead"></p>
+      <ol id="steps"></ol>
+      <div class="actions">
+        <a id="original" target="_blank" rel="noopener">查看原图 <span aria-hidden="true">↗</span></a>
+        <a id="manual">阅读手册 <span aria-hidden="true">↗</span></a>
+      </div>
+    </div>
+    <div class="stage">
+      <button id="preview" type="button" aria-label="按原图尺寸放大"></button>
+    </div>
+  </main>
+  <nav class="strip" aria-label="截图目录"></nav>
+  <footer>
+    <span>v2.0.1　·　当前项目界面截图，使用隔离演示数据</span>
+    <span>← → 翻页　·　点击图片放大　·　Esc 退出放大</span>
+  </footer>
+  <noscript>请启用 JavaScript 浏览截图，或直接打开 <a href="README.md">图文操作手册</a>。</noscript>
+</div>
+<dialog aria-label="原尺寸截图"><img alt=""><button type="button" aria-label="关闭大图">×</button></dialog>
+<script>
+  const local = 'local-agent-workbench.md', creative = 'knowledge-and-creation.md', team = 'project-delivery.md'
+  const sections = ['本机协作','资料创作','团队项目','连接运维']
+  // Image, category, label, overview, three instructions, manual, section.
+  const views = [
+    ['group',0,'群组协作','三位成员共同复核订单导出。主导成员汇总发布建议，工程师和评审专家分别给出证据。',
+      ['在左侧项目中打开群组。','展开工具摘要，查看每位成员的文件和测试结果。','在右侧核对主导成员和发言顺序，再决定下一轮分工。'],local,'创建群组并分工'],
+    ['tools',0,'工具与模型','为一个项目选择本机工具。识别到程序入口后，还要确认登录状态和实际可用模型。',
+      ['安装工具并完成首次登录。','重新检测，选择项目文件夹。','读取模型，打开独立会话或保存为 Agent。'],local,'安装工具和选择模型'],
+    ['chat-mode',0,'项目对话','聊天适合查看富文本消息、工具活动、图表和附件。',
+      ['新建对话并选择独立会话。','选中聊天，核对执行工具、项目目录和模型。','点开始会话，先让工具说明将要读取的文件。'],local,'找到正确入口'],
+    ['terminal',0,'内嵌终端','在项目目录使用本机 Shell 或交互式 CLI。图中是启动前的选择页。',
+      ['选择终端，再选命令行工具。','核对目录，点打开终端。','切回聊天会保留进程，关闭终端标签会结束进程。'],local,'切换聊天和终端'],
+    ['group-create',0,'创建协作群组','为订单导出复核选择研发交付场景，写清交付物与验收条件。',
+      ['选择项目目录，填写协作目标和输入资料。','检查角色、工具和已匹配的工作区技能。','创建房间后核对首条消息，发送时才启动工具。'],local,'创建群组并分工'],
+    ['trace',0,'执行轨迹','从一次工具调用回到对应的成员和消息，检查测试覆盖了哪些情况。',
+      ['从群组顶部切换到轨迹。','筛选成员，搜索测试命令或结果。','打开记录，核对相关文件和输出。'],local,'追踪执行与查看用量'],
+    ['library',1,'资料检索','准备评审材料时，先核对需求和测试记录各自的来源版本。',
+      ['选择可读取的知识空间。','输入问题，设置召回数并检索知识。','检查来源详情，勾选用于创作的片段。'],creative,'检索与核对引用'],
+    ['presentation',1,'演示文稿','把已确认的材料整理成评审会演示，保留待验证的问题。',
+      ['选择生成 PPT，或在对话中输入 /ppt。','说明听众、时长、页数与重点。','核对成果目录，生成后打开 PPTX 检查版式和数据。'],creative,'生成与核对成果'],
+    ['design',1,'开放设计','从同一组需求出发，设计一个让用户确认筛选条件和导出字段的页面。',
+      ['选择界面原型或其他设计类型。','确认范围、工作区和成果目录。','说明界面状态与限制，检查源文件和预览。'],creative,'生成与核对成果'],
+    ['skills',1,'技能管理','在运行时目录确认已安装的技能能否由用户或模型调用。',
+      ['按名称或提供方筛选。','选择技能，查看来源和调用策略。','调整安装版本后重新同步，验证需要的能力。'],creative,'找到并使用技能'],
+    ['expert-form',1,'新建专家','把文档校对等固定职责保存为可复用的专家。',
+      ['选择模型提供商和可用模型。','指定项目范围和产出类型。','写清职责与交付标准，保存后用样例测试。'],creative,'把固定职责保存为专家'],
+    ['board',2,'任务看板','搜索接口已经验收，页面正在等待评审，跨节点联调需要等前置任务放行。',
+      ['从项目资产打开计划。','选择看板，筛选阻塞或待评审任务。','打开卡片，核对当前运行和前置条件。'],team,'启动派单与看板'],
+    ['schedule',2,'交付排期','沿关键路径识别延期风险。示例中搜索页面和跨节点联调将影响交付时间。',
+      ['查看甘特图和预计完成日。','在依赖图确认直接前置任务。','先模拟延期影响，再决定是否申请修订。'],team,'排期与跨项目资源'],
+    ['delivery',2,'交付核对','任务 A 的内部证据已齐全，代码验证仍待核对。',
+      ['展开待补证或需复核的任务。','核对当前版本、清单和独立审核。','分别检查业务验收、外部检查和仓库发布记录。'],team,'审阅与交付'],
+    ['thread',2,'线程核查','回合已结束，命令回执还未补齐。先查已有记录，避免重复执行。',
+      ['打开项目工作中的线程核查。','核对任务、线程、轮次与节点。','符合条件时核对回执，刷新列表并查看审计。'],team,'断线与异常恢复'],
+    ['recovery',2,'任务恢复','预发布检查的执行节点失联。旧任务仍可能在运行。',
+      ['记录运行编号，查验原执行是否停止。','核对外部写入与审批状态。','确认可以安全恢复后再重试或改派。'],team,'断线与异常恢复'],
+    ['servers',3,'服务器连接','打开团队工作台和授权本机接单是两个独立操作。',
+      ['先检查当前环境。','保存服务器地址并登录团队窗口。','需要本机接单时，另行配置项目绑定和设备授权。'],local,'连接团队服务器'],
+    ['diagnostics',3,'运行诊断','管理员可以在同一页核对服务、存储和 Agent 队列。图中的异常为演示数据。',
+      ['在管理工作台打开运行诊断。','重新检测，核对采样时间和异常服务。','下载脱敏报告，结合任务详情定位问题。'],'../workbench-verification.md','排查服务异常']
+  ]
+  const find = s => document.querySelector(s)
+  const imagePath = id => 'assets/workbench/' + id + '.png'
+  const number = n => String(n).padStart(2,'0')
+  const strip = find('.strip'), dialog = find('dialog')
+  let active = 0
+  function item(parent, label, index) {
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.textContent = label
+    b.onclick = () => select(index)
+    parent.append(b)
+    return b
+  }
+  const categories = sections.map((label,i) => item(find('.categories'),label,views.findIndex(v => v[1] === i)))
+  const thumbs = views.map(([id,,label],i) => {
+    const button = item(strip,label,i)
+    const index = document.createElement('span'), pic = new Image()
+    index.className = 'mono'
+    index.textContent = number(i+1)
+    pic.src = imagePath(id)
+    pic.alt = ''
+    button.prepend(pic,index)
+    return button
+  })
+  function select(index) {
+    const next = (index + views.length) % views.length
+    if (location.hash === '#' + views[next][0]) render()
+    else location.hash = views[next][0]
+  }
+  function render() {
+    active = Math.max(0,views.findIndex(v => '#' + v[0] === location.hash))
+    const [id,category,label,summary,steps,manual,anchor] = views[active]
+    document.title = label + ' · Lumo Harness'
+    find('#count').textContent = number(active+1) + ' / ' + views.length
+    find('#section').textContent = sections[category] + '　/　' + number(active+1)
+    find('#title').textContent = label
+    find('#lead').textContent = summary
+    find('#steps').replaceChildren(...steps.map(s => {
+      const li = document.createElement('li')
+      li.textContent = s
+      return li
+    }))
+    const pic = new Image()
+    pic.src = imagePath(id)
+    pic.alt = label + '界面'
+    find('#preview').replaceChildren(pic)
+    find('#original').href = pic.src
+    find('#manual').href = manual + '#' + anchor
+    const current = (buttons,n) => buttons.forEach((b,i) => {
+      if(i===n) b.setAttribute('aria-current','true')
+      else b.removeAttribute('aria-current')
+    })
+    current(categories,category)
+    current(thumbs,active)
+    const selected = thumbs[active]
+    strip.scrollLeft = selected.offsetLeft - strip.offsetLeft - (strip.clientWidth - selected.clientWidth) / 2
+    if (dialog.open) zoom()
+  }
+  function zoom() {
+    const pic = find('#preview img')
+    find('dialog img').src = pic.src
+    find('dialog img').alt = pic.alt
+    if (!dialog.open) dialog.showModal()
+    dialog.scrollTo(0,0)
+  }
+  find('#preview').onclick = zoom
+  find('dialog button').onclick = () => dialog.close()
+  find('#prev').onclick = () => select(active-1)
+  find('#next').onclick = () => select(active+1)
+  window.addEventListener('hashchange',render)
+  window.addEventListener('keydown', e => {
+    if(e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || dialog.open) return
+    if(e.key==='ArrowLeft' || e.key==='ArrowRight'){
+      e.preventDefault()
+      select(active + (e.key==='ArrowRight'?1:-1))
+    }
+  })
+  render()
+</script>
+</body>
+</html>

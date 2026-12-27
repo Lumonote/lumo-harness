@@ -1,11 +1,18 @@
 # Lumo Harness 文档
 
+[项目首页](../README.md) · [图文操作手册](./guide/README.md) · [界面截图](./guide/README.md#截图导览) · [版本变更](../CHANGELOG.md)
+
+## v2.0.1 使用与维护
+
 | 使用场景 | 推荐阅读 |
 | --- | --- |
-| 安装或升级 | [快速开始](../README.md#快速开始) · [更新日志](../CHANGELOG.md) · [升级与回滚](./release-rollback.md) |
-| 在项目中聊天、打开终端或继续历史会话 | [本地工作台指南](./guide/local-agent-workbench.md) · [产品导览](./guide/README.md) |
-| 构建、诊断或部署 | [桌面构建](../platform/desktop/README.md) · [环境诊断](./doctor.md) · [服务器部署](../platform/deploy/README.md) |
-| 维护上游兼容性与发布 | [兼容矩阵](./dsh-compat.md) · [CI 与正式发布](./ci-release-contract.md) |
+| 安装桌面应用或升级原有电脑 | [快速开始](../README.md#快速开始) · [桌面安装、备份与回退](../platform/desktop/README.md) · [Linux](./linux-desktop.md) |
+| 选模型、开终端、恢复会话和组建 Agent 群 | [本地工作台指南](./guide/local-agent-workbench.md) · [工具支持与接入](../platform/dsh-plugins/acp-engines/README.md) |
+| 检索资料、编辑文件、使用技能和生成成果 | [资料与创作](./guide/knowledge-and-creation.md) · [编辑器与草稿](./editor-performance.md) |
+| 移交项目、分派任务、审核交付与恢复运行 | [团队项目手册](./guide/project-delivery.md) · [多仓任务](./project-repositories-2026-12-22.md) · [单次澄清](./runtime-clarification.md) |
+| 部署服务器、接入设备、管理权限 | [部署手册](../platform/deploy/README.md) · [配置](./configuration.md) · [集群](./cluster-management.md) · [设备](./desktop-devices.md) · [授权](./authorization-contract.md) |
+| 排查故障和升级 | [运行诊断](./workbench-verification.md) · [恢复演练](./recovery-acceptance.md) · [升级与回滚](./release-rollback.md) · [升级验收](../platform/deploy/upgrade-acceptance.md) |
+| 从源码开发与发布 | [开发约定](../platform/CONTRIBUTING.md) · [开发环境](./doctor.md) · [兼容矩阵](./dsh-compat.md) · [CI 与正式发布](./ci-release-contract.md) |
 
 Lumo 的普通对话由 DeepSeek Harness 提供。平台插件、服务及[构建覆盖层](../platform/dsh-overrides/README.md)放在 `platform/`，上游源码目录保持只读。正式构建使用[固定提交](../platform/dsh-pin.json)，在隔离副本应用覆盖层。历史设计和测试记录描述各自日期的版本，升级时请优先核对当前发布说明和兼容矩阵。
 
@@ -17,7 +24,9 @@ Lumo 的普通对话由 DeepSeek Harness 提供。平台插件、服务及[构�
 | **[`roadmap.md`](./roadmap.md)** | 实施蓝图与端到端流程（§16–§17）：仓库布局、P0–P4 构建顺序、MVP 建议、五类端到端流程串联验证（含共享编辑 + 多集群监控） | 规划排期与验收时 |
 | **[`design-review.md`](./design-review.md)** | 独立评审意见：架构 / 技术选型 / 业务产品三维度，**5 条 P0 风险** + 对新增章节的评审 + 替代落地顺序 + 待补章节 | **实施前必读** |
 
-### 最新续开发记录
+### 按日期归档的开发与验收记录
+
+当前版本的工作台与项目变化见 [v2.0.1 和 v2.0.0 更新说明](../CHANGELOG.md)。以下各批次的环境、版本与验收结果仅适用于相应记录。
 
 - [2026-12-22 升级换机验收 Checklist](./upgrade-checklist-2026-12-22.md) 按源码交接、Docker 本地回归、平台专项和 11 项发布证据分层。[12 月 25 日单机回归记录](./review-evidence/2026-12-25-docker.md)已按环境区分本地验证和发布复核。
 - [2026-12-22 Lumo 升级开发与验证记录](./orca-upgrade-implementation-2026-12-22.md) 对照[原升级方案](./orca-upgrade-plan-2026-12-22.md)逐项列出交付范围、使用入口、部署顺序、测试与未验证项。另见[回执故障修复前后对照](./review-evidence/2026-12-22-thread-dispatch.md)、[多仓任务与工作树](./project-repositories-2026-12-22.md)和[升级验收门禁](../platform/deploy/upgrade-acceptance.md)。
@@ -39,7 +48,7 @@ Lumo 的普通对话由 DeepSeek Harness 提供。平台插件、服务及[构�
 - [2026-12-02 团队执行正确性与技能对话入口修复](./collaboration-correctness-delivery-2026-12-02.md)：F02/F03/F04/F07 的交付、取消确认、耐久恢复、授权版本冲突，以及专家/技能图标与”用于对话”修复。
 
 - [2026-12-01 多用户、多智能体 AI 自动化功能差距复核](./ai-automation-collaboration-gap-review-2026-12-01.md)：当前代码的 22 项补充任务、六项 P0、三个行为复现、232 项定向回归，以及分阶段交付和真实业务验收条件。
-- [未完成任务（2026-11-29 历史基线）](./unfinished-tasks.md)：保留旧任务编号和验收定义；当前执行状态以 2026-12-10 发布验收清单为准，未复核条目不推断为已完成或仍需开发。
+- [未完成任务（2026-11-29 历史基线）](./unfinished-tasks.md)保留旧任务编号和验收定义。判断当前可用范围时，请核对[更新日志](../CHANGELOG.md)与目标版本的[验收证据](../platform/deploy/upgrade-acceptance.md)。
 - [2026-11-29 单机与服务器协作修复实施记录](./distributed-collaboration-implementation-2026-11-28.md)：D1–D7 修复、项目绑定、本机执行审批、产物/记忆链路、数据库迁移和正式验收边界。
 - [2026-11-28 单机接入正式分布式服务器审计](./distributed-collaboration-audit-2026-11-28.md)：组织/个人、项目、角色与 Agent 协作链路；记忆隔离和并发、远端取消/失联、安装回滚的复现，以及分阶段开发和验收条件。
 - [2026-11-28 项目到工具到多 Bot 全链路实测](./project-tool-bot-chain-acceptance-2026-11-28.md)：真实并行开发、独立评审、显式合并、重启恢复，三处兼容修复及跨工具账号限制。
@@ -191,4 +200,4 @@ Lumo 的普通对话由 DeepSeek Harness 提供。平台插件、服务及[构�
 
 ## 七、产品导览与物料
 
-产品导览《单机版 DeepSeek-Harness：把「一切皆插件」装进一台电脑》及配套推广图、截图素材，见 [`guide/README.md`](./guide/README.md)。
+[当前图文手册与截图](./guide/README.md)按本地工作、资料创作、团队交付和运维组织。[早期单机导览与推广素材](./guide/README.md#早期导览与宣传素材)单独保留。

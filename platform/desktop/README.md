@@ -1,14 +1,77 @@
-# Lumo Desktop
+# Lumo Desktop 桌面操作与构建手册
 
-本目录构建 Lumo 本地单机应用。安装后可按[本地工作台指南](../../docs/guide/local-agent-workbench.md)连接工具、恢复对话或打开本机终端。服务器部署请看[部署说明](../deploy/README.md)。
+Lumo 桌面安装包自带 DeepSeek Harness、Node 和本机存储。日常使用无需自行编译，也无需启动 Docker。在线推理、下载技能和连接服务器仍需相应的网络与账号。
+
+[下载安装](#下载安装与首次运行) · [备份与回退](#备份升级与回退) · [连接团队服务器](#本机与服务器模式切换) · [本机接单](#本机接入分布式服务器) · [启动排障](#启动排障) · [源码构建](#构建) · [桌面伙伴](#lumo-桌面伙伴)
+
+## 下载安装与首次运行
+
+1. macOS 和 Windows 用户打开 [GitHub Releases](https://github.com/Lumonote/lumo-harness/releases)，选有对应安装包的版本。若只有版本说明和元数据，换用有完整资产的稳定版。
+2. 下载对应安装包、同版 `LUMO-SHA256SUMS` 与安装器旁的 `*.release.json`。把下表中的示例文件名替换为实际名称，在下载目录运行校验。对照清单中**同名文件**的 SHA-256，不一致时停止安装。名称带 `unsigned` 的包缺少发行证书签名，核对[签名状态](../../docs/ci-release-contract.md#桌面签名模式与凭据)后再决定是否使用。
+
+| 系统 | 选包和校验 | 安装方式 |
+| --- | --- | --- |
+| macOS | 从「关于本机」确认芯片，Apple Silicon 选 arm64，Intel 选 x64。终端执行 `shasum -a 256 "Lumo.dmg"` | 打开 DMG，将 `Lumo.app` 拖入「应用程序」，再从那里启动 |
+| Windows x64 | 选 NSIS 安装器。PowerShell 执行 `Get-FileHash -Algorithm SHA256 -LiteralPath '.\Lumo.exe'` | 运行 EXE，按向导完成安装并启动 |
+| Linux x86_64 | 独立的 Ubuntu 24.04 构建与验收流程，使用 `.deb` 和旁附的 `.deb.sha256` | 见 [Linux 构建、验证及限制](../../docs/linux-desktop.md)。常规桌面发布工作流只包含上两行的三种架构 |
+
+**首次运行**
+
+1. 启动 Lumo，等启动页进入工作台。从侧栏打开 **环境与连接**，确认当前环境为 **本地单机**。在 **新会话** 中按提示配置模型服务或登录账号，发送一句简短的测试消息。查看回复后重启，确认能从历史中再次打开这条记录。
+2. 需要操作项目时，在 **对话与群组** 里检查本机工具、登录状态和项目目录。普通对话与外部命令行工具分别配置身份，详见[本地工作台指南](../../docs/guide/local-agent-workbench.md)。
+
+[![本机聊天与终端选择、执行工具和项目文件夹](../../docs/guide/assets/workbench/chat-mode.png)](../../docs/guide/assets/workbench/chat-mode.png)
+
+*图中是独立 Agent 工作台的演示数据。选择「聊天」或「终端」后，先核对项目文件夹，再启动工具。[两种布局的菜单对照](../../docs/guide/local-agent-workbench.md#找到正确入口)*
+
+## 备份升级与回退
+
+**升级安装版、运行同标识的调试版前都应备份。** 先阅读[版本说明](../../CHANGELOG.md)，记录现用版本并保留对应的可信安装器。已经接入团队任务的设备先在「本机接入」暂停接单，确认执行中任务归零。保存编辑内容和终端任务结果，从菜单栏或系统托盘选择 **退出 Lumo**。退出会结束本地运行时和受管设备进程。
+
+| 系统 | 默认应用数据目录 |
+| --- | --- |
+| macOS | `~/Library/Application Support/io.lumo.desktop/` |
+| Windows | `%APPDATA%\io.lumo.desktop` |
+| Linux | `$XDG_DATA_HOME/io.lumo.desktop/`，未设置时通常是 `~/.local/share/io.lumo.desktop/` |
+
+1. **备份。** 完全退出后，用系统备份工具将整个目录保存为单独的加密副本并保留权限。检查副本中的 `lumo.sqlite`、`dsh/` 和 `runtime/`，以及使用过的 `development-memory/`、`desktop-pet.json`、`server-book.json` 等。目录可能包含私钥、凭据与会话原文。请勿将副本放入公开仓库、工单或共享盘。项目源文件、外部 CLI 自有数据和服务器数据需分别备份。
+2. **升级。** 安装同平台、同架构的新包，核对本机环境、已有会话、技能和项目绑定。先做只读检查，确认工具与授权仍正确后再恢复接单。切回服务器前核对账号和目标项目。
+3. **回退。** 若新版本无法启动或旧数据异常，先退出应用，把升级后的数据目录另存。恢复相匹配的旧安装包和升级前的完整副本，避免新旧数据库、会话和配置混用。重启后重复上述检查。升级后新增的文件和会话需另行核对。换机时请联系管理员重新激活设备，避免将同一 `managed-device/` 私钥用于多台设备。服务器数据库按[服务端回退流程](../../docs/release-rollback.md)处理。
+
+## 本机与服务器模式切换
+
+在侧栏打开 **环境与连接**，也可从 **设置 → 管理工作台 → 服务器连接** 进入。按目标选择入口。
+
+[![当前环境、切换到服务器模式和协作账号分别位于服务器连接面板的上中下三个区域](../../docs/guide/assets/workbench/servers.png)](../../docs/guide/assets/workbench/servers.png)
+
+*回环地址只表示本次演示的本机服务。团队地址由服务器管理员提供。*
+
+| 目标 | 操作与结果 |
+| --- | --- |
+| 打开团队工作台 | 点 **切换到服务器模式**，添加名称和地址并保存。对相应地址点 **登录并连接**，在隔离的服务器窗口进入团队账号。浏览器版使用新标签页 |
+| 回到本机 | 点远端侧栏的 **服务器模式 · 返回本地**，或在 **工作模式** 菜单选择 **返回本地模式**。快捷键为 macOS `⌘⇧L`、Windows `Ctrl+Shift+L`。本机数据和进程保留，暂时切换会隐藏服务器窗口 |
+| 切换账号 | 服务器窗口可通过 **工作模式 → 退出此服务器账号** 注销，企业登录可选 **使用系统浏览器企业登录**。关闭服务器窗口或退出应用后需重新登录 |
+| 让服务器使用本机工具 | 在本地窗口进入 **协作账号**，按[本机接入步骤](#本机接入分布式服务器)单独登录、绑定、授权和激活。仅打开团队工作台不会开启接单 |
+
+服务器地址只填协议、主机和必要的端口，如 `https://lumo.example.com:8443`。不要附加路径、账号或令牌。只有本机回环允许 HTTP，例如 SSH 隧道的 `http://127.0.0.1:4173`。服务器窗口使用隔离的登录 Cookie，无本机文件、桌宠和原生 IPC 权限。
+
+本地协作连接默认限制访问私网地址。内网部署需让本机服务进程读取 `LUMO_PRIVATE_SERVER_ORIGINS`，按逗号列出获准的完整 HTTPS 来源，包含非默认端口。配置后重启应用。确认目标主机解析与证书有效，详见[服务器部署说明](../deploy/README.md)。
+
+## 启动排障
+
+从菜单栏或系统托盘点 **查看运行时日志**，在应用数据目录查看 `runtime.log` 的最近一次启动记录。分享日志前删去凭据、URL 参数、个人路径和对话内容，切勿上传 `runtime/web-url`。
+
+| 现象 | 处理方法 |
+| --- | --- |
+| 启动页长时间等待、白屏或报错 | 核对安装包架构、日志中的运行时路径和失败阶段。完成修复后点 **重试启动**。本机优先使用回环端口 3080，被占用时自动换端口 |
+| 工作台可打开，模型没有回复 | 先区分内置普通会话与外部工具。前者检查模型配置和凭据，后者在 **工具与模型** 重新检测并检查 CLI 登录 |
+| 终端组件加载失败 | 在当前页重试。仍失败时核对安装包与版本，源码构建同时检查 `node-pty` 对应的宿主架构和组件安装日志 |
+| 「运行时退出，请重启应用」 | 保存未发送的内容，完全退出后重启。看到「本机服务暂时离线」时先等重连，核对结果后再决定是否重发 |
+| 已登录但设备不接单 | 检查项目授权、接单开关、执行账号与 Realm，以及设备通道和运行器两项状态，详见[本机接入](#本机接入分布式服务器) |
 
 ## 运行边界
 
-桌面应用由 Rust/Tauri 壳启动本地 DSH Web worker，数据保存在系统应用数据目录：
-`lumo.sqlite` 保存平台状态，`dsh/sessions` 保存对话日志，`runtime/skills` 保存安装的技能。
-它明确设置 `LUMO_DEPLOYMENT_MODE=local`，并移除 PostgreSQL、Redis、
-Nacos、MinIO 和连接器网关地址；因此本地模式不会因为机器上恰好运行了某个中间件而
-偷偷切换成分布式模式。
+Rust/Tauri 壳启动本地 DSH Web worker。`lumo.sqlite` 保存平台状态，`dsh/` 保存 DSH 配置和会话，`runtime/skills` 保存安装的技能。桌面壳设置 `LUMO_DEPLOYMENT_MODE=local`，并从子进程环境中移除 PostgreSQL、Redis、Nacos、MinIO 和连接器网关地址。本机工作台独立运行，服务器模式使用远端服务。
 
 启动页等待 Loader 装配完成后，由平台 UI 插件通过上游 `webserver/entry-url` 事件取得
 允许自动打开的浏览器登录入口，再以 `0600` 权限原子写入壳指定的 `web-url` 握手文件。
@@ -25,36 +88,64 @@ Nacos、MinIO 和连接器网关地址；因此本地模式不会因为机器上
 | 形态 | 打包入口 | 存储 | 中间件 | 适用范围 |
 | --- | --- | --- | --- | --- |
 | 本地单机 | 本目录 Tauri | SQLite | 无 | 个人工作台、本机 Agent、离线技能 |
-| 服务器单例 | `deploy/compose.standalone.yml` | PostgreSQL | Redis / MinIO / RocketMQ / Nacos | 单服务器团队服务 |
-| 服务器集群 | `deploy/compose.cluster.yml` + Helm | PostgreSQL | Redis / MinIO / RocketMQ / Nacos | 跨用户委派、桌面节点、弹性调度 |
+| 服务器单例 | [单例 Compose](../deploy/compose.standalone.yml) | PostgreSQL | Redis / MinIO / RocketMQ / Nacos | 单服务器团队服务 |
+| 服务器集群 | [集群 Compose](../deploy/compose.cluster.yml) + [Helm](../deploy/helm/lumo-platform) | PostgreSQL | Redis / MinIO / RocketMQ / Nacos | 跨用户委派、桌面节点、弹性调度 |
 
 ## 构建
 
-在 macOS 上准备 Xcode、Rust stable、Tauri CLI 2、Go、Node、pnpm 和 uv。按[快速开始](../../README.md#快速开始)准备固定版本的上游 checkout 并安装两个工作区的依赖。为 PPT 组件选择可重定位的 Python。以下命令从仓库根目录执行。
+### macOS 源码预览
+
+以下命令均从仓库根目录执行。首次构建需要网络。参考[桌面发布工作流](../../.github/workflows/release.yml)准备 Git、Xcode、Rust stable、Tauri CLI `2.11.2`、Go `1.25.x`、uv 和完整 Node `24.22.3`（含 Corepack 与 `include/node`）。确保 `pnpm` 可用，并由 Corepack 根据所在工作区选择版本。需要安装 Tauri CLI 时运行 `cargo install tauri-cli --version "=2.11.2" --locked`。
+
+**第一步，准备固定的上游源码。** 仅在仓库根目录没有 `deepseek-harness/` 时执行下面两行。已有检出时跳过此段，保留原有修改。
 
 ```sh
-uv python install 3.13
-export LUMO_PPT_BOOTSTRAP_PYTHON="$(uv python find 3.13)"
-(cd platform/upstream && ./install-components.sh)
-cd platform/desktop
-cargo tauri build --debug --bundles app
-./preview-local.sh
+git clone https://github.com/deepseek-ai/deepseek-harness.git deepseek-harness
+git -C deepseek-harness checkout --detach "$(node platform/tools/resolve-upstream-ref.mjs)"
 ```
 
-`preview-local.sh` 需要已构建的调试应用，它让桌面壳从当前仓库启动本地运行时。首次打开默认使用 `127.0.0.1:3080`，端口被占用时自动选择其他可用端口。桌面壳使用 Tauri 的 `app_data_dir()`，macOS 默认在 `~/Library/Application Support/io.lumo.desktop/` 保存数据。测试前先备份已有数据，尤其是使用相同应用标识的安装版和调试版。
+核对以下两条 SHA 相同，最后一条命令无输出。若不符，先在新的工作目录准备所需提交，见[兼容矩阵](../../docs/dsh-compat.md)和[固定版本](../dsh-pin.json)。
 
-macOS 构建结果位于 `target/debug/bundle/macos/Lumo.app`。Tauri 构建前会自动执行
-`desktop/build-runtime.mjs`，把自包含 Node、DSH CLI、Web 前端、SQLite 后端和 Lumo 本地
+```sh
+node platform/tools/resolve-upstream-ref.mjs
+git -C deepseek-harness rev-parse HEAD
+git -C deepseek-harness status --porcelain -uno
+```
+
+**第二步，安装依赖和组件。** 上游使用 pnpm `11.28.5`，平台使用 `11.7.0`。在上游工作区内安装依赖，随后由[组件脚本](../upstream/install-components.sh)在平台工作区执行冻结安装、准备技能快照、PPT 虚拟环境和原生依赖。选用 uv 管理的 Python，避免将本机绝对动态库路径写入包中。
+
+```sh
+(cd deepseek-harness && corepack pnpm install --frozen-lockfile)
+uv python install 3.13
+export LUMO_PPT_BOOTSTRAP_PYTHON="$(uv python find 3.13)"
+bash platform/upstream/install-components.sh
+node platform/tools/doctor.mjs
+```
+
+确认[环境诊断](../../docs/doctor.md)的必要检查通过。纯桌面开发无需启动 PostgreSQL、Redis、MinIO 或 Docker，服务探测警告可按目标判断。若编译机切换了架构，重新运行组件脚本并核对原生依赖警告。
+
+**第三步，构建并预览。** 先关闭已安装的 Lumo，并完成[备份](#备份升级与回退)。
+
+```sh
+(cd platform/desktop && cargo tauri build --debug --bundles app && ./preview-local.sh)
+```
+
+[预览脚本](./preview-local.sh)用调试应用加载当前仓库的 `local-runtime.sh`。已有调试应用时可直接运行 `./platform/desktop/preview-local.sh`，改过 Rust 壳或打包资源则重新构建。预览脚本打印的 SQLite 路径只反映脚本环境。[桌面壳](./src/main.rs)启动子进程时会用 `app_data_dir()` 重设 `LUMO_SQLITE_PATH`、`DSH_HOME` 和运行状态目录。调试包和安装包使用相同应用标识时会共享数据。需要独立验收时使用[专用标识的打包验收流程](../../docs/desktop-packaged-acceptance.md)。
+
+### macOS 产物与缓存
+
+macOS 调试应用位于 `platform/desktop/target/debug/bundle/macos/Lumo.app`。Tauri 构建前会自动执行
+`platform/desktop/build-runtime.mjs`，把自包含 Node、DSH CLI、Web 前端、SQLite 后端和 Lumo 本地
 插件放进 `Lumo.app/Contents/Resources/runtime`；因此解压后双击应用即可看到实际工作台，
 不依赖当前 checkout、pnpm 或开发机上的 Node。应用数据和 SQLite 文件仍保存在系统应用
 数据目录，且不连接服务器中间件。
 
-预览和正式打包共用 `desktop/build-upstream.mjs`：在 Lumo 暂存目录执行上游原生
+预览和正式打包共用 `platform/desktop/build-upstream.mjs`：在 Lumo 暂存目录执行上游原生
 `pnpm run build --scope artifacts --serial`，由上游决定 Native、Typert、Host、Desktop、Client
 和 Web 的依赖顺序。Lumo 不再自行拼装一套基础包编译步骤。构建机 Node 必须满足上游
 `package.json` 的 engines，并包含 `include/node` 开发头文件；当前基线为 Node 24.22.3。
 
-成功构建后写入 `.build/deepseek-harness/.lumo-upstream-build.json`，以原生版本、覆盖层、
+成功构建后写入 `platform/.build/deepseek-harness/.lumo-upstream-build.json`，以原生版本、覆盖层、
 Node/系统架构、公开客户端环境和全部基础产物的摘要校验复用。只改 Lumo 插件、启动页或图片，
 会跳过基础构建，刷新插件与品牌资源后打包；原生输入变化、产物缺失或内容被改动时重新构建。
 失败不写成功记录。依赖目录独立，复用已安装的上游依赖，并关闭 pnpm 在构建前自动重复安装。
@@ -64,7 +155,7 @@ Node/系统架构、公开客户端环境和全部基础产物的摘要校验复
 Docker 同样调用上游原生 artifacts 构建入口。基础层只接收上游源码、锁文件和既有覆盖层；
 Lumo 插件、配置、启动图片在后续层构建与覆盖。本机 `lib/`、桌面暂存目录和 Python 虚拟环境
 被 `.dockerignore` 排除，避免一次桌面构建让 Docker 基础层失效。缓存回归测试已纳入
-`node --test tools/__tests__/*.test.mjs`。
+`(cd platform && node --test tools/__tests__/*.test.mjs)`。
 
 打包时会使用内置 Node 打开 SQLite 内存数据库，校验原生扩展 ABI。若开发机依赖来自旧
 Node，使用该依赖自带的官方 `prebuild-install` 在 Lumo 暂存副本中下载目标扩展，并再次
@@ -76,16 +167,24 @@ Node，使用该依赖自带的官方 `prebuild-install` 在 Lumo 暂存副本�
 清理、复制 `lumo-runtime/` 导致 `ENOTEMPTY` 或产物缺失。正常退出及可处理的中断会
 释放锁；强制结束进程后若有残留锁，确认所有构建已停止，再删除该锁目录并重新构建。
 
-Windows 使用同一个总入口，在 Git Bash 中执行：
+### 发行安装器
+
+在与目标匹配的宿主上执行对应命令。macOS 先准备上述工具链、固定上游源码及可重定位的 Python。Windows x64 需安装 Git Bash、Rust MSVC 工具链、Visual Studio C++ 构建工具、WebView2，以及上述 Node、Corepack、Go、Tauri CLI 和 uv。总入口会按目标安装组件，手动安装 Windows 组件时需传 `--target win-x64`。
+
+```sh
+# macOS Apple Silicon
+./platform/build.sh --targets darwin-arm64
+# macOS Intel
+./platform/build.sh --targets darwin-x64
+```
+
+DMG 输出至 `platform/desktop/target/release/bundle/dmg/`。Windows x64 在 Git Bash 中执行下列命令。
 
 ```sh
 ./platform/build.sh --targets win-x64
 ```
 
-也可以在 Windows 构建机的 `platform` 目录执行 `pnpm run desktop:win`。构建需要 Rust
-MSVC 工具链、Node.js、Python 3.10+、Corepack 和 WebView2；产物位于
-`platform/desktop/target/release/bundle/nsis`。Windows 只出 NSIS：runtime 约 1.3GB，
-WiX `light.exe` 生成 CAB 会失败，NSIS 可正常打包同一份 payload。
+依赖与组件已准备好时，也可在 Windows 构建机的 `platform` 目录执行 `pnpm run desktop:win`。安装器位于 `platform/desktop/target/release/bundle/nsis/`。Windows 仅生成 NSIS 安装器，避免 WiX 在生成大体积 CAB 时失败。
 这两个 Windows 入口共用 `build-windows.mjs`：先由 `tauri build --no-bundle` 准备
 runtime 并编译，再由 `tauri bundle --bundles nsis` 生成安装包。官方下载遇到
 HTTP 408/429/500/502/503/504 时，仅重试打包，最多三次，间隔 5 秒和 15 秒；
@@ -102,7 +201,7 @@ Windows 包内使用 `runtime/lumo-runtime.cmd`、`node.exe` 和 `python/python.
 ### 有证书与无证书打包
 
 两种方式均可生成完整桌面安装器。无发行证书包的文件名及 artifact 名带 `unsigned`；
-macOS 使用本地 ad-hoc 签名，包含 CUA helper，不执行 Developer ID 签名或 Apple 公证；
+macOS 使用本地 ad-hoc 签名，若包含 CUA helper 则一并签名，不执行 Developer ID 签名或 Apple 公证；
 Windows 不执行 Authenticode 签名。系统可能提示无法验证开发者或未识别的发行者。
 
 本机构建默认 `LUMO_RELEASE_SIGNING_REQUIRED=0`，不要求发行凭据。
@@ -187,11 +286,13 @@ Python 复制只在 Mac 保留目标仍在包内、会被复制的相对文件�
 
 ### 电脑操作
 
+电脑操作是可选插件。若打包时未能准备原生组件，界面会提示「此版本未安装电脑操作插件，其他功能可正常使用」。此时需更换包含该插件的构建，修改系统权限无法补装缺失的组件。
+
 本地侧边栏「电脑操作」管理当前对话的桌面控制授权、占用状态和立即停止。先在插件页面
 启用官方 Computer Use，使用 PTC 对话，再允许当前对话操作电脑。系统权限和逐应用授权
 继续使用官方界面；打开状态面板不会触发系统授权。授权默认关闭，重启后重新确认。
 
-目前原生 Provider 支持 macOS 14 及以上。macOS 构建会使用官方 Swift 脚本准备 release helper，并验证
+macOS 原生 Provider 需要 macOS 14 及以上。macOS 构建会使用官方 Swift 脚本准备 release helper，并验证
 架构、内容摘要和签名；构建机需要 Xcode/Swift 和 Python 3，最终用户无需安装开发工具。
 默认 ad-hoc 签名，可设置 `LUMO_CUA_SIGNING_IDENTITY` 和可选的
 `LUMO_CUA_SIGNING_KEYCHAIN`；有证书发行模式完成 Developer ID 签名与公证，
@@ -302,18 +403,19 @@ macOS 还可选择 Trae CN 和 Zed。编辑器保存的「开发笔记.md」会�
 云端；旧基线不会让新账号自动上传旧内容或生成删除。已有旧版冲突和删除意图仍保存在原状态文件，
 不会自动套用到升级后首先登录的账号。账号库中的正文和历史导入来源不会被序列化给其他账号的页面。
 
+### 原生扩展、会话与技能
+
 原生「自动化任务」来自 `@deepseek-ai/dsh-experimental-schedule-bundle`，随 DSH 打包，
 在「扩展」中启用后由 `ui-schedule` 注册侧边栏菜单；它是可选扩展，默认关闭。
 原生「智能体团队」同样可按需启用。平台团队使用 `lumoAgentTeams` 服务，
 原生团队使用 `agentTeams` 服务；两者分别注册，平台协作页面读取前者。
 
-历史对话支持「全部对话」和「按工作区」两个直接入口。全部对话展开跨工作区的会话列表；
-归档规则保持不变。切换工作区或视图不会移动、删除会话文件。旧版 `session.jsonl.zstd`
+在「项目」或「最近对话」中继续本机历史，也可通过「全部对话」按项目或对话搜索。切换工作区或视图不会移动、删除会话文件。旧版 `session.jsonl.zstd`
 和新版 `session.v2.jsonl.zstd` 可以并存，读取时由 DSH 格式迁移链恢复；诊断日志必须读取
 完整的多帧 Zstandard 数据，单次解压得到的首帧只有会话头部，不能据此判断内容丢失。
 
 专家包安装后只提供一个「用于对话」命令。入口保留专家名称、职责和构成技能路径，
-按任务选择相关技能。打开技能市场时会从本地已安装技能自动修复旧版多命令安装记录，
+按任务选择相关技能。打开技能中心时会从本地已安装技能自动修复旧版多命令安装记录，
 不要求重新下载；所有构成技能安装失败时，不再显示专家包安装成功。
 
 可选插件装配失败时，启动器隔离出错插件后重试，并清除上一进程的工作台入口。
@@ -339,14 +441,15 @@ CLI 或设置 `LUMO_SKILLHUB_COMMAND`。构建从 [SkillHub 官方安装源](htt
 记录在 `runtime/runtime-manifest.json` 的 `skillhub` 字段。技能下载仍需联网，安装目录继续使用
 应用的数据目录。旧安装包缺少 CLI 时需要重新构建并替换应用，修改源码不会修复已安装的副本。
 
+### 插件清单与测试
+
 桌面 Rust 单测使用 `node platform/desktop/test.mjs`（仓库根目录）；离线可追加 `--offline`。
 该入口加载 `tauri.test.conf.json`，使用受版本控制的静态资源并移除仅打包需要的 runtime 资源。
 macOS/Windows 的普通 CI 都执行此入口；测试配置不参与正式打包。
 
-桌面版在构建阶段固定并打包以下 DSH 基础插件，打开应用时直接从包内 runtime 加载，
-不会在首次启动时访问插件仓库或依赖当前项目目录：
+桌面版在构建阶段按[插件基线清单](../shared/manifests/plugin-baseline.manifest.json)打包以下 DSH 插件，启动时可从包内 runtime 加载。
 
-未发布 npm 的源码插件由 `tools/prepare-source-plugins.mjs` 在独立暂存目录构建。
+未发布 npm 的源码插件由 `platform/tools/prepare-source-plugins.mjs` 在独立暂存目录构建。
 Git DNS、连接中断和临时 HTTP 故障最多尝试三次，间隔 5 秒、15 秒；每次仍拉取同一
 完整提交号，检出后再次核对 SHA。认证、缺失提交和编译错误直接失败。
 release 按系统、架构、完整 Node 版本及构建输入缓存完整产物；命中后仍检查 fingerprint、
@@ -359,35 +462,18 @@ release 按系统、架构、完整 Node 版本及构建输入缓存完整产物
 | 上下文洞察 | `dsh-context` | `0.60.0` | 上下文组成、趋势与事件 |
 | 费用统计 | `dsh-cost-meter` | `1.7.45` | 会话、预算、价格和历史费用 |
 | 梦幻皮肤 | `dsh-dream-skin` | `9.29.0` | 主题、弥散光壁纸与每用户强调色（原生 `--dsw-*` 实现） |
-| 任务看板（社区版） | `@linxin666/dsh-client-ui-task-board` | 基线未收录 | 旧版因等待 `settingsScope` 移出基线；外置版已更新到 `0.4.4`，移除了该直接依赖 |
-| 多智能体团队 | `@nanmicoder/dsh-agent-teams` | `0.1.15` | 自然语言编排多智能体团队：船长/成员、带依赖任务与消息，Web 树状监控 |
-| Univer 办公文档（社区版） | `dsh-univer-office` | `0.2.14` | 基线未收录：客户端半边与 master 代差过大，会在 web 启动期失败；可从市场自行安装 |
+| Superagent 研究原型 | `dsh-superagent` | `0.1.0` | 从固定提交编译，GitHub 账号和仓库需自行配置。Windows 和无界面环境停用依赖 POSIX 与 Web 的入口 |
 
-> 浏览器自动化（`@anweat/dsh-browser` 0.1.10）因依赖已被 dsh 现行版本移除的
-> dsh-settings 旧导出，且上游无适配版本，暂不固定进桌面基线——市场页面也不展示。
->
-> Univer 办公文档（`dsh-univer-office` 0.2.14）的 peer 只声明到 0.1.2-rc.1，曾在
-> 0.1.6-alpha.2 的**浏览器半边**激活失败，boot 页停在
-> `web boot: 1 entry did not activate / dsh-univer-office: failed`——整块工作台打不开。
-> 这类失效构建期查不出来，故从桌面基线移除（依赖仍留可自行安装）。同时客户端启动已改为
-> 尽力而为：单个插件导入失败、激活失败或缺少服务时跳过并在控制台记录原因，
-> 不再把一个社区插件升级成整站停摆（见 `dsh-overrides/apply.mjs` 的 `LUMO_BEST_EFFORT_BOOT`）。
-> 判断依据是 Loader 最终状态，包含没有发出状态变化事件的 `pending` 插件。失败条目保留，
-> 服务恢复或插件重试后仍可激活；引导失败或界面渲染服务不可用时仍报告启动错误。
-> 2026-09-30 查询到的办公插件 `0.3.5` 也未声明兼容当前 `0.2.0-rc.2`，因此没有升级外置办公插件。
->
-> 任务看板（`@linxin666/dsh-client-ui-task-board`）旧版客户端把 `settingsScope` 写进了
-> **硬 inject 列表**（`lib/client.js` 的
-> `inject = ['slots','sessions','workspaces','connection','settingsScope','locale','remote']`）。
-> 实测该条目在 web 装配里永远停在 `pending`，boot 页报
-> `web boot: 1 entry did not activate / @linxin666/dsh-client-ui-task-board: pending
-> (waiting for service: settingsScope)`。0.3.14（原 pin）与 0.3.20 形状相同，故移出基线。
-> 2026-09-30 外置任务看板与远程 Web UI 已更新到 `0.4.4`，客户端代码不再直接引用
-> `settingsScope`；任务看板暂未重新纳入基线。旧版提供 `settingsScope` 的
-> `@deepseek-ai/dsh-client-ui-settings`（loader id `ui-settings`）自己 inject
-> `remote` + `remote.settings`，且**只在 `apply()` 里**才构造该 Service —— 整条链是
-> 「宿主 settings 域 → `remote.settings` → `ui-settings.apply()` → `settingsScope` → 任务看板」，
-> 哪一环断的尚未定论，排查时别只看末端。
+以下社区插件已排除在默认基线之外。手工安装前先核对上游版本的兼容性。
+
+| 社区插件 | 移出基线的原因 |
+| --- | --- |
+| `@nanmicoder/dsh-agent-teams` | 0.1.15 依赖已移除的 `registerContinuableSetup`。平台的群组协作由 `@lumo/agent-teams` 提供 |
+| `@anweat/dsh-browser` | 0.1.10 依赖旧版 `dsh-settings` 导出 |
+| `dsh-univer-office` | 0.2.14 曾因浏览器客户端不兼容阻塞启动 |
+| `@linxin666/dsh-client-ui-task-board` | 旧版客户端一直等待 `settingsScope`，外置版更新后仍需单独验证 |
+
+客户端遇到单个社区插件加载失败或一直等待依赖时，按 Loader 的最终状态记录诊断并继续装配可用界面。服务恢复后可重试激活。关键引导或渲染服务缺失仍会报告启动错误。
 
 ## 创作与多智能体组件
 
@@ -401,15 +487,10 @@ release 按系统、架构、完整 Node 版本及构建输入缓存完整产物
 | 架构与调度图 | `archify` | Skill `2.16.0` | 导出可验证任务、执行者、节点和运行状态图；图是只读视图 |
 
 仓库运行时从 `platform/upstream/skills` 读取固定 Skill，并将 PPT 解释器指向
-`platform/upstream/skills/ppt-master/.venv/bin/python`。桌面发布包会复制 Skill、Ruflo
-依赖以及可重定位的 Python/PPT 依赖，并把解释器固定为包内
-macOS 使用 `runtime/python/bin/python3`，Windows 使用 `runtime/python/python.exe`；如果构建环境没有准备 PPT `.venv`，打包会直接失败而不是生成
-一个缺少实际功能的应用。所有组件的仓库、提交哈希和许可证记录在
-`platform/upstream/skill-sources.json`。
+`platform/upstream/skills/ppt-master/.venv-darwin-<架构>/bin/python`（macOS 预览，架构为 `arm64` 或 `x64`）。桌面发布包会复制 Skill、Ruflo
+依赖以及可重定位的 Python/PPT 依赖。macOS 包内使用 `runtime/python/bin/python3`，Windows 包内使用 `runtime/python/python.exe`。若缺少对应目标的 `.venv-<target>`，打包会失败。组件来源、固定提交和许可证见[技能快照清单](../upstream/skill-sources.json)。
 
-OpenDesign 仍作为输入框下方的嵌入式创作面板提供；项目和空间选择器会把当前作用域
-同步到该面板。桌面版浏览器插件默认不在构建时下载 Chromium，避免安装包被浏览器二进制
-放大；首次真正执行浏览器自动化时，可由插件的浏览器安装入口准备本机浏览器缓存。
+OpenDesign 的创作面板使用当前选中的项目和空间。浏览器自动化依赖另行启用的兼容插件及本机浏览器，构建桌面包时默认不下载 Chromium。
 
 ## 主题
 
@@ -422,28 +503,22 @@ OpenDesign 仍作为输入框下方的嵌入式创作面板提供；项目和空
 信号橙、炉芯橙、冰蓝和红珊瑚作为单一强调色。这些主题与 `dsh-dream-skin` 共用同一
 token 契约，可并存而不冲突；不依赖服务器中间件，也不会把本地模式变成集群模式。
 
-调试版和正式包都优先使用包内对应平台的 `runtime/lumo-runtime.sh` 或
-`runtime/lumo-runtime.cmd`；只有开发预览才回退到 checkout 中的 `local-runtime.sh` 或
-`local-runtime.cmd`。如果包内资源损坏或缺失，诊断页会明确显示启动错误。
-正式安装包会把本地 runtime 的 stdout/stderr 追加写入系统应用数据目录的 `runtime.log`；
-如果双击后出现白屏，可先查看该文件（通常位于 `~/Library/Application Support/io.lumo.desktop/`），
-再根据其中的架构、端口或前端加载错误处理，而不必从 Finder 猜测原因。
+## 本机接入分布式服务器
 
-## 启动过程与菜单栏
+接单需要管理员在就绪的集群中启用[设备网关](../../docs/desktop-devices.md)，并为本机准备设备 ID、Realm、一次激活码、发布者信任文件和相应权限。仅使用远程工作台可跳过本节。
 
-### 本机接入分布式服务器
+1. **登录协作账号。** 回到本地窗口，打开 **环境与连接 → 协作账号 → 登录服务器**。从地址簿选择已保存的服务器，输入账号、密码和必要的动态验证码，点 **获取验证**，按题目完成验证后点 **登录并连接**。核对服务器地址、Realm 和账号。
+2. **授权指定项目。** 展开 **项目与本机执行**，选择授权项目、本地 Git 目录、仓库身份（如 `owner/repository`）和已安装的开发工具。需要时展开 **模型与任务上下文**，指定模型、技能和文件引用。勾选「允许此服务器项目通过本机工具执行任务」，点 **保存绑定**，检查仓库和记录的提交版本。
+3. **启动运行器。** 点 **开启接单**，等本机执行状态显示「已就绪」。若开关不可用，先核对是否存在启用的项目绑定。
+4. **激活设备。** 在 **本机接入** 点加号，选择就绪的执行账号，填写设备网关的 HTTPS 来源、Realm、设备 ID、一次激活码与本机发布者信任文件的绝对路径。信任文件须由管理员通过独立渠道提供，格式与 Registry 的 `publishers` 信任表相同。按需配置「运行器与证书」，再点 **激活并连接** 并完成本机确认。
+5. **确认可用。** 刷新「本机接入」，同时检查「设备通道已连接」和「受管运行器已就绪」，再由管理员核对设备策略和获准运行的制品。处理任务时在详情中核对工具审批和运行回执。任务在隔离 worktree 中执行，切账号或撤权后旧审批失效。普通 CLI 显示完成后，仍需可信执行证明才能进入最终交付与稳定记忆发布流程。
 
-在工作台服务器上下文登录目标服务器，选择授权项目，绑定本地 Git 仓库、提交版本与已安装开发工具，
-再明确开启该连接的本机任务执行。设备激活是独立步骤，不代替人的登录或项目授权。
-任务在隔离 worktree 执行，详情显示对应会话的原生及共享工具审批；切账号或撤权后旧审批失效。
-补丁在终态前归档到 task/run；普通 CLI 的 COMPLETED 和记忆候选仍需可信执行证明才能进入 DONE/稳定记忆发布链。
-
-从「环境与连接」进入「本机接入」，点击加号，填写设备网关、Realm、设备 ID、一次激活码与本机发布者信任文件路径。网关必须是 HTTPS origin；信任文件须由管理员通过独立渠道提供，格式与 Registry 的 `publishers` 信任表相同。设备策略和制品集合仍由服务器批准，向导不会从网关自动导入发布者公钥。
+### 运行器与设备状态
 
 选择已登录的服务器连接后，桌面从本机 runtime 的私有 `connected-runners.json` 自动发现对应账号和 Realm
 的受管运行器，传给设备代理。注册需在 15 秒内更新、所属进程存活、文件与 socket 归当前用户且权限为
 0600、socket 父目录为 0700，并与所选连接唯一匹配。多个服务器或账号不会自动猜选；设备连接和任务运行器
-就绪分别显示。运行器启动晚于设备时，点击恢复连接可应用新运行器，已有任务期间不会重启设备进程。
+就绪分别显示。运行器启动晚于设备时，点「重新连接」可应用新运行器，已有任务期间不会重启设备进程。
 
 设备代理每次心跳与接单前重查私有 socket 可连接性；缺少或关闭运行器时不可接新任务。
 当前桌面执行槽为 1，排空/暂停时活连接仍用于存活对账。服务端升级包含
@@ -453,13 +528,13 @@ token 契约，可并存而不冲突；不依赖服务器中间件，也不会�
 允许启动的精确 `sha256:` 制品摘要。摘要列表默认为空；未绑定或尚未就绪的运行器不会接受 `execute_task`。
 连接后，通过服务器工作台「协作执行」的受管任务委派使用设备；执行器继续校验项目、工具和授权上下文。
 
-激活由现有可信本地桥调用桌面原生确认框（macOS/Windows），受管 `desktop-agent` 使用出站 HTTPS/WSS 和设备证书连接网关。浏览器不会得到设备私钥、证书正文或桥接 token；远端工作台始终在隔离的系统浏览器中打开。网关地址与工作台地址可以不同。
+激活由现有可信本地桥调用桌面原生确认框（macOS/Windows），受管 `desktop-agent` 使用出站 HTTPS/WSS 和设备证书连接网关。浏览器不会得到设备私钥、证书正文或桥接 token。桌面服务器模式使用单独的 WebView，企业登录可调用系统浏览器。网关地址与工作台地址可以不同。
 
 状态由受管进程、匹配 PID 的状态文件、30 秒内的网关回报与有效证书共同判定。进程刚启动不会显示已连接；断线、过期证书、应用重启遗留的状态也不会显示在线。证书续签由现有 agent 执行。激活失败后可在进程停止时「更新激活码」重试同一设备。
 
 - 「暂停接单」先写私有控制文件，设备立即拒绝新的执行类命令；下一次心跳（最多约 10 秒）撤下可调度状态。已接任务继续完成，取消命令仍可处理。
 - 「恢复接单」恢复控制文件；进程停止时重新启动，等待网关确认后才显示在线。
-- 「退出本机接入」经本机确认后停止进程并删除本机设备私钥与接入配置，保留任务回执。它不冒充服务器撤销；服务器设备记录仍需管理员在设备管理中撤销。
+- 「退出本机接入」经本机确认后停止进程并删除本机设备私钥与接入配置，保留任务回执。服务器设备记录仍需管理员在设备管理中撤销。
 - 关闭桌面应用也会停止受管设备进程。重开应用后从环境页明确重新连接。
 
 接入配置在应用数据目录 `managed-device/connection.json`；每个网关/Realm/设备组合使用独立目录保存私有身份、状态和日志。一次激活码仅作为私有输入文件交给 agent，身份加载完成后删除，不写入持久配置或日志。
@@ -474,6 +549,10 @@ node platform/desktop/build-device-agent.mjs
 
 开发输出在 `platform/.build/lumo-desktop-agent`；可用 `LUMO_GO_BINARY` 指定构建工具链绝对路径。发布打包按 `darwin-arm64`、`darwin-x64`、`win-x64` 选择目标。代码和本机故障测试不代表真实服务器已部署或批准该设备；远端验收需要实际网关证书、设备策略与一次激活码。
 
+## 启动过程与菜单栏
+
+桌面壳优先使用显式指定的 `LUMO_LOCAL_RUNTIME`，未指定时查找包内 `runtime/lumo-runtime.sh` 或 `runtime/lumo-runtime.cmd`，再尝试仓库入口。开发预览会设置该变量。排查安装版异常时，先确认日志中的实际 runtime 路径。
+
 桌面壳先显示内置启动页（`desktop-assets/boot.html`），后台启动本地运行时。启动页显示已等待秒数和各阶段耗时。
 在本地进程启动后的 120 秒内，桌面壳依次等待 Web 服务、插件装配、工作台入口和本次进程的就绪响应。
 任一步骤失败都会在原页显示原因，可以打开运行时日志或点击「重试启动」。`runtime.log` 还记录工作台页面加载耗时。
@@ -486,9 +565,7 @@ node platform/desktop/build-device-agent.mjs
 `lumo-runtime.sh` 启用了 Node 的磁盘编译缓存（`NODE_COMPILE_CACHE`，落在应用数据目录的
 `runtime/compile-cache`），第二次以后的启动直接复用字节码。
 
-应用在菜单栏有一个神经网络图片，菜单项为「显示 Lumo」
-「查看运行时日志」「退出 Lumo」。关闭主窗口、菜单栏的「退出 Lumo」
-或 ⌘Q 都会退出应用，并一并结束本地 runtime；若只想重新打开窗口，可重新启动应用。
+菜单栏或系统托盘提供「显示 Lumo」「返回本地模式」「显示桌面伙伴」「隐藏桌面伙伴」「查看运行时日志」和「退出 Lumo」。关闭本地主窗口、选择「退出 Lumo」或按 macOS 的 ⌘Q，都会退出应用并结束本地 runtime。只想暂时收起窗口时，请使用最小化。
 
 ## 图标
 
@@ -519,7 +596,7 @@ PPT 和开放设计页面共用创作工具栏及主题控件样式，示例分�
 
 上游构建保留原生 `index/startup` 入口；缓存命中前与最终裁剪后均检查必需的 Web 启动产物。缺少 `@deepseek-ai/dsh-web-app/startup` 时构建直接失败，不会继续生成无法打开工作台的安装包。
 
-`build-runtime.mjs` 在拷贝依赖闭包前会检查两类只在运行时才暴露的回归：
+`build-runtime.mjs` 在准备依赖时处理以下容易在运行期间暴露的问题。
 
 - `@deepseek-ai/*` 只能来自本地 dsh 快照。上游 npm 插件（如 `dsh-cost-meter`）会把
   `@deepseek-ai/dsh-credentials` 声明成普通依赖，pnpm 便从 registry 拉一份只导出两个符号的
@@ -530,17 +607,3 @@ PPT 和开放设计页面共用创作工具栏及主题控件样式，示例分�
   传递依赖和循环引用。例如 `proper-lockfile@4` 必须使用 `signal-exit@3`，不能被其他包
   需要的 `signal-exit@4` 覆盖，否则安装后会报 `onExit is not a function`。旧安装包需
   重新构建并替换应用，修改源码不会更新已安装的副本。
-
-
-### 本机与服务器模式切换
-
-本机侧边栏「环境与连接」→「切换到服务器模式」，添加服务器名称与地址，保存后点击
-「登录并连接」。桌面端会在独立窗口打开该服务器的 Lumo 登录页；登录后使用服务器上的
-会话、协作空间与管理功能。本机运行时和本地数据保持运行，服务器地址簿保存在本机。
-
-远程地址要求 HTTPS；本机 Docker 或 SSH 隧道可以使用 `http://127.0.0.1:端口`。
-远程窗口没有本机文件、桌宠或原生 IPC 权限，其登录 Cookie 与本机窗口隔离。
-通过远程侧边栏「返回本地模式」、菜单「工作模式 → 返回本地模式」
-（macOS `⌘⇧L` / Windows `Ctrl+Shift+L`），或关闭服务器窗口即可返回本机。
-暂时切回本机时保留远程窗口和登录态；关闭远程窗口或退出应用后需重新登录。
-浏览器版的「登录并连接」则在新标签页打开服务器登录页。

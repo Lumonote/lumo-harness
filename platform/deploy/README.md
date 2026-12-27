@@ -1,25 +1,131 @@
 # 部署清单
 
-所有服务地址、连接串和运行身份均应通过 Compose environment 或 Helm values/Secret
-注入；配置变量说明见 [`docs/configuration.md`](../../docs/configuration.md)。仓库内
-`registry-trust.dev.json` 仅用于本地 Compose 验证，生产必须替换为真实信任根。
-所有控制面非健康接口还要求 `LUMO_CONTROL_PLANE_TOKEN`；Compose 启动前必须设置，
-Helm 默认从 `lumo-control-plane-token/token` 读取。
-生产 DSH Web 还应设置 `dshWeb.identityAssertion.secretName/secretKey`。公开入口的
-`@lumo/user-auth` 会在治理用户完成登录后按 `docs/configuration.md` 的契约签发逐请求身份；
-未设置时仅适合本地开发。
+从仓库根目录执行本页命令。只在自己的电脑上使用 Lumo，请看[桌面版](../desktop/README.md)。桌面版使用 SQLite，无需 Docker。下表中的端口均为未覆盖配置时的宿主端口。
 
-Cluster 使用 Istio 时，可启用 `serviceMesh.istio.enabled=true`，使 Chart 为控制面、网关和 DSH 节点
-注入 sidecar 并创建 STRICT workload mTLS 策略。该开关要求显式填写目标集群的 `trustDomain`；证书由
-Istio SDS 管理，不应创建或挂载通用私钥 Secret。上线前还应启用 `productionControls.enforced=true`，以
-已批准的 SLO、留存/费用和合规策略引用通过 Helm 渲染门槛。具体值与紧急吊销步骤见
-[`docs/configuration.md`](../../docs/configuration.md)。
+| 目的 | 选择 | 登录地址或下一步 |
+| --- | --- | --- |
+| 在开发机试用团队服务 | [隔离的服务器开发栈](#隔离的服务器开发栈)，项目名 `lumo-platform-dev` | <http://127.0.0.1:14173/auth/login> |
+| 在一台服务器运行工作台 | [服务器单例](#部署与日常操作)，Web 服务名 `dsh-node` | <http://127.0.0.1:4173/auth/login> |
+| 验证分布式任务 | [服务器集群](#部署与日常操作)，默认 `compact`，Web 服务名 `dsh-web` | 同上。单执行节点选 [single](#单节点-docker-功能体验)，独立容器故障演练选 `full` |
+| 部署到 Kubernetes | [Helm 和 Secret](#helm-的-secret-契约) | [生产配置与预检](#集群可靠性与生产配置2026-11-05) |
+| 更新已有服务 | [先备份](#一键备份与迁移)，再按[升级与回滚](../../docs/release-rollback.md)操作 | [项目验收](./project-acceptance.md) · [升级验收](./upgrade-acceptance.md) |
 
-> 三档产品形态：本地单机、服务器单例、服务器集群。**本地单机不是服务器单例的缩小版**，不启动任何网络中间件，使用 SQLite；`compose.local.yml` 只是遗留的开发集成测试台。
+**启动前先确认环境。** 准备 Git、Bash、Node.js、Python 3.10+、curl、Docker Engine 和 Docker Compose。构建时需要下载上游快照和镜像。按[源码安装步骤](../../README.md#快速开始)准备 `deepseek-harness/`，用 `git -C deepseek-harness rev-parse HEAD` 对照[固定提交](../dsh-pin.json)。如果目录缺失，`up.sh` 会浅克隆上游默认分支，可能与发布输入不同。已有目录会原样使用。
+
+Web 端口默认只绑定宿主机回环地址。请在宿主机访问，远程访问时使用受控隧道或已配置的 HTTPS 入口。**部分数据库、中间件和 API 端口会发布到宿主机其他网卡**，开发栈也一样。请在隔离网络中试用，先检查宿主机防火墙和 Docker 端口映射。不要将示例配置直接暴露到公网。
+
+## 隔离的服务器开发栈
+
+在没有沿用其他部署变量的终端运行。尤其检查 `COMPOSE_PROJECT_NAME`、`LUMO_ENV_FILE`、`LUMO_DEV_ENV_FILE` 和 `LUMO_COMPOSE_EXTRA_FILES`，它们会覆盖隔离栈默认值。
+
+```sh
+./platform/deploy/dev-stack.sh config --quiet
+./platform/deploy/dev-stack.sh up -d --build
+./platform/deploy/dev-stack.sh ps
+./platform/deploy/dev-stack.sh smoke
+```
+
+首次调用脚本会在 `platform/deploy/.env.dev.local` 生成随机控制面令牌、身份断言密钥、子代理令牌及 MinIO 凭据。文件仅当前用户可读写，Git 默认忽略。不要分享完整 `config` 输出。可用 `LUMO_ENV_FILE` 指定已有文件，相对路径从当前工作目录解析。
+
+1. 看到 `dev-stack runtime acceptance passed` 后，打开 [Web 登录页](http://127.0.0.1:14173/auth/login)。全新开发库未覆盖引导凭据时，账号为 `admin`，初始密码为 `lumo-admin-123`。按提示完成验证码，进入用户中心修改密码并重新登录。已有用户的密码不会随重启重置。
+2. 打开[运营面](http://127.0.0.1:14173/lumo/ops)，检查当前用户可见的项目和服务。要验证模型调用，请先在原生设置中[配置模型](#原生模型配置的部署)，再新建会话发送一条测试消息。模型服务可能计费。冒烟检查只验证容器状态和控制面健康端点。
+3. 查看最近的日志或结束本次试用时分别执行以下命令。默认 `down` 删除开发栈容器和网络，保留命名卷和凭据文件。再次执行 `up -d` 可继续使用这些数据。加 `--volumes` 会删除开发栈数据。
+
+```sh
+./platform/deploy/dev-stack.sh logs --tail=100 dsh-node api-bundle
+./platform/deploy/dev-stack.sh down
+```
+
+开发栈默认使用控制面 `28080` 起、PostgreSQL `25432`、Redis `26379`、MinIO `29000/29001`、RocketMQ `29876` 和 Nacos `28848`。端口冲突时，在运行脚本前导出对应的 `LUMO_STANDALONE_*_HOST_PORT`、`LUMO_CONSOLE_PORT` 或 `LUMO_PROMETHEUS_PORT`。使用自定义端口时，后续操作须沿用相同变量。
+
+## 部署与日常操作
+
+### 准备配置
+
+将 `KEY=value` 形式的配置保存在仓库外的受限文件中，例如 `/etc/lumo/runtime.env`，权限设为 `0600`。脚本优先取当前环境变量。预检和探针会直接读取部分键值，这些值请使用无需引号、转义或变量展开的格式。只把文件路径放入命令。
+
+| 配置 | 用途 |
+| --- | --- |
+| `LUMO_CONTROL_PLANE_TOKEN` | Compose 必填。控制面、DSH 和 Provisioner 共用，浏览器用户使用自己的登录会话 |
+| `LUMO_IDENTITY_ASSERTION_SECRET` | Web 登录后的请求身份签名，至少 32 字节，各相关服务保持一致 |
+| `LUMO_AUTH_BOOTSTRAP_USERNAME`、`LUMO_AUTH_BOOTSTRAP_PASSWORD` | 首次创建管理员凭据时使用，首次启动前改掉开发默认值 |
+| `LUMO_POSTGRES_*`、`LUMO_PG_DSN` | 同步设置数据库用户、密码、库名和服务连接串。已有数据卷需另行轮换数据库凭据 |
+| `LUMO_MINIO_ROOT_USER`、`LUMO_MINIO_ROOT_PASSWORD`、`LUMO_SUBAGENT_HOST_TOKEN`、`LUMO_TERMINAL_SIGNING_SECRET` | 分别用于对象存储、子代理认证和终端操作签名。按用途独立生成 |
+| `REGISTRY_TRUST_FILE`、`LUMO_VAULT_TOKEN` | 指向受信发布者文件，按拓扑配置 Vault。仓库自带的信任根和 Compose 的开发 Vault 仅供隔离测试 |
+
+严格预检要求控制面令牌至少 20 个字符，管理员密码和 MinIO 密码各至少 12 个字符，身份断言密钥至少 32 个字符，信任根不能用仓库默认文件。集群 compact/full 还要求 Vault 令牌至少 20 个字符。建议使用独立的随机值，具体见[配置说明](../../docs/configuration.md)。`--strict` 只检查部分变量、长度和已知默认值，不能验证凭据有效性、网络隔离或生产高可用。生产 Helm 还需[目标环境验收](../../docs/production-evidence-contract.md)。
+
+### 启动和验收
+
+**单例、集群二选一。** 两者默认使用 `lumo-platform` 和相同的基础数据卷。`up.sh` 带有 `--remove-orphans`，直接切换模式可能移除旧容器。已有数据请先看[备份与迁移](#一键备份与迁移)。下例假设已准备好通过严格预检的配置，某一步失败时先排查，再继续。
+
+服务器单例使用以下命令。
+
+```sh
+export LUMO_ENV_FILE=/etc/lumo/runtime.env
+./platform/deploy/preflight-deployment.sh standalone --strict &&
+  ./platform/deploy/up.sh standalone -d --build &&
+  bash ./platform/deploy/smoke-standalone.sh
+```
+
+服务器集群在启动和检查时使用相同的拓扑参数。
+
+```sh
+export LUMO_ENV_FILE=/etc/lumo/runtime.env
+export LUMO_CLUSTER_TOPOLOGY=compact
+./platform/deploy/preflight-deployment.sh cluster --strict &&
+  ./platform/deploy/up.sh cluster -d --build &&
+  ./platform/deploy/smoke-cluster.sh &&
+  ./platform/deploy/probes-cluster.sh
+```
+
+登录后打开 [运营面](http://127.0.0.1:4173/lumo/ops)。核对当前身份和项目访问权，集群还要核对调度器、节点、可用容量和执行回执。若自定义了 Web、Prometheus 端口或工作域，请将相同的 `LUMO_CONSOLE_PORT`、`LUMO_PROMETHEUS_PORT`、`LUMO_REALM` 导出给宿主机探针。设备加入见[设备 TLS 接入](#桌面设备-tls-接入)。
+
+### 查看状态和停机
+
+可以登录工作台时，平台管理员先打开 **管理工作台 → 环境与连接 → 运行诊断**，点 **重新检测**。核对采样时间、服务探测、存储和 Agent 队列。需要协助排查时可下载脱敏报告。任务异常时另查[当前运行和回执](../../docs/guide/project-delivery.md#断线与异常恢复)。
+
+[![服务器运行诊断，展示服务探测与 Agent 队列的隔离样例](../../docs/guide/assets/workbench/diagnostics.png)](../../docs/guide/assets/workbench/diagnostics.png)
+
+*看到「探测失败」时核对服务与网络。「未配置」表示该项未启用，「未验证」表示尚无可用的验证结果。详见[诊断范围](../../docs/workbench-verification.md#排查服务异常)。*
+
+以下为默认 Compose 组合的 Bash 示例。在启动所用的终端设置 `shape`，单例用 `standalone`，集群用 `cluster`。如使用自定义覆盖文件或 profile，请按启动顺序追加相同的 `-f` 和 `--profile` 参数。先用 `ps` 核对项目名、容器和端口。
+
+```bash
+shape=standalone
+deploy=platform/deploy
+lumo_compose=(docker compose --env-file "${LUMO_ENV_FILE:?}"
+  -f "$deploy/compose.shared.yml" -f "$deploy/compose.control-plane.bundle.yml"
+  -f "$deploy/compose.$shape.yml")
+if [[ "$shape" == cluster ]]; then
+  case "${LUMO_CLUSTER_TOPOLOGY:-compact}" in
+    compact) lumo_compose+=(-f "$deploy/compose.cluster.compact.yml" --profile cluster-compact) ;;
+    single)  lumo_compose+=(-f "$deploy/compose.cluster.single.yml") ;;
+    full)    lumo_compose+=(--profile cluster-full) ;;
+  esac
+fi
+if [[ -z "${LUMO_MINIO_IMAGE:-}" ]]; then
+  lumo_compose+=(-f "$deploy/compose.minio-source.yml")
+fi
+"${lumo_compose[@]}" config --services
+"${lumo_compose[@]}" ps -a
+"${lumo_compose[@]}" logs --tail=100 api-bundle
+```
+
+| 现场 | 下一步 |
+| --- | --- |
+| 预检失败 | 检查 `docker info`、配置路径、信任根和必填变量。用上面同一组参数执行 `config --quiet` 检查实际合并结果 |
+| 启动超时或容器退出 | 从 `ps -a` 找到最先退出的服务，按服务名查日志。检查 [RocketMQ](#rocketmq-启动与排障)、镜像下载和 TEI 模型初始化。确认仅为冷启动耗时后再调大 `LUMO_SMOKE_TIMEOUT_SECONDS` |
+| 登录后请求被拒绝 | 先核对站点、工作域、登录用户及项目授权，再检查身份断言密钥一致性和 [OPA](#opa策略引擎启动与排障)。不要向浏览器传控制面令牌 |
+| 任务长时间无进展 | 在项目运行记录中核对执行节点、尝试编号、回执和租约。无法确定外部写入是否完成时暂停重派，按[派单排查](./project-acceptance.md)核查 |
+
+计划停机前暂停派单和新写入，等待运行任务结束，确认最新备份可用。执行 `"${lumo_compose[@]}" stop` 保留原容器，恢复时执行 `"${lumo_compose[@]}" start`，再跑对应的冒烟检查。变更过镜像、挂载或环境变量时按升级流程重新创建容器。切勿用 `down -v` 排障。
+
+## 部署文件索引
 
 | 文件/目录 | 形态 | 载体 | 用途 |
 |------|------|------|------|
-| `desktop/` | 本地单机 | Rust/Tauri 桌面包 | SQLite、本机 Agent、本地技能；无 RocketMQ/Nacos/MinIO/Redis/PostgreSQL |
+| [`../desktop/`](../desktop/README.md) | 本地单机 | Rust/Tauri 桌面包 | SQLite、本机 Agent、本地技能；无 RocketMQ/Nacos/MinIO/Redis/PostgreSQL |
 | `compose.shared.yml` | 服务器单例 / 集群 | Docker Compose 基础文件 | 两种形态共用 PG、Redis、MinIO、RocketMQ、Nacos、Prometheus 定义与持久化卷 |
 | `compose.minio-source.yml` | 服务器单例 / 集群 | Docker Compose 构建覆盖文件 | 未指定 `LUMO_MINIO_IMAGE` 时，从固定 MinIO 源码版本构建本地镜像 |
 | `compose.control-plane.bundle.yml` | 服务器单例 / 集群 | Docker Compose 基础文件 | 10 个控制面 API 进程共用一个 `api-bundle` 容器和镜像 |
@@ -34,50 +140,20 @@ Istio SDS 管理，不应创建或挂载通用私钥 Secret。上线前还应启
 | `compose.local.yml` | Legacy Local-lite | 本地 | 仅开发/CI：PG + Redis + Embedding，不作为产品发行包 |
 | `migrations/` + `migrate.sh` | — | — | 版本化平台迁移记录与执行入口 |
 
-## 隔离的服务器开发栈
-
-`dev-stack.sh` 用独立的 `lumo-platform-dev` Compose 项目启动 Standalone 服务端开发拓扑，
-因此可以和常规 `lumo-platform` 部署并行运行；本地桌面单机仍使用 SQLite，不需要 Docker。
-从仓库根目录运行：
-
-```sh
-./platform/deploy/dev-stack.sh up -d --build
-./platform/deploy/dev-stack.sh ps
-./platform/deploy/dev-stack.sh logs -f dsh-node
-./platform/deploy/dev-stack.sh config
-./platform/deploy/dev-stack.sh smoke
-./platform/deploy/dev-stack.sh down
-```
-
-首次运行会在 `platform/deploy/.env.dev.local` 创建仅当前用户可读写的随机开发凭据文件，
-该文件受 `.gitignore` 忽略。可用 `LUMO_ENV_FILE=/绝对路径/dev.env` 指定已有文件；
-相对路径按当前工作目录解析。`LUMO_COMPOSE_EXTRA_FILES` 与 `up.sh` 一样接受冒号分隔的
-Compose 覆盖文件，并会在 `ps`、`logs`、`config` 和 `down` 时复用。
-
-开发栈默认使用单独的宿主端口：Web `14173`，控制面 `28080` 起，PostgreSQL `25432`、
-Redis `26379`、MinIO `29000/29001`、RocketMQ `29876` 和 Nacos `28848`。可在启动前通过
-`compose.standalone.yml` 中相应的 `LUMO_STANDALONE_*_HOST_PORT` 变量或
-`LUMO_CONSOLE_PORT` / `LUMO_PROMETHEUS_PORT` 调整端口。
-
-`down` 默认保留此开发项目的数据卷；只有显式运行 `./platform/deploy/dev-stack.sh down --volumes`
-才会删除该项目的卷和本地数据。
-
-`smoke` 适用于已经启动的开发栈：等待当前 Compose 项目的服务进入 running/healthy，再从渲染后
-的配置读取实际发布端口并逐个请求控制面 `/healthz`。因此自定义 `LUMO_STANDALONE_*_HOST_PORT`
-覆盖值会被真实使用。
-
 ## 单节点 Docker 功能体验
 
+需要 Docker Compose 2.24.4 或更新版本。先[准备环境文件](#准备配置)，在隔离环境执行以下命令。
+
 ```sh
-LUMO_CLUSTER_TOPOLOGY=single ./platform/deploy/up.sh cluster -d --build
-LUMO_CLUSTER_TOPOLOGY=single ./platform/deploy/smoke-cluster.sh
-LUMO_CLUSTER_TOPOLOGY=single ./platform/deploy/probes-cluster.sh
+export LUMO_ENV_FILE=/etc/lumo/runtime.env
+export LUMO_CLUSTER_TOPOLOGY=single
+./platform/deploy/preflight-deployment.sh cluster &&
+  ./platform/deploy/up.sh cluster -d --build &&
+  ./platform/deploy/smoke-cluster.sh &&
+  ./platform/deploy/probes-cluster.sh
 ```
 
-需要 Docker Compose 2.24.4 或更新版本。可通过 `LUMO_ENV_FILE=/绝对路径/runtime.env`
-给上述命令指定同一份环境文件，避免把令牌写入命令行或提交到仓库。
-入口为 `http://127.0.0.1:4173/auth/login`；开发默认账号 `admin`，密码
-`lumo-admin-123`。模型供应商仍需在原生 Settings 配置。
+打开 <http://127.0.0.1:4173/auth/login>，使用已配置的管理员账号登录。模型供应商仍需在原生设置中配置。
 服务器 Web 统一使用 Lumo 平台登录和用户中心；启动配置关闭 Harness 账号界面、
 账号通知和自动凭据引导，模型设置仍可用。内部 Host 认证由平台代理在服务端完成会话交接。
 
@@ -294,9 +370,10 @@ DSH 镜像用 Node 24 完成上游全部串行构建检查，再从共享系统�
 
 ### 部署前置检查
 
-在启动或做 Cluster 验收前先运行只读预检；它不会启动容器或读取 Secret 正文，只会检查
-Docker daemon 可达性、Compose 渲染、必需拓扑、控制面令牌和 Registry 信任根。`--strict`
-额外拒绝仓库内的开发默认凭据、开发 trust root 和过短的身份断言密钥：
+启动前运行只读预检。脚本会从当前环境或配置文件读取部分凭据，检查 Docker daemon、
+基础拓扑渲染和信任根文件可读性，不启动容器。它不合并 `LUMO_COMPOSE_EXTRA_FILES`
+和 MinIO 源码构建覆盖文件。严格模式额外检查已知的开发默认值及密钥长度。
+以下是两种用法，按目标选择其一。
 
 ```sh
 ./platform/deploy/preflight-deployment.sh standalone
@@ -351,11 +428,13 @@ Compose 输出的 `[+] Running 1/1` 只统计当前正在执行的步骤。若�
 启动会提前停止，不能用这个数字判断单例拓扑的容器数量。
 
 ```sh
-LUMO_CLUSTER_TOPOLOGY=full ./platform/deploy/up.sh cluster -d --build
+export LUMO_CLUSTER_TOPOLOGY=full
+./platform/deploy/up.sh cluster -d --build
 ```
 
 Cluster 全部容器启动后执行统一冒烟验收；脚本会等待全部服务进入 running/healthy，并检查
-双 Scheduler、控制面、DSH Web 与 Prometheus：
+控制面、调度器 leader 和节点、DSH Web 登录页及未登录访问边界。除 single 外还检查 Prometheus。
+这里的 `LUMO_CLUSTER_TOPOLOGY` 要与启动时一致，选择 full 时请提前导出该变量。
 
 ```sh
 ./platform/deploy/smoke-cluster.sh
@@ -437,11 +516,7 @@ standalone 拓扑本身就发布这些端口，本地验证不需要覆盖文件
 
 集群启动后，Compose 会启动官方 DSH Web shell，并在同一 AppFrame 内挂载 Lumo 应用/运营插件。Compose 中的 DSH 节点默认
 直接从当前工作区的 `deepseek-harness/` 源码构建；也可通过 `LUMO_DSH_IMAGE` 指向
-已经发布的等价镜像：
-
-```sh
-LUMO_CLUSTER_TOPOLOGY=full ./platform/deploy/up.sh cluster -d --build
-```
+已经发布的等价镜像。使用现成镜像时先核对来源、摘要和版本，避免用 `--build` 覆盖已准备好的同名镜像。
 
 本地开发保持默认 compact 启动，bundle 镜像由同一 DSH Dockerfile 的 `cluster-bundle` target 构建。
 
@@ -458,13 +533,12 @@ Standalone/Cluster Compose 默认引导以下本地账号：
 3×3 点选九宫格验证码（按提示顺序点击数字），验证码只可使用一次。登录后可在“用户中心”修改密码，修改会撤销该用户
 的全部现有会话。
 
-打开 `http://127.0.0.1:4173` 使用上述治理用户登录并验证原生 DSH 会话、模型、工具与插件交互；新建
+打开 `http://127.0.0.1:4173/auth/login` 使用上述治理用户登录并验证原生 DSH 会话、模型、工具与插件交互；新建
 会话后选择“数据模式”即可打开数据分析工作台。打开
 `http://127.0.0.1:4173/lumo/ops` 直接进入 Lumo 运营面。Lumo API 上游地址和身份由
 环境变量注入，不写死在前端；面板会读取 leader、真实 Nacos 节点、项目/流程/连接器清单，
 并展示已挂载的知识库、项目、计量、连接器等插件。插件通过包名装入 profile，设置页不再
-显示容器绝对路径。右下角入口和运营页使用 ReactBits 风格的渐变胶囊、玻璃面板、
-状态点和轻量动效。
+显示容器绝对路径。
 
 OpenDesign、Archify、图像风格库、PPT Master 与 Ruflo 编排适配器会装入所有 DSH profile。
 OpenDesign 提供 artifact-first 的设计/原型工作流；Archify 提供可校验 JSON IR 的架构图和
@@ -495,12 +569,10 @@ Edge 默认用直连地址限流和转发。经过反向代理时可将 `LUMO_TR
 
 ## 故障注入（完整 Cluster 拓扑）
 
-```sh
-compose=(docker compose \
-  -f platform/deploy/compose.shared.yml \
-  -f platform/deploy/compose.control-plane.bundle.yml \
-  -f platform/deploy/compose.cluster.yml --profile cluster-full)
-LUMO_CLUSTER_TOPOLOGY=full ./platform/deploy/up.sh cluster -d --build
+以下命令会中断服务。仅在已启动的隔离 full 测试栈，使用[同一组 Compose 参数](#查看状态和停机)逐个场景执行。每次先用 `start` 恢复已停止的容器，或用 `unpause` 恢复已暂停的容器，重新检查健康状态后再进行下一项。
+
+```bash
+compose=("${lumo_compose[@]}")
 "${compose[@]}" stop cluster-a-dsh-1 # R2: 任务重投 + resume 幂等
 "${compose[@]}" stop scheduler-0      # N1: 备节点接管
 "${compose[@]}" pause cluster-b-dsh-0 # §7.4: 两段式健康降级
@@ -532,11 +604,11 @@ JSON 对象边界，优先从完整备份恢复；主备都损坏时将原文件
   rocketmq api-bundle
 ```
 
-若仍失败，优先取 NameServer 和 Broker 的健康检查输出与日志：
+若仍失败，用[启动时的 Compose 参数](#查看状态和停机)读取 NameServer 和 Broker 的健康检查输出与日志。
 
-```sh
-docker inspect --format '{{json .State.Health}}' lumo-platform-rocketmq-1
-docker logs --tail=150 lumo-platform-rocketmq-1
+```bash
+docker inspect --format '{{json .State.Health}}' "$("${lumo_compose[@]}" ps -aq rocketmq)"
+"${lumo_compose[@]}" logs --tail=150 rocketmq
 ```
 
 **topic 命名注意**：RocketMQ 合法字符集 `^[%|a-zA-Z0-9_-]+$`，点号非法；本项目的
@@ -560,7 +632,7 @@ connector-gateway（`LUMO_OPA_ADDR`）的外部调用全拒、terminal-gateway �
 session-control 的每条控制指令都返回 `policy_unavailable`。fail-closed 是设计，所以「引擎连不上」
 与「引擎说不」在别的服务里几乎同形；session-control 把两者分成了不同的 code。
 
-排查顺序：① `docker compose logs opa | head`，看 `addrs` 是不是 `localhost:8181`；② 在另一
+排查顺序：① 用[启动时的 Compose 参数](#查看状态和停机)执行 `"${lumo_compose[@]}" logs --tail=100 opa`，看 `addrs` 是不是 `localhost:8181`；② 在另一
 容器里 `curl http://opa:8181/health`（不是从宿主机）；③ 看消费方日志里的「策略引擎不可用」
 是连接错误还是决策缺失。
 
@@ -570,29 +642,43 @@ session-control 的每条控制指令都返回 `policy_unavailable`。fail-close
 
 ## 一键备份与迁移
 
-备份入口会短暂停止当前已运行的应用写入端（PostgreSQL 保持运行以导出逻辑备份），快照完成后
-只恢复原先处于运行状态的服务。输出目录权限为 `700`，清单为
+**版本升级**用 [`migrate.sh`](./migrate.sh) 更新数据库结构，先看[升级前检查和回滚顺序](../../docs/release-rollback.md)。
+**迁移整套部署**用本节的备份和替换恢复工具。两类操作影响范围不同。
+
+备份前核实 Docker 上下文、`COMPOSE_PROJECT_NAME` 和源形态。安装 `zstd`、`shasum`、`tar` 和 `awk`。
+`backup.sh` 与 `restore.sh` 不会把 `LUMO_ENV_FILE` 作为 `--env-file` 传给 Compose，也不自动应用
+`LUMO_COMPOSE_EXTRA_FILES`。请通过受控环境加载部署变量，尤其是 `LUMO_CONTROL_PLANE_TOKEN`、
+`LUMO_POSTGRES_USER` 和 `LUMO_POSTGRES_DB`。这两个脚本只区分集群 full 和 compact，
+single 环境不能直接照抄下面的集群恢复命令。
+
+备份会停止目标项目中除 PostgreSQL 外的所有运行容器。导出完成或异常退出后，脚本会尝试重启原先运行的容器，请再次检查状态。输出目录权限为 `700`，清单为
 `backup-manifest.jsonl.zst`，每个 payload 同时记录在 `SHA256SUMS` 中；恢复前会验证 zstd
 完整性、清单格式、文件摘要和 tar 路径安全性。
 
+以下示例备份常规单例部署，目标目录必须尚不存在。集群请将两处 `standalone` 改成 `cluster` 并导出实际的 `LUMO_CLUSTER_TOPOLOGY`。
+
+> **2.0.1 已知限制**　备份清单会记录 `runtime-images.txt`，当前 `verify-backup` 不接受该文件名。遇到拒绝时暂停升级和替换恢复，保留完整备份与错误信息，待校验器兼容后重新验证。不得删除文件或改写清单。见[升级前检查](../../docs/release-rollback.md#升级前)。
+
 ```sh
-# 备份当前拓扑；第二个参数可指定安全的备份目录
-./platform/deploy/backup.sh cluster
-./platform/deploy/backup.sh standalone /secure/backups/lumo-standalone
-
-# 恢复到目标拓扑。--replace 是必需的明确破坏性确认：目标容器会替换，
-# 目标命名卷的内容会被备份内容覆盖（不会执行 docker compose down -v）。
-./platform/deploy/restore.sh cluster /secure/backups/lumo-standalone --replace
-
-# 一键执行备份、校验并迁移；支持同形态原地迁移以及 Standalone → Cluster。
-./platform/deploy/migrate-deployment.sh standalone cluster --replace
-./platform/deploy/migrate-deployment.sh cluster cluster --replace
+export COMPOSE_PROJECT_NAME=lumo-platform
+backup_dir="/secure/backups/lumo-$(date -u +%Y%m%dT%H%M%SZ)"
+./platform/deploy/backup.sh standalone "$backup_dir" &&
+  (cd "$backup_dir" && zstd -tq backup-manifest.jsonl.zst && shasum -a 256 -c SHA256SUMS) &&
+  node platform/tools/release-rollback.mjs verify-backup "$backup_dir" standalone
 ```
 
-覆盖范围包括 PostgreSQL 逻辑数据、MinIO、Nacos、RocketMQ、Milvus（存在时）、Cluster 本地
-Registry 对象目录和 Provisioner 安装目录（存在时）。Redis 是可重建的热态，故刻意不迁移。
-Compose 环境变量、挂载的信任根文件和宿主机 Secret 不会被复制；但 MinIO/Nacos 内的应用数据
-仍可能含敏感信息，必须按密钥材料同等级保管备份目录。
+覆盖范围包括 PostgreSQL 逻辑数据、MinIO、Nacos、RocketMQ、存在的 Milvus 数据、Registry 对象、Provisioner 安装目录和各服务的会话日志暂存区。Redis 热态可以重建。另行备份每个 DSH home、工作目录、宿主配置、信任根、凭据、数据库角色和授权。备份含敏感业务数据，按密钥材料同等级保管。
+
+**替换恢复会覆盖目标数据。** 先在独立 Docker 环境准备与备份匹配的代码、镜像、凭据和空白目标。核对目标项目名、端口、组件和卷后，才可在该环境恢复。示例假设 `backup_dir` 已指向复制并校验过的单例备份。
+
+```sh
+COMPOSE_PROJECT_NAME=lumo-restore-test \
+  ./platform/deploy/restore.sh standalone "${backup_dir:?}" --replace
+```
+
+恢复后使用相同项目名执行冒烟检查，并核对项目权限、历史会话和附件内容。跨形态迁移前先比对备份清单与目标服务。
+例如 `dsh-node-spool.tar.zst` 需要目标有 `dsh-node`，集群使用 `dsh-web`，缺少对应服务时恢复脚本会拒绝。不要通过删除备份文件来跳过检查。
+`migrate-deployment.sh` 会调用备份和替换恢复，且目标项目固定为 `lumo-platform`。源项目名不同的情况下还会先移除源容器。仅在隔离演练验证通过并确认替换范围后使用。
 
 统一 Compose 项目名后，新部署共用 `lumo-platform_*` 卷。旧版 `lumo-platform-cluster_*`、
 `lumo-platform-standalone_*` 命名卷不会自动改名或挂载；旧 Cluster 的 PostgreSQL、MinIO、
@@ -607,11 +693,12 @@ manifest 的 `payload_digest`。Registry 只接受结构和 entry digest 均通�
 发布 manifest 时还会校验 Bundle header 的 name/version 与 manifest 一致。
 `artifact-publisher` 会在联网前重做这些校验，随后按固定顺序上传 Bundle 和原始签名
 manifest；它支持 ed25519 PKCS#8 PEM、32 字节 seed、64 字节私钥，或 CI 预先生成的
-64 字节签名：
+64 字节签名。发布前通过受控环境注入 `LUMO_CONTROL_PLANE_TOKEN`，将示例地址换成已核验的 Registry 地址。
 
 ```sh
-cd platform/control-plane/registry
-LUMO_CONTROL_PLANE_TOKEN='replace-me' go run ./cmd/artifact-publisher \
+: "${LUMO_CONTROL_PLANE_TOKEN:?}"
+export LUMO_CONTROL_PLANE_TOKEN
+go -C platform/control-plane/registry run ./cmd/artifact-publisher \
   -registry https://registry.example.com \
   -manifest ./artifact.manifest.json \
   -bundle ./artifact.jsonl.zst \
@@ -625,17 +712,12 @@ Bearer 令牌或发布内容被转发到其他地址。使用外部签名服务�
 制品节点的持续收敛器可在 Standalone 以 profile 启用；它从 Registry 拉取签名计划，
 按 digest 校验 manifest 与 Bundle，原子物化 payload，并生成 DSH 使用的
 `skills/` 与 `skill-snapshot.json`。DSH 与 Provisioner 共享命名卷，设置制品名后 DSH
-启动会等待快照出现，超时则失败关闭：
+启动会等待快照出现，超时则失败关闭。沿用[服务器单例的 Compose 参数](#查看状态和停机)，将制品名和版本替换为已核验的目标。
 
-```sh
-PROVISIONER_ARTIFACT_NAME=my-skill \
-PROVISIONER_ARTIFACT_VERSION=1.2.3 \
-LUMO_CONTROL_PLANE_TOKEN='replace-me' \
-docker compose \
-  -f platform/deploy/compose.shared.yml \
-  -f platform/deploy/compose.control-plane.bundle.yml \
-  -f platform/deploy/compose.standalone.yml \
-  --profile provisioner up -d --build provisioner artifact-runtime dsh-node
+```bash
+export PROVISIONER_ARTIFACT_NAME=my-skill
+export PROVISIONER_ARTIFACT_VERSION=1.2.3
+"${lumo_compose[@]}" --profile provisioner up -d --build provisioner artifact-runtime dsh-node
 ```
 
 也可以把版本选择交给 Registry 的 `stable` 通道：管理员先在 Lumo 插件市场将某个
@@ -643,8 +725,7 @@ docker compose \
 `PROVISIONER_ROLLOUT_CHANNEL=stable`（不设置 `PROVISIONER_ARTIFACT_VERSION`）。每个
 周期会读取目标版本并重新从签名字节生成计划；当前只支持 `percent=100` 的全量收敛。
 
-Cluster 使用相同的 `provisioner` profile；启动整个缩微集群时加入
-`--profile provisioner` 即可让所有 DSH 容器只读挂载同一份快照。持续检查周期由
+Cluster 使用相同的 `provisioner` profile。沿用集群的 Compose 参数，在已有拓扑 profile 之外显式追加 `--profile provisioner`，先用 `config --services` 确认同时包含 `provisioner`、`artifact-runtime` 和所选执行节点。持续检查周期由
 `PROVISIONER_INTERVAL` 配置，默认 `30s`；DSH 默认等待 `120s`，可通过
 `LUMO_SKILL_SNAPSHOT_WAIT_MS` 覆盖。
 
@@ -657,16 +738,16 @@ payload digest 和所有 payload 文件后，`artifact-runtime` 才会授予入�
 
 启用 `provisioner` profile 会一并启动不发布网络端口的 `artifact-runtime` 控制器。控制器
 只绑定共享卷中的 mode `0600` Unix socket，且不会自动运行任何制品。使用容器内客户端显式
-操作（以下以服务器单例为例）：
+操作。以下命令沿用上文服务器单例的参数。
 
-```sh
-docker compose -f platform/deploy/compose.shared.yml -f platform/deploy/compose.control-plane.bundle.yml -f platform/deploy/compose.standalone.yml exec artifact-runtime \
+```bash
+"${lumo_compose[@]}" --profile provisioner exec artifact-runtime \
   artifact-runtime start --socket /var/lib/lumo/artifacts/artifact-runtime.sock \
   --name my-component --version 1.2.3
-docker compose -f platform/deploy/compose.shared.yml -f platform/deploy/compose.control-plane.bundle.yml -f platform/deploy/compose.standalone.yml exec artifact-runtime \
+"${lumo_compose[@]}" --profile provisioner exec artifact-runtime \
   artifact-runtime health --socket /var/lib/lumo/artifacts/artifact-runtime.sock \
   --name my-component --version 1.2.3
-docker compose -f platform/deploy/compose.shared.yml -f platform/deploy/compose.control-plane.bundle.yml -f platform/deploy/compose.standalone.yml exec artifact-runtime \
+"${lumo_compose[@]}" --profile provisioner exec artifact-runtime \
   artifact-runtime logs --socket /var/lib/lumo/artifacts/artifact-runtime.sock \
   --name my-component --version 1.2.3
 ```
@@ -677,14 +758,14 @@ Provisioner 仍以 Registry 的期望状态为真相源，因此若未清除或�
 `provisioner.enabled=true` 与 `provisioner.runtime.enabled=true`；操作时通过同 Pod 的
 `artifact-runtime` 容器执行上述客户端命令，不开放 Service。
 
-`helm/lumo-platform` 提供八个控制面服务的 Deployment、Service、健康探针以及
+`helm/lumo-platform` 提供十二个控制面服务的 Deployment、Service、健康探针以及
 PG/Nacos/OPA/Vault 配置绑定；设置 `dshNode.enabled=true` 后会部署可水平扩展的
 DSH 承载节点池和 HPA，设置 `dshWeb.enabled=true` 后会部署原生 DSH Web + Lumo
 运营面入口。每个 Pod 用自身名称作为 Nacos 节点 ID，Scheduler 会按实时
 节点目录和容量接收任意数量的子代理任务，不把并发数固定成两个：
 
 ```sh
-helm upgrade --install lumo ./helm/lumo-platform -n lumo --create-namespace
+helm upgrade --install lumo platform/deploy/helm/lumo-platform -n lumo --create-namespace
 ```
 
 同时设置 `provisioner.enabled=true`、`provisioner.artifactName` 以及
@@ -701,21 +782,21 @@ Adapter，业务侧仍只依赖 Nacos 节点发现，不改路由契约。
 
 ### Helm 的 Secret 契约
 
-chart **默认不创建任何 Secret**（`secrets.create: false`），它只引用四个，每个都必须由
-运维自备。装之前先按这张表建好；安装输出（`NOTES.txt`）也会把同一份清单打出来：
+基础 chart 默认 `secrets.create: false`，请按所启用的服务准备 Secret。以下是常用引用，生产还需准备数据库、对象存储等依赖的凭据。
 
 | Secret（值名） | key | 消费方 | 内容 |
 | --- | --- | --- | --- |
 | `controlPlaneAuth.tokenSecret` | `controlPlaneAuth.tokenKey` | 每个启用的控制面服务 → `LUMO_CONTROL_PLANE_TOKEN` | 随机 bearer，必填 |
 | `dshNode.hostTokenSecret` | `dshNode.hostTokenKey` | dsh-node、dsh-web → `LUMO_SUBAGENT_HOST_TOKEN` | 随机 bearer，启用 dshNode/dshWeb 时必填 |
 | `registry.trustSecret` | **`registry-trust.json`** | registry 只读卷 → `/etc/lumo/trust/registry-trust.json` | `{"publishers":[{"id","public_key","max_scopes"}]}`，**key 名不能推断，写错只会挂出一个空目录** |
+| `terminalGateway.signingSecret` | `terminalGateway.signingKey` | terminal-gateway → `LUMO_TERMINAL_SIGNING_SECRET` | 终端操作签名密钥 |
 | `vault.tokenSecret` | `vault.tokenKey` | `LUMO_VAULT_TOKEN`（`optional: true`） | 必须匹配真实 Vault；把名字设为空则整条 env 省略 |
 
 另外三处在对应能力打开时才需要：`governance.authSecret`（`envFrom`，装 `LUMO_AUTH_*`）、
 `deviceGateway.tlsSecret` / `issuerSecret`（服务器证书与设备 CA）、
 `dshWeb.identityAssertion.secretName`（认证代理签名用的 HMAC）。
 
-本地/预发集群可以 `--set secrets.create=true` 让 chart 生成其中两项随机 bearer 与一个
+本地/预发集群可以 `--set secrets.create=true` 让 chart 按需生成随机 bearer、终端签名密钥、Web 身份断言密钥和
 **占位信任根**（`{"publishers":[]}`：registry 起得来，但任何制品校验都 fail-closed）。
 `lumo-vault-token` 与真实信任根**永远不会被生成**——前者必须匹配一个 chart 并不部署的
 Vault，后者是一组发布者公钥而非凭据。生成走 `lookup` 复用集群里已有的值，所以普通
@@ -730,8 +811,8 @@ Vault，后者是一组发布者公钥而非凭据。生成走 `lookup` 复用�
 变成**集群形态**的覆盖层，与 `compose.cluster.yml` 描述同一个系统：
 
 ```sh
-helm upgrade --install lumo ./helm/lumo-platform -n lumo --create-namespace \
-  -f ./helm/lumo-platform/values.cluster.yaml
+helm upgrade --install lumo platform/deploy/helm/lumo-platform -n lumo --create-namespace \
+  -f platform/deploy/helm/lumo-platform/values.cluster.yaml
 ```
 
 它开启 `dshNode` / `dshWeb` / `secrets.create`，并让 scheduler 与 collaborator 各跑两个副本
@@ -740,12 +821,12 @@ helm upgrade --install lumo ./helm/lumo-platform -n lumo --create-namespace \
 与设备 CA）、`serviceMesh.istio`（需 mesh 的 trustDomain，chart 明确拒绝猜）、
 `productionControls`（需合规引用与留存/成本数值）、`provisioner`（需已发布制品）。
 
-chart 一个 release 只建模一个节点池，第二个集群用第二个 release 表达：
+一个 release 对应一个节点池。第二个集群使用另一个 release 复用已有的共享凭据，避免同时管理同名 Secret。
 
 ```sh
-helm upgrade --install lumo-b ./helm/lumo-platform -n lumo \
-  -f ./helm/lumo-platform/values.cluster.yaml \
-  --set nameOverride=lumo-platform-b --set dshNode.clusterId=cluster-b
+helm upgrade --install lumo-b platform/deploy/helm/lumo-platform -n lumo \
+  -f platform/deploy/helm/lumo-platform/values.cluster.yaml \
+  --set nameOverride=lumo-platform-b --set dshNode.clusterId=cluster-b --set secrets.create=false
 ```
 
 ### Helm 渲染门禁
@@ -779,17 +860,13 @@ helm upgrade --install lumo-b ./helm/lumo-platform -n lumo \
 必须让路由上游跟着走、per-service 类型覆盖必须**只**影响那一个服务。只检查「好的渲染能过」的
 门禁，在守卫被删掉之后照样全绿，所以反向用例不是可选项。
 
-生产发布前执行版本化迁移：
-
-```sh
-DATABASE_URL=postgres://... ./migrate.sh
-```
+生产发布前按[升级顺序](../../docs/release-rollback.md#服务器升级顺序)执行版本化迁移。
 
 Local-lite 仍保留服务自带的幂等建表；生产环境用 `lumo_schema_migrations` 记录迁移
 状态。Prometheus 抓取配置分别在 `prometheus.yml`（cluster full）、
 `prometheus-cluster-compact.yml`（cluster compact，不含不存在的 `scheduler-1` /
-`collaborator-1`）和 `prometheus-standalone.yml`（standalone），告警规则在 `prometheus-alerts.yml`；两套
-Compose 都会启动 Prometheus（端口可由 `LUMO_PROMETHEUS_PORT` 覆盖），服务需暴露
+`collaborator-1`）和 `prometheus-standalone.yml`（standalone），告警规则在 `prometheus-alerts.yml`。
+除 single 外的默认拓扑都会启动 Prometheus（端口可由 `LUMO_PROMETHEUS_PORT` 覆盖），服务需暴露
 `/metrics` 后启用对应告警。
 
 ### 入口网关 CORS 接线门禁
@@ -1138,8 +1215,11 @@ DSH object store 与 Registry 使用同一配置，并分别使用 `bucket`、`r
 生产 NetworkPolicy 默认拒绝 release 外入站与出站；运维必须显式填写 Ingress/监控来源、
 外部依赖和 Istio 控制面的 `networkPolicy.ingress`、`externalEgress` 原生规则。
 这些规则依赖实际 CNI 和拓扑，不能复制宽泛的 `0.0.0.0/0` 当作已隔离。
-生产要求 Istio STRICT mTLS、PDB、Pod 分散和至少两个控制面副本，但这些配置本身仍不等于
-已经完成可用区故障验收。
+生产要求 Istio STRICT mTLS、PDB、Pod 分散和至少两个控制面副本，仍需另做可用区故障验收。
+使用 `serviceMesh.istio.enabled=true` 时显式填写目标集群的 `trustDomain`，由 Istio SDS 管理证书。
+启用 `productionControls.enforced=true` 并填入已批准的 SLO、留存、费用和合规策略引用。
+生产 DSH Web 需设置 `dshWeb.identityAssertion.secretName/secretKey`，治理用户登录后由
+`@lumo/user-auth` 签发逐请求身份。具体值与紧急吊销步骤见[配置说明](../../docs/configuration.md)。
 
 ```sh
 # operator-values.yaml 由目标环境维护，不提交凭据。
