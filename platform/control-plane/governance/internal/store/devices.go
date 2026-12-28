@@ -52,7 +52,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS governance_device_commands_active_run
 CREATE UNIQUE INDEX IF NOT EXISTS governance_device_commands_active_cancel
  ON governance_device_commands(realm,run_id)
  WHERE action='cancel_task' AND run_id<>'' AND state IN ('queued','delivered');
-`
+` + deviceHandoffDDL
 
 type DeviceArtifact struct {
 	Name          string `json:"name"`
@@ -239,6 +239,11 @@ func (s *Store) EnrollDevice(ctx context.Context, realm, id, code, keyHash, seri
 	}
 	if !matches {
 		return ErrForbidden
+	}
+	if d.PublicKeyHash != "" && d.PublicKeyHash != keyHash {
+		if err = interruptDeviceHandoffs(ctx, tx, realm, id, d.Owner, d.Owner); err != nil {
+			return err
+		}
 	}
 	_, err = tx.Exec(ctx, `UPDATE governance_device_connections SET enrollment_hash='',enrollment_expires=NULL,public_key_hash=$3,certificate_serial=$4,certificate_expires=$5,
  connection_id='',connection_expires=NULL,applied_revision=0,report_error='',certificate_pem='',previous_certificate_serial='',renewal_replay_expires=NULL WHERE realm=$1 AND node_id=$2`, realm, id, keyHash, serial, expiry)

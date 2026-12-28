@@ -1,4 +1,6 @@
 import { canWriteSession } from './acp-session-state.ts'
+import { appendHandoff } from './handoff-context.ts'
+import { MachineHandoffLauncher } from './machine-handoff-launcher.tsx'
 import { ChatComposer, chatCommands } from './chat-composer.tsx'
 import { ChatTerminalButton } from './chat-terminal-button.tsx'
 import { ChatButton } from './chat-button.tsx'
@@ -247,9 +249,15 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
       {asks.map(ask => <AgentPermissionRequest key={ask.id} ask={ask} disabled={busy} answer={id => void answer(ask, id)} />)}
     </div> : null}
     {session && writable ? <ChatComposer attachments={attachments} busy={busy} running={running} cwd={session.cwd}
-      project={() => { setCwd(session.cwd); setPanel('settings') }} stop={() => void cancel()} controls={session.models?.availableModels.length
+      project={() => { setCwd(session.cwd); setPanel('settings') }} stop={() => void cancel()} controls={<>
+        <MachineHandoffLauncher key={draftKey} share={() => ({
+          title: session.title || session.engineId, partial: hasMore || !!session.historyIncomplete,
+          messages: items.flatMap(item => item.kind === 'text' && item.role !== 'thought'
+            ? [{ role: item.role === 'agent' ? 'assistant' as const : 'user' as const, text: item.text }] : []),
+        })} onContinue={value => setText(appendHandoff(text, value))} />
+        {session.models?.availableModels.length
         ? <AgentModelSelect models={session.models} compact disabled={busy || running} label="对话模型" onChange={id => void setModel(id)} />
-        : <ChatButton type="button" variant="ghost" aria-label="选择对话模型" onClick={() => setPanel('settings')}>{modelText(sessionModelId, session.engineId)} ▾</ChatButton>}
+        : <ChatButton type="button" variant="ghost" aria-label="选择对话模型" onClick={() => setPanel('settings')}>{modelText(sessionModelId, session.engineId)} ▾</ChatButton>}</>}
       label="发送给引擎" value={text} onChange={setText} scopePath={`/lumo/api/acp/sessions/${session.id}`}
       context={context.value} setContext={context.set} engineCommands={session.commands} send={() => void send()} commands={chatCommands(setPanel)} /> : session && !locked && session.historyOnly && !session.archived ?
       <div className="lumo-history-actions"><span>此工具无法直接恢复原会话</span>

@@ -6,6 +6,10 @@ import { handleOrganizationRoutes } from './organization-routes.ts'
 import { handleTaskRoutes, type SessionLogQuerySeam } from './task-routes.ts'
 import type { TaskSourceCredentials } from './task-source-profiles.ts'
 import type { SourceOperations } from './task-source-operations.ts'
+import { ownerRequest } from './local-owner.ts'
+import { handleSandboxRoutes } from './sandbox-routes.ts'
+import { installSandboxTools } from './sandbox-tools.ts'
+import type { SandboxChat } from './sandbox-chat.ts'
 import { handleTaskSources } from './task-source-routes.ts'
 import { handleProjectRoutes, type ProjectBudgetService } from './project-routes.ts'
 import { handleSkillCatalogRoutes } from './skill-catalog-routes.ts'
@@ -223,7 +227,7 @@ interface AgentTeamsService {
   }>
 }
 
-export async function api(config: Config, knowledge: KnowledgeQueryService | undefined, skills: SkillRegistryService | undefined, sessionLogQuery: SessionLogQuerySeam | undefined, vault: VaultService | undefined, req: IncomingMessage, res: ServerResponse, skillhubRuntime?: SkillHubRuntime, agentTeams?: AgentTeamsService, objectStore?: ObjectStoreService, officeToPdf?: OfficeToPdfService, agentThreads?: AgentThreadReader, projectBudgets?: ProjectBudgetService, authenticatedKnowledge?: AuthenticatedKnowledgeQuery, quality?: TeamQualityService, diffAnnotator?: DiffAnnotator, worktreeLease?: WorktreeLeaseSeam, automationManagement?: AutomationManagementService, creativeLifecycle?: CreativeLifecycle, sourceCredentials?: TaskSourceCredentials, sourceOperations?: SourceOperations): Promise<void> {
+export async function api(config: Config, knowledge: KnowledgeQueryService | undefined, skills: SkillRegistryService | undefined, sessionLogQuery: SessionLogQuerySeam | undefined, vault: VaultService | undefined, req: IncomingMessage, res: ServerResponse, skillhubRuntime?: SkillHubRuntime, agentTeams?: AgentTeamsService, objectStore?: ObjectStoreService, officeToPdf?: OfficeToPdfService, agentThreads?: AgentThreadReader, projectBudgets?: ProjectBudgetService, authenticatedKnowledge?: AuthenticatedKnowledgeQuery, quality?: TeamQualityService, diffAnnotator?: DiffAnnotator, worktreeLease?: WorktreeLeaseSeam, automationManagement?: AutomationManagementService, creativeLifecycle?: CreativeLifecycle, sourceCredentials?: TaskSourceCredentials, sourceOperations?: SourceOperations, sandboxChat?: SandboxChat): Promise<void> {
   const pathname = new URL(req.url ?? '/', 'http://lumo.local').pathname
   let identity: RequestIdentity
   try {
@@ -233,6 +237,7 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
     writeJson(res, 401, { error: 'unauthorized' })
     return
   }
+  if (await sandboxChat?.handle({ config, identity, req, res, pathname }, sourceOperations)) return
   if (await handleTaskSources({ config, identity, req, res, pathname }, undefined, sourceCredentials, sourceOperations)) return
   if (await handleDiffReviewRoute(req, res, identity, config, diffAnnotator)) return
   if (await handleWorktreeReviewRoute(req, res, identity, config, worktreeLease)) return
@@ -247,6 +252,7 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
 
   if (req.method === 'GET' && pathname === '/lumo/api/capabilities') {
     writeJson(res, 200, {
+      deploymentMode: config.deploymentMode,
       clusterReady: config.deploymentMode === 'cluster' && config.clusterStatus.toLowerCase() === 'ready',
       organization: config.deploymentMode === 'cluster' && config.clusterStatus.toLowerCase() === 'ready' && isRealmAdmin(identity),
       sharedRuntimeInstall: config.deploymentMode !== 'cluster' || isRealmAdmin(identity),
@@ -432,6 +438,10 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
     return
   }
 
+  if (pathname === '/lumo/api/environment/device/handoffs' && !ownerRequest(request)) {
+    writeJson(res, 403, { error: 'local_owner_required' }); return
+  }
+  if (await handleSandboxRoutes(request)) return
   if (await handleOrganizationRoutes(request)) return
   if (await handleTaskRoutes(request, sessionLogQuery, objectStore)) return
   if (await handleProjectRoutes(request, projectBudgets)) return
@@ -550,6 +560,7 @@ export function apply(ctx: Context, config: Config): void {
   if (config.deploymentMode === 'local') installDiffAnnotator(ctx, new DiskDiffCommentStore(join(dirname(resolve(config.skillhubInstallFile ?? '.lumo/skillhub-installs.json')), 'diff-comments')))
   let sourceOperations: SourceOperations | undefined
   ;({ runTreeStore, acpEngines, dualHost, conversationAsks, connectedServers, connectedProjects, connectedRunners, sourceOperations } = installWorkbenchRuntime(ctx, config))
+  const sandboxChat = installSandboxTools(ctx, dualHost, config, acpEngines)
   registerHostFeatureRoutes(ctx, config.deploymentMode === 'local')
   installDeviceActions(ctx, config.deploymentMode === 'local', runTreeStore)
   remoteHosts = createRemoteHosts({ local: config.deploymentMode === 'local', stateDir: dirname(resolve(config.skillhubInstallFile ?? '.lumo/skillhub-installs.json')), runTree: runTreeStore, identity: { userId: config.userId, realm: config.realm } })
@@ -606,7 +617,7 @@ export function apply(ctx: Context, config: Config): void {
           runtimeCtx.get('worktreeLease') as WorktreeLeaseSeam | undefined,
           runtimeCtx.get('automationManagement') as AutomationManagementService | undefined,
           runtimeCtx.get('creativeLifecycle') as CreativeLifecycle | undefined,
-          runtimeCtx.get('credentials') as TaskSourceCredentials | undefined, sourceOperations,
+          runtimeCtx.get('credentials') as TaskSourceCredentials | undefined, sourceOperations, sandboxChat,
         ).catch((error: unknown) => {
           runtimeCtx.logger?.error?.('lumo-api unhandled error: %s', error)
           if (!res.headersSent) writeJson(res, 500, { error: 'internal_error' })

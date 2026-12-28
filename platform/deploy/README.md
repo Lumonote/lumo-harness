@@ -7,6 +7,7 @@
 | 在开发机试用团队服务 | [隔离的服务器开发栈](#隔离的服务器开发栈)，项目名 `lumo-platform-dev` | <http://127.0.0.1:14173/auth/login> |
 | 在一台服务器运行工作台 | [服务器单例](#部署与日常操作)，Web 服务名 `dsh-node` | <http://127.0.0.1:4173/auth/login> |
 | 验证分布式任务 | [服务器集群](#部署与日常操作)，默认 `compact`，Web 服务名 `dsh-web` | 同上。单执行节点选 [single](#单节点-docker-功能体验)，独立容器故障演练选 `full` |
+| 部署跨电脑交接和独立沙箱 | [设备网关与注册](../../docs/desktop-devices.md) · [沙箱网关与执行池](../../docs/guide/cluster-sandboxes.md) | [工作台收发任务](../../docs/guide/machine-handoffs.md) |
 | 部署到 Kubernetes | [Helm 和 Secret](#helm-的-secret-契约) | [生产配置与预检](#集群可靠性与生产配置2026-11-05) |
 | 更新已有服务 | [先备份](#一键备份与迁移)，再按[升级与回滚](../../docs/release-rollback.md)操作 | [项目验收](./project-acceptance.md) · [升级验收](./upgrade-acceptance.md) |
 

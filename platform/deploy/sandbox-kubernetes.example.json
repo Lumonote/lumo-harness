@@ -1,0 +1,112 @@
+{
+  "capacity": 8,
+  "per_user": 3,
+  "idle_seconds": 1800,
+  "startup_seconds": 90,
+  "timeout_seconds": 300,
+  "snapshot_dir": "/var/lib/lumo-sandbox/snapshots",
+  "profiles": [
+    {
+      "id": "web-offline",
+      "language": "browser",
+      "roles": [
+        "developer",
+        "admin"
+      ],
+      "actions": [
+        "create",
+        "browser",
+        "destroy"
+      ],
+      "cpus": 2,
+      "memory_mb": 2048,
+      "work_mb": 128,
+      "pids": 256,
+      "timeout_seconds": 30,
+      "warm": 1,
+      "realms": [
+        "dev"
+      ],
+      "network": "none",
+      "isolation": "default",
+      "image": "registry.example.com/lumo/browser@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "node_selector": {
+        "sandbox.lumo.node-restriction.kubernetes.io/pool": "cpu"
+      }
+    },
+    {
+      "id": "project-dev",
+      "language": "project",
+      "roles": [
+        "developer",
+        "admin"
+      ],
+      "actions": [
+        "create",
+        "run",
+        "tree",
+        "read_file",
+        "write_file",
+        "import_zip",
+        "export_zip",
+        "snapshot",
+        "restore",
+        "destroy"
+      ],
+      "cpus": 4,
+      "memory_mb": 4096,
+      "work_mb": 2048,
+      "pids": 256,
+      "timeout_seconds": 180,
+      "warm": 1,
+      "realms": [
+        "dev"
+      ],
+      "network": "none",
+      "isolation": "default",
+      "image": "registry.example.com/lumo/project@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "node_selector": {
+        "sandbox.lumo.node-restriction.kubernetes.io/pool": "cpu"
+      }
+    },
+    {
+      "id": "gpu-python",
+      "language": "gpu",
+      "roles": [
+        "ml-engineer",
+        "admin"
+      ],
+      "gpus": 1,
+      "actions": [
+        "temporary",
+        "create",
+        "run",
+        "tree",
+        "read_file",
+        "write_file",
+        "import_zip",
+        "export_zip",
+        "snapshot",
+        "restore",
+        "destroy"
+      ],
+      "cpus": 4,
+      "memory_mb": 8192,
+      "work_mb": 2048,
+      "pids": 256,
+      "timeout_seconds": 300,
+      "realms": [
+        "dev"
+      ],
+      "network": "none",
+      "isolation": "default",
+      "image": "registry.example.com/lumo/gpu@sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "node_selector": {
+        "sandbox.lumo.node-restriction.kubernetes.io/pool": "gpu"
+      }
+    }
+  ],
+  "snapshot_ttl_seconds": 86400,
+  "snapshot_per_user": 8,
+  "snapshot_capacity": 256
+}

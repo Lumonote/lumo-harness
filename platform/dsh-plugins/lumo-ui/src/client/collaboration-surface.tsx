@@ -10,6 +10,8 @@ import { TeamLauncher, type TeamCapabilities } from './team-launcher.tsx'
 import { openOperationsTarget } from './operations-navigation.ts'
 import type { ThreadFacts } from './thread-board.ts'
 import type { NativeConversationBridge } from './conversation-bridge.ts'
+import { MachineHandoffLauncher } from './machine-handoff-launcher.tsx'
+import { prepareTaskConversation } from './skill-conversation.ts'
 import { localizedTaskState } from './task-labels.ts'
 
 // 协作空间：**节点是注册节点的员工，边是员工之间的上下游，智能体挂在它服务的员工下面。**
@@ -417,6 +419,12 @@ export function CollaborationSurface({ onClose, bridge, handOffDelegationGoal }:
               ? '还没有可显示的团队'
               : `${board.placed.length} 条任务 · ${board.edges.length} 条依赖 · 阻塞 ${board.placed.filter(node => node.state === 'blocked').length} · 可认领 ${board.placed.filter(node => node.state === 'ready').length}`}</p>
       </header>
+      {(deploymentMode === 'cluster' || deploymentMode === 'local') && <nav className="lumo-fleet-pages" aria-label="电脑与执行环境">
+        <MachineHandoffLauncher mode={deploymentMode} onContinue={value => {
+          if (!prepareTaskConversation(value, bridge)) throw new Error('请先打开一个对话再带入草稿。')
+        }} />
+        <MachineHandoffLauncher mode={deploymentMode} sandbox />
+      </nav>}
       {clusterOnly ? <div className="lumo-collaboration-notice" role="status">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3 18 17H2z" /><path d="M10 7v4M10 14v.1" /></svg>
         <span><b>当前是{deploymentMode === 'local' ? '本地单机' : '服务器单例'}部署</b>员工目录、注册节点和委派任务由就绪的 Cluster 提供。这里展示当前可用的智能体团队与执行节点。</span>

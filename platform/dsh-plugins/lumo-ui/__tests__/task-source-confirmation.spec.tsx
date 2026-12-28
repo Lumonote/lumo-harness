@@ -82,6 +82,25 @@ it('filters malformed, foreign and expired requests, names the active room membe
   expect(query()).toBeNull()
 })
 
+it('shows exact sandbox code and sends only the single-use review to the sandbox answer route', async () => {
+  const fetch = mock()
+  const code = JSON.stringify('print("1 < 2")\nprint("done")')
+  const item = { ...request(), sandbox: true, target: 'demo · alice · gpu', label: '运行代码', action: 'run',
+    input: { code, profile: '"gpu-python"' }, labels: { code: '代码', profile: '模板' } }
+  fetch.mockResolvedValueOnce(pending(item)).mockResolvedValueOnce(Response.json({ ok:true }))
+  renderAcp()
+  await screen.findByRole('alertdialog', { name:/运行代码/u })
+  expect(screen.getByText(code)).toBeTruthy()
+  expect(screen.getByText('"gpu-python"')).toBeTruthy()
+  expect(approve().disabled).toBe(true)
+  fireEvent.change(input(), { target: { value: item.phrase } })
+  await act(async () => { fireEvent.click(approve()) })
+  expect(fetch.mock.calls[1]![0]).toBe('/lumo/api/sandboxes/chat/answer')
+  expect(JSON.parse(fetch.mock.calls[1]![1].body)).toEqual({
+    channel:'acp', sessionId:item.sessionId, confirmationId:item.confirmationId, decision:'approve', phrase:item.phrase,
+  })
+})
+
 it('unmounts the approval immediately when the session changes and ignores old responses', async () => {
   const fetch = mock()
   let resolve!: (value: Response) => void

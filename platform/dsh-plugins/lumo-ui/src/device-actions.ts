@@ -67,6 +67,7 @@ export class DeviceActionsClient {
   catalog() { return this.call('GET', '/v1/device-actions') }
   calls() { return this.call('GET', '/v1/device-actions/calls') }
   environment(method: 'GET' | 'POST', path: string, body?: unknown) {
+    if (path === '/device/handoffs' && method === 'POST') return this.call(method, '/v1/environment/device/handoffs', body, 155_000)
     if (!['/servers', '/device', '/device/activate', '/device/pause', '/device/resume', '/device/leave'].includes(path)) throw Error('unknown_environment_endpoint')
     return this.call(method, `/v1/environment${path}`, body, 135_000)
   }

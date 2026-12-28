@@ -1,5 +1,7 @@
 # 桌面设备接入与运行
 
+两台注册电脑之间的文本交接、离线任务收发与结果回传见[跨电脑协作](./guide/machine-handoffs.md)。交接复用设备身份，接收方自行决定是否在[集群沙箱](./guide/cluster-sandboxes.md)运行代码。
+
 本文对应 Governance 设备网关与 `desktop-agent` 的源码实现。设备管理要求
 `LUMO_DEPLOYMENT_MODE=cluster`、`LUMO_CLUSTER_STATUS=ready`，并显式启用设备网关。
 管理界面位于原生 DSH Web 的 `/lumo/ops`；本地单机与服务器单例不开放此通道。

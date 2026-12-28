@@ -521,6 +521,11 @@ spec:
               value: host
             - name: LUMO_DSH_PROFILE
               value: web
+            {{- with .Values.dshWeb.sandboxPoolsSecret }}
+            - name: LUMO_SANDBOX_POOLS
+              valueFrom:
+                secretKeyRef: { name: {{ . | quote }}, key: LUMO_SANDBOX_POOLS }
+            {{- end }}
             - name: LUMO_DEPLOYMENT_MODE
               value: cluster
             - name: LUMO_CLUSTER_STATUS

@@ -1,0 +1,80 @@
+.lumo-handoffs {
+  --ho-muted: var(--lumo-muted, #87929b);
+  --ho-line: var(--lumo-line, #8885);
+  --ho-surface: var(--lumo-bg, Canvas);
+  --ho-accent: var(--lumo-mint, #27997a);
+  container: machine-handoffs / inline-size;
+  min-width: 0;
+  color: var(--lumo-ink, CanvasText);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.lumo-handoffs, .lumo-handoffs :is(article, label, .lumo-ho-content, .lumo-ho-message) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  align-content: start;
+}
+.lumo-handoffs :is(label, .lumo-ho-message) { gap: 5px; }
+.lumo-handoffs :is(small, label, p, .lumo-ho-empty) { font-size: 12px; color: var(--ho-muted); }
+.lumo-handoffs p { margin: 0; }
+.lumo-handoffs header strong { font-size: 16px; }
+.lumo-handoffs .lumo-ho-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.lumo-handoffs .lumo-ho-row > :is(label, p) { flex: 1 1 180px; min-width: 0; }
+.lumo-handoffs :is(button, input, select, textarea) {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 34px;
+  box-sizing: border-box;
+  font: inherit;
+  color: var(--lumo-ink, CanvasText);
+  background: var(--ho-surface);
+  border: 1px solid var(--ho-line);
+  border-radius: 7px;
+  padding: 6px 9px;
+}
+.lumo-handoffs :is(input, select, textarea) { width: 100%; font-size: 13px; }
+.lumo-handoffs textarea { resize: vertical; line-height: 1.5; }
+.lumo-handoffs button { cursor: pointer; background: transparent; font-size: 12px; }
+.lumo-handoffs button:disabled { cursor: not-allowed; opacity: .5; }
+.lumo-handoffs button:hover:not(:disabled) { background: var(--lumo-panel-raised, #8882); }
+.lumo-handoffs button.lumo-ho-primary { background: var(--ho-accent); border-color: transparent; color: var(--ho-surface); font-weight: 600; }
+.lumo-handoffs button.lumo-ho-primary:hover:not(:disabled) { background: var(--ho-accent); filter: brightness(1.08); }
+.lumo-handoffs button.lumo-ho-back { justify-self: start; }
+.lumo-handoffs nav { display: flex; gap: 3px; padding: 3px; background: var(--ho-surface); border-radius: 9px; }
+.lumo-handoffs nav button { flex: 1; padding: 5px; border: none; color: var(--ho-muted); font-weight: 500; }
+.lumo-handoffs nav button[aria-pressed=true] { color: inherit; background: var(--lumo-panel-raised, #8882); }
+.lumo-handoffs nav b { margin-left: 5px; font-size: 11px; color: var(--ho-accent); }
+.lumo-handoffs ul { list-style: none; padding: 0; margin: 0; }
+.lumo-handoffs li + li { border-top: 1px solid var(--ho-line); }
+.lumo-handoffs li button {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  text-align: start;
+  gap: 10px;
+  padding: 10px 6px;
+  border: none;
+}
+.lumo-handoffs li span { min-width: 0; }
+.lumo-handoffs li strong { font-size: 13px; }
+.lumo-handoffs li span:last-child { text-align: end; }
+.lumo-handoffs li small { display: block; margin-top: 3px; }
+.lumo-handoffs b[data-state] { font-weight: 500; font-size: 12px; color: var(--ho-muted); }
+.lumo-handoffs :is(b[data-state=pending], b[data-state=completed], p[role=status]) { color: var(--ho-accent); }
+.lumo-handoffs :is(b[data-state=failed], [role=alert]) { color: var(--lumo-danger, #c65b45); }
+.lumo-handoffs .lumo-ho-empty { padding: 24px 8px; text-align: center; }
+.lumo-handoffs .lumo-ho-content {
+  padding: 12px;
+  border-radius: 9px;
+  border: 1px solid var(--ho-line);
+  background: var(--ho-surface);
+}
+.lumo-handoffs .lumo-ho-content p { color: inherit; font-size: 13px; white-space: pre-wrap; unicode-bidi: plaintext; }
+.lumo-handoffs .lumo-ho-content > div { border-top: 1px solid var(--ho-line); padding-top: 8px; }
+.lumo-handoffs .lumo-ho-message button { min-height: 26px; padding: 3px 7px; }
+@container machine-handoffs (max-width: 350px) {
+  .lumo-handoffs li button { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .lumo-handoffs li span:last-child { text-align: start; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+}

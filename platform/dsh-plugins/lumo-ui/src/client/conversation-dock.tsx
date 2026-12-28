@@ -1,3 +1,5 @@
+import { appendHandoff, nativeShare } from './handoff-context.ts'
+import { MachineHandoffLauncher } from './machine-handoff-launcher.tsx'
 import type { NativeConversationBridge } from './conversation-bridge.ts'
 import { consumeCreativeConversation } from './creative-handoff.ts'
 import { consumeSkillConversation } from './skill-conversation.ts'
@@ -60,6 +62,9 @@ export function isActiveConversation(bridge: NativeConversationBridge): boolean 
 export function OpenDesignDock(props: ComposerDockProps) {
   return <>
     <NativeConversationBridgeMount input={props.input} inputActions={props.inputActions} sessionId={props.sessionId} />
+    {props.sessionId && props.inputActions && <MachineHandoffLauncher key={props.sessionId}
+      share={() => nativeShare(props.sessionId!, !!props.session?.hasMore)}
+      onContinue={text => props.inputActions!.setDraft(appendHandoff(props.input?.draft ?? '', text))} />}
     {props.sessionId && props.session?.running && <TaskSourceConfirmation channel="platform" sessionIds={[props.sessionId]} />}
   </>
 }

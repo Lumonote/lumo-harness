@@ -20,6 +20,15 @@ func TestDecide(t *testing.T) {
 		{"deny before ask", func(i *Input) { i.Approval = "always" }, false, true, "deny"},
 		{"cross realm", func(i *Input) { i.Resource.Realm = "other" }, true, false, "deny"},
 		{"other user", func(i *Input) { i.Principal.ID = "other" }, true, false, "deny"},
+		{"sandbox list", func(i *Input) { i.Resource.ID = "sandbox/sandbox_list"; i.Action = SandboxList }, true, true, "allow"},
+		{"sandbox recommend", func(i *Input) { i.Resource.ID = "sandbox/sandbox_recommend"; i.Action = SandboxRecommend }, true, true, "allow"},
+		{"sandbox proposal", func(i *Input) {
+			i.Resource.ID = "sandbox/sandbox_request"
+			i.Action = SandboxPropose
+			i.Risk = "medium"
+		}, true, true, "allow"},
+		{"sandbox denied", func(i *Input) { i.Resource.ID = "sandbox/sandbox_request"; i.Action = SandboxPropose }, false, true, "deny"},
+		{"sandbox mismatch", func(i *Input) { i.Resource.ID = "sandbox/sandbox_list"; i.Action = SandboxPropose }, true, false, "deny"},
 		{"unregistered", func(i *Input) { i.Resource.ID = "unknown/tool" }, true, false, "deny"},
 		{"action mismatch", func(i *Input) { i.Action = EngineList }, true, false, "deny"},
 		{"no project", func(i *Input) { i.Resource.ProjectID = "" }, true, false, "deny"},

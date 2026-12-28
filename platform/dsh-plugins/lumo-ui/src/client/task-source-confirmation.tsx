@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { api, ApiError } from './api.ts'
 import { visiblePoll } from './visible-poll.ts'
 import { ShieldIcon } from './chat-icons.tsx'
+import { archiveBlob } from './cluster-sandbox-project.tsx'
 import './task-source-confirmation.css'
 
 const base = '/lumo/api/task-sources/chat'
@@ -12,6 +13,7 @@ interface Props {
   member?(id: string): string | undefined
 }
 interface Preview {
+  sandbox?: true
   sessionId: string
   channel: Props['channel']
   confirmationId: string
@@ -79,15 +81,23 @@ function Queue({ scope, member }: { scope: string; member: Props['member'] }) {
   const answer = async (item: Preview, decision: 'approve' | 'reject', phrase: string) => {
     const { confirmationId, channel, sessionId } = item
     if (sending.current || sent.current.has(confirmationId) || item.expiresAt <= Date.now() ||
+        (item.sandbox && (document.hidden || anchor.current?.parentElement?.closest('[hidden], [inert]'))) ||
         (decision === 'approve' && phrase !== item.phrase)) return
     sent.current.add(confirmationId)
     sending.current = true
     setError('')
     try {
-      await api(base + '/answer', {
+      const receipt = await api<{ archive?: string }>(item.sandbox ? '/lumo/api/sandboxes/chat/answer' : base + '/answer', {
         method: 'POST',
         body: JSON.stringify({ confirmationId, channel, sessionId, decision, ...(decision === 'approve' && { phrase }) }),
       })
+      if (item.sandbox && item.action === 'export_zip' && decision === 'approve' && typeof receipt?.archive === 'string') {
+        const link = document.createElement('a')
+        link.href = URL.createObjectURL(archiveBlob(receipt.archive))
+        link.download = 'workspace.zip'
+        link.click()
+        window.setTimeout(() => URL.revokeObjectURL(link.href), 60_000)
+      }
     } catch {
       if (mounted.current) setError('未收到确认回执，请核对对话结果或操作审计。系统不会自动重试。')
     } finally {
@@ -128,11 +138,15 @@ function ConfirmationDialog({ preview, member, answer }: {
     onCancel={event => { event.preventDefault(); submit('reject') }}
     onKeyDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
     <header><ShieldIcon size={18} /><h2 id={title}>确认执行「{preview.label}」</h2></header>
-    <p>{member && <><bdi>{member}</bdi> 请求执行此操作。</>}确认后将直接变更外部系统，请核对目标与参数。</p>
+    <p>{member && <><bdi>{member}</bdi> 请求执行此操作。</>}{preview.sandbox && preview.action === 'export_zip'
+      ? '确认后将导出工作区文件并下载 workspace.zip。模型只会收到导出状态和文件大小。'
+      : preview.sandbox
+      ? '即将在沙箱中执行一次操作。结果可能包含文件、网页或命令输出，并会发给当前对话的模型。请核对目标与下方完整 JSON 参数。'
+      : '确认后将直接变更外部系统，请核对目标与参数。'}</p>
     <dl>
       <div><dt>目标</dt><dd>{preview.target}</dd></div>
       {Object.entries(preview.input).map(([key, value]) =>
-        <div key={key}><dt>{preview.labels[key] || key}</dt><dd>{value}</dd></div>)}
+        <div key={key}><dt>{preview.labels[key] || key}{preview.sandbox && <small> ({key})</small>}</dt><dd>{value}</dd></div>)}
     </dl>
     <label>
       <span id={prompt}>手动输入 <code>{preview.phrase}</code> 以确认本次操作</span>

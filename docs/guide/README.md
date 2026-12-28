@@ -16,6 +16,7 @@
 | 从材料生成交付物 | [核对来源](./knowledge-and-creation.md#检索与核对引用) · [报告、PPT 与设计稿](./knowledge-and-creation.md#生成与核对成果) · [正文编辑与恢复](./knowledge-and-creation.md#编辑保存和恢复) |
 | 给工作台增加能力 | [技能、专家与插件](./knowledge-and-creation.md#管理技能与专家) · [电脑操作](../../platform/dsh-plugins/computer-use/README.md) · [桌面伙伴](../../platform/desktop/README.md#lumo-桌面伙伴) |
 | 加入团队、绑定设备 | [登录服务器](./local-agent-workbench.md#连接团队服务器) · [绑定项目与接单](../../platform/desktop/README.md#本机接入分布式服务器) · [设备网关](../desktop-devices.md) |
+| 跨电脑交接和隔离运行代码 | [转接对话与任务回执](./machine-handoffs.md) · [对话沙箱、跨节点恢复和 GPU 调度](./cluster-sandboxes.md) |
 | 推进项目和验收 | [移交计划](./project-delivery.md#从本机群组移交) · [看板](./project-delivery.md#启动派单与看板) · [排期](./project-delivery.md#排期与跨项目资源) · [多仓交付](./project-delivery.md#审阅与交付) |
 | 处理待办和异常 | [问答与自动化](./project-delivery.md#问答与自动化) · [费用与预算](./project-delivery.md#费用与预算) · [断线、回执与改派](./project-delivery.md#断线与异常恢复) |
 | 部署与维护服务 | [开发栈试用](../../platform/deploy/README.md#隔离的服务器开发栈) · [日常操作](../../platform/deploy/README.md#部署与日常操作) · [诊断与验收](../workbench-verification.md) · [升级与回滚](../release-rollback.md) |

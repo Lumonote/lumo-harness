@@ -11,7 +11,7 @@ export interface ConversationHost {
     list: Source<{ ids: readonly string[]; byId: Record<string, NativeConversation>; phase: string; current?: string | null }>
     refresh(): Promise<void>
     search(query: string, signal: AbortSignal): Promise<Result<{ items: Array<{ sessionId: string }>; hasMore: boolean }>>
-    using<T>(id: string, options: { source: string }, operation: (ref: { ready: Promise<{ session: { rename(title: string): Promise<Result<unknown>> } }> }) => Promise<T>): Promise<T>
+    using<T>(id: string, options: { source: string }, operation: (ref: { ready: Promise<{ sessionId?: string; eventSource?: { getSnapshot(): { entries: readonly unknown[] } }; session: { rename(title: string): Promise<Result<unknown>> } }> }) => Promise<T>): Promise<T>
   }
   workspaces: {
     list: Source<{ items: readonly { workspaceId: string; title?: string; path: string; sessionIds?: readonly string[] }[]; archivedSessionIds: readonly string[]; pinnedSessionIds: readonly string[] }>

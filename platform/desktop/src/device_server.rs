@@ -10,11 +10,13 @@
 //!   POST /v1/device-actions/calls/{id}/cancel  确认中的调用撤回（确认框返回后也不会执行）
 //!   POST /v1/device-actions/permissions/{accessibility|screen-recording}/request  打开系统授权
 //!   POST /v1/device-actions/confirm         {title, detail} 通用本机确认（remote-broker 用），返回 {approved}
+//!   POST /v1/environment/device/handoffs  通过受管设备身份转接对话或任务
 //!
 //! HTTP 解析是手写的最小子集（一请求一连接、Content-Length、≤2MB），不引入新依赖。
 
 use super::device_actions::{self as da, CallRecord, CallState, Caller, Decision, Ledger, Permission, Switches};
 use super::device_exec;
+use super::desktop_connections::handoffs;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -143,6 +145,9 @@ fn handle(mut stream: TcpStream, state: &State) -> std::io::Result<()> {
     if !authorized(&req, &state.token) {
         return respond(&mut stream, 401, &json!({ "error": "unauthorized" }));
     }
+    if req.path == handoffs::PATH && req.body.len() > handoffs::MAX_INPUT {
+        return respond(&mut stream, 413, &json!({"error":"handoff_too_large","message":"转接内容超过 128 KiB"}));
+    }
     let body: Value = if req.body.is_empty() { json!({}) } else {
         match serde_json::from_slice(&req.body) { Ok(v) => v, Err(_) => return respond(&mut stream, 400, &json!({ "error": "invalid_json" })) }
     };
@@ -154,6 +159,13 @@ fn route(state: &State, method: &str, path: &str, body: &Value) -> (u16, Value) 
     if path == "/v1/environment/servers" {
         let out = match method { "GET" => super::server_book::read(&state.data_dir), "POST" => super::server_book::update(&state.data_dir,body), _ => return (405,json!({"error":"method_not_allowed"})) };
         return match out { Ok(items) => (200,json!({"servers":items})),Err(e)=>(400,json!({"error":e})) };
+    }
+    if path == handoffs::PATH {
+        if method != "POST" { return (405, json!({"error":"method_not_allowed"})); }
+        return handoffs::request(&state.connections, body, |detail| {
+            let _guard = state.confirm_lock.try_lock().map_err(|_| "本机正在等待其他确认")?;
+            device_exec::confirm("Lumo 设备转接", detail)
+        });
     }
     if path == "/v1/environment/device" || path.starts_with("/v1/environment/device/") {
         let Ok(mut connections) = state.connections.lock() else {return (503,json!({"error":"设备管理暂不可用"}));};
@@ -283,6 +295,19 @@ mod tests {
 
     fn state(switches: Switches) -> State {
         State { token: "t".into(), data_dir: std::env::temp_dir(), switches, ledger: Mutex::new(Ledger::default()), confirm_lock: Mutex::new(()), connections: super::super::desktop_connections::service(&std::env::temp_dir(),None) }
+    }
+
+    #[test]
+    fn handoffs_use_the_private_post_route() {
+        let s = state(Switches { enabled: false, input: false, always_ask: false });
+        let path = "/v1/environment/device/handoffs";
+        let body = json!({"action":"send"});
+        assert_eq!(route(&s, "GET", path, &body).0, 405);
+        assert_eq!(route(&s, "POST", path, &body).1["error"], "handoff_invalid");
+        let with_origin = req(&format!("POST {path} HTTP/1.1\r\nAuthorization: Bearer t\r\nOrigin: https://host.example\r\n\r\n"));
+        assert!(!authorized(&with_origin, &s.token));
+        let no_token = req(&format!("POST {path} HTTP/1.1\r\n\r\n"));
+        assert!(!authorized(&no_token, &s.token));
     }
 
     #[test]

@@ -46,7 +46,7 @@ export function sharedToolsFor(host: DualHost | undefined): SharedToolsFor {
     const plugins = host.gateway.listPlugins()
     return { supplied: true, tools: host.gateway.listTools('acp').map(({ pluginId, tool }) => ({
       name: tool.name, title: plugins.find(plugin => plugin.id === pluginId)?.title ?? pluginId, description: tool.description, action: tool.action, risk: tool.risk,
-      approval: pluginId === 'connectors-shared' || tool.name === 'task_source_request' ? 'source' : tool.approval ?? 'auto',
+      approval: pluginId === 'connectors-shared' || tool.name === 'task_source_request' || tool.name === 'sandbox_request' ? 'source' : tool.approval ?? 'auto',
     })) }
   }
 }

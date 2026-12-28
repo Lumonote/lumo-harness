@@ -12,6 +12,8 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 
+#[path = "desktop_handoffs.rs"]
+pub(crate) mod handoffs;
 #[path = "desktop_runner.rs"]
 mod runner;
 

@@ -1,0 +1,171 @@
+{
+  "capacity": 10,
+  "per_user": 2,
+  "idle_seconds": 900,
+  "timeout_seconds": 45,
+  "profiles": [
+    {
+      "id": "python-review",
+      "language": "python-check",
+      "isolation": "container",
+      "image": "internal/python-tools:1",
+      "actions": [
+        "temporary"
+      ],
+      "roles": [
+        "developer",
+        "reviewer"
+      ],
+      "workspace": "readonly",
+      "network": "none",
+      "cpus": 1,
+      "memory_mb": 256,
+      "pids": 16,
+      "work_mb": 16,
+      "output_kb": 4,
+      "timeout_seconds": 4,
+      "warm": 1
+    },
+    {
+      "id": "html-review",
+      "language": "html-check",
+      "isolation": "container",
+      "image": "internal/python-tools:1",
+      "actions": [
+        "temporary"
+      ],
+      "roles": [
+        "developer",
+        "reviewer"
+      ],
+      "workspace": "readonly",
+      "network": "none",
+      "cpus": 1,
+      "memory_mb": 256,
+      "pids": 16,
+      "work_mb": 8,
+      "output_kb": 16,
+      "timeout_seconds": 5
+    },
+    {
+      "id": "data-query",
+      "language": "sql",
+      "isolation": "gvisor",
+      "image": "internal/python-tools:1",
+      "actions": [
+        "temporary"
+      ],
+      "roles": [
+        "analyst",
+        "developer"
+      ],
+      "workspace": "readonly",
+      "network": "none",
+      "cpus": 1,
+      "memory_mb": 512,
+      "pids": 32,
+      "work_mb": 16,
+      "output_kb": 32,
+      "timeout_seconds": 10,
+      "warm": 1
+    },
+    {
+      "id": "python-notes",
+      "language": "python",
+      "isolation": "gvisor",
+      "image": "internal/python-tools:1",
+      "actions": [
+        "create",
+        "run",
+        "read_file",
+        "write_file",
+        "pause",
+        "resume",
+        "destroy"
+      ],
+      "roles": [
+        "developer"
+      ],
+      "realms": [
+        "dev"
+      ],
+      "projects": [
+        "demo"
+      ],
+      "workspace": "scratch",
+      "network": "none",
+      "cpus": 2,
+      "memory_mb": 1024,
+      "pids": 64,
+      "work_mb": 256,
+      "output_kb": 64,
+      "timeout_seconds": 30
+    },
+    {
+      "id": "js-isolated",
+      "language": "node",
+      "isolation": "kata",
+      "image": "internal/node-tools:1",
+      "actions": [
+        "temporary"
+      ],
+      "roles": [
+        "developer"
+      ],
+      "workspace": "scratch",
+      "network": "none",
+      "cpus": 2,
+      "memory_mb": 2048,
+      "pids": 64,
+      "work_mb": 256,
+      "output_kb": 32,
+      "timeout_seconds": 25
+    },
+    {
+      "id": "wasm-lab",
+      "language": "wat",
+      "isolation": "gvisor",
+      "image": "internal/wasmtime-python:1",
+      "roles": [
+        "developer"
+      ],
+      "actions": [
+        "temporary"
+      ],
+      "workspace": "readonly",
+      "network": "none",
+      "cpus": 1,
+      "memory_mb": 512,
+      "pids": 32,
+      "work_mb": 32,
+      "output_kb": 16,
+      "timeout_seconds": 6
+    },
+    {
+      "id": "ops-scripts",
+      "language": "shell",
+      "isolation": "kata",
+      "image": "internal/shell-tools:1",
+      "roles": [
+        "ops"
+      ],
+      "realms": [
+        "dev"
+      ],
+      "projects": [
+        "demo"
+      ],
+      "actions": [
+        "temporary"
+      ],
+      "workspace": "scratch",
+      "network": "none",
+      "cpus": 2,
+      "memory_mb": 1024,
+      "pids": 64,
+      "work_mb": 128,
+      "output_kb": 32,
+      "timeout_seconds": 15
+    }
+  ]
+}

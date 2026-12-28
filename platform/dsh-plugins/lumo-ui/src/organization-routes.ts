@@ -4,6 +4,17 @@ import { upstream, writeJson, readBody, safeRunID, isRealmAdmin, requireClusterR
 export async function handleOrganizationRoutes(
   { config, identity, req, res, pathname }: ApiRequest,
 ): Promise<boolean> {
+  if (pathname === '/lumo/api/desktop-handoffs') {
+    if (!requireClusterReady(config, res)) return true
+    if (req.method !== 'POST') { writeJson(res, 405, { error: 'method_not_allowed' }); return true }
+    if (req.url?.includes('?')) { writeJson(res, 400, { error: 'invalid_query' }); return true }
+    let body: Buffer
+    try { body = await readBody(req, 128 * 1024) }
+    catch { writeJson(res, 413, { error: 'handoff_too_large' }); return true }
+    writeUpstream(res, await upstream(config, identity, 'governance', '/v1/desktop-handoffs', req, 'POST', body, 'application/json'))
+    return true
+  }
+
   if (pathname === '/lumo/api/users' && (req.method === 'GET' || req.method === 'POST')) {
     if (req.method === 'GET') {
       const incoming = new URL(req.url ?? '/', 'http://lumo.local').searchParams

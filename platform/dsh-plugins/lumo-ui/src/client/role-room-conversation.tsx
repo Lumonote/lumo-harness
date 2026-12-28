@@ -1,3 +1,5 @@
+import { appendHandoff } from './handoff-context.ts'
+import { MachineHandoffLauncher } from './machine-handoff-launcher.tsx'
 import { ChatComposer, chatCommands } from './chat-composer.tsx'
 import { ChatButton } from './chat-button.tsx'
 import { AgentPermissionRequest } from './agent-permission-request.tsx'
@@ -210,7 +212,15 @@ export const RoleRoomConversation = ({ room, asks, busy, send, action, answer, c
       sendLabel="发送协作消息" stopLabel="停止协作" inputRef={input} label="协作消息输入" value={text} onChange={changeText} maxLength={6000}
       scopePath={`/lumo/api/acp/rooms/${room.id}`} context={context.value} setContext={context.set} members={room.roles} mention={mention} send={() => void submit()}
       commands={[...chatCommands(setPanel), ...(workflowAction ? [{ name: 'workflow', label: '项目流程', run: () => openWorkflow() }] : []), { name: 'members', label: '群组成员', run: () => setPanel('members') }, { name: 'direct', label: '单人回复', run: () => setMode('direct') }, { name: 'discuss', label: '团队讨论', run: () => setMode('discuss') }, { name: 'relay', label: '角色接力', run: () => setMode('relay') }]}
-      controls={<div className="lumo-room-composer-controls"><select aria-label="对话方式" value={mode} disabled={busy || room.busy} onChange={event => setMode(event.target.value as RoomMode)}><option value="direct">单人回复</option><option value="discuss">团队讨论</option><option value="relay">角色接力</option></select>
+      controls={<div className="lumo-room-composer-controls">
+        <MachineHandoffLauncher key={draftKey} share={() => ({
+          title: room.name, messages: room.turns.flatMap(turn => [
+            { role: 'user' as const, text: turn.text },
+            ...turn.steps.flatMap(step => step.state === 'completed' && step.text
+              ? [{ role: 'assistant' as const, text: (room.roles.find(r => r.id === step.roleId)?.name ?? '成员') + ' · ' + step.text }] : []),
+          ]),
+        })} onContinue={value => setText(appendHandoff(text, value, 6000))} />
+        <select aria-label="对话方式" value={mode} disabled={busy || room.busy} onChange={event => setMode(event.target.value as RoomMode)}><option value="direct">单人回复</option><option value="discuss">团队讨论</option><option value="relay">角色接力</option></select>
         {mode === 'direct' ? <select aria-label="发送给角色" value={target} disabled={busy || room.busy} onChange={event => setTarget(event.target.value)}>{room.roles.map(role => <option key={role.id} value={role.id}>{role.name}</option>)}</select> : null}</div>} />
     </div>
     <AgentChatDock panel={panel} onPanel={next => next === 'workflow' ? openWorkflow() : setPanel(next)} scopePath={`/lumo/api/acp/rooms/${room.id}`} cwd={room.cwd}

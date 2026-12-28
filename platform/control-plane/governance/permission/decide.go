@@ -45,16 +45,22 @@ type Decision struct {
 }
 
 const (
-	ProjectRead     = "project:read"
-	ProjectWrite    = "project:write"
-	EngineList      = "agent:engine:list"
-	KnowledgeQuery  = "knowledge:query"
-	KnowledgeWrite  = "knowledge:write"
-	ConnectorList   = "connector:list"
-	ConnectorInvoke = "connector:invoke"
+	ProjectRead      = "project:read"
+	ProjectWrite     = "project:write"
+	EngineList       = "agent:engine:list"
+	KnowledgeQuery   = "knowledge:query"
+	KnowledgeWrite   = "knowledge:write"
+	ConnectorList    = "connector:list"
+	ConnectorInvoke  = "connector:invoke"
+	SandboxList      = "sandbox:list"
+	SandboxRecommend = "sandbox:recommend"
+	SandboxPropose   = "sandbox:propose"
 )
 
 var registeredDualTools = map[string]string{
+	"sandbox/sandbox_list":                         SandboxList,
+	"sandbox/sandbox_recommend":                    SandboxRecommend,
+	"sandbox/sandbox_request":                      SandboxPropose,
 	"project/project_context":                      ProjectRead,
 	"acp-engines/acp_engines_list":                 EngineList,
 	"knowledge-shared/knowledge_query":             KnowledgeQuery,

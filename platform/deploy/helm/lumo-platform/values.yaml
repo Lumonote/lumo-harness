@@ -267,6 +267,8 @@ dshNode:
     # or desired occupied slots per pod. CPU may be disabled by setting 0.
     externalMetrics: []
 dshWeb:
+  # Optional existing Secret containing LUMO_SANDBOX_POOLS. Web BFF only.
+  sandboxPoolsSecret: ""
   # 官方 DeepSeek Harness Web shell；Lumo UI 以外置 dsh.client 包挂载。
   enabled: false
   workloadKind: Deployment

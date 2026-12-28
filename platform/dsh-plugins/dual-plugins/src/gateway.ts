@@ -70,7 +70,13 @@ export function envMode(env: NodeJS.ProcessEnv = process.env): 'enforce' | 'shad
   return (env.LUMO_DEPLOYMENT_MODE ?? '') === 'local' ? 'enforce' : 'shadow'
 }
 
-interface Entry { manifest: DualPluginManifest; tool: AgentToolSpec; handler: ToolHandler; onBlocked: BlockedToolObserver | undefined }
+interface Entry {
+  manifest: DualPluginManifest
+  tool: AgentToolSpec
+  handler: ToolHandler
+  onBlocked: BlockedToolObserver | undefined
+  handlerTimeoutMs: number | undefined
+}
 
 export const DEFAULT_HANDLER_TIMEOUT_MS = 120_000
 export const DEFAULT_SESSION_GRANT_TTL_MS = 8 * 3600_000
@@ -98,15 +104,21 @@ export class DualPluginGateway {
   onChange(l: () => void): () => void { this.changeListeners.add(l); return () => { this.changeListeners.delete(l) } }
 
   /** 注册一个插件：清单 + 每个工具的 handler。返回注销函数。工具名全局唯一。 */
-  register(manifest: DualPluginManifest, handlers: Record<string, ToolHandler>, onBlocked?: BlockedToolObserver): () => void {
+  register(manifest: DualPluginManifest, handlers: Record<string, ToolHandler>, onBlocked?: BlockedToolObserver,
+    handlerTimeouts: Readonly<Record<string, number>> = {}): () => void {
     assertManifest(manifest)
     if (this.plugins.has(manifest.id)) throw new Error(`插件 ${manifest.id} 已注册`)
     for (const t of manifest.tools) {
       if (this.tools.has(t.name)) throw new Error(`工具名冲突：${t.name}`)
       if (typeof handlers[t.name] !== 'function') throw new Error(`工具 ${t.name} 缺少 handler`)
+      const timeout = handlerTimeouts[t.name]
+      if (timeout !== undefined && (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 2_147_483_647)) {
+        throw new Error(`工具 ${t.name} 的超时配置无效`)
+      }
     }
     this.plugins.set(manifest.id, manifest)
-    for (const t of manifest.tools) this.tools.set(t.name, { manifest, tool: t, handler: handlers[t.name]!, onBlocked })
+    for (const t of manifest.tools) this.tools.set(t.name, { manifest, tool: t, handler: handlers[t.name]!, onBlocked,
+      handlerTimeoutMs: handlerTimeouts[t.name] })
     this.changed()
     return () => {
       if (this.plugins.get(manifest.id) !== manifest) return
@@ -210,7 +222,8 @@ export class DualPluginGateway {
       return blocked({ ok: false, code: 'aborted', error: '调用已取消，尚未开始执行', decisionId: decision.decision_id, callId })
     }
     const deadline = new AbortController()
-    const timer = setTimeout(() => deadline.abort(new Error('工具执行等待超时')), this.options.handlerTimeoutMs ?? DEFAULT_HANDLER_TIMEOUT_MS)
+    const timer = setTimeout(() => deadline.abort(new Error('工具执行等待超时')),
+      entry.handlerTimeoutMs ?? this.options.handlerTimeoutMs ?? DEFAULT_HANDLER_TIMEOUT_MS)
     timer.unref?.()
     const combined = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal
     try {

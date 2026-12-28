@@ -175,6 +175,7 @@
     "dshWeb": {
       "type": "object",
       "properties": {
+        "sandboxPoolsSecret": { "type": "string", "maxLength": 253 },
         "workloadKind": {
           "enum": [
             "Deployment",

@@ -48,6 +48,8 @@ Lumo 把内置的 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-har
 | 个人对话、项目 CLI、群组协作 | 本地单机 `local` | Tauri 2、本机 DSH Web 进程、SQLite 与本机文件 | [桌面应用](./platform/desktop/README.md) |
 | 在一台服务器上管理成员、项目和流程 | 服务器单例 `standalone` | Compose、PostgreSQL、Redis、MinIO、RocketMQ、Nacos | [单例部署](./platform/deploy/README.md#部署与日常操作) |
 | 跨节点调度、设备接单、分布式协作 | 服务器集群 `cluster` | Compose 或 Helm，按拓扑部署控制面、执行节点和存储 | [集群部署](./platform/deploy/README.md#启动和验收) · [设备接入](./docs/desktop-devices.md) |
+| 在对话里使用浏览器、项目或 GPU 沙箱，跨节点恢复工作区 | 本机或集群 | 独立 Docker 或 Kubernetes 网关，按需配置共享卷 | [环境、权限和部署](./docs/guide/cluster-sandboxes.md) |
+| 向另一台已注册电脑转接对话、收发任务 | 服务器集群 `cluster` | 设备网关、PostgreSQL，按需部署专用执行池 | [跨电脑协作](./docs/guide/machine-handoffs.md) · [集群沙箱](./docs/guide/cluster-sandboxes.md) |
 
 **连接已有服务器**时，点 **环境与连接 → 切换到服务器模式**，添加服务器来源并 **登录并连接**。仅登录不会开放本机目录或自动接单。要让团队调用本机工具，还需[绑定项目、授权并激活设备](./platform/desktop/README.md#本机接入分布式服务器)。
 

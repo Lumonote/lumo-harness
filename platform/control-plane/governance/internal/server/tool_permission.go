@@ -49,6 +49,13 @@ func (s *Server) authorizeTool(ctx context.Context, in permission.Input) (bool, 
 	// to a direct administrator; inherited names and HTTP role headers do not count.
 	admin := slices.Contains(p.Roles, "admin") || slices.Contains(p.Roles, "realm_admin") || slices.Contains(p.Roles, "platform_admin")
 	realmAllowed := admin || in.Action == permission.ProjectRead || in.Action == permission.KnowledgeQuery || in.Action == permission.KnowledgeWrite || in.Action == permission.ConnectorList || in.Action == permission.ConnectorInvoke
+	// These manifests may request an inventory or stage a proposal. They
+	// grant no runtime authority. The authenticated UI gateway independently
+	// enforces pool grants and the worker rechecks the profile for each action.
+	switch in.Action {
+	case permission.SandboxList, permission.SandboxRecommend, permission.SandboxPropose:
+		realmAllowed = true
+	}
 	if in.Action == permission.EngineList {
 		realmAllowed = admin
 	}

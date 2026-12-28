@@ -1,0 +1,182 @@
+# Example for one gateway (cluster-a) with its own namespace, Kubernetes >= 1.30.
+# Apply as a cluster administrator. Do not grant the gateway rights to edit
+# namespaces, networks, service accounts, admission, nodes or RuntimeClasses.
+# Use a CNI enforcing ingress AND egress (including node/metadata protection).
+# Disable sidecar injection. Install gvisor/kata/runc RuntimeClasses as needed.
+# Enable Node authorizer + NodeRestriction. On dedicated Linux workers configure
+# kubelet podPidsLimit first, then attest that exact value as an admin, e.g.
+# kubectl label node NODE sandbox.lumo.node-restriction.kubernetes.io/pid-limit=128
+# GPU workers also need the NVIDIA device plugin and a compatible runtime.
+# Supply the gateway with an explicit HTTPS kubeconfig for the gateway identity.
+# Keep that kubeconfig outside the worker namespace. No credentials are embedded.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: lumo-sandbox-control
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: lumo-sandbox-gateway
+  namespace: lumo-sandbox-control
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: lumo-sandboxes
+  labels:
+    sandbox.lumo.dev/managed: "true"
+    sandbox.lumo.dev/gateway: cluster-a
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: lumo-sandbox-worker
+  namespace: lumo-sandboxes
+automountServiceAccountToken: false
+---
+# All NetworkPolicies are additive. Leave this as the sole policy in the namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: lumo-sandbox-deny-all
+  namespace: lumo-sandboxes
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress: []
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: lumo-sandbox-budget
+  namespace: lumo-sandboxes
+spec:
+  hard:
+    pods: "32"
+    requests.cpu: "64"
+    requests.memory: 128Gi
+    requests.ephemeral-storage: 2Gi
+    requests.nvidia.com/gpu: "4"
+---
+# The gateway tests this binding at startup with a prohibited server dry run.
+# Pin allowed registry/repository prefixes here as appropriate for your cluster.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: lumo-sandbox-pods
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  validations:
+    - expression: has(object.spec.automountServiceAccountToken) && !object.spec.automountServiceAccountToken
+      message: LUMO_SANDBOX_TOKEN_FORBIDDEN
+    - expression: >-
+        object.spec.serviceAccountName == 'lumo-sandbox-worker' &&
+        has(object.spec.enableServiceLinks) && !object.spec.enableServiceLinks &&
+        object.spec.restartPolicy == 'Never' &&
+        has(object.spec.activeDeadlineSeconds) && object.spec.activeDeadlineSeconds <= 86400
+      message: Use the restricted worker service account and a finite lifetime.
+    - expression: >-
+        has(object.spec.nodeSelector) &&
+        'sandbox.lumo.node-restriction.kubernetes.io/pid-limit' in object.spec.nodeSelector &&
+        'kubernetes.io/os' in object.spec.nodeSelector &&
+        object.spec.nodeSelector['kubernetes.io/os'] == 'linux' &&
+        (!has(object.spec.nodeName) || object.spec.nodeName == '') &&
+        (!has(object.spec.runtimeClassName) || object.spec.runtimeClassName in ['runc', 'gvisor', 'kata'])
+      message: Schedule through the designated Linux worker pool.
+    - expression: >-
+        has(object.spec.securityContext) && object.spec.securityContext.runAsUser == 10001 &&
+        object.spec.securityContext.runAsGroup == 10001 && object.spec.securityContext.fsGroup == 10001 &&
+        object.spec.containers.size() == 1 && object.spec.containers[0].name == 'sandbox' &&
+        (!has(object.spec.initContainers) || object.spec.initContainers.size() == 0) &&
+        (!has(object.spec.ephemeralContainers) || object.spec.ephemeralContainers.size() == 0)
+      message: One non-root sandbox container is required.
+    - expression: >-
+        has(object.spec.volumes) && object.spec.volumes.size() <= 2 &&
+        object.spec.volumes.all(v, v.name in ['work','tmp'] && has(v.emptyDir) &&
+        v.emptyDir.medium == 'Memory' && has(v.emptyDir.sizeLimit))
+      message: Only size-limited in-memory work and tmp volumes are permitted.
+    - expression: >-
+        object.spec.containers.all(c,
+          c.image.matches('^.+@sha256:[a-f0-9]{64}$') &&
+          c.securityContext.readOnlyRootFilesystem == true &&
+          !has(c.envFrom) && (!has(c.env) || c.env.all(e, !has(e.valueFrom))) &&
+          has(c.resources.limits) && 'cpu' in c.resources.limits && 'memory' in c.resources.limits &&
+          'ephemeral-storage' in c.resources.limits)
+      message: Use a digest-pinned image, read-only root, literal environment and resource limits.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: lumo-sandbox-pods
+spec:
+  policyName: lumo-sandbox-pods
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        sandbox.lumo.dev/managed: "true"
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: lumo-sandbox-namespace-check
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    resourceNames: ["lumo-sandboxes"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: lumo-sandbox-namespace-check
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: lumo-sandbox-namespace-check
+subjects:
+  - kind: ServiceAccount
+    name: lumo-sandbox-gateway
+    namespace: lumo-sandbox-control
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: lumo-sandbox-pods
+  namespace: lumo-sandboxes
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["get", "create"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: lumo-sandbox-pods
+  namespace: lumo-sandboxes
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: lumo-sandbox-pods
+subjects:
+  - kind: ServiceAccount
+    name: lumo-sandbox-gateway
+    namespace: lumo-sandbox-control

@@ -256,6 +256,7 @@ services:
       - LUMO_SESSION_LOG_SPOOL_DIR=/var/lib/lumo/session-spool
       - LUMO_SEAM_MODE=host
       - LUMO_DSH_PROFILE=web
+      - "LUMO_SANDBOX_POOLS=${LUMO_SANDBOX_POOLS:-[]}"
       - LUMO_DEPLOYMENT_MODE=cluster
       - LUMO_CLUSTER_STATUS=ready
       - LUMO_SCHEDULER_URL=http://scheduler-0:8083

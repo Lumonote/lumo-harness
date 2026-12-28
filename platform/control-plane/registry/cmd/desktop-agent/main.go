@@ -535,6 +535,7 @@ func main() {
 
 func run() (runErr error) {
 	var o options
+	handoff := flag.Bool("handoff", false, "submit one device mailbox request from stdin and exit")
 	flag.StringVar(&o.gateway, "gateway", "", "HTTPS device gateway origin")
 	flag.StringVar(&o.realm, "realm", "", "registered realm")
 	flag.StringVar(&o.nodeID, "node", "", "registered node ID")
@@ -552,6 +553,10 @@ func run() (runErr error) {
 	flag.StringVar(&o.controlFile, "control-file", "", "optional private local pause control JSON inside state-dir")
 	flag.DurationVar(&o.maxRuntime, "max-runtime", time.Minute, "maximum lifetime of a locally approved process (up to 5m)")
 	flag.Parse()
+	if *handoff {
+		// No enrollment, certificate rotation, runtime, or status writer in this mode.
+		return runHandoff(context.Background(), o, os.Stdin, os.Stdout)
+	}
 	if o.computerHostFile != "" && !filepath.IsAbs(o.computerHostFile) {
 		return errors.New("desktop-agent: computer Host discovery requires an absolute private path")
 	}
@@ -566,16 +571,14 @@ func run() (runErr error) {
 	if decoder.Decode(&o.shape) != nil || decoder.Decode(&struct{}{}) != io.EOF {
 		return errors.New("desktop-agent: invalid -shape")
 	}
-	u, err := url.Parse(o.gateway)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return errors.New("desktop-agent: gateway must be an exact HTTPS origin")
+	err := validateDestination(&o)
+	if err != nil {
+		return err
 	}
-	o.gateway = strings.TrimRight(o.gateway, "/")
-	idPattern := regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
-	if !idPattern.MatchString(o.realm) || !idPattern.MatchString(o.nodeID) || !filepath.IsAbs(o.stateDir) || !filepath.IsAbs(o.installDir) || (o.taskRunnerSocket != "" && !filepath.IsAbs(o.taskRunnerSocket)) || o.maxRuntime <= 0 || o.maxRuntime > 5*time.Minute {
-		return errors.New("desktop-agent: realm, node, absolute directories and a runtime limit up to 5m are required")
+	if !filepath.IsAbs(o.installDir) || (o.taskRunnerSocket != "" && !filepath.IsAbs(o.taskRunnerSocket)) || o.maxRuntime <= 0 || o.maxRuntime > 5*time.Minute {
+		return errors.New("desktop-agent: absolute runtime paths and a runtime limit up to 5m are required")
 	}
-	if filepath.Clean(o.stateDir) == string(filepath.Separator) || filepath.Clean(o.installDir) == string(filepath.Separator) {
+	if filepath.Clean(o.installDir) == string(filepath.Separator) {
 		return errors.New("desktop-agent: dedicated identity and installation directories are required")
 	}
 	if o.taskRunnerSocket != "" && filepath.Clean(o.taskRunnerSocket) == string(filepath.Separator) {
@@ -646,6 +649,20 @@ func run() (runErr error) {
 	}
 }
 
+func validateDestination(o *options) error {
+	u, err := url.Parse(o.gateway)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(o.gateway, "#") || u.RawPath != "" || (u.Path != "" && u.Path != "/") {
+		return errors.New("desktop-agent: gateway must be an exact HTTPS origin")
+	}
+	o.gateway = strings.TrimRight(o.gateway, "/")
+	idPattern := regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+	o.stateDir = filepath.Clean(o.stateDir)
+	if !idPattern.MatchString(o.realm) || !idPattern.MatchString(o.nodeID) || !filepath.IsAbs(o.stateDir) || filepath.Dir(o.stateDir) == o.stateDir {
+		return errors.New("desktop-agent: realm, node and an absolute private identity directory are required")
+	}
+	return nil
+}
+
 func tlsConfig(o options, id identity) (*tls.Config, error) {
 	config := &tls.Config{MinVersion: tls.VersionTLS13}
 	if o.caFile != "" {
@@ -674,7 +691,11 @@ func client(o options, id identity) (*http.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &http.Client{Transport: &http.Transport{TLSClientConfig: config}, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
+	return newDeviceClient(config), nil
+}
+
+func newDeviceClient(config *tls.Config) *http.Client {
+	return &http.Client{Transport: &http.Transport{TLSClientConfig: config}, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 func request(ctx context.Context, client *http.Client, endpoint string, input, output any) error {

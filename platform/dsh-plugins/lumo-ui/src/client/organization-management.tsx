@@ -41,7 +41,11 @@ export function OrganizationManagement({ view }: { view: 'users' | 'departments'
   const pendingMutation = useRef(false)
   const currentPage = page.search === search && page.status === status && page.departmentID === departmentID
   const searchPending = query.trim() !== search
-  useEffect(() => { const timer = window.setTimeout(() => setSearch(query.trim()), 250); return () => window.clearTimeout(timer) }, [query])
+  useEffect(() => {
+    if (!searchPending) return
+    const timer = window.setTimeout(() => setSearch(query.trim()), 250)
+    return () => window.clearTimeout(timer)
+  }, [query, searchPending])
   const load = useCallback(async (offset = 0) => {
     const current = ++sequence.current
     setLoading(true)

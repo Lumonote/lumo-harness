@@ -1,5 +1,4 @@
-import { trustedWrite } from '../../user-auth/src/write-origin.ts'
-import { addressAllowed, connectionScope } from './connection-network.ts'
+import { ownerRequest } from './local-owner.ts'
 import { readJson, writeJson, type ApiRequest } from './http-runtime.ts'
 import { sourceProfiles, type SourceProfile, type TaskSourceCredentials } from './task-source-profiles.ts'
 import { AuditUnavailable, OperationError, type SourceOperations, type SourceTrace } from './task-source-operations.ts'
@@ -7,19 +6,6 @@ import { handleSourceAction } from './task-action-routes.ts'
 import { taskSources, TaskSourceError } from './task-sources.ts'
 
 const prefix = '/lumo/api/task-sources'
-
-function ownerRequest({ config, identity, req, pathname }: ApiRequest): boolean {
-  if (config.deploymentMode !== 'local' || identity.realm !== config.realm || identity.userId !== config.userId) return false
-  if (!req.socket?.remoteAddress || !addressAllowed(req.socket.remoteAddress, 'loopback')) return false
-  const { host, origin, 'sec-fetch-site': site } = req.headers
-  if (!host || /[\\/?#@\s,]/u.test(host) || (site && site !== 'same-origin')) return false
-  const secure = 'encrypted' in req.socket && req.socket.encrypted === true
-  try {
-    const local = new URL((secure ? 'https://' : 'http://') + host)
-    return connectionScope(local) === 'loopback' && (!origin || origin === local.origin) && trustedWrite(req, pathname, undefined, secure)
-  } catch { return false }
-}
-
 
 type Create = (profiles: SourceProfile[], editable: boolean, roles: readonly string[]) => ReturnType<typeof taskSources>
 const catalog: Create = (profiles, editable, roles) => taskSources(process.env, undefined, profiles, editable, roles)

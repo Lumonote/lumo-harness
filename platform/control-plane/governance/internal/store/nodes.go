@@ -34,6 +34,9 @@ func (s *Store) SetDesktopNodeState(ctx context.Context, realm, nodeID string, s
 		return err
 	}
 	if state != domain.NodeDraining {
+		if err = interruptDeviceHandoffs(ctx, tx, realm, nodeID, owner, actor); err != nil {
+			return err
+		}
 		if _, err = tx.Exec(ctx, `UPDATE governance_device_connections SET enrollment_hash='',enrollment_expires=NULL,public_key_hash='',certificate_serial='',certificate_expires=NULL,certificate_pem='',previous_certificate_serial='',renewal_replay_expires=NULL,
 		 connection_id='',connection_expires=NULL,applied_revision=0 WHERE realm=$1 AND node_id=$2`, realm, nodeID); err != nil {
 			return err

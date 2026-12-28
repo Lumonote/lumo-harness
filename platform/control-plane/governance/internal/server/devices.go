@@ -9,6 +9,20 @@ import (
 	"github.com/lumo-harness/platform/governance/internal/store"
 )
 
+func (s *Server) desktopHandoffs(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !s.requireCluster(w) {
+		return
+	}
+	c, ok := s.caller(w, r)
+	if !ok {
+		return
+	}
+	// Handoffs belong to a user's devices. Administrative device management
+	// permissions never grant access to another user's conversations.
+	device.ServeManagedHandoffs(w, r, s.store, c.realm, c.userID)
+}
+
 func (s *Server) deviceCaller(w http.ResponseWriter, r *http.Request) (caller, store.DeviceConnection, bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.requireCluster(w) {
