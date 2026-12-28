@@ -2,7 +2,7 @@
   "name": "@lumo/creative-skills",
   "version": "0.1.0",
   "description": "Pinned GPT Image 2 style and PPT Master skills for Lumo",
-  "license": "MIT",
+  "license": "SEE LICENSE IN ../../../LICENSE",
   "type": "module",
   "private": true,
   "exports": {

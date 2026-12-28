@@ -1,7 +1,7 @@
 {
   "name": "@lumo/dual-plugins",
   "version": "0.1.0",
-  "license": "MIT",
+  "license": "SEE LICENSE IN ../../../LICENSE",
   "type": "module",
   "private": true,
   "description": "Dual-audience plugins: one manifest declares human UI pages and agent tools; tool calls are gated by permission decisions, unified Asks and the run tree, and exposed to dsh agents and ACP engines (MCP)",

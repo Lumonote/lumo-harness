@@ -1,7 +1,7 @@
 {
   "name": "@lumo/console",
   "version": "0.1.0",
-  "license": "MIT",
+  "license": "SEE LICENSE IN ../../LICENSE",
   "private": true,
   "type": "module",
   "scripts": {

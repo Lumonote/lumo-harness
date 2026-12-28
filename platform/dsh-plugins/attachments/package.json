@@ -1,7 +1,7 @@
 {
   "name": "@lumo/attachments",
   "version": "0.1.0",
-  "license": "MIT",
+  "license": "SEE LICENSE IN ../../../LICENSE",
   "type": "module",
   "private": true,
   "exports": {

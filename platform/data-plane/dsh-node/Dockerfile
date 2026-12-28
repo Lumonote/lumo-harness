@@ -132,6 +132,7 @@ RUN set -eu; apt-get -o Acquire::Retries=5 update \
     && apt-get -o Acquire::Retries=5 install -y --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=dsh-build /workspace /workspace
+COPY LICENSE /workspace/LICENSE
 COPY --from=dsh-build /opt/lumo-ppt /opt/lumo-ppt
 # Both workspace pins were installed in dsh-build. Preserve its profile default
 # and Corepack's verified packages so this layer needs no registry access.

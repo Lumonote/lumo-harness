@@ -2,7 +2,7 @@
   "name": "@lumo/web-fetch-fakeip",
   "version": "0.1.0",
   "description": "fake-ip 代理下 web_fetch 的桌面端自动修复:复用官方 HttpFetchProvider 的公开 resolver 扩展点,放行可配置的 fake-ip CIDR 池",
-  "license": "MIT",
+  "license": "SEE LICENSE IN ../../../LICENSE",
   "type": "module",
   "private": true,
   "exports": {

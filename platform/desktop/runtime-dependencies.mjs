@@ -1,4 +1,4 @@
-import { cpSync, existsSync, readdirSync, realpathSync } from 'node:fs'
+import { cpSync, existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { isTestPath } from '../tools/runtime-files.mjs'
 
@@ -180,6 +180,24 @@ export function copyRuntimePackage(packageRoot, destination, { exclude = [] } = 
         && !exclude.some((path) => rel === path || rel.startsWith(`${path}${sep}`))
     },
   })
+}
+
+// The launcher and the fs-ext stub move to different depths in the app.
+// Update only manifests that referenced this repository's license in source.
+export function stageRuntimeLicense(sourceLicense, runtimeRoot, packages) {
+  const license = join(runtimeRoot, 'LICENSE')
+  cpSync(sourceLicense, license)
+  const prefix = 'SEE LICENSE IN '
+  for (const { root, destination, manifest } of packages) {
+    if (typeof manifest.license !== 'string' || !manifest.license.startsWith(prefix)) continue
+    if (resolve(root, manifest.license.slice(prefix.length)) !== sourceLicense) continue
+    const reference = prefix + relative(destination, license).split(sep).join('/')
+    if (manifest.license === reference) continue
+    const path = join(destination, 'package.json')
+    const staged = JSON.parse(readFileSync(path, 'utf8'))
+    staged.license = reference
+    writeFileSync(path, `${JSON.stringify(staged, null, 2)}\n`)
+  }
 }
 
 // NSIS opens resource files using Windows paths even after Rust has finished.

@@ -5,6 +5,8 @@
 
 ## [未发布]
 
+- **许可**　Lumo 自有代码和文档从 MIT 改为 [MIT + No Capture（MITNC-1.1）](./LICENSE)。已发布版本及第三方组件的许可保持不变。
+
 ## [2.0.1] - 2026-12-26
 
 本版包含 [v2.0.0 的工作台、终端和群组更新](https://github.com/Lumonote/lumo-harness/blob/v2.0.1/CHANGELOG.md#200---2026-12-26)。桌面用户升级前请保存终端任务并退出 Lumo。服务器用户请先备份，按[升级与回滚说明](https://github.com/Lumonote/lumo-harness/blob/v2.0.1/docs/release-rollback.md)执行迁移。

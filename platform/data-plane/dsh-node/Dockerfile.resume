@@ -79,6 +79,7 @@ COPY platform/package.json /workspace/platform/package.json
 RUN cd /workspace/platform && pnpm fetch
 
 COPY platform /workspace/platform
+COPY LICENSE /workspace/LICENSE
 RUN cd /workspace/platform && pnpm install --frozen-lockfile --prefer-offline
 RUN cd /workspace/platform && pnpm --filter @lumo/dsh-platform-ui run bundle
 # Profile plugin management follows the pnpm version pinned by the platform

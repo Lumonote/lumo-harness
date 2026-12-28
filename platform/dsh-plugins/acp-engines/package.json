@@ -1,7 +1,7 @@
 {
   "name": "@lumo/acp-engines",
   "version": "0.1.0",
-  "license": "MIT",
+  "license": "SEE LICENSE IN ../../../LICENSE",
   "type": "module",
   "private": true,
   "description": "ACP (Agent Client Protocol) engine adapters: Claude Code / Codex (app-server bridge) / Gemini CLI sessions inside the Lumo workbench",

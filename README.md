@@ -14,7 +14,7 @@
   <a href="./CHANGELOG.md">版本记录</a>
 </p>
 <p align="center">
-  <a href="./LICENSE"><img src="./docs/assets/badges/license-mit.svg" alt="MIT License"></a>
+  <a href="./LICENSE"><img src="./docs/assets/badges/license-mitnc-1.1.svg" alt="MITNC-1.1 许可证"></a>
   <a href="./.github/workflows/ci.yml"><img src="./docs/assets/badges/ci.svg" alt="GitHub Actions CI 工作流"></a>
   <a href="https://v2.tauri.app/"><img src="https://img.shields.io/badge/Tauri-2-FFC131?logo=tauri&logoColor=black" alt="Tauri 2"></a>
   <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go&logoColor=white" alt="Go 1.25+"></a>
@@ -193,6 +193,8 @@ node platform/tools/doctor.mjs
 
 ## 许可与使用边界
 
-本项目按 [MIT License](./LICENSE) 发布，Copyright © 2026 Lumonote。上游 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 使用 MIT。[OpenDesign 插件](./platform/dsh-plugins/open-design/) 保留上游 [OpenDesign](https://github.com/nexu-io/open-design) 的 Apache-2.0 许可。技能快照按各自的[来源和许可](./platform/upstream/skill-sources.json)分发。
+Lumo 自有代码和文档采用 [MIT + No Capture（MITNC-1.1）](./LICENSE) 源码可见许可，Copyright © 2026 Lumonote。未经另行授权，第 2 条所界定的排除方不得抓取或使用这些内容进行训练、蒸馏或评测。独立用户使用第三方 AI 工具的条件见第 2(d) 条。再分发时请保留完整许可和版权声明。
+
+已发布版本以对应标签中的许可为准。第三方内容保留各自的许可。上游 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 使用 MIT，[OpenDesign 插件](./platform/dsh-plugins/open-design/) 保留上游 [OpenDesign](https://github.com/nexu-io/open-design) 的 Apache-2.0 许可。技能快照按各自的[来源和许可](./platform/upstream/skill-sources.json)分发。
 
 项目本身不提供模型服务、数据源或云资源。请自行准备所需凭据，核验模型输出，并遵守服务条款。部署方负责凭据管理、数据合规、访问审计和容量规划。上线前按[部署手册](./platform/deploy/README.md)在目标环境验收。本项目不构成商业承诺或专业建议。

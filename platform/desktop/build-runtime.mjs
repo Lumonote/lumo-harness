@@ -26,7 +26,7 @@ import { prepareSkillHubArchive, stageSkillHub } from './skillhub-tooling.mjs'
 import { acquireBuildLock } from './build-lock.mjs'
 import { prepareSourcePlugins } from '../tools/prepare-source-plugins.mjs'
 import { isTestPath, pruneRuntimeTests } from '../tools/runtime-files.mjs'
-import { assertRuntimePackageTargets, assertTargetNativePayload, assertWindowsRuntimePaths, copyRuntimePackage, isOptionalRuntimeDependency, planRuntimePackages, resolveInstalledPackage, shouldStageRuntimeDependency } from './runtime-dependencies.mjs'
+import { assertRuntimePackageTargets, assertTargetNativePayload, assertWindowsRuntimePaths, copyRuntimePackage, isOptionalRuntimeDependency, planRuntimePackages, resolveInstalledPackage, shouldStageRuntimeDependency, stageRuntimeLicense } from './runtime-dependencies.mjs'
 import { compilePackagedTypeScriptPlugin, packagedTypeScriptPluginDirectories } from './packaged-typescript.mjs'
 import { stageDshNode } from './stage-dsh-node.mjs'
 import { cuaProviderPackages, verifyCuaHelper } from './cua-helper.mjs'
@@ -106,6 +106,7 @@ console.log(`桌面 runtime 构建目标：${buildTarget}（宿主 ${hostPlatfor
 // 既避开 target/，也让 tauri.conf.json 的 resources 仍能用不含 ../ 的相对路径。
 const stagingRoot = resolve(desktopRoot, 'lumo-runtime')
 const modulesRoot = resolve(stagingRoot, 'node_modules')
+const fsExtStubRoot = resolve(desktopRoot, 'runtime-stubs', 'fs-ext')
 // 上游插件安装目录同理不能留在 cargo 的 target/ 下。它是一棵 pnpm 树，`.pnpm` 虚拟
 // 存储里全是软链/联接；rust-cache 会把 target/ 整棵打进缓存再恢复回来，Windows 上这些
 // 链接会变成不可访问的残骸（stat 直接 EPERM），于是任何遍历工作区的工具都会被打断
@@ -559,6 +560,12 @@ stageDshNode({
   destination: resolve(stagingRoot, 'dsh-node'),
   dependencyRoot: resolve(repoRoot, 'platform'),
 })
+stageRuntimeLicense(resolve(repoRoot, 'LICENSE'), stagingRoot, [
+  { root: dshNodeRoot, destination: resolve(stagingRoot, 'dsh-node'), manifest: readManifest(dshNodeRoot) },
+  ...runtimePackages.map(entry => entry.manifest.name === 'fs-ext'
+    ? { root: fsExtStubRoot, destination: entry.destination, manifest: readManifest(fsExtStubRoot) }
+    : entry),
+])
 
 const launcherName = targetPlatform === 'win32' ? 'lumo-runtime.cmd' : 'lumo-runtime.sh'
 const launcherSource = resolve(desktopRoot, launcherName)
@@ -764,12 +771,11 @@ function pruneStagedRuntime() {
 
 /** 用桌面单进程桩替换闭包里复制出的 fs-ext 原生包（原因见调用处注释）。 */
 function stageFsExtStub() {
-  const stubRoot = resolve(desktopRoot, 'runtime-stubs', 'fs-ext')
-  if (!existsSync(stubRoot)) throw new Error(`缺少 fs-ext 桩目录：${stubRoot}`)
+  if (!existsSync(fsExtStubRoot)) throw new Error(`缺少 fs-ext 桩目录：${fsExtStubRoot}`)
   for (const { manifest, destination } of runtimePackages) {
     if (manifest.name !== 'fs-ext') continue
     rmSync(destination, { recursive: true, force: true })
-    cpSync(stubRoot, destination, { recursive: true, dereference: true })
+    cpSync(fsExtStubRoot, destination, { recursive: true, dereference: true })
   }
 }
 

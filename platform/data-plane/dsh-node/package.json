@@ -1,7 +1,7 @@
 {
   "name": "@lumo/dsh-node",
   "version": "0.1.0",
-  "license": "MIT",
+  "license": "SEE LICENSE IN ../../../LICENSE",
   "type": "module",
   "private": true,
   "engines": {

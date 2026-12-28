@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { assertRuntimePackageTargets, assertTargetNativePayload, assertWindowsRuntimePaths, copyRuntimePackage, isOptionalRuntimeDependency, isPackageTargetCompatible, planRuntimePackages, resolveInstalledPackage, shouldStageRuntimeDependency } from '../runtime-dependencies.mjs'
+import { assertRuntimePackageTargets, assertTargetNativePayload, assertWindowsRuntimePaths, copyRuntimePackage, isOptionalRuntimeDependency, isPackageTargetCompatible, planRuntimePackages, resolveInstalledPackage, shouldStageRuntimeDependency, stageRuntimeLicense } from '../runtime-dependencies.mjs'
 
 type Package = {
   root: string
@@ -43,6 +43,31 @@ function fixture() {
 }
 
 describe('desktop runtime dependency layout', () => {
+  it('ships the project license and preserves upstream licenses and compiled entry points', () => {
+    const { root, modulesRoot, add } = fixture()
+    const runtime = dirname(modulesRoot)
+    const sourceLicense = join(root, 'LICENSE')
+    writeFileSync(sourceLicense, 'project license')
+    const packages = ([
+      ['dsh-node', join(runtime, 'dsh-node'), 'SEE LICENSE IN ../../LICENSE', 'SEE LICENSE IN ../LICENSE'],
+      ['fs-ext', join(modulesRoot, 'fs-ext'), 'SEE LICENSE IN ../../../../LICENSE', 'SEE LICENSE IN ../../LICENSE'],
+      ['upstream', join(modulesRoot, 'upstream'), 'SEE LICENSE IN LICENSE', 'SEE LICENSE IN LICENSE'],
+      ['open-design', join(modulesRoot, '@lumo/open-design'), 'Apache-2.0', 'Apache-2.0'],
+    ] as const).map(([name, destination, license, expected]) => {
+      const source = name === 'fs-ext' ? join(root, 'platform/desktop/runtime-stubs/fs-ext') : add(name, '1.0.0', '').root
+      const manifest = { name, license }
+      mkdirSync(destination, { recursive: true })
+      writeFileSync(join(destination, 'package.json'), JSON.stringify({ ...manifest, main: './lib/index.js' }))
+      return { root: source, destination, manifest, expected }
+    })
+    stageRuntimeLicense(sourceLicense, runtime, packages)
+    expect(readFileSync(join(runtime, 'LICENSE'), 'utf8')).toBe('project license')
+    for (const { destination, expected } of packages) {
+      expect(JSON.parse(readFileSync(join(destination, 'package.json'), 'utf8')))
+        .toMatchObject({ main: './lib/index.js', license: expected })
+    }
+  })
+
   it.each([
     { platform: 'darwin', arch: 'arm64' },
     { platform: 'darwin', arch: 'x64' },
