@@ -7,6 +7,9 @@ import { registerServerHealth } from './server-health.ts'
 import { acpSkills } from './acp-skills.ts'
 import { installDualPlugins, acpMcpOptions } from './dual-plugins-api.ts'
 import { installSharedTools } from './shared-tools.ts'
+import { createSourceAudit } from './task-source-audit.ts'
+import { SourceOperations } from './task-source-operations.ts'
+import { installSourceTools } from './task-source-tools.ts'
 import { computerSessionActivity, installSharedComputerTools } from './shared-computer-tools.ts'
 import { ConnectedServers } from './connected-servers.ts'
 import { ConnectedProjects } from './connected-projects.ts'
@@ -23,6 +26,11 @@ export function installWorkbenchRuntime(ctx: Context, config: Config) {
   registerRunTreeCollector(ctx, runTree)
   let acpEngines: AcpEngines | undefined
   const dualHost = installDualPlugins(ctx, config, runTree, () => acpEngines?.host)
+  const sourceOperations = config.deploymentMode === 'local' ? new SourceOperations(createSourceAudit(stateDir)) : undefined
+  if (sourceOperations) {
+    ctx.effect(() => () => sourceOperations.close(), 'lumo-ui: task source operations')
+    installSourceTools(ctx, dualHost, sourceOperations, config)
+  }
   const conversationAsks = installSharedTools(ctx, dualHost, config)
   acpEngines = config.deploymentMode === 'local' ? createAcpEngines({
     skills: acpSkills(() => ctx.get('skills') as import('@deepseek-ai/dsh-skill').SkillRegistry | undefined),
@@ -47,5 +55,5 @@ export function installWorkbenchRuntime(ctx: Context, config: Config) {
     void runners.restore().catch(() => ctx.logger.warn('本机协作运行器恢复未完成，请检查连接状态'))
     ctx.effect(() => () => runners.close(), 'lumo-ui: connected task runners')
   }
-  return { runTreeStore: runTree, acpEngines, dualHost, conversationAsks, connectedServers, connectedProjects, connectedRunners }
+  return { runTreeStore: runTree, acpEngines, dualHost, conversationAsks, connectedServers, connectedProjects, connectedRunners, sourceOperations }
 }

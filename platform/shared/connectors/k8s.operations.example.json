@@ -1,0 +1,83 @@
+{
+  "id": "k8s-operations",
+  "realm": "default",
+  "name": "Kubernetes（审批操作）",
+  "protocol": "rest",
+  "baseUrl": "https://k8s.example.com/apis/apps/v1/namespaces/team-a/deployments/checkout-api",
+  "auth": {
+    "kind": "bearer",
+    "credentialRef": "secret/data/lumo/connectors/k8s-operations/token"
+  },
+  "operations": {
+    "get_scale": {
+      "name": "get_scale", "method": "GET", "path": "/scale",
+      "write": false, "sensitivity": "normal", "retry": "never",
+      "roles": ["operator", "realm_admin"],
+      "inputSchema": { "type": "null" }
+    },
+    "scale_deployment": {
+      "name": "scale_deployment", "method": "PUT", "path": "/scale",
+      "write": true, "sensitivity": "high", "retry": "never",
+      "roles": ["operator", "realm_admin"],
+      "inputSchema": {
+        "type": "object", "additionalProperties": false,
+        "required": ["apiVersion", "kind", "metadata", "spec"],
+        "properties": {
+          "apiVersion": { "type": "string", "enum": ["autoscaling/v1"] },
+          "kind": { "type": "string", "enum": ["Scale"] },
+          "metadata": {
+            "type": "object", "additionalProperties": false,
+            "required": ["namespace", "name", "resourceVersion"],
+            "properties": {
+              "namespace": { "type": "string", "enum": ["team-a"] },
+              "name": { "type": "string", "enum": ["checkout-api"] },
+              "resourceVersion": { "type": "string", "minLength": 1, "maxLength": 128 }
+            }
+          },
+          "spec": {
+            "type": "object", "additionalProperties": false,
+            "required": ["replicas"],
+            "properties": {
+              "replicas": { "type": "integer", "minimum": 1, "maximum": 8 }
+            }
+          }
+        }
+      }
+    },
+    "stop_deployment": {
+      "name": "stop_deployment", "method": "PUT", "path": "/scale",
+      "write": true, "sensitivity": "high", "retry": "never",
+      "roles": ["realm_admin"],
+      "inputSchema": {
+        "type": "object", "additionalProperties": false,
+        "required": ["apiVersion", "kind", "metadata", "spec"],
+        "properties": {
+          "apiVersion": { "type": "string", "enum": ["autoscaling/v1"] },
+          "kind": { "type": "string", "enum": ["Scale"] },
+          "metadata": {
+            "type": "object", "additionalProperties": false,
+            "required": ["namespace", "name", "resourceVersion"],
+            "properties": {
+              "namespace": { "type": "string", "enum": ["team-a"] },
+              "name": { "type": "string", "enum": ["checkout-api"] },
+              "resourceVersion": { "type": "string", "minLength": 1, "maxLength": 128 }
+            }
+          },
+          "spec": {
+            "type": "object", "additionalProperties": false,
+            "required": ["replicas"],
+            "properties": {
+              "replicas": { "type": "integer", "minimum": 0, "maximum": 0 }
+            }
+          }
+        }
+      }
+    }
+  },
+  "limits": { "requestsPerMinute": 10, "burst": 2, "timeoutMs": 30000, "maxRequestBytes": 1024, "maxResponseBytes": 1048576 },
+  "egress": { "allowedHosts": ["k8s.example.com"], "allowPrivateNetwork": false },
+  "redaction": { "request": false, "response": true },
+  "roles": ["operator", "realm_admin"],
+  "enabled": false,
+  "version": 1
+}

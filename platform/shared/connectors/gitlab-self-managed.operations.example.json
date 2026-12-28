@@ -1,0 +1,55 @@
+{
+  "id": "gitlab-self-managed-operations",
+  "realm": "default",
+  "name": "公司 GitLab（审批操作）",
+  "protocol": "rest",
+  "baseUrl": "https://gitlab.example.com/api/v4/projects/123",
+  "auth": {
+    "kind": "header", "headerName": "PRIVATE-TOKEN",
+    "credentialRef": "secret/data/lumo/connectors/gitlab-self-managed-operations/token"
+  },
+  "operations": {
+    "trigger_pipeline": {
+      "name": "trigger_pipeline", "method": "POST", "path": "/pipeline",
+      "write": true, "sensitivity": "high", "retry": "never",
+      "roles": ["operator", "realm_admin"],
+      "inputSchema": {
+        "type": "object", "additionalProperties": false,
+        "required": ["ref"],
+        "properties": {
+          "ref": { "type": "string", "enum": ["main"] }
+        }
+      }
+    },
+    "trigger_release": {
+      "name": "trigger_release", "method": "POST", "path": "/pipeline",
+      "write": true, "sensitivity": "high", "retry": "never",
+      "roles": ["realm_admin"],
+      "inputSchema": {
+        "type": "object", "additionalProperties": false,
+        "required": ["ref"],
+        "properties": {
+          "ref": { "type": "string", "enum": ["release-v1.2.3"] }
+        }
+      }
+    },
+    "trigger_rollback": {
+      "name": "trigger_rollback", "method": "POST", "path": "/pipeline",
+      "write": true, "sensitivity": "high", "retry": "never",
+      "roles": ["realm_admin"],
+      "inputSchema": {
+        "type": "object", "additionalProperties": false,
+        "required": ["ref"],
+        "properties": {
+          "ref": { "type": "string", "enum": ["rollback-v1.2.2"] }
+        }
+      }
+    }
+  },
+  "limits": { "requestsPerMinute": 10, "burst": 2, "timeoutMs": 30000, "maxRequestBytes": 1024, "maxResponseBytes": 1048576 },
+  "egress": { "allowedHosts": ["gitlab.example.com"], "allowPrivateNetwork": false },
+  "redaction": { "request": false, "response": true },
+  "roles": ["operator", "realm_admin"],
+  "enabled": false,
+  "version": 1
+}

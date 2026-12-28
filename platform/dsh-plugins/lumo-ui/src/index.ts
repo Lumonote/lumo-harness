@@ -4,6 +4,8 @@ import type {} from '@deepseek-ai/dsh-host-webserver'
 import { handleRuntimeDiagnostics } from './runtime-diagnostics.ts'
 import { handleOrganizationRoutes } from './organization-routes.ts'
 import { handleTaskRoutes, type SessionLogQuerySeam } from './task-routes.ts'
+import type { TaskSourceCredentials } from './task-source-profiles.ts'
+import type { SourceOperations } from './task-source-operations.ts'
 import { handleTaskSources } from './task-source-routes.ts'
 import { handleProjectRoutes, type ProjectBudgetService } from './project-routes.ts'
 import { handleSkillCatalogRoutes } from './skill-catalog-routes.ts'
@@ -221,7 +223,7 @@ interface AgentTeamsService {
   }>
 }
 
-export async function api(config: Config, knowledge: KnowledgeQueryService | undefined, skills: SkillRegistryService | undefined, sessionLogQuery: SessionLogQuerySeam | undefined, vault: VaultService | undefined, req: IncomingMessage, res: ServerResponse, skillhubRuntime?: SkillHubRuntime, agentTeams?: AgentTeamsService, objectStore?: ObjectStoreService, officeToPdf?: OfficeToPdfService, agentThreads?: AgentThreadReader, projectBudgets?: ProjectBudgetService, authenticatedKnowledge?: AuthenticatedKnowledgeQuery, quality?: TeamQualityService, diffAnnotator?: DiffAnnotator, worktreeLease?: WorktreeLeaseSeam, automationManagement?: AutomationManagementService, creativeLifecycle?: CreativeLifecycle): Promise<void> {
+export async function api(config: Config, knowledge: KnowledgeQueryService | undefined, skills: SkillRegistryService | undefined, sessionLogQuery: SessionLogQuerySeam | undefined, vault: VaultService | undefined, req: IncomingMessage, res: ServerResponse, skillhubRuntime?: SkillHubRuntime, agentTeams?: AgentTeamsService, objectStore?: ObjectStoreService, officeToPdf?: OfficeToPdfService, agentThreads?: AgentThreadReader, projectBudgets?: ProjectBudgetService, authenticatedKnowledge?: AuthenticatedKnowledgeQuery, quality?: TeamQualityService, diffAnnotator?: DiffAnnotator, worktreeLease?: WorktreeLeaseSeam, automationManagement?: AutomationManagementService, creativeLifecycle?: CreativeLifecycle, sourceCredentials?: TaskSourceCredentials, sourceOperations?: SourceOperations): Promise<void> {
   const pathname = new URL(req.url ?? '/', 'http://lumo.local').pathname
   let identity: RequestIdentity
   try {
@@ -231,7 +233,7 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
     writeJson(res, 401, { error: 'unauthorized' })
     return
   }
-  if (await handleTaskSources({ config, identity, req, res, pathname })) return
+  if (await handleTaskSources({ config, identity, req, res, pathname }, undefined, sourceCredentials, sourceOperations)) return
   if (await handleDiffReviewRoute(req, res, identity, config, diffAnnotator)) return
   if (await handleWorktreeReviewRoute(req, res, identity, config, worktreeLease)) return
   if (await handleAutomationManagementRoute(req, res, identity, automationManagement)) return
@@ -546,7 +548,8 @@ export function apply(ctx: Context, config: Config): void {
   assertIdentityConfiguration(config)
   registerCreativeLifecycle(ctx, config.deploymentMode === 'local')
   if (config.deploymentMode === 'local') installDiffAnnotator(ctx, new DiskDiffCommentStore(join(dirname(resolve(config.skillhubInstallFile ?? '.lumo/skillhub-installs.json')), 'diff-comments')))
-  ;({ runTreeStore, acpEngines, dualHost, conversationAsks, connectedServers, connectedProjects, connectedRunners } = installWorkbenchRuntime(ctx, config))
+  let sourceOperations: SourceOperations | undefined
+  ;({ runTreeStore, acpEngines, dualHost, conversationAsks, connectedServers, connectedProjects, connectedRunners, sourceOperations } = installWorkbenchRuntime(ctx, config))
   registerHostFeatureRoutes(ctx, config.deploymentMode === 'local')
   installDeviceActions(ctx, config.deploymentMode === 'local', runTreeStore)
   remoteHosts = createRemoteHosts({ local: config.deploymentMode === 'local', stateDir: dirname(resolve(config.skillhubInstallFile ?? '.lumo/skillhub-installs.json')), runTree: runTreeStore, identity: { userId: config.userId, realm: config.realm } })
@@ -603,6 +606,7 @@ export function apply(ctx: Context, config: Config): void {
           runtimeCtx.get('worktreeLease') as WorktreeLeaseSeam | undefined,
           runtimeCtx.get('automationManagement') as AutomationManagementService | undefined,
           runtimeCtx.get('creativeLifecycle') as CreativeLifecycle | undefined,
+          runtimeCtx.get('credentials') as TaskSourceCredentials | undefined, sourceOperations,
         ).catch((error: unknown) => {
           runtimeCtx.logger?.error?.('lumo-api unhandled error: %s', error)
           if (!res.headersSent) writeJson(res, 500, { error: 'internal_error' })

@@ -1,0 +1,37 @@
+{
+  "id": "docker-operations",
+  "realm": "default",
+  "name": "Docker 受限代理（审批操作）",
+  "protocol": "rest",
+  "baseUrl": "https://docker-proxy.example.com/containers/checkout-api",
+  "auth": {
+    "kind": "bearer",
+    "credentialRef": "secret/data/lumo/connectors/docker-operations/token"
+  },
+  "operations": {
+    "start_container": {
+      "name": "start_container", "method": "POST", "path": "/start",
+      "write": true, "sensitivity": "high", "retry": "never",
+      "roles": ["operator", "realm_admin"],
+      "inputSchema": { "type": "null" }
+    },
+    "stop_container": {
+      "name": "stop_container", "method": "POST", "path": "/stop",
+      "write": true, "sensitivity": "high", "retry": "never",
+      "roles": ["realm_admin"],
+      "inputSchema": { "type": "null" }
+    },
+    "restart_container": {
+      "name": "restart_container", "method": "POST", "path": "/restart",
+      "write": true, "sensitivity": "high", "retry": "never",
+      "roles": ["realm_admin"],
+      "inputSchema": { "type": "null" }
+    }
+  },
+  "limits": { "requestsPerMinute": 10, "burst": 2, "timeoutMs": 30000, "maxRequestBytes": 4, "maxResponseBytes": 1048576 },
+  "egress": { "allowedHosts": ["docker-proxy.example.com"], "allowPrivateNetwork": false },
+  "redaction": { "request": false, "response": true },
+  "roles": ["operator", "realm_admin"],
+  "enabled": false,
+  "version": 1
+}

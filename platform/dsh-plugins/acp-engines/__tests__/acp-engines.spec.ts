@@ -135,8 +135,10 @@ describe('registry', () => {
   })
   it('不接受相对路径命令，环境剔除平台凭据', () => {
     expect(findExecutable('../evil', { isExecutable: () => true })).toBeUndefined()
-    const env = engineEnv(BUILTIN_ENGINES[0]!, { PATH: '/usr/bin', LUMO_PG_DSN: 'secret', HOME: '/h' }, '/opt/bin')
-    expect(env.LUMO_PG_DSN).toBeUndefined()
+    const keys = ['LUMO_PG_DSN', 'GH_ENTERPRISE_TOKEN', 'GITLAB_SELF_HOSTED_TOKEN', 'ZENTAO_TOKEN',
+      'ZADIG_TOKEN', 'K8S_TOKEN', 'DOCKER_TOKEN', 'LINEAR_SERVER_API_KEY']
+    const env = engineEnv(BUILTIN_ENGINES[0]!, { PATH: '/usr/bin', ...Object.fromEntries(keys.map(key => [key, 'secret'])), HOME: '/h' }, '/opt/bin')
+    for (const key of keys) expect(env[key]).toBeUndefined()
     expect(env.PATH?.startsWith('/opt/bin')).toBe(true)
   })
   it('开关：LUMO_ACP_ENGINES=off 关闭', () => {

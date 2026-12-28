@@ -2,6 +2,7 @@ import type { NativeConversationBridge } from './conversation-bridge.ts'
 import { consumeCreativeConversation } from './creative-handoff.ts'
 import { consumeSkillConversation } from './skill-conversation.ts'
 import { Notice } from './surface-shell.tsx'
+import { TaskSourceConfirmation } from './task-source-confirmation.tsx'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 
@@ -57,5 +58,8 @@ export function isActiveConversation(bridge: NativeConversationBridge): boolean 
 }
 
 export function OpenDesignDock(props: ComposerDockProps) {
-  return <NativeConversationBridgeMount input={props.input} inputActions={props.inputActions} sessionId={props.sessionId} />
+  return <>
+    <NativeConversationBridgeMount input={props.input} inputActions={props.inputActions} sessionId={props.sessionId} />
+    {props.sessionId && props.session?.running && <TaskSourceConfirmation channel="platform" sessionIds={[props.sessionId]} />}
+  </>
 }

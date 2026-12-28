@@ -1,6 +1,7 @@
 import { ChatComposer, chatCommands } from './chat-composer.tsx'
 import { ChatButton } from './chat-button.tsx'
 import { AgentPermissionRequest } from './agent-permission-request.tsx'
+import { TaskSourceConfirmation } from './task-source-confirmation.tsx'
 import { ChatRemoteExecution } from './chat-remote-execution.tsx'
 import { removeConversationDraft, readDraft, useConversationDraft, writeDraft } from './conversation-drafts.ts'
 import { ConversationManagement, AttachmentStorage, ConversationSettingsSection } from './conversation-management.tsx'
@@ -99,6 +100,14 @@ export const RoleRoomConversation = ({ room, asks, busy, send, action, answer, c
   const deleteRoom = async () => { if (await action('delete')) await removeConversationDraft(draftKey) }
   const mention = (id: string) => { setView('chat'); setMode('direct'); setTarget(id); input.current?.focus() }
   const openWorkflow = (id = '') => { setWorkflowTarget(previous => ({ id, request: previous.request + 1 })); setPanel('workflow') }
+  const activeSessions = [
+    ...room.roles.map(role => role.sessionId),
+    ...(room.workflows ?? []).flatMap(run => [
+      run.state === 'planning' ? run.plannerSessionId : undefined,
+      run.state === 'reviewing' ? run.reviewSessionId : undefined,
+      ...run.tasks.filter(task => task.state === 'running').map(task => task.sessionId),
+    ]),
+  ].filter((id): id is string => !!id)
   const permissionMember = (sessionId?: string) => {
     if (!sessionId) return undefined
     const member = room.roles.find(role => role.sessionId === sessionId)
@@ -195,6 +204,7 @@ export const RoleRoomConversation = ({ room, asks, busy, send, action, answer, c
       if (log) { log.scrollTop = log.scrollHeight; scroll.onScroll() }
     }}><DownIcon size={17} /></button> : null}
     </div>
+    {room.busy && <TaskSourceConfirmation channel="acp" sessionIds={activeSessions} member={permissionMember} />}
     {asks.length ? <section ref={permissions} tabIndex={-1} aria-label="角色权限请求" className="lumo-role-permissions">{asks.map(ask => <AgentPermissionRequest key={ask.id} ask={ask} member={permissionMember(ask.source.session_ref)} disabled={busy} answer={id => void answer(ask.id, id)} />)}</section> : null}
     <ChatComposer attachments={attachments} busy={busy} running={room.busy} cwd={room.cwd} project={() => setPanel('settings')} stop={() => void action('stop')}
       sendLabel="发送协作消息" stopLabel="停止协作" inputRef={input} label="协作消息输入" value={text} onChange={changeText} maxLength={6000}

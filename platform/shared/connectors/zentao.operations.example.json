@@ -1,0 +1,56 @@
+{
+  "id": "zentao-operations",
+  "realm": "default",
+  "name": "禅道（审批操作）",
+  "protocol": "rest",
+  "baseUrl": "https://zentao.example.com/zentao/api.php/v2",
+  "auth": {
+    "kind": "header", "headerName": "Token",
+    "credentialRef": "secret/data/lumo/connectors/zentao-operations/token"
+  },
+  "operations": {
+    "create_task": {
+      "name": "create_task", "method": "POST", "path": "/tasks",
+      "write": true, "sensitivity": "high", "retry": "never",
+      "roles": ["operator", "realm_admin"],
+      "inputSchema": {
+        "type": "object", "additionalProperties": false,
+        "required": ["executionID", "name"],
+        "properties": {
+          "executionID": { "type": "integer", "enum": [123] },
+          "name": { "type": "string", "minLength": 1, "maxLength": 100 }
+        }
+      }
+    },
+    "assign_task": {
+      "name": "assign_task", "method": "PUT", "path": "/tasks/789",
+      "write": true, "sensitivity": "high", "retry": "never",
+      "roles": ["operator", "realm_admin"],
+      "inputSchema": {
+        "type": "object", "additionalProperties": false,
+        "required": ["assignedTo"],
+        "properties": {
+          "assignedTo": { "type": "string", "enum": ["dev-a", "dev-b"] }
+        }
+      }
+    },
+    "rename_task": {
+      "name": "rename_task", "method": "PUT", "path": "/tasks/789",
+      "write": true, "sensitivity": "high", "retry": "never",
+      "roles": ["operator", "realm_admin"],
+      "inputSchema": {
+        "type": "object", "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 100 }
+        }
+      }
+    }
+  },
+  "limits": { "requestsPerMinute": 10, "burst": 2, "timeoutMs": 30000, "maxRequestBytes": 1024, "maxResponseBytes": 1048576 },
+  "egress": { "allowedHosts": ["zentao.example.com"], "allowPrivateNetwork": false },
+  "redaction": { "request": false, "response": true },
+  "roles": ["operator", "realm_admin"],
+  "enabled": false,
+  "version": 1
+}

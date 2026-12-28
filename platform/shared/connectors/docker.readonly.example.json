@@ -1,0 +1,27 @@
+{
+  "id": "docker-readonly",
+  "realm": "default",
+  "name": "Docker 受限代理（只读）",
+  "protocol": "rest",
+  "baseUrl": "https://docker-proxy.example.com",
+  "auth": {
+    "kind": "bearer",
+    "credentialRef": "secret/data/lumo/connectors/docker-readonly/token"
+  },
+  "operations": {
+    "ping": {
+      "name": "ping", "method": "GET", "path": "/_ping",
+      "inputSchema": { "type": "null" }, "write": false, "sensitivity": "normal"
+    },
+    "get_version": {
+      "name": "get_version", "method": "GET", "path": "/version",
+      "inputSchema": { "type": "null" }, "write": false, "sensitivity": "normal"
+    }
+  },
+  "limits": { "requestsPerMinute": 30, "burst": 5, "timeoutMs": 15000, "maxRequestBytes": 4, "maxResponseBytes": 2097152 },
+  "egress": { "allowedHosts": ["docker-proxy.example.com"], "allowPrivateNetwork": false },
+  "redaction": { "request": true, "response": true },
+  "roles": ["operator", "realm_admin"],
+  "enabled": false,
+  "version": 1
+}

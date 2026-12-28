@@ -113,7 +113,9 @@ node platform/tools/doctor.mjs
 | 想完成的工作 | 操作入口 | 操作手册 |
 | --- | --- | --- |
 | 继续上次的项目 | 左侧 **项目 / 最近对话**，打开记录，发送或切换模型时恢复 | [历史与草稿](./docs/guide/local-agent-workbench.md#从历史记录继续) |
-| 引入 GitHub、GitLab、Linear 或 Jira 工单 | **设置 → 管理工作台 → 项目与任务来源**，确认后写入对话草稿 | [只读工单接入](./docs/guide/local-agent-workbench.md#把外部工单写入普通对话) |
+| 引入禅道、Jira、GitHub、GitLab、Linear 工单，查看流水线和资源状态 | **设置 → 管理工作台 → 项目与任务来源**，按实例读取并写入对话草稿 | [自定义任务与运维来源](./docs/guide/task-sources.md) |
+| 创建、指派或修改禅道任务，执行 GitLab、Zadig 发布与回滚，管理 Kubernetes 和 Docker | 在 **来源设置** 中配置实例权限，点击 **执行操作**，核对预览后输入确认短语 | [执行权限与二次确认](./docs/guide/task-sources.md#执行权限与二次确认) |
+| 直接在对话里查询或操作，追踪谁执行了变更 | 说出目标与操作，在对话弹窗中核对并确认。进入 **项目与任务来源 → 操作审计** 查询记录 | [在对话中调用](./docs/guide/task-sources.md#在对话中调用) |
 | 组织多工具协作 | **新建群组**，选择场景、角色和工具，核对第一条消息再发送 | [创建群组](./docs/guide/local-agent-workbench.md#创建群组并分工) |
 | 找出一次操作由谁执行 | 在 **轨迹** 查工具调用，在 **上下文** 看窗口占用，在 **使用量** 看账户额度 | [轨迹与用量](./docs/guide/local-agent-workbench.md#追踪执行与查看用量) |
 

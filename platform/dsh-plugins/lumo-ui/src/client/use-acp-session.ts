@@ -104,8 +104,16 @@ export function useAcpSession(identityKey: string, onIdentity?: (key: string) =>
           selected.current = next; setSession(next)
         }
         if ((event.type === 'session.commands' || event.type === 'session.modes') && selected.current) { const next = { ...selected.current, ...(event.type === 'session.commands' ? { commands: event.commands as SessionView['commands'] } : { modes: event.modes as SessionView['modes'] }) } as SessionView; selected.current = next; setSession(next) }
-        if (event.type === 'turn.started') setRunning(true)
-        if (event.type === 'turn.ended') setRunning(false)
+        if (event.type === 'turn.started' || event.type === 'turn.ended') {
+          const active = event.type === 'turn.started'
+          setRunning(active)
+          // running also covers an optimistic prompt. Keep the authoritative
+          // session snapshot in sync for requests bound to an accepted turn.
+          if (selected.current && !selected.current.historyOnly) {
+            selected.current = { ...selected.current, state: active ? 'running' : 'idle' }
+            setSession(selected.current)
+          }
+        }
         if (event.type === 'permission.ask' || event.type === 'permission.resolved') void refreshAsks(epoch, id)
         if (event.type === 'session.closed' && selected.current) {
           const state = selected.current.capabilities?.loadSession ? 'detached' : 'closed'

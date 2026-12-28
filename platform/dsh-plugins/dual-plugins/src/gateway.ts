@@ -38,6 +38,9 @@ export type InvokeResult =
   | { ok: true; value: unknown; decisionId: string; callId: string }
   | { ok: false; code: 'unknown_tool' | 'channel_closed' | 'invalid_args' | 'denied' | 'rejected' | 'ask_expired' | 'aborted' | 'result_unknown' | 'failed' | 'disabled'; error: string; decisionId?: string; askId?: string; callId?: string }
 
+/** Synchronous, plugin-scoped audit hook. Once execution starts the handler owns its own audit. */
+export type BlockedToolObserver = (event: { name: string; caller: Caller; code: string; callId?: string }) => void
+
 export interface RunTreeSink { apply(event: RunTreeEvent): unknown }
 
 export interface GatewayOptions {
@@ -67,7 +70,7 @@ export function envMode(env: NodeJS.ProcessEnv = process.env): 'enforce' | 'shad
   return (env.LUMO_DEPLOYMENT_MODE ?? '') === 'local' ? 'enforce' : 'shadow'
 }
 
-interface Entry { manifest: DualPluginManifest; tool: AgentToolSpec; handler: ToolHandler }
+interface Entry { manifest: DualPluginManifest; tool: AgentToolSpec; handler: ToolHandler; onBlocked: BlockedToolObserver | undefined }
 
 export const DEFAULT_HANDLER_TIMEOUT_MS = 120_000
 export const DEFAULT_SESSION_GRANT_TTL_MS = 8 * 3600_000
@@ -95,7 +98,7 @@ export class DualPluginGateway {
   onChange(l: () => void): () => void { this.changeListeners.add(l); return () => { this.changeListeners.delete(l) } }
 
   /** 注册一个插件：清单 + 每个工具的 handler。返回注销函数。工具名全局唯一。 */
-  register(manifest: DualPluginManifest, handlers: Record<string, ToolHandler>): () => void {
+  register(manifest: DualPluginManifest, handlers: Record<string, ToolHandler>, onBlocked?: BlockedToolObserver): () => void {
     assertManifest(manifest)
     if (this.plugins.has(manifest.id)) throw new Error(`插件 ${manifest.id} 已注册`)
     for (const t of manifest.tools) {
@@ -103,7 +106,7 @@ export class DualPluginGateway {
       if (typeof handlers[t.name] !== 'function') throw new Error(`工具 ${t.name} 缺少 handler`)
     }
     this.plugins.set(manifest.id, manifest)
-    for (const t of manifest.tools) this.tools.set(t.name, { manifest, tool: t, handler: handlers[t.name]! })
+    for (const t of manifest.tools) this.tools.set(t.name, { manifest, tool: t, handler: handlers[t.name]!, onBlocked })
     this.changed()
     return () => {
       if (this.plugins.get(manifest.id) !== manifest) return
@@ -125,16 +128,29 @@ export class DualPluginGateway {
   }
 
   async invoke(name: string, rawArgs: unknown, callerIn: Caller, signal?: AbortSignal): Promise<InvokeResult> {
-    if (signal?.aborted) return { ok: false, code: 'aborted', error: '调用已取消，尚未开始执行' }
     const entry = this.tools.get(name)
-    if (!entry) return { ok: false, code: 'unknown_tool', error: `未知工具：${name}` }
-    const { manifest, tool } = entry
-    if (!channelsOf(tool).includes(callerIn.channel)) return { ok: false, code: 'channel_closed', error: `工具 ${name} 未向 ${callerIn.channel} 通道开放` }
-    const args = (rawArgs ?? {}) as Record<string, unknown>
-    const argErrors = validateArgs(tool.parameters, args)
-    if (argErrors.length > 0) return { ok: false, code: 'invalid_args', error: argErrors.slice(0, 8).join('；') }
     const d = this.options.defaults ?? {}
     const caller = { ...callerIn, realm: callerIn.realm ?? d.realm ?? '', userId: callerIn.userId ?? d.userId ?? '', ...(callerIn.projectId ?? d.projectId ? { projectId: callerIn.projectId ?? d.projectId } : {}) }
+    const blocked = (result: Extract<InvokeResult, { ok: false }>): InvokeResult => {
+      if (!entry?.onBlocked) return result
+      // Never forward argument values, error messages, or extra transport fields.
+      const { realm, userId, channel, projectId, sessionRef, runId, agentId, depth } = caller
+      const identity = { realm, userId, channel, ...(projectId && { projectId }), ...(sessionRef && { sessionRef }),
+        ...(runId && { runId }), ...(agentId && { agentId }), ...(depth !== undefined && { depth }) }
+      try {
+        entry.onBlocked({ name, caller: identity, code: result.code, ...(result.callId && { callId: result.callId }) })
+      } catch {
+        return { ok: false, code: 'failed', error: '工具调用审计失败，未执行', ...(result.callId && { callId: result.callId }) }
+      }
+      return result
+    }
+    if (signal?.aborted) return blocked({ ok: false, code: 'aborted', error: '调用已取消，尚未开始执行' })
+    if (!entry) return { ok: false, code: 'unknown_tool', error: `未知工具：${name}` }
+    const { manifest, tool } = entry
+    if (!channelsOf(tool).includes(callerIn.channel)) return blocked({ ok: false, code: 'channel_closed', error: `工具 ${name} 未向 ${callerIn.channel} 通道开放` })
+    const args = (rawArgs ?? {}) as Record<string, unknown>
+    const argErrors = validateArgs(tool.parameters, args)
+    if (argErrors.length > 0) return blocked({ ok: false, code: 'invalid_args', error: argErrors.slice(0, 8).join('；') })
     const callId = randomUUID()
 
     let decision: ToolDecision
@@ -149,13 +165,13 @@ export class DualPluginGateway {
       }), signal)
       signal?.throwIfAborted()
     } catch (error) {
-      return { ok: false, code: signal?.aborted ? 'aborted' : 'failed', error: signal?.aborted ? '调用已取消，尚未开始执行' : messageOf(error), callId }
+      return blocked({ ok: false, code: signal?.aborted ? 'aborted' : 'failed', error: signal?.aborted ? '调用已取消，尚未开始执行' : messageOf(error), callId })
     }
     if (decision.effect === 'deny' && this.mode === 'shadow' && decision.reason_code === 'advisory_deny') {
       const ask = approvalOf(tool) === 'always' || (approvalOf(tool) === 'auto' && tool.risk === 'high')
       decision = { ...decision, effect: ask ? 'ask' : 'allow', matched: [...decision.matched, `shadow:deny:${decision.reason_code}`] }
     }
-    if (decision.effect === 'deny') return { ok: false, code: 'denied', error: `权限拒绝（${decision.reason_code}）：${decision.reason}`, decisionId: decision.decision_id, callId }
+    if (decision.effect === 'deny') return blocked({ ok: false, code: 'denied', error: `权限拒绝（${decision.reason_code}）：${decision.reason}`, decisionId: decision.decision_id, callId })
 
     const tree = new CallRecorder(this.options.runTree, callId, manifest.id, tool.name, caller, this.now())
     tree.start()
@@ -179,11 +195,11 @@ export class DualPluginGateway {
         tree.askResolved(ask.id)
         if (signal?.aborted || answer === 'cancelled') {
           tree.end('aborted', '调用已取消，尚未开始执行')
-          return { ok: false, code: 'aborted', error: '调用已取消，尚未开始执行', decisionId: decision.decision_id, askId: ask.id, callId }
+          return blocked({ ok: false, code: 'aborted', error: '调用已取消，尚未开始执行', decisionId: decision.decision_id, askId: ask.id, callId })
         }
         if (answer === 'rejected' || answer === 'expired') {
           tree.end(answer === 'rejected' ? 'refusal' : 'aborted', `审批${answer}`)
-          return { ok: false, code: answer === 'rejected' ? 'rejected' : 'ask_expired', error: answer === 'rejected' ? '用户拒绝了本次调用' : `审批未完成（${answer}）`, decisionId: decision.decision_id, askId: ask.id, callId }
+          return blocked({ ok: false, code: answer === 'rejected' ? 'rejected' : 'ask_expired', error: answer === 'rejected' ? '用户拒绝了本次调用' : `审批未完成（${answer}）`, decisionId: decision.decision_id, askId: ask.id, callId })
         }
         if (answer === 'session' && caller.sessionRef && tool.risk !== 'high') this.grants.set(grantKey, this.now() + (this.options.sessionGrantTtlMs ?? DEFAULT_SESSION_GRANT_TTL_MS))
       }
@@ -191,7 +207,7 @@ export class DualPluginGateway {
 
     if (signal?.aborted) {
       tree.end('aborted', '调用已取消，尚未开始执行')
-      return { ok: false, code: 'aborted', error: '调用已取消，尚未开始执行', decisionId: decision.decision_id, callId }
+      return blocked({ ok: false, code: 'aborted', error: '调用已取消，尚未开始执行', decisionId: decision.decision_id, callId })
     }
     const deadline = new AbortController()
     const timer = setTimeout(() => deadline.abort(new Error('工具执行等待超时')), this.options.handlerTimeoutMs ?? DEFAULT_HANDLER_TIMEOUT_MS)

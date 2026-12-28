@@ -1,0 +1,44 @@
+.lumo-ops-confirm {
+  --ops-line: var(--lumo-line-strong, #868c943d);
+  --ops-muted: var(--lumo-muted, #929aa3);
+  --ops-danger: var(--lumo-danger, #c45444);
+  box-sizing: border-box;
+  width: min(480px, calc(100vw - 28px));
+  max-height: min(90dvh, 760px);
+  margin: auto;
+  padding: clamp(16px, 4vw, 24px);
+  border: 1px solid var(--ops-line);
+  border-radius: 14px;
+  background: var(--dsw-alias-bg-layer-1, var(--lumo-panel, Canvas));
+  color: var(--lumo-ink, CanvasText);
+  font: 13px/1.6 system-ui, sans-serif;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  box-shadow: 0 18px 72px #0003;
+}
+.lumo-ops-confirm::backdrop { background: rgb(10 14 21 / 48%); }
+.lumo-ops-confirm :is(header, footer) { display: flex; align-items: center; gap: 10px; }
+.lumo-ops-confirm header svg { flex: none; color: var(--ops-danger); }
+.lumo-ops-confirm h2 { margin: 0; font-size: 16px; line-height: 1.4; font-weight: 600; }
+.lumo-ops-confirm p { margin: 8px 0 14px; }
+.lumo-ops-confirm dl { margin: 0 0 16px; border: 1px solid var(--ops-line); border-radius: 8px; }
+.lumo-ops-confirm dl div { padding: 8px 12px; display: grid; grid-template-columns: minmax(76px, 25%) minmax(0, 1fr); gap: 12px; }
+.lumo-ops-confirm dl div + div { border-top: 1px solid var(--ops-line); }
+.lumo-ops-confirm dd { margin: 0; white-space: pre-wrap; unicode-bidi: isolate; }
+.lumo-ops-confirm :is(dt, small) { color: var(--ops-muted); font-size: 12px; }
+.lumo-ops-confirm code { font-size: 14px; font-weight: 600; white-space: pre; user-select: none; }
+.lumo-ops-confirm :is(input, button) {
+  padding: 6px 12px; border-radius: 7px; border: 1px solid var(--ops-line);
+  box-sizing: border-box; background: transparent; color: inherit; font: inherit;
+}
+.lumo-ops-confirm input { display: block; width: 100%; margin-top: 6px; }
+.lumo-ops-confirm footer { margin-top: 20px; flex-wrap: wrap; justify-content: flex-end; }
+.lumo-ops-confirm small { margin-right: auto; }
+.lumo-ops-confirm button { cursor: pointer; }
+.lumo-ops-confirm button:last-child { color: var(--ops-danger); border-color: currentColor; font-weight: 600; }
+.lumo-ops-confirm button:disabled { cursor: not-allowed; opacity: .5; }
+.lumo-ops-confirm button:hover:not(:disabled) { background: color-mix(in srgb, currentColor 9%, transparent); }
+@media (max-width: 400px) {
+  .lumo-ops-confirm dl div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .lumo-ops-confirm small { width: 100%; }
+}

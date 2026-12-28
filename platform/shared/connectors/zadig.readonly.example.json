@@ -1,0 +1,29 @@
+{
+  "id": "zadig-readonly",
+  "realm": "default",
+  "name": "Zadig（只读）",
+  "protocol": "rest",
+  "baseUrl": "https://zadig.example.com/openapi",
+  "auth": {
+    "kind": "bearer",
+    "credentialRef": "secret/data/lumo/connectors/zadig-readonly/token"
+  },
+  "operations": {
+    "list_workflows": {
+      "name": "list_workflows", "method": "GET", "path": "/workflows",
+      "allowedQuery": ["projectKey"],
+      "inputSchema": { "type": "null" }, "write": false, "sensitivity": "normal"
+    },
+    "list_environments": {
+      "name": "list_environments", "method": "GET", "path": "/environments",
+      "allowedQuery": ["projectKey"],
+      "inputSchema": { "type": "null" }, "write": false, "sensitivity": "normal"
+    }
+  },
+  "limits": { "requestsPerMinute": 30, "burst": 5, "timeoutMs": 15000, "maxRequestBytes": 4, "maxResponseBytes": 2097152 },
+  "egress": { "allowedHosts": ["zadig.example.com"], "allowPrivateNetwork": false },
+  "redaction": { "request": true, "response": true },
+  "roles": ["operator", "realm_admin"],
+  "enabled": false,
+  "version": 1
+}

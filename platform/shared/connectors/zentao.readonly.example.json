@@ -1,0 +1,29 @@
+{
+  "id": "zentao-readonly",
+  "realm": "default",
+  "name": "禅道（只读）",
+  "protocol": "rest",
+  "baseUrl": "https://zentao.example.com/zentao/api.php/v2",
+  "auth": {
+    "kind": "header", "headerName": "Token",
+    "credentialRef": "secret/data/lumo/connectors/zentao-readonly/token"
+  },
+  "operations": {
+    "list_execution_tasks": {
+      "name": "list_execution_tasks", "method": "GET", "path": "/executions/123/tasks",
+      "allowedQuery": ["status", "pageID", "recPerPage"],
+      "inputSchema": { "type": "null" }, "write": false, "sensitivity": "normal"
+    },
+    "list_product_bugs": {
+      "name": "list_product_bugs", "method": "GET", "path": "/products/456/bugs",
+      "allowedQuery": ["browseType", "pageID", "recPerPage"],
+      "inputSchema": { "type": "null" }, "write": false, "sensitivity": "normal"
+    }
+  },
+  "limits": { "requestsPerMinute": 30, "burst": 5, "timeoutMs": 15000, "maxRequestBytes": 4, "maxResponseBytes": 2097152 },
+  "egress": { "allowedHosts": ["zentao.example.com"], "allowPrivateNetwork": false },
+  "redaction": { "request": true, "response": true },
+  "roles": ["operator", "realm_admin"],
+  "enabled": false,
+  "version": 1
+}

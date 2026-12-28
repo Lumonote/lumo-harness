@@ -1,0 +1,34 @@
+{
+  "id": "gitlab-self-managed-readonly",
+  "realm": "default",
+  "name": "公司 GitLab（只读）",
+  "protocol": "rest",
+  "baseUrl": "https://gitlab.example.com/api/v4/projects/123",
+  "auth": {
+    "kind": "header", "headerName": "PRIVATE-TOKEN",
+    "credentialRef": "secret/data/lumo/connectors/gitlab-self-managed-readonly/token"
+  },
+  "operations": {
+    "list_issues": {
+      "name": "list_issues", "method": "GET", "path": "/issues",
+      "allowedQuery": ["state", "page", "per_page"],
+      "inputSchema": { "type": "null" }, "write": false, "sensitivity": "normal"
+    },
+    "list_merge_requests": {
+      "name": "list_merge_requests", "method": "GET", "path": "/merge_requests",
+      "allowedQuery": ["state", "page", "per_page"],
+      "inputSchema": { "type": "null" }, "write": false, "sensitivity": "normal"
+    },
+    "list_pipelines": {
+      "name": "list_pipelines", "method": "GET", "path": "/pipelines",
+      "allowedQuery": ["status", "ref", "page", "per_page"],
+      "inputSchema": { "type": "null" }, "write": false, "sensitivity": "normal"
+    }
+  },
+  "limits": { "requestsPerMinute": 30, "burst": 5, "timeoutMs": 15000, "maxRequestBytes": 4, "maxResponseBytes": 2097152 },
+  "egress": { "allowedHosts": ["gitlab.example.com"], "allowPrivateNetwork": false },
+  "redaction": { "request": true, "response": true },
+  "roles": ["operator", "realm_admin"],
+  "enabled": false,
+  "version": 1
+}

@@ -1,0 +1,61 @@
+{
+  "id": "zadig-operations",
+  "realm": "default",
+  "name": "Zadig（审批操作）",
+  "protocol": "rest",
+  "baseUrl": "https://zadig.example.com/openapi",
+  "auth": {
+    "kind": "bearer",
+    "credentialRef": "secret/data/lumo/connectors/zadig-operations/token"
+  },
+  "operations": {
+    "trigger_workflow": {
+      "name": "trigger_workflow", "method": "POST", "path": "/workflows/custom/task",
+      "write": true, "sensitivity": "high", "retry": "never",
+      "roles": ["operator", "realm_admin"],
+      "inputSchema": {
+        "type": "object", "additionalProperties": false,
+        "required": ["project_key", "workflow_key", "inputs"],
+        "properties": {
+          "project_key": { "type": "string", "enum": ["checkout"] },
+          "workflow_key": { "type": "string", "enum": ["build"] },
+          "inputs": { "type": "array", "items": { "type": "null" }, "maxItems": 0 }
+        }
+      }
+    },
+    "trigger_release": {
+      "name": "trigger_release", "method": "POST", "path": "/workflows/custom/task",
+      "write": true, "sensitivity": "high", "retry": "never",
+      "roles": ["realm_admin"],
+      "inputSchema": {
+        "type": "object", "additionalProperties": false,
+        "required": ["project_key", "workflow_key", "inputs"],
+        "properties": {
+          "project_key": { "type": "string", "enum": ["checkout"] },
+          "workflow_key": { "type": "string", "enum": ["release-staging-v1-2-3"] },
+          "inputs": { "type": "array", "items": { "type": "null" }, "maxItems": 0 }
+        }
+      }
+    },
+    "trigger_rollback": {
+      "name": "trigger_rollback", "method": "POST", "path": "/workflows/custom/task",
+      "write": true, "sensitivity": "high", "retry": "never",
+      "roles": ["realm_admin"],
+      "inputSchema": {
+        "type": "object", "additionalProperties": false,
+        "required": ["project_key", "workflow_key", "inputs"],
+        "properties": {
+          "project_key": { "type": "string", "enum": ["checkout"] },
+          "workflow_key": { "type": "string", "enum": ["rollback-staging-v1-2-2"] },
+          "inputs": { "type": "array", "items": { "type": "null" }, "maxItems": 0 }
+        }
+      }
+    }
+  },
+  "limits": { "requestsPerMinute": 10, "burst": 2, "timeoutMs": 30000, "maxRequestBytes": 1024, "maxResponseBytes": 1048576 },
+  "egress": { "allowedHosts": ["zadig.example.com"], "allowPrivateNetwork": false },
+  "redaction": { "request": false, "response": true },
+  "roles": ["operator", "realm_admin"],
+  "enabled": false,
+  "version": 1
+}

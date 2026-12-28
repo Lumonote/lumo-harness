@@ -1,0 +1,27 @@
+{
+  "id": "k8s-readonly",
+  "realm": "default",
+  "name": "Kubernetes（只读）",
+  "protocol": "rest",
+  "baseUrl": "https://k8s.example.com",
+  "auth": {
+    "kind": "bearer",
+    "credentialRef": "secret/data/lumo/connectors/k8s-readonly/token"
+  },
+  "operations": {
+    "list_pod_metrics": {
+      "name": "list_pod_metrics", "method": "GET", "path": "/apis/metrics.k8s.io/v1beta1/namespaces/team-a/pods",
+      "inputSchema": { "type": "null" }, "write": false, "sensitivity": "normal"
+    },
+    "list_resource_quotas": {
+      "name": "list_resource_quotas", "method": "GET", "path": "/api/v1/namespaces/team-a/resourcequotas",
+      "inputSchema": { "type": "null" }, "write": false, "sensitivity": "normal"
+    }
+  },
+  "limits": { "requestsPerMinute": 30, "burst": 5, "timeoutMs": 15000, "maxRequestBytes": 4, "maxResponseBytes": 2097152 },
+  "egress": { "allowedHosts": ["k8s.example.com"], "allowPrivateNetwork": false },
+  "redaction": { "request": true, "response": true },
+  "roles": ["operator", "realm_admin"],
+  "enabled": false,
+  "version": 1
+}
