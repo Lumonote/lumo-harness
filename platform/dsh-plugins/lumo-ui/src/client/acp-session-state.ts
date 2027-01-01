@@ -17,7 +17,7 @@ export type TranscriptItem =
     toolKind?: string; startedAt?: string; endedAt?: string }
   | { kind: 'plan'; entries: Array<{content: string; status: string; priority?: string}> }
   | { kind: 'notice'; text: string }
-export const scopeKey = (identity: SessionIdentity) => JSON.stringify([identity.realm, identity.userId, identity.projectId ?? null])
+export const scopeKey = (identity: import('../../../acp-engines/src/session-scope.ts').SessionScope) => JSON.stringify([identity.realm, identity.userId, identity.projectId ?? null])
 export const historyNotice = '历史聊天转写不完整，仅显示已保存的消息。'
 export async function acpCall<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, { credentials: 'same-origin', ...init, headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) } })

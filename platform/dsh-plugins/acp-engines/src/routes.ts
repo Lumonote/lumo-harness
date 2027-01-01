@@ -9,6 +9,7 @@ import { ATTACHMENT_LIMITS, attachmentRefs } from './chat-attachments.ts'
  * ACP 引擎会话的同源 BFF 路由：/lumo/api/acp/*。由 lumo-ui index.ts 一行接入（与 asks-api / run-tree-api 同一模式）。
  *
  *   GET  /lumo/api/acp/engines                     静态探测（可执行文件是否在）
+ *   GET  /lumo/api/acp/engines/usage               本机已安装工具的账户额度
  *   POST /lumo/api/acp/engines/{id}/probe {cwd}    握手探测（initialize 读能力）
  *   GET  /lumo/api/acp/sessions                    当前用户的会话
  *   POST /lumo/api/acp/sessions {engineId,cwd,title?,parentRunId?}
@@ -91,6 +92,35 @@ export async function handleAcpRoute(req: IncomingMessage, res: ServerResponse, 
     return { ...session, ...(room && role ? { room: { id: room.id, name: room.name, roleId: role.id, roleName: role.name } } : {}) }
   }
   const method = req.method ?? 'GET'
+  const usageRoute = /^\/rooms\/([A-Za-z0-9_-]{1,80})\/usage$/u.exec(sub)
+  if (usageRoute || sub === '/engines/usage') {
+    if (method !== 'GET') { json(res, 405, { error: 'method not allowed' }); return true }
+    if (!localCliRequest(req) || req.headers['sec-fetch-site'] === 'same-site') {
+      json(res, 403, { error: '账户用量仅允许本机同源页面访问' }); return true
+    }
+    if (req.url?.includes('?') || req.headers['transfer-encoding'] !== undefined || (req.headers['content-length'] ?? '0') !== '0') {
+      json(res, 400, { error: '账户用量查询不接受参数' }); return true
+    }
+    if (usageRoute && !deps.rooms) { json(res, 501, { error: '角色协作未启用' }); return true }
+    try {
+      const usage = await whileConnected(res, async signal => {
+        if (usageRoute) {
+          const room = deps.rooms!.view(usageRoute[1]!, identity)
+          return host.roomUsage.read(room.roles.map(role => role.engineId), signal)
+        }
+        // Only the authenticated host's installed inventory can select a reader.
+        // Never probe an on-demand command, create a session or accept a caller-supplied CLI.
+        await host.refreshAdapters()
+        signal.throwIfAborted()
+        const installed = host.probeStatic().filter(engine => engine.available && engine.launchKind === 'installed')
+        return host.roomUsage.read(installed.map(engine => engine.id), signal)
+      })
+      json(res, 200, { ...usage, identity })
+    } catch (error) {
+      if (!res.destroyed) json(res, error instanceof RoomError ? error.status : 503, { error: error instanceof RoomError ? error.message : '暂时无法读取用量' })
+    }
+    return true
+  }
   let input: Record<string, unknown> = {}
   if (method === 'POST') {
     try { input = await body(req, deps, sub === '/attachments' ? ATTACHMENT_LIMITS.bodyBytes : undefined) } catch (error) { json(res, 400, { error: error instanceof Error ? error.message : '请求体无效' }); return true }
@@ -139,19 +169,6 @@ export async function handleAcpRoute(req: IncomingMessage, res: ServerResponse, 
         'content-disposition': `${/^image\/(png|jpeg|webp|gif)$/u.test(file.mimeType) ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(file.name)}` })
       res.end(bytes)
     } catch { json(res, 404, { error: '附件不存在或不可访问' }) }
-    return true
-  }
-  const usageRoute = /^\/rooms\/([A-Za-z0-9_-]{1,80})\/usage$/u.exec(sub)
-  if (usageRoute && method === 'GET') {
-    if (!localCliRequest(req)) { json(res, 403, { error: '账户用量仅允许本机同源页面访问' }); return true }
-    if (!deps.rooms) { json(res, 501, { error: '角色协作未启用' }); return true }
-    try {
-      const room = deps.rooms.view(usageRoute[1]!, identity)
-      const usage = await whileConnected(res, signal => host.roomUsage.read(room.roles.map(role => role.engineId), signal))
-      json(res, 200, usage)
-    } catch (error) {
-      if (!res.destroyed) json(res, error instanceof RoomError ? error.status : 503, { error: error instanceof RoomError ? error.message : '暂时无法读取用量' })
-    }
     return true
   }
   const toolsRoute = /^\/(sessions|rooms)\/([A-Za-z0-9_-]{1,80})\/tools$/u.exec(sub)

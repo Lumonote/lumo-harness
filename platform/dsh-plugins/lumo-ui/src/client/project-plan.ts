@@ -77,7 +77,7 @@ function validateBindings(p: Plan) {
       || (b.delivering !== undefined && typeof b.delivering !== 'boolean')
       || (b.avoid_node !== undefined && (!b.run || !executionID(b.avoid_node)))
       || (b.failure_kind !== undefined && typeof b.failure_kind !== 'string')
-      || [b.cost,b.run_cost,b.retry_cost,b.failed_cost].some(v => v !== undefined && !Number.isFinite(v)) || (b.updated !== undefined && !Number.isFinite(Date.parse(b.updated)))
+      || [b.cost,b.run_cost,b.retry_cost,b.failed_cost].some(v => v !== undefined && (!Number.isFinite(v) || v < 0)) || (b.updated !== undefined && !Number.isFinite(Date.parse(b.updated)))
       || [b.node,b.worker,b.issue,b.business,b.state].some(v => v !== undefined && typeof v !== 'string')
       || (b.inputs && (!Array.isArray(b.inputs) || !b.inputs.every(v => ids.has(v.node) && key(v.run) && /^[a-f0-9]{64}$/u.test(v.digest))))) throw new Error('计划执行记录无效')
     bindings[id] = b.restricted ? { restricted: true } : b
@@ -184,7 +184,7 @@ function executionLabel(b: Binding) {
 }
 
 export const accepted = (b?: Binding) => b?.state === 'COMPLETED' && b.business === 'DONE'
-export const money = (value?: number) => value === undefined ? '暂无计量' : `$${value.toFixed(4)}`
+export const money = (value?: number) => value === undefined ? '暂无计量' : `$${value.toFixed(value > 0 && value < 0.0001 ? 6 : 4)}`
 export const day = (when: Date) => when.toISOString().slice(0, 10)
 export const addDays = (date: Date, n: number) => day(new Date(date.getTime() + n * 86400000))
 
@@ -238,7 +238,7 @@ export function analyzePlan(p: Plan, now = new Date()) {
     const action = restricted ? '' : done ? '查看交付' : review ? '核对证据并评审' : waiting.length ? '处理前置任务' : b.issue ? '核对派单条件' : blocked ? '核查失败或改派' : stale ? '催办进度' : overdue || late ? '评估改期' : ''
     return { n, b, done, restricted, review, blocked, waiting, stale, overdue, late, forecast, timing, who, state, action }
   })
-  const measured = rows.filter(r => r.b.cost !== undefined)
+  const measured = rows.filter(r => !r.restricted && r.b.cost !== undefined)
   const completed = rows.filter(r => r.done)
   const spent = measured.length ? measured.reduce((total,r) => total + r.b.cost!,0) : undefined
   const priced = completed.filter(r => r.b.cost !== undefined && r.n.days > 0)

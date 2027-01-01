@@ -19,6 +19,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -78,6 +79,11 @@ func main() {
 	mode := domain.DeploymentMode(*deploymentMode)
 	if mode != domain.ModeLocal && mode != domain.ModeStandalone && mode != domain.ModeCluster {
 		slog.Error("unsupported deployment mode", "mode", mode)
+		os.Exit(2)
+	}
+	retentionDays, err := handoffRetentionDays(os.Getenv("LUMO_DESKTOP_HANDOFF_RETENTION_DAYS"))
+	if err != nil {
+		slog.Error("invalid handoff retention configuration", "err", err)
 		os.Exit(2)
 	}
 	requireUV, err := envBool("LUMO_AUTH_WEBAUTHN_REQUIRE_USER_VERIFICATION", true)
@@ -268,9 +274,17 @@ func main() {
 	mux := http.NewServeMux()
 	srv.Register(mux)
 	schedulingCtx, cancelScheduling := context.WithCancel(ctx)
-	schedulingDone := make(chan struct{})
-	go func() { defer close(schedulingDone); srv.RunScheduling(schedulingCtx) }()
-	defer func() { cancelScheduling(); <-schedulingDone }()
+	var workers sync.WaitGroup
+	workers.Add(1)
+	go func() { defer workers.Done(); srv.RunScheduling(schedulingCtx) }()
+	if mode == domain.ModeCluster && retentionDays > 0 {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			runHandoffRetention(schedulingCtx, retentionDays, st.ClearExpiredDeviceHandoffs, log)
+		}()
+	}
+	defer func() { cancelScheduling(); workers.Wait() }()
 	// Log the resolved gate, not the declaration: "cluster_status=ready" in the
 	// logs must mean the management surface is actually open.
 	gate := domain.ResolveGate(mode, *clusterStatus, readinessSource.Health())

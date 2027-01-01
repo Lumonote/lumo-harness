@@ -49,7 +49,7 @@ func TestProviderIdempotencyAndQueryRecoverLostResponseWithoutRepeatingWrite(t *
 		"create": {Name: "create", Method: "POST", Path: "/create", Write: true, Idempotency: &domain.ProviderIdempotency{Header: "Idempotency-Key", RetentionSeconds: 86400}, ResultQuery: &domain.ResultQuery{Operation: "find", KeyParameter: "request_key", ResourceIDPointer: "/resource/id"}},
 		"find":   {Name: "find", Method: "GET", Path: "/find", AllowedQuery: []string{"request_key"}},
 	}}
-	if err := reg.Upsert(context.Background(), conn); err != nil {
+	if err := registerActive(context.Background(), reg, conn); err != nil {
 		t.Fatal(err)
 	}
 	if res, b := post(t, ts, "/connectors/provider/invoke", `{"operation":"create"}`, idHeaders()); res.StatusCode != 400 {

@@ -140,9 +140,5 @@ func (g *Gateway) ConfirmFlow(ctx context.Context, ticket ProviderAdmission, job
 // A rejected budget or aborted batch can never become an executable job.
 // Keep the operation tombstone, release only the unspent provider slot.
 func (g *Gateway) AbortFlow(ctx context.Context, ticket ProviderAdmission) {
-	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-	defer cancel()
-	if err := g.sharedUsage.Finish(persist, ticket, 499, "", nil); err != nil {
-		g.onWarn("scheduled answer capacity cleanup requires reconciliation")
-	}
+	g.AbortAdmission(ctx, ticket)
 }

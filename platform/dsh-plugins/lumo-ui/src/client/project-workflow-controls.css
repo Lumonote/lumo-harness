@@ -1,0 +1,22 @@
+.lumo-project-workflow {
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.lumo-project-workflow .lumo-workflow-limits {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 118px), 1fr));
+  gap: 8px 12px;
+  font-variant-numeric: tabular-nums;
+  margin: 0 0 8px;
+}
+.lumo-workflow-limits dt { font-size: 11px; color: var(--lumo-muted); }
+.lumo-workflow-limits dd { margin: 0; font-weight: 500; }
+.lumo-project-workflow .lumo-workflow-options { display: grid; grid-template-columns: minmax(0, 1fr); }
+.lumo-project-workflow .lumo-workflow-options label { font-size: 12px; }
+.lumo-project-workflow .lumo-workflow-criteria { padding-inline-start: 22px; }
+.lumo-workflow-criteria li { margin-block: 10px; }
+.lumo-project-workflow .lumo-native-button { max-width: 100%; height: auto; white-space: normal; overflow-wrap: anywhere; }
+.lumo-project-workflow .lumo-workflow-checks [tabindex="-1"]:focus {
+  outline: 2px solid var(--dsw-alias-border-focus, var(--lumo-mint));
+  outline-offset: 2px;
+}

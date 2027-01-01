@@ -482,43 +482,6 @@ function ProjectMembersEditor({ request, projectID, members, editable, refresh }
   </div>
 }
 
-export function ConnectorManifestPanel({ request, refresh }: { request: Request; refresh: () => Promise<void> }) {
-  const [canManage, setCanManage] = useState(false)
-  const action = useAction(refresh)
-  const [source, setSource] = useState('')
-  const [connectorID, setConnectorID] = useState(() => new URLSearchParams(window.location.search).get('connector') ?? '')
-  const [loadedID, setLoadedID] = useState(() => new URLSearchParams(window.location.search).get('connector') ?? '')
-  const sequence = useRef(0)
-  const [loading, setLoading] = useState(false)
-  useEffect(() => {
-    let active = true
-    void request<{ manage: boolean }>('/lumo/api/connectors/capabilities').then(result => { if (active) setCanManage(result.manage) }).catch(() => { if (active) setCanManage(false) })
-    return () => { active = false }
-  }, [request])
-  if (!canManage) return null
-  const load = async () => {
-    if (!connectorID.trim()) return
-    const current = ++sequence.current
-    const id = connectorID.trim()
-    setLoading(true); action.setError('')
-    try {
-      const manifest = await request(`/lumo/api/connectors/${encodeURIComponent(id)}/manifest`)
-      if (current === sequence.current) { setSource(JSON.stringify(manifest, null, 2)); setLoadedID(id) }
-    }
-    catch (reason) { if (current === sequence.current) action.setError(message(reason)) }
-    finally { if (current === sequence.current) setLoading(false) }
-  }
-  const save = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    let manifest: unknown
-    try { manifest = JSON.parse(source); if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw new Error('连接器配置必须为 JSON 对象。') }
-    catch (reason) { action.setError(message(reason)); return }
-    const id = connectorID.trim()
-    if (await action.run(() => request(`/lumo/api/connectors/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(manifest) }), '连接器配置已保存。')) { setLoadedID(id) }
-  }
-  return <section className="lumo-section lumo-cluster-panel"><div className="lumo-section-title"><div><b>连接器配置</b></div></div><Feedback error={action.error} notice={action.notice} /><form className="lumo-governance-form lumo-cluster-form" onSubmit={save}><label>连接器 ID<input required disabled={action.busy} value={connectorID} onChange={event => { sequence.current++; setConnectorID(event.target.value); setLoadedID(''); setSource(''); setLoading(false) }} maxLength={128} /></label><div className="lumo-form-actions"><Button disabled={loading || !connectorID || action.busy} onClick={() => void load()}>读取配置</Button></div><label className="wide">能力清单<textarea required rows={12} value={source} onChange={event => setSource(event.target.value)} maxLength={1048576} spellCheck={false} /></label><div className="lumo-user-form-actions"><Button submit disabled={loading || action.busy}>保存连接器</Button></div></form>{loadedID ? <p className="lumo-inline-empty">连接器配置由管理员维护；个人账号授权请在连接器目录中选择对应连接器。</p> : null}</section>
-}
-
 interface ConnectorOAuthStatus {
   managed: boolean; available: boolean; enabled: boolean; state: string; provider?: string; version: number
   expiresAt?: string; updatedAt?: string; refreshable: boolean; errorCode?: string; scopes?: string[]

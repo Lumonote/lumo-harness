@@ -38,6 +38,34 @@ function setup(overrides: Partial<EngineHostOptions> = {}) {
   return { host, options, cwd, asks, prompts, peers, create, end }
 }
 describe('Durable conversation execution', () => {
+  it('refreshes a refined search after both local and external commits', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'lumo-search-')), file = join(cwd, 'store.db')
+    const first = new SqliteConversationStore(file), second = new SqliteConversationStore(file)
+    cleanups.push(() => rmSync(cwd, { recursive: true, force: true }), () => first.close(), () => second.close())
+    const item = { ...scope, id:'id', engineId:'test', engineSessionId:'e', cwd, state:'closed' as const }
+    expect(first.list(scope, 'needle')).toHaveLength(0)
+    first.put({ ...item, title:'needle-A' })
+    expect(first.list(scope, 'needle-A')).toHaveLength(1)
+    second.put({ ...item, id:'id2', title:'needle-AB' })
+    expect(first.list(scope, 'needle-AB').map(s => s.id)).toEqual(['id2'])
+    second.remove('id2')
+    expect(first.list(scope, 'needle-AB')).toHaveLength(0)
+  })
+  it('searches literal wildcards and split messages, including text after NUL, only within scope', () => {
+    const store = new SqliteConversationStore()
+    cleanups.push(() => store.close())
+    for (const [id, parts] of [['first', ['One%', '_!', '中文']], ['second', ['One42!', '\u0000after']]] as const) {
+      const summary = { ...scope, id, engineId: 'test', engineSessionId: id, cwd: '/work', state: 'closed' as const }
+      store.append(summary, parts.map((text, index) => ({ seq: index + 1, event: {
+        type: 'message.chunk', role: 'agent', text, sessionId: id, at: '2026-12-01T00:00:00Z',
+      } })))
+    }
+    expect(store.list(scope, 'oNe%_!中文').map(s => s.id)).toEqual(['first'])
+    expect(store.list(scope, 'ONE%_!').map(s => s.id)).toEqual(['first'])
+    expect(store.list(scope, 'AFTER').map(s => s.id)).toEqual(['second'])
+    expect(store.list({ ...scope, projectId: 'other' }, 'ONE')).toEqual([])
+    expect(store.list(scope, 'missing\u0000word')).toEqual([])
+  })
   it('lets a scoped caller check acceptance after a lost response without dispatching again', async () => {
     const f = setup(), session = await f.create()
     f.host.prompt(session.id, scope, 'one execution', undefined, { clientMessageId: 'lost-response' })

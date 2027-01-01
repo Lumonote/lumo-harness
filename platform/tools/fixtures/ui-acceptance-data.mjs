@@ -54,7 +54,7 @@ const emptyPages = {
   '/lumo/api/run-tree': { seq: 0, nodes: [] },
   '/lumo/api/asks': { asks: [] },
   '/lumo/api/dual/asks': { asks: [] },
-  '/lumo/api/connectors/capabilities': { manage: true, managedOAuth: false },
+  '/lumo/api/connectors/capabilities': { manage: true, managedOAuth: false, draftRegistration: true },
   '/lumo/api/workforce/inbox': { items: [], total: 0, unread: 0, next_cursor: '' },
   '/lumo/api/workforce/flow-inbox': { items: [], next_cursor: '' },
   '/lumo/api/workforce/automation-inbox': { items: [], next_cursor: '' },

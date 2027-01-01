@@ -11,6 +11,7 @@ import { resolveToolModelId, toolDefaultModelId } from '../../../acp-engines/src
 import { EngineLogo } from './engine-logo.tsx'
 import { capabilityLabel } from '../../../acp-engines/src/role-capabilities.ts'
 import { RoleResponsibilitiesEditor } from './role-responsibilities.tsx'
+import { SmartDispatch } from './smart-dispatch.tsx'
 import './agent-directory.css'
 
 type Draft = Pick<AgentProfile, 'id' | 'name' | 'engineId' | 'instruction' | 'modelId' | 'capabilities' | 'skills' | 'visibility'>
@@ -61,6 +62,14 @@ export const AgentDirectory = ({ identity, engines, seed, group, tools, room }: 
     </header>
     <div className="lumo-role-toolbar">
       <input type="search" aria-label="搜索 Agent" placeholder="搜索名称、工具、职责或技能" value={query} onChange={e => setQuery(e.target.value)} />
+      {loaded && agents.length > 0 && <SmartDispatch kind="directory" key={identity} identity={identity}
+        disabled={busy || !!draft || selected.length >= 6 || selected.length === agents.length} engines={engines}
+        targets={agents.filter(a => !selected.includes(a.id)).map(role => ({ role, id: role.id, name: role.name, engineId: role.engineId, current: role.modelId }))}
+        apply={({target}) => {
+          setQuery('')
+          setSelected(ids => ids.length >= 6 || ids.includes(target.id) ? ids : [...ids, target.id])
+          return true
+        }} />}
       <ChatButton type="button" variant="ghost" onClick={tools}>管理开发工具与模型</ChatButton>
       <ChatButton type="button" variant="ghost" disabled={busy} onClick={() => { setError(''); setRevision(value => value + 1) }}><RefreshIcon size={14} />刷新通讯录</ChatButton>
     </div>

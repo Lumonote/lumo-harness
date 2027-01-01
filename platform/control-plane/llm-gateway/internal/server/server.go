@@ -228,7 +228,11 @@ func (s *Server) serveChat(w http.ResponseWriter, r *http.Request, job *gateway.
 			return
 		}
 	}
-	candidates, err := s.store.Deployments(r.Context(), req.Model, r.Header.Get("X-Lumo-Realm"), capabilities)
+	estimate := routeEstimate(len(body), raw)
+	routes := func() ([]store.Deployment, error) {
+		return s.store.DeploymentsForRequest(r.Context(), req.Model, r.Header.Get("X-Lumo-Realm"), capabilities, estimate)
+	}
+	candidates, err := routes()
 	if err != nil {
 		if errors.Is(err, store.ErrUnknownModel) {
 			writeErr(w, http.StatusNotFound, "unknown_model", req.Model)
@@ -255,8 +259,13 @@ func (s *Server) serveChat(w http.ResponseWriter, r *http.Request, job *gateway.
 		}
 	}
 
+	deniedRate := math.Inf(1)
 	for attempt, p := range candidates {
 		if attempt > 0 && !p.ApprovedFallback {
+			continue
+		}
+		boundRate := math.Max(p.PriceInPerMtok, p.PriceOutPerMtok)
+		if boundRate >= deniedRate {
 			continue
 		}
 		if r.Context().Err() != nil {
@@ -281,6 +290,12 @@ func (s *Server) serveChat(w http.ResponseWriter, r *http.Request, job *gateway.
 			return
 		}
 		if !admission.Approved {
+			// A smaller strict reservation can fit the SAME monetary cap.
+			// Never reinterpret a user/project denial or redirect a pinned job.
+			if flow == nil && s.strictMaxTokens > 0 && admission.Reason == "denied-scope-budget" {
+				deniedRate = boundRate
+				continue
+			}
 			writeErr(w, 402, admission.Reason, "budget reservation denied")
 			return
 		}
@@ -308,30 +323,48 @@ func (s *Server) serveChat(w http.ResponseWriter, r *http.Request, job *gateway.
 			writeErr(w, 400, "invalid_body", "invalid routed body")
 			return
 		}
+		// Authorization can change during a previous attempt or a batching
+		// delay. Never dispatch on a stale destination, credential or rate.
+		current, err := routes()
 		if flow != nil {
-			current, err := s.store.Deployments(r.Context(), req.Model, job.Realm, capabilities)
-			if err != nil || len(current) == 0 || current[0].UpstreamBaseURL != up.BaseURL || current[0].APIKey != up.APIKey ||
-				flowRouteFingerprint("", current[0]) != flowRouteFingerprint("", p) || !s.gw.ConfirmFlow(r.Context(), *flow, *job) {
+			if err != nil || len(current) == 0 || !sameRoute(current[0], p) || !s.gw.ConfirmFlow(r.Context(), *flow, *job) {
 				release()
 				writeErr(w, 409, "capacity_conflict", "authority, provider capacity or route changed before dispatch")
 				return
 			}
+		} else if err != nil || !stillAllowed(current, p, attempt > 0) {
+			release()
+			writeErr(w, 409, "route_changed", "model route changed before dispatch")
+			return
+		}
+		var ticket gateway.ProviderAdmission
+		if flow == nil {
+			ticket, err = s.gw.AdmitProvider(r.Context(), up)
+			if err != nil {
+				release()
+				if errors.Is(err, gateway.ErrProviderBackoff) {
+					continue
+				}
+				writeErr(w, 503, "capacity_unavailable", "provider capacity unavailable")
+				return
+			}
+		} else {
+			ticket = *flow
 		}
 		if err = s.store.DispatchIntent(r.Context(), id); err != nil {
+			if flow == nil {
+				s.gw.AbortAdmission(r.Context(), ticket)
+			}
 			release()
 			writeErr(w, 503, "metering_not_ready", "dispatch intent unavailable")
 			return
 		}
+		flow = nil // ExchangeAdmitted now owns ticket cleanup.
+		deniedRate = math.Inf(1)
 		startedAt := time.Now()
-		var result gateway.Result
-		var upErr error
-		if flow != nil {
-			ticket := *flow
-			flow = nil
-			result, upErr = s.gw.ExchangeAdmitted(r.Context(), up, routedBody, false, w, ticket)
-		} else {
-			result, upErr = s.gw.Exchange(r.Context(), up, routedBody, req.Stream, w)
-		}
+		result, upErr := s.gw.ExchangeAdmitted(r.Context(), up, routedBody, req.Stream, w, ticket)
+		elapsed := time.Since(startedAt)
+		clientAborted := r.Context().Err() != nil && !result.Complete
 		meterCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 		observation := store.Observation{State: "unknown", ActualModel: result.Model, UpstreamRequestID: result.RequestID}
 		if result.Usage != nil {
@@ -345,10 +378,14 @@ func (s *Server) serveChat(w http.ResponseWriter, r *http.Request, job *gateway.
 		if err := s.store.ObserveIntent(meterCtx, id, observation); err != nil {
 			s.log.Error("待结算计量保留", "intent", id, "err", err)
 		}
-		if err := s.store.DeploymentOutcome(meterCtx, p, store.DeploymentResult{
-			Complete: result.Complete, HealthFailure: result.Retryable || upErr != nil, Duration: time.Since(startedAt),
-		}); err != nil {
-			s.log.Warn("部署健康更新失败", "err", err)
+		// A lost client still leaves a metering liability. It is not evidence
+		// of provider failure and must not trip the shared deployment circuit.
+		if !clientAborted {
+			if err := s.store.DeploymentOutcome(meterCtx, p, store.DeploymentResult{
+				Complete: result.Complete, HealthFailure: result.Retryable || upErr != nil, Duration: elapsed,
+			}); err != nil {
+				s.log.Warn("部署健康更新失败", "err", err)
+			}
 		}
 		cancel()
 		if result.Retryable && !result.Started && r.Context().Err() == nil && (job == nil || s.capacity.Mode == "shadow") {
@@ -360,6 +397,10 @@ func (s *Server) serveChat(w http.ResponseWriter, r *http.Request, job *gateway.
 				writeErr(w, 502, "upstream_error", "upstream request failed")
 			}
 		}
+		return
+	}
+	if !math.IsInf(deniedRate, 1) {
+		writeErr(w, 402, "denied-scope-budget", "budget reservation denied")
 		return
 	}
 	writeErr(w, 502, "upstream_error", "approved deployments unavailable")

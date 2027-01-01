@@ -77,10 +77,13 @@ type Response struct {
 	Totals    Totals `json:"totals"`
 }
 
-// TokenUsageTotals contains the two measures exposed by the operator token report.
+// Records are ledger events after deduplication. A request can have multiple
+// events. A token-bearing event with zero recorded cost need not be free.
 type TokenUsageTotals struct {
-	Tokens  int64   `json:"tokens"`
-	CostUSD float64 `json:"cost_usd"`
+	Tokens          int64   `json:"tokens"`
+	CostUSD         float64 `json:"cost_usd"`
+	Records         int64   `json:"records"`
+	ZeroCostRecords int64   `json:"zero_cost_records"`
 }
 
 // DailyTokenUsage is one UTC day of llm.tokens usage.
@@ -107,24 +110,51 @@ type ProjectTokenUsage struct {
 	TokenUsageTotals
 }
 
+// Agent identifiers are scoped to a realm, including on the platform report.
+type AgentTokenUsage struct {
+	AgentID string `json:"agent_id"`
+	Realm   string `json:"realm,omitempty"`
+	TokenUsageTotals
+}
+
+type TokenRankings struct {
+	TopModels   []ModelTokenUsage   `json:"top_models"`
+	TopUsers    []UserTokenUsage    `json:"top_users"`
+	TopProjects []ProjectTokenUsage `json:"top_projects"`
+	TopAgents   []AgentTokenUsage   `json:"top_agents"`
+}
+
+func (r *TokenRankings) normalize() {
+	if r.TopModels == nil {
+		r.TopModels = []ModelTokenUsage{}
+	}
+	if r.TopUsers == nil {
+		r.TopUsers = []UserTokenUsage{}
+	}
+	if r.TopProjects == nil {
+		r.TopProjects = []ProjectTokenUsage{}
+	}
+	if r.TopAgents == nil {
+		r.TopAgents = []AgentTokenUsage{}
+	}
+}
+
 // TokenUsageAggregates is the query-source result before the service adds interval totals.
 type TokenUsageAggregates struct {
-	Daily       []DailyTokenUsage
-	TopModels   []ModelTokenUsage
-	TopUsers    []UserTokenUsage
-	TopProjects []ProjectTokenUsage
+	Daily []DailyTokenUsage
+	TokenRankings
+	ByCost TokenRankings
 }
 
 // TokenUsageResponse is the operator-facing LLM token report.
 type TokenUsageResponse struct {
-	Realm       string              `json:"realm,omitempty"`
-	From        string              `json:"from"`
-	To          string              `json:"to"`
-	Totals      TokenUsageTotals    `json:"totals"`
-	Daily       []DailyTokenUsage   `json:"daily"`
-	TopModels   []ModelTokenUsage   `json:"top_models"`
-	TopUsers    []UserTokenUsage    `json:"top_users"`
-	TopProjects []ProjectTokenUsage `json:"top_projects"`
+	Realm  string            `json:"realm,omitempty"`
+	From   string            `json:"from"`
+	To     string            `json:"to"`
+	Totals TokenUsageTotals  `json:"totals"`
+	Daily  []DailyTokenUsage `json:"daily"`
+	TokenRankings
+	ByCost TokenRankings `json:"by_cost"`
 }
 
 // Source 一次查询的执行者。
@@ -178,7 +208,7 @@ func (s *Service) Aggregate(ctx context.Context, fromDay, toDay, projectID strin
 	return response, nil
 }
 
-// AggregateTokens returns daily totals and the top 10 models, users, and projects.
+// AggregateTokens returns daily totals and independent top tens by volume and cost.
 func (s *Service) AggregateTokens(ctx context.Context, fromDay, toDay, realm string) (TokenUsageResponse, error) {
 	if err := validateTokenUsageRange(fromDay, toDay); err != nil {
 		return TokenUsageResponse{}, err
@@ -194,24 +224,18 @@ func (s *Service) AggregateTokens(ctx context.Context, fromDay, toDay, realm str
 	if aggregates.Daily == nil {
 		aggregates.Daily = []DailyTokenUsage{}
 	}
-	if aggregates.TopModels == nil {
-		aggregates.TopModels = []ModelTokenUsage{}
-	}
-	if aggregates.TopUsers == nil {
-		aggregates.TopUsers = []UserTokenUsage{}
-	}
-	if aggregates.TopProjects == nil {
-		aggregates.TopProjects = []ProjectTokenUsage{}
-	}
+	aggregates.TokenRankings.normalize()
+	aggregates.ByCost.normalize()
 	response := TokenUsageResponse{
 		Realm: realm,
 		From:  fromDay, To: toDay,
-		Daily: aggregates.Daily, TopModels: aggregates.TopModels,
-		TopUsers: aggregates.TopUsers, TopProjects: aggregates.TopProjects,
+		Daily: aggregates.Daily, TokenRankings: aggregates.TokenRankings, ByCost: aggregates.ByCost,
 	}
 	for _, day := range response.Daily {
 		response.Totals.Tokens += day.Tokens
 		response.Totals.CostUSD += day.CostUSD
+		response.Totals.Records += day.Records
+		response.Totals.ZeroCostRecords += day.ZeroCostRecords
 	}
 	return response, nil
 }

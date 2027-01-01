@@ -78,3 +78,16 @@
   .lumo-handoffs li button { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .lumo-handoffs li span:last-child { text-align: start; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 }
+.lumo-handoffs .lumo-ho-summary {
+  padding: 9px 11px;
+  border: 1px solid var(--ho-line);
+  border-radius: 8px;
+}
+.lumo-ho-summary summary { cursor: pointer; font-weight: 500; }
+.lumo-ho-summary > :not(summary) { margin-top: 10px; }
+.lumo-ho-fields, .lumo-ho-earlier { display: grid; gap: 9px; }
+.lumo-ho-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr)); }
+.lumo-ho-earlier { border-block: 1px solid var(--ho-line); padding-block: 10px; }
+.lumo-handoffs .lumo-ho-warning { border-inline-start: 2px solid var(--lumo-danger); padding-inline-start: 9px; }
+.lumo-handoffs .lumo-ho-approval { display: flex; align-items: center; gap: 7px; color: inherit; }
+.lumo-handoffs .lumo-ho-approval input { width: 16px; min-height: 16px; margin: 0; accent-color: var(--ho-accent); }

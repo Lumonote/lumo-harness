@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -66,138 +65,86 @@ func (s *PgSource) Aggregate(ctx context.Context, fromDay, toDay, projectID stri
 	return out, rows.Err()
 }
 
-// AggregateTokens reads only llm.tokens rows and returns daily totals plus the top dimensions.
-// The repeatable-read transaction keeps all four result sets on one ledger snapshot.
+// An event contributes once per dimension. GROUPING SETS uses one snapshot
+// and one ledger scan. Rank both ways before taking ten, since the most
+// expensive model need not be one of the busiest.
+const tokenReportSQL = `
+WITH events AS (
+  SELECT to_char(timezone($1::text, ts), 'YYYY-MM-DD') AS day,
+         COALESCE(NULLIF(model, ''), 'unknown') AS model,
+         user_id, project_id, agent_id, COALESCE(realm, '') AS realm, tokens, cost_usd
+    FROM usage_ledger
+   WHERE cost_type = 'llm.tokens' AND ts >= $2 AND ts < $3
+     AND ($4::text = '' OR realm = $4)
+), grouped AS (
+  SELECT CASE WHEN GROUPING(day) = 0 THEN 'day'
+              WHEN GROUPING(model) = 0 THEN 'model'
+              WHEN GROUPING(user_id) = 0 THEN 'user'
+              WHEN GROUPING(project_id) = 0 THEN 'project'
+              ELSE 'agent' END AS dimension,
+         COALESCE(day, model, user_id, project_id, agent_id) AS label,
+         COALESCE(realm, '') AS scope,
+         SUM(tokens)::bigint AS tokens, SUM(cost_usd) AS cost_usd,
+         COUNT(*) AS records, COUNT(*) FILTER (WHERE tokens > 0 AND cost_usd = 0) AS zero_cost_records
+    FROM events
+   GROUP BY GROUPING SETS ((day), (model), (user_id), (project_id), (agent_id, realm))
+), ranked AS (
+  SELECT *, row_number() OVER (PARTITION BY dimension ORDER BY tokens DESC, cost_usd DESC, label, scope) AS token_rank,
+            row_number() OVER (PARTITION BY dimension ORDER BY cost_usd DESC, tokens DESC, label, scope) AS cost_rank
+    FROM grouped
+)
+SELECT dimension, label, scope, tokens, cost_usd::float8, records, zero_cost_records, ranking.by_cost
+  FROM ranked
+ CROSS JOIN LATERAL (VALUES (false, token_rank), (true, cost_rank)) AS ranking(by_cost, position)
+ WHERE (dimension = 'day' AND NOT ranking.by_cost) OR (dimension <> 'day' AND ranking.position <= 10)
+ ORDER BY dimension, ranking.by_cost, ranking.position`
+
 func (s *PgSource) AggregateTokens(ctx context.Context, fromDay, toDay, realm string) (TokenUsageAggregates, error) {
-	from, _, err := DayBounds(fromDay)
-	if err != nil {
+	if err := validateTokenUsageRange(fromDay, toDay); err != nil {
 		return TokenUsageAggregates{}, err
 	}
-	_, toEnd, err := DayBounds(toDay)
+	from, _, _ := DayBounds(fromDay)
+	_, toEnd, _ := DayBounds(toDay)
+	rows, err := s.pool.Query(ctx, tokenReportSQL, ReportingLocation.String(), from, toEnd, realm)
 	if err != nil {
-		return TokenUsageAggregates{}, err
+		return TokenUsageAggregates{}, fmt.Errorf("analytics: token 聚合失败: %w", err)
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return TokenUsageAggregates{}, fmt.Errorf("analytics: 开始 token 聚合事务失败: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer rows.Close()
 
-	result := TokenUsageAggregates{
-		Daily:       make([]DailyTokenUsage, 0),
-		TopModels:   make([]ModelTokenUsage, 0),
-		TopUsers:    make([]UserTokenUsage, 0),
-		TopProjects: make([]ProjectTokenUsage, 0),
-	}
-
-	dailyRows, err := tx.Query(ctx, `
-		SELECT to_char(timezone($1::text, days.day), 'YYYY-MM-DD') AS day,
-		       COALESCE(SUM(ledger.tokens), 0)::bigint AS tokens,
-		       COALESCE(SUM(ledger.cost_usd), 0)::float8 AS cost_usd
-		  FROM generate_series($2::timestamptz, $3::timestamptz - interval '1 day', interval '1 day') AS days(day)
-		  LEFT JOIN usage_ledger AS ledger
-		    ON ledger.cost_type = 'llm.tokens' AND ($4::text = '' OR ledger.realm = $4)
-		   AND ledger.ts >= days.day
-		   AND ledger.ts < days.day + interval '1 day'
-		 GROUP BY days.day
-		 ORDER BY days.day`, ReportingLocation.String(), from, toEnd, realm)
-	if err != nil {
-		return TokenUsageAggregates{}, fmt.Errorf("analytics: token 日聚合失败: %w", err)
-	}
-	for dailyRows.Next() {
-		var row DailyTokenUsage
-		if err := dailyRows.Scan(&row.Day, &row.Tokens, &row.CostUSD); err != nil {
-			dailyRows.Close()
-			return TokenUsageAggregates{}, fmt.Errorf("analytics: 扫描 token 日聚合失败: %w", err)
+	var result TokenUsageAggregates
+	daily := make(map[string]TokenUsageTotals)
+	for rows.Next() {
+		var dimension, label, scope string
+		var totals TokenUsageTotals
+		var byCost bool
+		if err := rows.Scan(&dimension, &label, &scope, &totals.Tokens, &totals.CostUSD, &totals.Records, &totals.ZeroCostRecords, &byCost); err != nil {
+			return TokenUsageAggregates{}, fmt.Errorf("analytics: 扫描 token 聚合失败: %w", err)
 		}
-		result.Daily = append(result.Daily, row)
-	}
-	if err := dailyRows.Err(); err != nil {
-		dailyRows.Close()
-		return TokenUsageAggregates{}, fmt.Errorf("analytics: 读取 token 日聚合失败: %w", err)
-	}
-	dailyRows.Close()
-
-	modelRows, err := tx.Query(ctx, `
-		SELECT COALESCE(NULLIF(model, ''), 'unknown') AS model,
-		       COALESCE(SUM(tokens), 0)::bigint AS tokens,
-		       COALESCE(SUM(cost_usd), 0)::float8 AS cost_usd
-		  FROM usage_ledger
-		 WHERE cost_type = 'llm.tokens' AND ts >= $1 AND ts < $2 AND ($3::text = '' OR realm = $3)
-		 GROUP BY 1
-		 ORDER BY tokens DESC, cost_usd DESC, model ASC
-		 LIMIT 10`, from, toEnd, realm)
-	if err != nil {
-		return TokenUsageAggregates{}, fmt.Errorf("analytics: token 模型聚合失败: %w", err)
-	}
-	for modelRows.Next() {
-		var row ModelTokenUsage
-		if err := modelRows.Scan(&row.Model, &row.Tokens, &row.CostUSD); err != nil {
-			modelRows.Close()
-			return TokenUsageAggregates{}, fmt.Errorf("analytics: 扫描 token 模型聚合失败: %w", err)
+		rank := &result.TokenRankings
+		if byCost {
+			rank = &result.ByCost
 		}
-		result.TopModels = append(result.TopModels, row)
-	}
-	if err := modelRows.Err(); err != nil {
-		modelRows.Close()
-		return TokenUsageAggregates{}, fmt.Errorf("analytics: 读取 token 模型聚合失败: %w", err)
-	}
-	modelRows.Close()
-
-	userRows, err := tx.Query(ctx, `
-		SELECT user_id,
-		       COALESCE(SUM(tokens), 0)::bigint AS tokens,
-		       COALESCE(SUM(cost_usd), 0)::float8 AS cost_usd
-		  FROM usage_ledger
-		 WHERE cost_type = 'llm.tokens' AND ts >= $1 AND ts < $2 AND ($3::text = '' OR realm = $3)
-		 GROUP BY user_id
-		 ORDER BY tokens DESC, cost_usd DESC, user_id ASC
-		 LIMIT 10`, from, toEnd, realm)
-	if err != nil {
-		return TokenUsageAggregates{}, fmt.Errorf("analytics: token 用户聚合失败: %w", err)
-	}
-	for userRows.Next() {
-		var row UserTokenUsage
-		if err := userRows.Scan(&row.UserID, &row.Tokens, &row.CostUSD); err != nil {
-			userRows.Close()
-			return TokenUsageAggregates{}, fmt.Errorf("analytics: 扫描 token 用户聚合失败: %w", err)
+		switch dimension {
+		case "day":
+			daily[label] = totals
+		case "model":
+			rank.TopModels = append(rank.TopModels, ModelTokenUsage{Model: label, TokenUsageTotals: totals})
+		case "user":
+			rank.TopUsers = append(rank.TopUsers, UserTokenUsage{UserID: label, TokenUsageTotals: totals})
+		case "project":
+			rank.TopProjects = append(rank.TopProjects, ProjectTokenUsage{ProjectID: label, TokenUsageTotals: totals})
+		case "agent":
+			rank.TopAgents = append(rank.TopAgents, AgentTokenUsage{AgentID: label, Realm: scope, TokenUsageTotals: totals})
 		}
-		result.TopUsers = append(result.TopUsers, row)
 	}
-	if err := userRows.Err(); err != nil {
-		userRows.Close()
-		return TokenUsageAggregates{}, fmt.Errorf("analytics: 读取 token 用户聚合失败: %w", err)
+	if err := rows.Err(); err != nil {
+		return TokenUsageAggregates{}, fmt.Errorf("analytics: 读取 token 聚合失败: %w", err)
 	}
-	userRows.Close()
-
-	projectRows, err := tx.Query(ctx, `
-		SELECT project_id,
-		       COALESCE(SUM(tokens), 0)::bigint AS tokens,
-		       COALESCE(SUM(cost_usd), 0)::float8 AS cost_usd
-		  FROM usage_ledger
-		 WHERE cost_type = 'llm.tokens' AND ts >= $1 AND ts < $2 AND ($3::text = '' OR realm = $3)
-		 GROUP BY project_id
-		 ORDER BY tokens DESC, cost_usd DESC, project_id ASC
-		 LIMIT 10`, from, toEnd, realm)
-	if err != nil {
-		return TokenUsageAggregates{}, fmt.Errorf("analytics: token 项目聚合失败: %w", err)
-	}
-	for projectRows.Next() {
-		var row ProjectTokenUsage
-		if err := projectRows.Scan(&row.ProjectID, &row.Tokens, &row.CostUSD); err != nil {
-			projectRows.Close()
-			return TokenUsageAggregates{}, fmt.Errorf("analytics: 扫描 token 项目聚合失败: %w", err)
-		}
-		result.TopProjects = append(result.TopProjects, row)
-	}
-	if err := projectRows.Err(); err != nil {
-		projectRows.Close()
-		return TokenUsageAggregates{}, fmt.Errorf("analytics: 读取 token 项目聚合失败: %w", err)
-	}
-	projectRows.Close()
-
-	if err := tx.Commit(ctx); err != nil {
-		return TokenUsageAggregates{}, fmt.Errorf("analytics: 提交 token 聚合事务失败: %w", err)
+	// Populate empty days in the reporting zone. PostgreSQL timestamptz
+	// generate_series would step in the connection's own zone across DST.
+	for day := from; day.Before(toEnd); day = day.AddDate(0, 0, 1) {
+		label := day.Format("2006-01-02")
+		result.Daily = append(result.Daily, DailyTokenUsage{Day: label, TokenUsageTotals: daily[label]})
 	}
 	return result, nil
 }

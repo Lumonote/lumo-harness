@@ -23,6 +23,17 @@ function fixture(skills?: AgentSkills) {
   return { ...f, file, store, rooms, attachments, config }
 }
 describe('persistent topics, incremental updates and execution capacity', () => {
+  it('rechecks changed snapshots when a full-text search is refined', () => {
+    const { store } = fixture()
+    expect(store.summaries(scope, { q: 'needle' })).toEqual([])
+    const room = store.get('team')!
+    room.turns.push({ id:'t', text:'review', mode:'direct', targetRoleId:'helper', state:'completed',
+      createdAt:room.createdAt, steps:[{ roleId:'helper', purpose:'reply', state:'completed', text:'Needle-A' }] })
+    store.put(room)
+    expect(store.summaries(scope, { q: 'needle-A' })).toHaveLength(1)
+    expect(store.summaries(scope, { q: 'needle-AB' })).toHaveLength(0)
+    expect(store.summaries(scope, { q: 'needle' })).toHaveLength(1)
+  })
   it('continues beyond the topic budget with a visible idempotent summary and searchable archived history', async () => {
     const f = fixture()
     for (let n = 0; n < ROOM_LIMITS.turns; n++) {

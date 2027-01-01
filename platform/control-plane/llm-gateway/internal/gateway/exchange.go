@@ -25,20 +25,32 @@ type Result struct {
 // Exchange never retries after a byte/header has been sent. The server may select
 // an approved fallback only when Retryable && !Started, with a separate intent.
 func (g *Gateway) Exchange(ctx context.Context, up Upstream, body []byte, stream bool, w http.ResponseWriter) (result Result, err error) {
-	var admission ProviderAdmission
-	admit := func() error {
-		if g.sharedUsage != nil {
-			var err error
-			admission, err = g.sharedUsage.Admit(ctx, providerKey(up))
-			return err
-		}
-		return g.usage.admit(up)
-	}
-	if err := admit(); err != nil {
+	admission, err := g.AdmitProvider(ctx, up)
+	if err != nil {
 		result.Retryable = true
 		return result, err
 	}
 	return g.ExchangeAdmitted(ctx, up, body, stream, w, admission)
+}
+
+// AdmitProvider separates an account cooldown from an actual upstream attempt.
+// Once admitted, the caller must either exchange the ticket or abort it.
+func (g *Gateway) AdmitProvider(ctx context.Context, up Upstream) (ProviderAdmission, error) {
+	if g.sharedUsage != nil {
+		return g.sharedUsage.Admit(ctx, providerKey(up))
+	}
+	return ProviderAdmission{}, g.usage.admit(up)
+}
+
+func (g *Gateway) AbortAdmission(ctx context.Context, ticket ProviderAdmission) {
+	if g.sharedUsage == nil {
+		return
+	}
+	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	if err := g.sharedUsage.Finish(persist, ticket, 499, "", nil); err != nil {
+		g.onWarn("provider admission cleanup requires reconciliation")
+	}
 }
 
 // ExchangeAdmitted consumes one live admission. Internal callers have already

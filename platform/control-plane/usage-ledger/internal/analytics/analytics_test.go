@@ -311,7 +311,12 @@ type scopedLedger struct {
 func (l *scopedLedger) AggregateTokens(_ context.Context, _, _, realm string) (TokenUsageAggregates, error) {
 	l.calls++
 	l.scope = realm
-	return TokenUsageAggregates{Daily: []DailyTokenUsage{{Day: "2026-03-01", TokenUsageTotals: TokenUsageTotals{Tokens: 3}}}}, nil
+	measure := TokenUsageTotals{Tokens: 3, CostUSD: 0.000001, Records: 2, ZeroCostRecords: 1}
+	rank := TokenRankings{TopAgents: []AgentTokenUsage{{AgentID: "agent", Realm: realm, TokenUsageTotals: measure}}}
+	return TokenUsageAggregates{
+		Daily:         []DailyTokenUsage{{Day: "2026-03-01", TokenUsageTotals: measure}},
+		TokenRankings: rank, ByCost: rank,
+	}, nil
 }
 
 func TestTokenUsageBoundToAccount(t *testing.T) {
@@ -337,6 +342,11 @@ func TestTokenUsageBoundToAccount(t *testing.T) {
 		var body TokenUsageResponse
 		if tc.status == 200 && (json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Realm != tc.want || body.Totals.Tokens != 3) {
 			t.Fatalf("unexpected report: %v", w.Body)
+		}
+		if tc.status == 200 && (body.Totals.Records != 2 || body.Totals.ZeroCostRecords != 1 || body.Totals.CostUSD != 0.000001 ||
+			len(body.TopAgents) != 1 || body.TopAgents[0].Realm != tc.want || body.TopModels == nil || body.ByCost.TopUsers == nil ||
+			len(body.ByCost.TopAgents) != 1 || body.ByCost.TopAgents[0].TokenUsageTotals != body.Totals) {
+			t.Fatalf("unexpected cost breakdown: %v", w.Body)
 		}
 	}
 }

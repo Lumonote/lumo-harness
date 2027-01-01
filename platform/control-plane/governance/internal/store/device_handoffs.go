@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -33,7 +32,40 @@ CREATE INDEX IF NOT EXISTS governance_device_handoffs_inbox
  ON governance_device_handoffs (realm,target_id,target_owner,target_key,(status IN ('pending','accepted')) DESC,updated_at DESC,id);
 CREATE INDEX IF NOT EXISTS governance_device_handoffs_outbox
  ON governance_device_handoffs (realm,source_id,source_owner,source_key,(status IN ('pending','accepted')) DESC,updated_at DESC,id);
+ALTER TABLE governance_device_handoffs ADD COLUMN IF NOT EXISTS cleared_request_digest BYTEA;
+CREATE INDEX IF NOT EXISTS governance_device_handoffs_retention
+ ON governance_device_handoffs (updated_at,id)
+ WHERE cleared_request_digest IS NULL AND status IN ('completed','failed','rejected','cancelled');
 `
+
+const (
+	MaxHandoffRetentionDays = 3650
+	handoffClearedTitle     = "交接内容已按保留策略清除"
+)
+
+// ClearExpiredDeviceHandoffs scrubs one bounded batch. Keep the original
+// timestamps, endpoints, unique request key and a request-specific digest:
+// an old retry must neither recreate the mail nor repopulate cleared text.
+// All replicas can run this job, including after a prolonged outage.
+func (s *Store) ClearExpiredDeviceHandoffs(ctx context.Context, days int) (int64, error) {
+	if days == 0 {
+		return 0, nil
+	}
+	if days < 0 || days > MaxHandoffRetentionDays {
+		return 0, ErrBadRequest
+	}
+	tag, err := s.pool.Exec(ctx, `WITH expired AS (
+		SELECT id FROM governance_device_handoffs
+		WHERE cleared_request_digest IS NULL AND status IN ('completed','failed','rejected','cancelled')
+		 AND updated_at <= statement_timestamp() - $1::int * interval '24 hours'
+		ORDER BY updated_at,id LIMIT 256 FOR UPDATE SKIP LOCKED
+	)
+	UPDATE governance_device_handoffs h SET
+	 cleared_request_digest=sha256(convert_to(jsonb_build_array(h.request_id,h.title,h.body,h.messages)::text,'UTF8')),
+	 title=$2,body='',messages='[]'::jsonb,result=''
+	FROM expired WHERE h.id=expired.id`, days, handoffClearedTitle)
+	return tag.RowsAffected(), err
+}
 
 type HandoffMessage struct {
 	Role string `json:"role"`
@@ -284,9 +316,10 @@ func (item *HandoffItem) summaryFields() []any {
 		&item.Kind, &item.Title, &item.Status, &item.CreatedAt, &item.UpdatedAt}
 }
 
-func readHandoff(row pgx.Row) (HandoffItem, error) {
+func readHandoff(row pgx.Row, extra ...any) (HandoffItem, error) {
 	var item HandoffItem
-	err := row.Scan(append(item.summaryFields(), &item.Text, &item.Messages, &item.Result)...)
+	fields := append(item.summaryFields(), &item.Text, &item.Messages, &item.Result)
+	err := row.Scan(append(fields, extra...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return item, ErrNotFound
 	}
@@ -311,10 +344,17 @@ func handoffSummaries(ctx context.Context, tx pgx.Tx, realm string, self handoff
 }
 
 func sendHandoff(ctx context.Context, tx pgx.Tx, realm string, self handoffEndpoint, req HandoffRequest) (HandoffItem, bool, error) {
-	existing, err := readHandoff(tx.QueryRow(ctx, "SELECT "+handoffDetail+" FROM governance_device_handoffs WHERE realm=$1 AND "+handoffSource+
-		" AND request_id=$5", realm, self.NodeID, self.OwnerUserID, self.key, req.RequestID))
+	if req.Messages == nil {
+		req.Messages = []HandoffMessage{}
+	}
+	var sameContent bool
+	existing, err := readHandoff(tx.QueryRow(ctx, "SELECT "+handoffDetail+`,
+		CASE WHEN cleared_request_digest IS NULL THEN title=$6::text AND body=$7::text AND messages=$8::jsonb
+		 ELSE cleared_request_digest=sha256(convert_to(jsonb_build_array(request_id,$6::text,$7::text,$8::jsonb)::text,'UTF8')) END
+		FROM governance_device_handoffs WHERE realm=$1 AND `+handoffSource+` AND request_id=$5`,
+		realm, self.NodeID, self.OwnerUserID, self.key, req.RequestID, req.Title, req.Text, req.Messages), &sameContent)
 	if err == nil {
-		if existing.TargetID != req.TargetID || existing.Kind != req.Kind || existing.Title != req.Title || existing.Text != req.Text || !slices.Equal(existing.Messages, req.Messages) {
+		if existing.TargetID != req.TargetID || existing.Kind != req.Kind || !sameContent {
 			return HandoffItem{}, false, ErrConflict
 		}
 		return existing, true, nil
@@ -342,9 +382,6 @@ func sendHandoff(ctx context.Context, tx pgx.Tx, realm string, self handoffEndpo
 	id, err := deviceRandom()
 	if err != nil {
 		return HandoffItem{}, false, err
-	}
-	if req.Messages == nil {
-		req.Messages = []HandoffMessage{}
 	}
 	item, err := readHandoff(tx.QueryRow(ctx, `INSERT INTO governance_device_handoffs
 		 (id,realm,request_id,source_id,source_owner,source_key,target_id,target_owner,target_key,kind,title,body,messages)

@@ -89,6 +89,7 @@ Compose 模型 overlay 和 Helm 的 `dshNode.harness` / `dshWeb.harness` 只负�
 | Space 授权 | `LUMO_COLLABORATOR_URL` | Governance 与 DSH Web 使用的 Collaborator 受信服务地址；内部 grant 读取和项目 owner 权限管理均携带服务凭据。Compose/Helm 已接线，手工启动留空时明确拒绝未知 Space 授权，见 [授权契约](authorization-contract.md)。 |
 | Governance 认证 | `LUMO_AUTH_BOOTSTRAP_DISPLAY_NAME`、`LUMO_AUTH_BOOTSTRAP_DEPARTMENT`、`LUMO_AUTH_BOOTSTRAP_ROLES` | 引导用户的显示名、主部门和角色（角色逗号分隔） |
 | Governance 认证 | `LUMO_AUTH_MAX_ATTEMPTS`、`LUMO_AUTH_LOCK_SECONDS`、`LUMO_AUTH_SESSION_TTL_SECONDS`、`LUMO_AUTH_CAPTCHA_TTL_SECONDS` | 连续失败锁定、会话有效期和一次性点选验证码有效期 |
+| 跨电脑交接 | `LUMO_DESKTOP_HANDOFF_RETENTION_DAYS` | 集群 Governance 终态交接正文保留天数，默认 0 关闭。设为 1–3650 后启动时即开始清理，见[保留期限](./guide/machine-handoffs.md#配置历史内容保留期限) |
 | Governance MFA | `LUMO_AUTH_MFA_KEY` | 可选的 Base64 编码 32 字节 AES-GCM 密钥，用于加密保存 TOTP 密钥；生产从 Secret 注入，缺失时 MFA API 明确返回不可用，绝不回退为明文存储 |
 | Governance Passkey | `LUMO_AUTH_WEBAUTHN_RP_ID`、`LUMO_AUTH_WEBAUTHN_RP_NAME`、`LUMO_AUTH_WEBAUTHN_ORIGINS` | 三项必须同时设置才启用 Passkey。`ORIGINS` 是逗号分隔的**精确** HTTPS origin，主机必须等于 RPID 或其子域；仅 localhost/127.0.0.1 开发入口允许 HTTP。缺失或不可信配置会使服务拒绝启动/接口返回不可用，绝不降级接受任意 origin。 |
 | Governance Passkey | `LUMO_AUTH_WEBAUTHN_REQUIRE_USER_VERIFICATION` | 默认为 `true`；要求设备已完成本地生物识别或 PIN 用户验证。当前实现只接受 none attestation 与 ES256/P-256 凭据；需硬件证明根策略时必须在部署侧另行审批。 |
@@ -293,6 +294,24 @@ curl -X PUT http://llm-gateway:8088/v1/providers/gpt-4o \
 只 trim 首尾空白，拼接处使用 `TrimRight(BaseURL,"/")`。例如基址
 `https://api.example.com/tenant` 会请求 `/tenant/v1/chat/completions`；不要把末尾
 `/v1` 重复写进基址，否则会请求 `/v1/v1/chat/completions`。
+
+## 模型网关路由
+
+管理员可在 **模型部署与费用核对** 选择逻辑模型的路由策略，或通过模型网关的 `GET /v1/deployments` 读取配置、`PUT /v1/deployments/{id}` 提交完整部署。可选字段 `routingPolicy` 作用于同一逻辑模型的全部部署，省略时保留原策略。新逻辑模型默认使用 `priority`。仅在部署对比中调整排序不会改写策略。
+
+| 值 | 选择依据 |
+| --- | --- |
+| `priority` | 按优先级数值升序，再按部署 ID 排序。其他策略同分时也沿用此顺序 |
+| `balanced` | 50% 平滑成功率、25% 延迟得分、25% 费率得分。延迟得分为 `1000 / (1000 + 毫秒数)`，未知取 0.5。费率得分为 `5 / (5 + 加权单价)` |
+| `quality` | 按部署的 `(成功次数 + 4) / (成功次数 + 失败次数 + 5)` 排序，衡量运行可靠性，内容质量需另外评审 |
+| `latency` | 成功请求的平滑观测延迟越低越靠前，无观测值排在已知值之后 |
+| `price` | 按本次请求的输入输出比例加权计算每百万 Token 单价，低价优先 |
+
+网关将原始请求字节数除以 4 向上取整估算输入量，输出量取 `max_completion_tokens`、`max_tokens` 或默认 1024，再乘以生成份数 `n`。估算只用于排序。预算准入、预留、计量与结算仍使用各自的规则。浏览器的[智能调度偏好](./guide/smart-routing.md)不会修改网关配置。
+
+提供方、部署状态、租户许可、能力、熔断和预算仍会限制候选。除优先级首位的主部署外，只有标记 `approvedFallback` 的部署参与选择。首选无法派发时，仅在允许重试且尚未向客户端输出内容时尝试获批的备选。部署存在但均不合格时不会绕回旧的提供方地址。
+
+**升级顺序**　先升级所有模型网关副本。启动时扩展数据库中路由策略的取值约束，保留原策略。再升级工作台并启用新增策略。回退旧版前，将新增策略改回旧版支持的值。修改上游地址时，如已有凭据，必须显式提交新的 `apiKey`，或传空字符串清除。更改逻辑模型、实际模型、上游地址或密钥后，原目标的观测数据和熔断状态不会沿用。
 
 ## 连接器审计查询
 

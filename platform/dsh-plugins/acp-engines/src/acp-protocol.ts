@@ -23,6 +23,7 @@ export const ACP_METHODS = {
 export interface ClientCapabilities {
   fs: { readTextFile: boolean; writeTextFile: boolean }
   terminal: boolean
+  session?: { tokenUsage?: Record<string, never> }
 }
 
 export interface InitializeRequest { protocolVersion: number; clientCapabilities: ClientCapabilities; clientInfo?: { name: string; version: string } }
@@ -49,7 +50,7 @@ export type ContentBlock =
 
 export interface PromptRequest { sessionId: string; prompt: ContentBlock[] }
 export type StopReason = 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled'
-export interface PromptResponse { stopReason: StopReason }
+export interface PromptResponse { stopReason: StopReason; _meta?: unknown }
 
 export type ToolCallStatus = 'pending' | 'in_progress' | 'completed' | 'failed'
 export type ToolKind = 'read' | 'edit' | 'delete' | 'move' | 'search' | 'execute' | 'think' | 'fetch' | 'switch_mode' | 'other'

@@ -78,7 +78,7 @@ func normalizePolicy(p *Profile, poolTimeout int) bool {
 			if p.Language != "browser" {
 				return false
 			}
-		case "snapshot", "restore", "tree", "import_zip", "export_zip":
+		case "snapshot", "restore", "delete_snapshot", "tree", "import_zip", "export_zip":
 			if !p.projectWorkspace() {
 				return false
 			}

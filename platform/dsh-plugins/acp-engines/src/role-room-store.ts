@@ -7,6 +7,7 @@ import { ROOM_LIMITS, RoomError, roomConfig, turnInput, planRoomTurn, type RoleR
 import { decodeProjectWorkflow, workflowActive, workflowSessions } from './project-workflow-model.ts'
 import { ROOM_TOOL_LIMIT, type RoomTool } from './room-tools.ts'
 import { contextUsage } from './session-protocol.ts'
+import { readTurnMetrics } from './turn-metrics.ts'
 
 const MAX_BYTES = 32 * 1024 * 1024
 const states: StepState[] = ['pending', 'running', 'completed', 'failed', 'cancelled', 'interrupted', 'skipped']
@@ -47,7 +48,17 @@ export const decodeRoom = (raw: RoleRoom): RoleRoom => {
   if (raw.workflows !== undefined) {
     if (!Array.isArray(raw.workflows) || raw.workflows.length > 16) throw new Error('项目流程历史无效')
     room.workflows = raw.workflows.map(decodeProjectWorkflow)
-    if (new Set(room.workflows.map(run => run.id)).size !== room.workflows.length || room.workflows.some(run => !room.roles.some(r => r.id === run.reviewerId) || run.tasks.some(t => !room.roles.some(r => r.id === t.roleId)))) throw new Error('项目流程角色或标识无效')
+    const members = new Map(room.roles.map(role => [role.id, role.agentId ?? role.id]))
+    if (new Set(room.workflows.map(run => run.id)).size !== room.workflows.length) throw new Error('项目流程角色或标识无效')
+    for (const run of room.workflows) {
+      const reviewer = members.get(run.reviewerId)
+      if (!reviewer || run.tasks.some(task => !members.has(task.roleId)) || Object.keys(run.usage?.byRole ?? {}).some(id => !members.has(id)))
+        throw new Error('项目流程角色或标识无效')
+      for (const help of run.assistance ?? []) {
+        const helper = members.get(help.helperId), task = run.tasks.find(t => t.id === help.taskId)
+        if (!helper || helper === reviewer || !task || helper === members.get(task.roleId)) throw new Error('项目协助角色无效')
+      }
+    }
   }
   room.roles.forEach((role, i) => {
     const id = raw.roles[i]?.sessionId
@@ -60,17 +71,22 @@ export const decodeRoom = (raw: RoleRoom): RoleRoom => {
     const input = turnInput(t), planned = planRoomTurn(room, input)
     if (!states.includes(t.state) || !validText(t.createdAt, 64) || !Number.isFinite(Date.parse(t.createdAt))
       || !Array.isArray(t.steps) || t.steps.length !== planned.length || (t.error !== undefined && !validText(t.error, 2000))) throw new Error('协作回合记录无效')
+    // A reorder changes only future turns. Historical participants still have to
+    // be an exact permutation, with a discussion summary only in the final slot.
+    const participants = new Set(planned.map(step => step.roleId))
     const steps = t.steps.map((s, i) => {
       const usage = contextUsage(s.contextUsage)
-      if (s.roleId !== planned[i]!.roleId || s.purpose !== planned[i]!.purpose || !states.includes(s.state)
+      if (!participants.delete(s.roleId) || s.purpose !== planned[i]!.purpose || !states.includes(s.state)
         || !validText(s.text, ROOM_LIMITS.output) || (s.error !== undefined && !validText(s.error, 2000))) throw new Error('角色回复记录无效')
       if ((s.startedAt !== undefined && !validTime(s.startedAt)) || (s.endedAt !== undefined && !validTime(s.endedAt))
         || (s.tools !== undefined && (!Array.isArray(s.tools) || s.tools.length > ROOM_TOOL_LIMIT))) throw new Error('角色回复记录无效')
-      return { ...planned[i]!, state: s.state, text: s.text, ...(s.truncated ? { truncated: true } : {}), ...(s.error ? { error: s.error } : {}),
+      return { roleId: s.roleId, purpose: s.purpose, state: s.state, text: s.text, ...(s.truncated ? { truncated: true } : {}), ...(s.error ? { error: s.error } : {}),
+        ...(validText(s.engineId, 64) && /^[a-z0-9][a-z0-9._-]*$/u.test(s.engineId) ? { engineId: s.engineId, ...readTurnMetrics(s) } : {}),
         ...(usage ? { contextUsage: usage } : {}),
         ...(s.tools?.length ? { tools: s.tools.map(decodeTool) } : {}), ...(s.startedAt ? { startedAt: s.startedAt } : {}), ...(s.endedAt ? { endedAt: s.endedAt } : {}) }
     })
-    return { ...input, state: t.state, createdAt: t.createdAt, steps, ...(t.error ? { error: t.error } : {}) }
+    const notices = Array.isArray(t.notices) ? t.notices.filter(n => validText(n, 1000)).slice(0, planned.length) : []
+    return { ...input, state: t.state, createdAt: t.createdAt, steps, ...(notices.length ? { notices } : {}), ...(t.error ? { error: t.error } : {}) }
   })
   if (new Set(room.turns.map(t => t.id)).size !== room.turns.length) throw new Error('协作回合标识重复')
   return room
@@ -95,6 +111,10 @@ function atomic(file: string, data: unknown): void {
 }
 function interrupted(room: RoleRoom): RoleRoom {
   for (const run of room.workflows ?? []) if (workflowActive(run.state)) {
+    if (run.state === 'planning') {
+      run.state = 'draft'; run.error = '规划过程中运行时已重启，请确认草稿后重新请求拆解建议。'
+      continue
+    }
     run.state = 'interrupted'; run.error = '运行时已重启，请核对工作区和证据；不会自动重放项目任务或合并。'
     for (const task of run.tasks) if (task.state === 'running' || task.state === 'pending') task.state = 'interrupted'
   }
@@ -110,6 +130,9 @@ function interrupted(room: RoleRoom): RoleRoom {
 export class RoleRoomStore {
   private agents: AgentProfile[] = []
   private entries = new Map<string, Entry>()
+  // Each save replaces the immutable entry. When a search is refined, avoid
+  // re-reading snapshots already known not to contain the shorter substring.
+  private misses = new WeakMap<Entry, string>()
   private memory = new Map<string, RoleRoom>()
   constructor(private readonly file?: string) {
     if (!file) return
@@ -172,8 +195,15 @@ export class RoleRoomStore {
   summaries(scope: SessionScope, options: { includeArchived?: boolean; q?: string } = {}): RoomSummary[] {
     const query = options.q?.trim().toLocaleLowerCase().slice(0, 200)
     return [...this.entries.values()].filter(e => sameScope(e.header, scope) && (options.includeArchived || !e.header.archived))
-      .filter(e => !query || [e.header.name, e.preview].some(s => s.toLocaleLowerCase().includes(query))
-        || this.get(e.header.id)?.turns.some(t => t.text.toLocaleLowerCase().includes(query) || t.steps.some(s => s.text.toLocaleLowerCase().includes(query))))
+      .filter(e => {
+        if (!query || [e.header.name, e.preview].some(s => s.toLocaleLowerCase().includes(query))) return true
+        const miss = this.misses.get(e)
+        if (miss && query.startsWith(miss)) return false
+        const hit = this.get(e.header.id)?.turns.some(t => t.text.toLocaleLowerCase().includes(query)
+          || t.steps.some(s => s.text.toLocaleLowerCase().includes(query)))
+        if (!hit) this.misses.set(e, query)
+        return hit
+      })
       .map(summarize).sort((a, b) => Number(b.pinned) - Number(a.pinned) || (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
   }
   sessionOwner(id: string, scope: SessionScope): RoleRoom | undefined {

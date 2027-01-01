@@ -7,10 +7,13 @@ package registry
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/lumo-harness/platform/connector-gateway/internal/domain"
@@ -25,13 +28,22 @@ CREATE TABLE IF NOT EXISTS connectors (
   name       TEXT NOT NULL,
   manifest   JSONB NOT NULL,
   version    INTEGER NOT NULL DEFAULT 1,
-  enabled    BOOLEAN NOT NULL DEFAULT true,
+  enabled    BOOLEAN NOT NULL DEFAULT false,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (id, realm)
 );
 
 CREATE INDEX IF NOT EXISTS idx_connectors_realm ON connectors (realm) WHERE enabled;
+
+-- Old registrations could supply a zero or negative version. Zero now means
+-- create only. Keep the activation state of already installed connectors.
+UPDATE connectors SET version = 1 WHERE version <= 0;
 `
+
+var (
+	ErrVersionConflict = errors.New("连接器版本已变化，请重新读取并审核")
+	ErrInvalidManifest = errors.New("连接器清单校验失败")
+)
 
 // Registry 连接器发现接口。
 type Registry interface {
@@ -43,9 +55,10 @@ type Registry interface {
 	// required to recover a stopped connector; ordinary callers never discover
 	// disabled manifests.
 	ListAll(ctx context.Context, realm domain.RealmID) ([]domain.Connector, error)
+	// Upsert saves a disabled draft at c.Version+1. Version zero creates only.
 	Upsert(ctx context.Context, c domain.Connector) error
 	Disable(ctx context.Context, realm domain.RealmID, id string) error
-	Enable(ctx context.Context, realm domain.RealmID, id string) error
+	Enable(ctx context.Context, realm domain.RealmID, id string, expectedVersion int) error
 }
 
 type cacheEntry struct {
@@ -155,21 +168,35 @@ func (r *PgRegistry) list(ctx context.Context, realm domain.RealmID, enabledOnly
 
 func (r *PgRegistry) Upsert(ctx context.Context, c domain.Connector) error {
 	if err := Validate(c); err != nil {
-		return err
+		return fmt.Errorf("%w: %v", ErrInvalidManifest, err)
 	}
+	if c.Version < 0 || c.Version >= math.MaxInt32 {
+		return ErrVersionConflict
+	}
+	// enabled and the next revision are server controlled, including for
+	// legacy clients that submit an active manifest verbatim.
+	expected := c.Version
+	c.Version++
+	c.Enabled = false
 	raw, err := json.Marshal(c)
 	if err != nil {
 		return err
 	}
-	_, err = r.pool.Exec(ctx,
-		`INSERT INTO connectors (id, realm, name, manifest, version, enabled, updated_at)
-		 VALUES ($1,$2,$3,$4,$5,true, now())
-		 ON CONFLICT (id, realm) DO UPDATE SET
-		   name = EXCLUDED.name, manifest = EXCLUDED.manifest,
-		   version = connectors.version + 1, enabled = true, updated_at = now()`,
-		c.ID, string(c.Realm), c.Name, raw, c.Version)
+	query := `INSERT INTO connectors (id, realm, name, manifest, version, enabled)
+	          VALUES ($1,$2,$3,$4,1,false) ON CONFLICT (id, realm) DO NOTHING`
+	args := []any{c.ID, string(c.Realm), c.Name, raw}
+	if expected != 0 {
+		query = `UPDATE connectors SET name=$3, manifest=$4, version=version+1,
+		              enabled=false, updated_at=now()
+		          WHERE id=$1 AND realm=$2 AND version=$5`
+		args = append(args, expected)
+	}
+	result, err := r.pool.Exec(ctx, query, args...)
 	if err != nil {
 		return err
+	}
+	if result.RowsAffected() == 0 {
+		return ErrVersionConflict
 	}
 	r.invalidate(c.Realm, c.ID)
 	return nil
@@ -187,18 +214,40 @@ func (r *PgRegistry) Disable(ctx context.Context, realm domain.RealmID, id strin
 	return nil
 }
 
-func (r *PgRegistry) Enable(ctx context.Context, realm domain.RealmID, id string) error {
-	// Re-enabling preserves the exact audited manifest and its version. Any
-	// material manifest change must still go through Upsert, which increments
-	// the version and invalidates request-bound approvals.
-	result, err := r.pool.Exec(ctx,
-		`UPDATE connectors SET enabled = true, updated_at = now() WHERE id = $1 AND realm = $2`,
-		id, string(realm))
+func (r *PgRegistry) Enable(ctx context.Context, realm domain.RealmID, id string, expectedVersion int) error {
+	if expectedVersion < 1 || expectedVersion > math.MaxInt32 {
+		return ErrVersionConflict
+	}
+	// Revalidate the reviewed manifest with today's policy while holding the
+	// row lock. An intervening draft must never inherit another revision's approval.
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		var raw []byte
+		var version int
+		err := tx.QueryRow(ctx, `SELECT manifest, version FROM connectors
+			WHERE id=$1 AND realm=$2 FOR UPDATE`, id, string(realm)).Scan(&raw, &version)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if version != expectedVersion {
+			return ErrVersionConflict
+		}
+		var c domain.Connector
+		if err := json.Unmarshal(raw, &c); err != nil {
+			return ErrInvalidManifest
+		}
+		c.ID, c.Realm, c.Version, c.Enabled = id, realm, version, true
+		if err := Validate(c); err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidManifest, err)
+		}
+		_, err = tx.Exec(ctx, `UPDATE connectors SET enabled=true, updated_at=now()
+			WHERE id=$1 AND realm=$2`, id, string(realm))
+		return err
+	})
 	if err != nil {
 		return err
-	}
-	if result.RowsAffected() == 0 {
-		return fmt.Errorf("%w: %s", domain.ErrNotFound, id)
 	}
 	r.invalidate(realm, id)
 	return nil

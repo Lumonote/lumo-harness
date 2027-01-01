@@ -59,6 +59,25 @@ it('requires exact local owner, immutable request digest and explicit human appr
  const receipt = JSON.parse(await readFile(join(f.options.ledgerDir, `${id}.json`), 'utf8'))
  expect(receipt.state).toBe('completed'); expect(receipt.summary).toContain('1 approved')
 })
+it('keeps the request running while the final receipt is being persisted', async () => {
+ const f = await fixture([call('cua', { method: 'getState', params: {} }), text])
+ const ledger = f.broker as unknown as { persist(row: ReturnType<RemoteComputerBroker['list']>[number]): Promise<void> }
+ const persist = ledger.persist.bind(ledger)
+ let release!: () => void, writing = false
+ const gate = new Promise<void>(resolve => { release = resolve })
+ vi.spyOn(ledger, 'persist').mockImplementation(async row => {
+  if (row.state === 'completed') { writing = true; await gate }
+  await persist(row)
+ })
+ try {
+  await f.broker.decide(id, { digest: f.request.digest, approve: true })
+  await vi.waitFor(() => expect(writing).toBe(true))
+  expect(f.broker.list()[0]!.state).toBe('running')
+  expect(f.broker.list()[0]!.summary).not.toContain('Completed')
+ } finally { release() }
+ await vi.waitFor(() => expect(f.broker.list()[0]!.state).toBe('completed'))
+ expect(JSON.parse(await readFile(join(f.options.ledgerDir, `${id}.json`), 'utf8'))).toEqual(f.broker.list()[0])
+})
 it.each([['cua', { method: 'click', params: {} }], ['shell', { command: 'never-run' }], ['cua_driver_native__click', {}], ['lumo_cua_windows__elevate', {}]])('denies unapproved operations in the real AgentLoop (%s)', async (name, args) => {
  const f = await fixture([call(name as string, args), text])
  await f.broker.decide(id, { digest: f.request.digest, approve: true })

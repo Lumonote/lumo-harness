@@ -10,6 +10,7 @@ import { clockTime, formatDuration, roomStateLabel } from './room-labels.ts'
 import { roomActivityId, toolStateLabel } from './tool-status.ts'
 import { ChatButton } from './chat-button.tsx'
 import { LinkedRoomPlans } from './room-plan.tsx'
+import { RoomMetrics, dollars } from './routing-evidence.tsx'
 import { DownIcon, NextIcon } from './chat-icons.tsx'
 import './room-insights.css'
 
@@ -32,7 +33,11 @@ function trajectory(room: RoomView) {
       const roleId = step.roleId
       rows.push({ id: roomActivityId(turn.id, roleId), title: step.purpose === 'summary' ? '汇总' : '回复', roleId,
         time: step.startedAt, duration: formatDuration(step.startedAt, step.endedAt), state: step.state, label: roomStateLabel(step.state),
-        detail: [step.error, step.text, step.truncated && '回复已截断', step.contextUsage && `上下文已用 ${usageText(step.contextUsage)}`].filter(Boolean).join(' · ') })
+        detail: [step.error, step.text, step.truncated && '回复已截断', step.engineId,
+          step.modelId && (step.modelSource === 'session' ? '会话选型 ' : '模型 ') + step.modelId,
+          step.totalTokens !== undefined && `本步 ${step.totalTokens.toLocaleString()} tokens`,
+          step.costUsd !== undefined && `本步费用 ${dollars(step.costUsd)}`,
+          step.contextUsage && `上下文已用 ${usageText(step.contextUsage)}`].filter(Boolean).join(' · ') })
       for (const tool of step.tools ?? []) rows.push({ id: roomActivityId(turn.id, roleId, tool.id), roleId, title: tool.title, time: tool.startedAt,
         duration: formatDuration(tool.startedAt, tool.endedAt), state: tool.status, label: toolStateLabel(tool.status),
         detail: [tool.added ? `+${tool.added}` : '', tool.removed ? `−${tool.removed}` : '', tool.path, tool.result, tool.exitCode !== undefined ? `退出码 ${tool.exitCode}` : ''].filter(Boolean).join(' · ') })
@@ -141,6 +146,7 @@ export function RoomContext({ room, text, context, attachments, toolConfig }: {
   ].filter(source => source.refs)
   return <section className="lumo-room-insights lumo-room-context" aria-label="群组上下文">
     <MemberUsage room={room} />
+    <RoomMetrics room={room} />
     <LinkedRoomPlans room={room} memory/>
     <h3>工作区</h3><code>{room.cwd}</code>
     {room.brief ? <><h3>协作目标与交付要求</h3><p>{roomBriefPrompt(room.brief)}</p></> : null}

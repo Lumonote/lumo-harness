@@ -4,6 +4,7 @@ import { promptContext, type PromptContext } from './prompt-context.ts'
 import { attachmentRefs, type ChatAttachment } from './chat-attachments.ts'
 import { validModelId, type SessionModels } from './session-models.ts'
 import type { ContextUsage } from './session-protocol.ts'
+import type { TurnMetrics } from './turn-metrics.ts'
 import type { SessionScope } from './session-scope.ts'
 import { capabilityList, type ProjectCapability, type ProjectWorkflow } from './project-workflow-model.ts'
 import type { RoomTool } from './room-tools.ts'
@@ -13,7 +14,9 @@ export const ROOM_LIMITS = { roles: 6, rooms: 16, turns: 24, message: 6000, outp
 export type RoomMode = 'direct' | 'relay' | 'discuss'
 export type StepState = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'skipped'
 export interface RoomRole { requiredAdapterCapabilities?: AdapterCapability[]; id: string; name: string; engineId: string; instruction: string; sessionId?: string; modelId?: string; agentId?: string; capabilities?: ProjectCapability[]; skills?: string[] }
-export interface RoomStep { roleId: string; purpose: 'reply' | 'summary'; state: StepState; text: string; truncated?: boolean; error?: string
+export interface RoomStep extends TurnMetrics { roleId: string; purpose: 'reply' | 'summary'; state: StepState; text: string; truncated?: boolean; error?: string
+  /** Engine used by this attempt. A later edit to the role must not rewrite history. */
+  engineId?: string
   /** 本步真实发生的工具调用摘要，供群组对话直接展示；细节仍看成员会话 */
   tools?: RoomTool[]
   /** Last context-window reading reported during this step, not billable turn tokens. */

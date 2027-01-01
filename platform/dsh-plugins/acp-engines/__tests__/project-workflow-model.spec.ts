@@ -116,6 +116,18 @@ describe('persisted project workflow validation', () => {
     expect(decodeProjectWorkflow(revalidating).state).toBe('validating')
   })
 
+  it('allows longer structured strict evidence while retaining both the per-reply and snapshot bounds', () => {
+    const value = ready()
+    value.policy = { strictEvidence: true, maxReworks: 2 }
+    value.review!.criteria = [{ taskId: 'implementation', criterion: 1, passed: true, checkIds: ['tests'], evidence: 'test exited 0' }]
+    value.reviewReply = JSON.stringify(value.review).padEnd(9000, ' ')
+    expect(decodeProjectWorkflow(value).reviewReply).toBe(value.reviewReply)
+    reject(v => { v.reviewReply = 'x'.repeat(PROJECT_WORKFLOW_LIMITS.reviewOutput + 1) }, () => structuredClone(value))
+    reject(v => { delete v.review.criteria }, () => structuredClone(value))
+    reject(v => { v.review.criteria[0].passed = false }, () => structuredClone(value))
+    reject(v => { v.previousEvidence = [{ savedAt: date, commit: merged, results: v.results, review: { ...v.review, criteria: [] } }] }, () => structuredClone(value))
+  })
+
   it('bounds accepted command configurations before repeated evidence could exceed the snapshot budget', () => {
     const commands = [{ id: 'big', command: 'node', args: Array.from({ length: 9 }, () => 'x'.repeat(4096)) }]
     expect(() => parseProjectChecks(commands)).toThrow('32 KiB')

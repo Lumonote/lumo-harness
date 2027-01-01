@@ -1,10 +1,13 @@
+import { parseWorkflowPolicy, parseWorkflowUsage, type WorkflowPolicy, type WorkflowUsage } from './project-workflow-budget.ts'
+import { parseCriteria, type CriterionEvidence } from './project-workflow-evidence.ts'
+import { taskWorkspaceId, type WorkflowHelp, type WorkflowRework } from './project-workflow-recovery.ts'
 import { validateFlowDefinition } from '../../../shared/seam-contracts/flows.ts'
 import type { ProjectRulesSnapshot } from './project-practice-rules.ts'
 import type { ProjectRepository, ProjectWorktree, ProjectChanges, WorkspaceTiming } from './project-worktrees.ts'
 import { capabilityList, type ProjectCapability } from './role-capabilities.ts'
 export { PROJECT_CAPABILITIES, capabilityList, type ProjectCapability } from './role-capabilities.ts'
 
-export const PROJECT_WORKFLOW_LIMITS = { jsonBytes: 2_000_000, reserveBytes: 64 * 1024, checkConfigBytes: 32 * 1024, sessionHistory: 128, previousEvidence: 8 } as const
+export const PROJECT_WORKFLOW_LIMITS = { jsonBytes: 2_000_000, reserveBytes: 64 * 1024, checkConfigBytes: 32 * 1024, sessionHistory: 128, previousEvidence: 8, assistance: 48, reviewOutput: 128 * 1024 } as const
 export interface ProjectTaskInput {
   id: string; title: string; instruction: string; dependsOn: string[]; capabilities: ProjectCapability[]
   acceptanceCriteria: string[]; roleId?: string; repositoryId?: string
@@ -46,6 +49,7 @@ function candidateKey(group: ProjectGroup, primary: ProjectRepository, head?: st
     ...group.peers.map(peer => [peer.id, peer.repository.baseCommit, peer.commit])])
 }
 export interface ProjectWorkflow {
+  policy?: WorkflowPolicy; usage?: WorkflowUsage; reworks?: WorkflowRework[]; assistance?: WorkflowHelp[]
   group?: ProjectGroup
   handoff?: PlanHandoff
   id: string; goal: string; state: ProjectWorkflowState; createdAt: string; updatedAt: string; requestDigest?: string
@@ -53,11 +57,12 @@ export interface ProjectWorkflow {
   reviewerId: string; maxParallel: number; skills?: string[]; files?: string[]; contextDigest?: string; sessionHistory?: string[]
   plannerSessionId?: string; plannerWorkspace?: ProjectWorktree; plannerReply?: string
   reviewSessionId?: string; reviewWorkspace?: ProjectWorktree; reviewReply?: string
-  review?: { candidate?: string; verdict: 'approved' | 'changes_requested'; summary: string; findings: string[]; commit: string; roleId: string }
+  review?: { criteria?: CriterionEvidence[]; candidate?: string; verdict: 'approved' | 'changes_requested'; summary: string; findings: string[]; commit: string; roleId: string }
   integration?: ProjectWorktree; commit?: string; conflicts?: string[]; error?: string; mergedAt?: string
   previousEvidence?: Array<Pick<ProjectWorkflow, 'commit' | 'results' | 'review' | 'reviewReply' | 'error'> & { savedAt: string; peerCommits?: (string | null)[] }>
 }
 export interface ProjectWorkflowInput {
+  policy?: WorkflowPolicy
   repositories?: RepositorySelection
   id: string; goal: string; tasks?: ProjectTaskInput[]; checks?: ProjectCheck[]; reviewerId?: string; maxParallel?: number; skills?: string[]; files?: string[]
 }
@@ -158,7 +163,7 @@ function workspaceSnapshot(value: unknown, repo: ProjectRepository, expectedTask
   const v = object(value); schema(v, ['runId', 'taskId', 'path', 'branch', 'baseCommit'], '项目工作区')
   if (!workflowIdentifier(v.runId) || !/^[a-zA-Z0-9]/u.test(v.runId) || !workflowIdentifier(v.taskId) || !/^[a-zA-Z0-9]/u.test(v.taskId)
     || !absolute(v.path) || !branch(v.branch) || !commit(v.baseCommit)
-    || (expectedTask !== undefined && v.taskId !== expectedTask)
+    || (expectedTask !== undefined && v.taskId !== expectedTask && !(expectedTask === 'integration' && /^integration-r[1-5]$/u.test(v.taskId)))
     || normalized(v.path) !== `${normalized(repo.commonDir)}/lumo-workflows/${v.runId}/${v.taskId}`
     || v.branch !== `codex/lumo-${v.runId}-${v.taskId}`) throw new Error('项目工作区路径、分支或归属无效')
   return { runId: v.runId, taskId: v.taskId, path: v.path, branch: v.branch, baseCommit: v.baseCommit }
@@ -205,11 +210,40 @@ function checkResult(value: unknown, checks: ProjectCheck[], currentCommit: unkn
   return { ...parsed, ...(v.candidate ? {candidate: String(v.candidate)} : {}), state: v.state as ProjectCheckResult['state'], exitCode: v.exitCode as number | null, output: v.output, truncated: v.truncated,
     commit: v.commit, startedAt: v.startedAt, finishedAt: v.finishedAt }
 }
+function recoveryHistory(v: Record<string, unknown>, tasks: ProjectTaskInput[], policy?: WorkflowPolicy): WorkflowRework[] | undefined {
+  if (v.reworks === undefined) return
+  if (!Array.isArray(v.reworks) || v.reworks.length > (policy?.maxReworks ?? 2)
+    || !Array.isArray(v.previousEvidence) || v.reworks.length > v.previousEvidence.length) throw new Error('返工次数或历史证据无效')
+  for (const row of v.reworks) {
+    const item = object(row); schema(item, ['at', 'taskIds', 'reason', 'mode', 'prior'], '项目返工记录')
+    const ids = stringList(item.taskIds, tasks.length, 48, '返工任务')
+    if (!date(item.at) || !text(item.reason, 2000) || !['resume', 'repair', 'auto'].includes(item.mode as string)
+      || (item.mode === 'auto' && !policy?.autoRework) || !ids.length || new Set(ids).size !== ids.length
+      || ids.some(id => !tasks.some(t => t.id === id)) || !Array.isArray(item.prior) || item.prior.length !== ids.length) throw new Error('项目返工记录无效')
+    item.prior.forEach((prior, i) => {
+      const p = object(prior); schema(p, ['taskId', 'head', 'path', 'sessionId', 'error'], '返工前任务')
+      if (p.taskId !== ids[i] || (p.head !== undefined && !commit(p.head)) || (p.path !== undefined && !absolute(p.path))
+        || (p.sessionId !== undefined && !session(p.sessionId)) || (p.error !== undefined && !bounded(p.error, 2000))) throw new Error('返工前任务记录无效')
+    })
+  }
+  return v.reworks as WorkflowRework[]
+}
+function assistanceSessions(value: unknown, tasks: ProjectTask[], reviewer: string, history: unknown): string[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > PROJECT_WORKFLOW_LIMITS.assistance || !Array.isArray(history)) throw new Error('项目协助记录无效')
+  return value.map(row => {
+    const item = object(row); schema(item, ['at', 'taskId', 'helperId', 'question', 'answer', 'sessionId'], '项目协助记录')
+    const task = tasks.find(t => t.id === item.taskId)
+    if (!task || !workflowIdentifier(item.helperId) || [reviewer, task.roleId].includes(item.helperId) || !session(item.sessionId)
+      || !history.includes(item.sessionId) || !date(item.at) || !text(item.question, 1000) || !text(item.answer, 4000)) throw new Error('项目协助记录无效')
+    return item.sessionId
+  })
+}
 /** Persisted state is read as data. Runtime capabilities and Git ownership are rechecked before execution. */
 export function decodeProjectWorkflow(value: unknown): ProjectWorkflow {
   const v = object(value)
   schema(v, ['group', 'id', 'goal', 'state', 'handoff', 'createdAt', 'updatedAt', 'requestDigest', 'repository', 'rules', 'tasks', 'checks', 'results', 'reviewerId', 'maxParallel',
-    'skills', 'files', 'contextDigest', 'sessionHistory', 'plannerSessionId', 'plannerWorkspace', 'plannerReply', 'reviewSessionId', 'reviewWorkspace', 'reviewReply', 'review', 'integration', 'commit', 'conflicts', 'error', 'mergedAt', 'previousEvidence'], '项目流程记录')
+    'skills', 'files', 'contextDigest', 'sessionHistory', 'plannerSessionId', 'plannerWorkspace', 'plannerReply', 'reviewSessionId', 'reviewWorkspace', 'reviewReply', 'review', 'integration', 'commit', 'conflicts', 'error', 'mergedAt', 'previousEvidence', 'policy', 'usage', 'reworks', 'assistance'], '项目流程记录')
   if (v.state === 'managed') parseHandoff(v.handoff)
   else if (v.handoff !== undefined) throw new Error('非受管流程不能包含移交记录')
   if (!workflowIdentifier(v.id) || !text(v.goal, 6000) || !['draft', 'managed', ...WORKFLOW_ACTIVE, 'ready', 'merged', 'failed', 'cancelled', 'interrupted'].includes(v.state as string)
@@ -226,12 +260,16 @@ export function decodeProjectWorkflow(value: unknown): ProjectWorkflow {
   }
   for (const name of ['requestDigest', 'contextDigest']) if (v[name] !== undefined && !digest(v[name])) throw new Error('项目流程摘要无效')
   for (const name of ['plannerSessionId', 'reviewSessionId']) if (v[name] !== undefined && !session(v[name])) throw new Error('项目流程会话标识无效')
-  for (const name of ['plannerReply', 'reviewReply']) if (v[name] !== undefined && !bounded(v[name], 8192)) throw new Error('项目流程回复无效或过大')
+  const policy = v.policy === undefined ? undefined : parseWorkflowPolicy(v.policy)
+  const reviewLimit = policy?.strictEvidence ? PROJECT_WORKFLOW_LIMITS.reviewOutput : 8192
+  if ((v.plannerReply !== undefined && !bounded(v.plannerReply, 8192)) || (v.reviewReply !== undefined && !bounded(v.reviewReply, reviewLimit))) throw new Error('项目流程回复无效或过大')
   if (v.sessionHistory !== undefined && (!Array.isArray(v.sessionHistory) || v.sessionHistory.length > PROJECT_WORKFLOW_LIMITS.sessionHistory || v.sessionHistory.some(id => !session(id)) || new Set(v.sessionHistory).size !== v.sessionHistory.length)) throw new Error('项目历史会话标识无效')
   if ((v.error !== undefined && !bounded(v.error, 2000)) || (v.commit !== undefined && !commit(v.commit)) || (v.mergedAt !== undefined && !date(v.mergedAt))) throw new Error('项目流程执行信息无效')
   if (v.skills !== undefined && (!Array.isArray(v.skills) || v.skills.length > 4 || v.skills.some(s => typeof s !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/u.test(s)) || new Set(v.skills).size !== v.skills.length)) throw new Error('项目 Skill 列表无效')
   const files = v.files !== undefined ? fileList(v.files, 8, '项目参考文件', true) : undefined
   const conflicts = v.conflicts !== undefined ? fileList(v.conflicts, 10000, '项目冲突文件') : undefined
+  const usage = v.usage === undefined ? undefined : parseWorkflowUsage(v.usage)
+  const reworks = recoveryHistory(v, parsed, policy)
   const tasks = (v.tasks as unknown[]).map((value, i): ProjectTask => {
     const t = object(value); schema(t, ['preparation', 'repositoryId', 'id', 'title', 'instruction', 'dependsOn', 'capabilities', 'acceptanceCriteria', 'roleId', 'routingReason', 'assignment', 'state', 'sessionId', 'workspace', 'changes', 'reply', 'error'], '项目任务')
     if (!workflowIdentifier(t.roleId) || !text(t.routingReason, 2000) || !['pending', 'running', 'completed', 'failed', 'blocked', 'interrupted'].includes(t.state as string)
@@ -247,7 +285,7 @@ export function decodeProjectWorkflow(value: unknown): ProjectWorkflow {
       preparation = {method: time.method as WorkspaceTiming['method'], elapsedMs: Number(time.elapsedMs)}
     }
     const changes = t.changes !== undefined ? changesSnapshot(t.changes) : undefined
-    if (workspace && workspace.taskId !== `task-${parsed[i]!.id}` && !(workspace.taskId === `deps-${parsed[i]!.id}` && t.state !== 'completed')) throw new Error('任务工作区归属无效')
+    if (workspace && workspace.taskId !== taskWorkspaceId({ reworks }, parsed[i]!.id) && !(workspace.taskId === taskWorkspaceId({ reworks }, parsed[i]!.id, 'deps') && t.state !== 'completed')) throw new Error('任务工作区归属无效')
     if ((t.sessionId !== undefined && !workspace) || (changes && !workspace) || (t.state === 'completed' && (!changes || !workspace || changes.status.trim()))) throw new Error('任务缺少完整的工作区或改动证据')
     return { ...parsed[i]!, ...(preparation ? {preparation} : {}), roleId: t.roleId, routingReason: t.routingReason, state: t.state as ProjectTask['state'],
       ...(t.assignment !== undefined ? { assignment: t.assignment as 'auto' | 'manual' } : {}),
@@ -261,6 +299,8 @@ export function decodeProjectWorkflow(value: unknown): ProjectWorkflow {
     || (v.reviewSessionId !== undefined && !reviewWorkspace) || (v.review !== undefined && reviewWorkspace && reviewWorkspace.baseCommit !== v.commit)) throw new Error('规划或评审工作区证据无效')
   const workspaces = [plannerWorkspace, reviewWorkspace, integration, ...(group?.peers ?? []).map(peer => peer.integration), ...tasks.map(task => task.workspace)].filter((w): w is ProjectWorktree => !!w)
   if (new Set(workspaces.map(w => w.runId)).size > 1 || new Set(workspaces.map(w => normalized(w.path))).size !== workspaces.length) throw new Error('工作区归属不同流程或重复')
+  const integrationId = reworks?.length ? 'integration-r' + reworks.length : 'integration'
+  if ([integration, ...(group?.peers ?? []).map(p => p.integration)].some(w => w && w.taskId !== integrationId)) throw new Error('集成工作区与返工轮次不符')
   const candidate = group && candidateKey(group, repository, v.commit as string)
   const results = v.results.map(result => {
     const id = object(result).repositoryId
@@ -269,19 +309,25 @@ export function decodeProjectWorkflow(value: unknown): ProjectWorkflow {
   if (new Set(results.map(r => r.id)).size !== results.length) throw new Error('验收结果标识重复')
   let review: ProjectWorkflow['review']
   if (v.review !== undefined) {
-    const r = object(v.review); schema(r, ['candidate', 'verdict', 'summary', 'findings', 'commit', 'roleId'], '独立评审')
+    const r = object(v.review); schema(r, ['candidate', 'verdict', 'summary', 'findings', 'commit', 'roleId', 'criteria'], '独立评审')
     if (!['approved', 'changes_requested'].includes(r.verdict as string) || !text(r.summary, 4000) || !commit(r.commit) || r.commit !== v.commit
       || r.candidate !== candidate || !workflowIdentifier(r.roleId) || r.roleId !== v.reviewerId || !reviewWorkspace || !v.reviewSessionId) throw new Error('独立评审证据无效')
-    review = { ...(candidate ? {candidate} : {}), verdict: r.verdict as 'approved' | 'changes_requested', summary: r.summary, findings: stringList(r.findings, 20, 1000, '独立评审问题'), commit: r.commit, roleId: r.roleId }
+    const criteria = parseCriteria(r.criteria, tasks, results, !!policy?.strictEvidence)
+    if (r.verdict === 'approved' && criteria?.some(c => !c.passed)) throw new Error('评审通过与验收结果不一致')
+    review = { ...(criteria ? { criteria } : {}), ...(candidate ? {candidate} : {}), verdict: r.verdict as 'approved' | 'changes_requested', summary: r.summary, findings: stringList(r.findings, 20, 1000, '独立评审问题'), commit: r.commit, roleId: r.roleId }
   }
-  const sessions = [v.plannerSessionId, v.reviewSessionId, ...tasks.map(t => t.sessionId)].filter(s => s !== undefined)
+  const helperSessions = assistanceSessions(v.assistance, tasks, v.reviewerId, v.sessionHistory)
+  const previousSessions = reworks?.flatMap(item => item.prior.flatMap(row => row.sessionId ? [row.sessionId] : [])) ?? []
+  const history = new Set(Array.isArray(v.sessionHistory) ? v.sessionHistory : [])
+  if (previousSessions.some(id => !history.has(id))) throw new Error('返工前任务会话归属无效')
+  const sessions = [...previousSessions, ...helperSessions, v.plannerSessionId, v.reviewSessionId, ...tasks.map(t => t.sessionId)].filter(s => s !== undefined)
   if (new Set(sessions).size !== sessions.length) throw new Error('项目流程会话标识重复')
   if (v.previousEvidence !== undefined) {
     if (!Array.isArray(v.previousEvidence) || v.previousEvidence.length > PROJECT_WORKFLOW_LIMITS.previousEvidence) throw new Error('项目历史证据过多')
     for (const value of v.previousEvidence) {
       const old = object(value); schema(old, ['commit', 'peerCommits', 'results', 'review', 'reviewReply', 'error', 'savedAt'], '项目历史证据')
       if ((old.commit !== undefined && !commit(old.commit)) || !date(old.savedAt) || !Array.isArray(old.results) || old.results.length > checks.length
-        || (old.reviewReply !== undefined && !bounded(old.reviewReply, 8192)) || (old.error !== undefined && !bounded(old.error, 2000))) throw new Error('项目历史证据无效')
+        || (old.reviewReply !== undefined && !bounded(old.reviewReply, reviewLimit)) || (old.error !== undefined && !bounded(old.error, 2000))) throw new Error('项目历史证据无效')
       const heads = old.peerCommits
       if (group ? !Array.isArray(heads) || heads.length !== group.peers.length || heads.some(h => h !== null && !commit(h))
         : heads !== undefined) throw new Error('历史组合提交无效')
@@ -293,8 +339,10 @@ export function decodeProjectWorkflow(value: unknown): ProjectWorkflow {
       })
       if (new Set(priorResults.map(r => r.id)).size !== priorResults.length) throw new Error('项目历史验收结果重复')
       if (old.review !== undefined) {
-        const r = object(old.review); schema(r, ['candidate', 'verdict', 'summary', 'findings', 'commit', 'roleId'], '历史独立评审')
+        const r = object(old.review); schema(r, ['candidate', 'verdict', 'summary', 'findings', 'commit', 'roleId', 'criteria'], '历史独立评审')
         if (!['approved', 'changes_requested'].includes(r.verdict as string) || !text(r.summary, 4000) || !commit(r.commit) || r.commit !== old.commit || r.candidate !== priorCandidate || !workflowIdentifier(r.roleId)) throw new Error('历史独立评审无效')
+        const criteria = parseCriteria(r.criteria, tasks, priorResults, !!policy?.strictEvidence)
+        if (r.roleId !== v.reviewerId || (r.verdict === 'approved' && criteria?.some(c => !c.passed))) throw new Error('历史评审证据不一致')
         stringList(r.findings, 20, 1000, '历史独立评审问题')
       }
     }
@@ -306,6 +354,6 @@ export function decodeProjectWorkflow(value: unknown): ProjectWorkflow {
     || results.some(r => r.state !== 'passed' || r.exitCode !== 0) || !review || review.verdict !== 'approved' || review.findings.length
     || tasks.some(t => t.state !== 'completed' || t.roleId === v.reviewerId) || conflicts?.length || v.error)) throw new Error('项目通过状态缺少一致的测试和独立评审证据')
   if ((v.state === 'merged' && !v.mergedAt) || (v.mergedAt !== undefined && v.state !== 'merged')) throw new Error('项目合并时间与状态不一致')
-  return structuredClone({ ...v, repository, rules, tasks, checks, results, ...(group ? {group} : {}), ...(files ? { files } : {}), ...(conflicts ? { conflicts } : {}),
+  return structuredClone({ ...v, repository, rules, tasks, checks, results, ...(policy ? {policy} : {}), ...(usage ? {usage} : {}), ...(group ? {group} : {}), ...(files ? { files } : {}), ...(conflicts ? { conflicts } : {}),
     ...(plannerWorkspace ? { plannerWorkspace } : {}), ...(reviewWorkspace ? { reviewWorkspace } : {}), ...(integration ? { integration } : {}), ...(review ? { review } : {}) }) as unknown as ProjectWorkflow
 }

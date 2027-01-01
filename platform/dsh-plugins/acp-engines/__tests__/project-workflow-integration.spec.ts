@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -31,13 +31,18 @@ const tasks: ProjectTaskInput[] = [
   { id: 'alpha', title: 'Alpha', instruction: 'IMPLEMENT_ALPHA', dependsOn: [], capabilities: ['frontend'], acceptanceCriteria: ['alpha.txt exists'] },
   { id: 'beta', title: 'Beta', instruction: 'IMPLEMENT_BETA', dependsOn: [], capabilities: ['backend'], acceptanceCriteria: ['beta.txt exists'] },
 ]
-function fixture(options: { review?: string; failCheck?: boolean; suggest?: ProjectTaskInput[]; permission?: boolean; hold?: boolean; dependency?: boolean; conflict?: boolean; initialMode?: 'auto' | 'plan'; roleSkills?: boolean } = {}) {
+type FixturePrompt = { cwd: string; text: string; engine: string }
+function fixture(options: {
+  review?: string; failCheck?: boolean; suggest?: ProjectTaskInput[]; permission?: boolean; hold?: boolean; dependency?: boolean
+  conflict?: boolean; initialMode?: 'auto' | 'plan'; roleSkills?: boolean; expectParallel?: boolean
+  respond?: (prompt: FixturePrompt) => string | undefined
+} = {}) {
   const root = mkdtempSync(join(tmpdir(), 'lumo-project-flow-')), cwd = join(root, 'project')
   mkdirSync(cwd)
   git(cwd, 'init', '-b', 'main'); git(cwd, 'config', 'user.name', 'Workflow Test'); git(cwd, 'config', 'user.email', 'workflow@example.invalid')
   writeFileSync(join(cwd, 'AGENTS.md'), 'Use the exact shared rule: PROJECT_RULE_2026.')
   writeFileSync(join(cwd, 'README.md'), 'initial\n'); git(cwd, 'add', '.'); git(cwd, 'commit', '-m', 'initial')
-  const base = git(cwd, 'rev-parse', 'HEAD'), prompts: Array<{ cwd: string; text: string; engine: string }> = []
+  const base = git(cwd, 'rev-parse', 'HEAD'), prompts: FixturePrompt[] = []
   const asks = new SessionAskBroker(0), active = new Set<string>(), modeChanges: string[] = []; let peak = 0
   const registry = new EngineRegistry(['tool-a', 'tool-b', 'tool-c'].map(id => ({ id, label: id, protocol: 'acp' as const, provider: id, commands: [{ bin: '/bin/sh', args: [] }] })), new Set(), { isExecutable: () => true })
   const host = new EngineHost({ registry, asks, recoveryIndexPath: join(root, 'sessions.json'), connect: engine => {
@@ -49,10 +54,13 @@ function fixture(options: { review?: string; failCheck?: boolean; suggest?: Proj
     rpc.onNotification(ACP_METHODS.sessionCancel, () => unblock?.())
     rpc.onRequest(ACP_METHODS.sessionPrompt, async value => {
       const text = (value as { prompt: Array<{ text: string }> }).prompt.map(b => b.text ?? '').join('\n')
-      prompts.push({ cwd: currentCwd, text, engine: engine.definition.id })
+      const prompt = { cwd: currentCwd, text, engine: engine.definition.id }
+      prompts.push(prompt)
       expect(currentMode).toBe(options.initialMode === 'plan' ? 'plan' : 'default')
       let reply: string
-      if (text.includes('独立评审成员')) reply = options.review ?? JSON.stringify({ verdict: 'approved', summary: 'Checked actual files and command evidence', findings: [] })
+      const response = options.respond?.(prompt)
+      if (response !== undefined) reply = response
+      else if (text.includes('独立评审成员')) reply = options.review ?? JSON.stringify({ verdict: 'approved', summary: 'Checked actual files and command evidence', findings: [] })
       else if (text.includes('规划') && !text.includes('本任务：')) reply = JSON.stringify({ tasks: options.suggest ?? tasks })
       else {
         active.add(id); peak = Math.max(peak, active.size)
@@ -61,7 +69,10 @@ function fixture(options: { review?: string; failCheck?: boolean; suggest?: Proj
           if (permission.outcome.outcome === 'cancelled') { active.delete(id); return { stopReason: 'cancelled' } }
         }
         if (options.hold) { await new Promise<void>(r => { unblock = r }); active.delete(id); return { stopReason: 'cancelled' } }
-        await new Promise(r => setTimeout(r, 40))
+        // Wait for the second independent task to enter, even if Git takes more than 40 ms
+        // to prepare its checkout. A serialized runner still fails the concurrency check.
+        if (options.expectParallel) await wait(() => peak === 2, () => 'concurrent tasks: ' + peak)
+        else await new Promise(r => setTimeout(r, 40))
         const alpha = text.includes('本任务：Alpha')
         if (options.dependency && !alpha) expect(readFileSync(join(currentCwd, 'alpha.txt'), 'utf8')).toBe('alpha\n')
         writeFileSync(join(currentCwd, options.conflict ? 'README.md' : alpha ? 'alpha.txt' : 'beta.txt'), alpha ? 'alpha\n' : 'beta\n')
@@ -172,7 +183,7 @@ describe('project practice in real isolated repositories (model transport fixtur
     expect(f.prompts).toHaveLength(prompts)
   })
   it('runs independent tasks, real checks and separate review; only explicit merge changes the source checkout', async () => {
-    const f = fixture(); await f.prepare(); await f.action('run'); const run = await f.finish()
+    const f = fixture({ expectParallel: true }); await f.prepare(); await f.action('run'); const run = await f.finish()
     expect(run.error).toBeUndefined(); expect(run.state).toBe('ready'); expect(f.peak()).toBe(2)
     expect(run.tasks.map(t => t.roleId)).toEqual(['front', 'back'])
     expect(run.tasks.every(t => t.changes?.files.length === 1 && t.changes.head !== f.base)).toBe(true)
@@ -367,5 +378,289 @@ describe('project repository sets', { timeout: 60_000 }, () => {
     await f.prepare()
     await expect(f.action('run')).rejects.toThrow('缺少：api')
     expect(f.prompts).toHaveLength(0)
+  })
+})
+
+function strictReview(failed?: string) {
+  return JSON.stringify({
+    verdict: failed ? 'changes_requested' : 'approved',
+    summary: failed ? 'Missing edge case' : 'Checked both implementations',
+    findings: failed ? ['Cover edge case in ' + failed] : [],
+    criteria: tasks.map(({ id }) => ({
+      taskId: id, criterion: 1, passed: id !== failed, checkIds: ['files'],
+      evidence: id === failed ? 'Edge case missing in ' + id + '.txt' : id + '.txt verified by files',
+    })),
+  })
+}
+
+function singleTask(f: ReturnType<typeof fixture>) {
+  f.input.tasks = [structuredClone(tasks[0]!)]
+  f.input.checks = [{ id: 'files', command: process.execPath, args: ['-e', "require('node:fs').accessSync('alpha.txt')"] }]
+}
+
+describe('project workflow recovery and autonomous collaboration', { timeout: 120_000 }, () => {
+  it('repairs the selected task and its dependent from fresh inputs, keeping independent work and rejecting stale requests', async () => {
+    let revision = 0, reviews = 0
+    const f = fixture({ expectParallel: true, respond: ({ engine, cwd, text }) => {
+      if (engine === 'tool-c' && ++reviews === 1) return JSON.stringify({ verdict: 'changes_requested', summary: 'Update alpha', findings: ['Revise alpha'] })
+      if (text.includes('本任务：Alpha')) writeFileSync(join(cwd, 'revision.txt'), String(++revision))
+      if (text.includes('本任务：Gamma')) {
+        writeFileSync(join(cwd, 'observed.txt'), readFileSync(join(cwd, 'revision.txt')))
+        return 'Used upstream revision'
+      }
+    } })
+    f.input.tasks!.push({ ...tasks[0]!, id: 'gamma', title: 'Gamma', instruction: 'Read revision.txt', acceptanceCriteria: ['observed.txt mirrors revision.txt'], dependsOn: ['alpha'] })
+    f.input.checks!.push({ id: 'observed', command: process.execPath, args: ['-e', "const read=n=>require('node:fs').readFileSync(n+'.txt','utf8');if(read('observed')!==read('revision'))process.exit(3)"] })
+    await f.prepare(); await f.action('run')
+    const first = await f.finish()
+    expect(first.state, first.error).toBe('failed')
+    expect(first.review?.verdict).toBe('changes_requested')
+    expect(f.peak()).toBe(2)
+    const request = { action: 'repair', runId: first.id, expected: first.updatedAt, taskIds: ['alpha'], reason: 'Use the newest revision' }
+    const dispatch = (input: unknown) => f.rooms.workflow('room', input, scope)
+    await expect(dispatch({ ...request, expected: first.createdAt })).rejects.toThrow()
+    await expect(dispatch({ ...request, taskIds: ['missing'] })).rejects.toThrow()
+    await expect(dispatch({ ...request, reason: '  ' })).rejects.toThrow()
+    await expect(dispatch({ action: 'resume', runId: first.id, expected: first.updatedAt })).rejects.toThrow()
+    expect(f.current()).toEqual(first)
+    await dispatch(request)
+    const repaired = await f.finish()
+    expect(repaired.state, repaired.error).toBe('ready')
+    expect(repaired.reworks).toMatchObject([{ mode: 'repair', taskIds: ['alpha', 'gamma'], reason: request.reason }])
+    expect(repaired.reworks![0]!.prior).toContainEqual(expect.objectContaining({ taskId: 'alpha', head: first.tasks[0]!.changes!.head }))
+    expect(repaired.previousEvidence?.[0]).toMatchObject({ commit: first.commit, review: first.review, results: first.results })
+    expect(repaired.tasks[1]).toEqual(first.tasks[1])
+    expect(f.prompts.filter(p => p.engine === 'tool-b')).toHaveLength(1)
+    expect(repaired.tasks[0]!.workspace!.path).not.toBe(first.tasks[0]!.workspace!.path)
+    const spoofed = structuredClone(repaired)
+    spoofed.tasks[0]!.workspace = first.tasks[0]!.workspace!
+    expect(() => decodeProjectWorkflow(spoofed)).toThrow('任务工作区')
+    expect(readFileSync(join(repaired.integration!.path, 'observed.txt'), 'utf8')).toBe('2')
+    expect(readFileSync(join(first.integration!.path, 'observed.txt'), 'utf8')).toBe('1')
+    expect(repaired.results.map(r => r.commit)).toEqual([repaired.commit, repaired.commit])
+    expect(new RoleRoomStore(f.file).get('room')!.workflows![0]!.reworks).toEqual(repaired.reworks)
+    await expect(dispatch(request)).rejects.toThrow()
+    expect(git(f.cwd, 'rev-parse', 'HEAD')).toBe(f.base)
+  })
+
+  it('restores a mid-approval snapshot after restart and resumes only the interrupted dependency', async () => {
+    const options = { permission: true, dependency: true }, f = fixture(options)
+    await f.prepare(); await f.action('run')
+    const pending = () => f.asks.list(scope, { status: 'pending' })
+    await wait(() => pending().length === 1)
+    f.asks.answer(pending()[0]!.id, 'yes', scope)
+    await wait(() => f.current().tasks[0]!.state === 'completed' && pending().length === 1)
+    const snapshot = join(f.root, 'restart.json')
+    cpSync(f.file, snapshot)
+    cpSync(f.file + '.rooms', snapshot + '.rooms', { recursive: true })
+    f.rooms.stop('room', scope)
+    expect((await f.finish()).state).toBe('cancelled')
+    options.permission = false
+    const restored = new RoleRooms(f.host, new RoleRoomStore(snapshot))
+    cleanup.push(() => restored.dispose())
+    const view = () => restored.view('room', scope)
+    const interrupted = view().workflows![0]!
+    expect(interrupted.state).toBe('interrupted')
+    expect(interrupted.tasks.map(t => t.state)).toEqual(['completed', 'interrupted'])
+    expect(f.prompts).toHaveLength(2)
+    const request = { action: 'resume', runId: interrupted.id, expected: interrupted.updatedAt }
+    await restored.workflow('room', request, scope)
+    await wait(() => !view().busy)
+    const resumed = view().workflows![0]!
+    expect(resumed.state, resumed.error).toBe('ready')
+    expect(resumed.reworks).toMatchObject([{ mode: 'resume', taskIds: ['beta'] }])
+    expect(resumed.tasks[0]).toEqual(interrupted.tasks[0])
+    expect(resumed.sessionHistory).toContain(interrupted.tasks[1]!.sessionId)
+    expect(resumed.tasks[1]!.sessionId).not.toBe(interrupted.tasks[1]!.sessionId)
+    expect(f.prompts.map(p => p.engine)).toEqual(['tool-a', 'tool-b', 'tool-b', 'tool-c'])
+    await expect(restored.workflow('room', request, scope)).rejects.toThrow()
+    expect(git(f.cwd, 'rev-parse', 'HEAD')).toBe(f.base)
+  })
+
+  it.each([true, false])('bounds automatic rework to failed criteria and repeats checks and independent review (fixed=%s)', async fixed => {
+    let reviews = 0, attempts = 0
+    const f = fixture({ respond: ({ engine, cwd }) => {
+      if (engine === 'tool-c') return strictReview(++reviews > 1 && fixed ? undefined : 'beta')
+      if (engine === 'tool-b') writeFileSync(join(cwd, 'iteration.txt'), String(++attempts))
+    } })
+    f.input.policy = { strictEvidence: true, autoRework: true, maxReworks: 1 }
+    await f.prepare(); await f.action('run')
+    const run = await f.finish()
+    expect(run.state, run.error).toBe(fixed ? 'ready' : 'failed')
+    expect(run.reworks).toMatchObject([{ mode: 'auto', taskIds: ['beta'] }])
+    expect(f.prompts.filter(p => p.engine === 'tool-a')).toHaveLength(1)
+    expect(reviews).toBe(2); expect(attempts).toBe(2)
+    const prior = run.previousEvidence![0]!
+    expect(prior.review?.criteria?.[1]).toMatchObject({ taskId: 'beta', passed: false, checkIds: ['files'] })
+    expect(prior.commit).not.toBe(run.commit)
+    expect(prior.results[0]!.commit).toBe(prior.commit)
+    expect(run.results[0]!.commit).toBe(run.commit)
+    expect(run.review?.criteria?.[1]?.passed).toBe(fixed)
+    const tampered = structuredClone(run)
+    tampered.previousEvidence![0]!.review!.criteria![0]!.checkIds = ['nonexistent']
+    expect(() => decodeProjectWorkflow(tampered)).toThrow()
+    expect(new RoleRoomStore(f.file).get('room')!.workflows![0]!.previousEvidence).toEqual(run.previousEvidence)
+    expect(git(f.cwd, 'rev-parse', 'HEAD')).toBe(f.base)
+    if (fixed) {
+      await f.action('merge')
+      expect((await f.finish()).state).toBe('merged')
+      expect(readFileSync(join(f.cwd, 'iteration.txt'), 'utf8')).toBe('2')
+    } else {
+      await expect(f.action('merge')).rejects.toThrow()
+      await expect(f.rooms.workflow('room', { action: 'repair', runId: run.id, expected: run.updatedAt, taskIds: ['beta'], reason: 'Over budget' }, scope)).rejects.toThrow()
+      expect(f.prompts).toHaveLength(5)
+    }
+  })
+
+  it('rejects approval without strict evidence and never guesses which task to retry', async () => {
+    const f = fixture()
+    f.input.policy = { strictEvidence: true, autoRework: true, maxReworks: 1 }
+    await f.prepare(); await f.action('run')
+    const run = await f.finish()
+    expect(run.state).toBe('failed')
+    expect(run.results).toMatchObject([{ state: 'passed' }])
+    expect(run.reviewReply).toContain('approved')
+    expect(run.review).toBeUndefined()
+    expect(run.reworks ?? []).toHaveLength(0)
+    expect(f.prompts).toHaveLength(3)
+    await expect(f.action('merge')).rejects.toThrow()
+  })
+
+  it('retains the original cross-repository receipts and rebuilds only the explicitly selected peer task', async () => {
+    const f = pairedFixture()
+    const marker = join(f.root, 'allow-api')
+    f.input.checks![0]!.args[1] += ";require('node:fs').accessSync(" + JSON.stringify(marker) + ")"
+    await f.prepare(); await f.action('run')
+    const first = await f.finish()
+    expect(first.state).toBe('failed')
+    expect(first.results[0]).toMatchObject({ id: 'api-unit', state: 'failed' })
+    writeFileSync(marker, 'ready')
+    await f.rooms.workflow('room', { action: 'repair', runId: first.id, expected: first.updatedAt, taskIds: ['beta'], reason: 'Rebuild API' }, scope)
+    const repaired = await f.finish()
+    expect(repaired.state, repaired.error).toBe('ready')
+    expect(repaired.tasks[0]).toEqual(first.tasks[0])
+    expect(repaired.tasks[1]!.workspace!.path).not.toBe(first.tasks[1]!.workspace!.path)
+    expect(repaired.previousEvidence![0]).toMatchObject({ peerCommits: [first.group!.peers[0]!.commit], commit: first.commit, results: first.results })
+    expect(repaired.results.map(r => r.commit)).toEqual([repaired.group!.peers[0]!.commit, repaired.commit])
+    expect(repaired.results.every(r => r.candidate === repaired.review?.candidate)).toBe(true)
+    expect(git(f.api, 'rev-parse', 'HEAD')).toBe(f.apiBase)
+    expect(git(f.cwd, 'rev-parse', 'HEAD')).toBe(f.base)
+  })
+
+  it('routes one help request to an isolated peer and returns the answer to the original implementer', async () => {
+    let requests = 0
+    const question = 'Which file is required?', answer = 'Answer from peer: alpha.txt'
+    const f = fixture({ respond: ({ engine, cwd }) => {
+      if (engine === 'tool-a') {
+        if (++requests === 1) return JSON.stringify({ help: { roleId: 'back', question } })
+        writeFileSync(join(cwd, 'alpha.txt'), 'alpha\n')
+        return 'Implemented after consulting backend'
+      }
+      if (engine === 'tool-b') return answer
+    } })
+    singleTask(f)
+    await f.prepare(); await f.action('run')
+    const run = await f.finish()
+    expect(run.state, run.error).toBe('ready')
+    expect(f.prompts.map(p => p.engine)).toEqual(['tool-a', 'tool-b', 'tool-a', 'tool-c'])
+    expect(f.prompts[1]!.text).toContain(question)
+    expect(f.prompts[1]!.cwd).not.toBe(f.prompts[0]!.cwd)
+    expect(f.prompts[2]!.cwd).toBe(f.prompts[0]!.cwd)
+    expect(f.prompts[2]!.text).toContain(answer)
+    expect(run.assistance).toMatchObject([{ taskId: 'alpha', helperId: 'back', question, answer }])
+    expect(run.sessionHistory).toContain(run.assistance![0]!.sessionId)
+    expect(run.usage?.turns).toBe(4)
+    expect(new RoleRoomStore(f.file).get('room')!.workflows![0]!.assistance).toEqual(run.assistance)
+    expect(() => decodeProjectWorkflow({ ...run, assistance: [{ ...run.assistance![0], helperId: run.reviewerId }] })).toThrow()
+    expect(git(f.cwd, 'rev-parse', 'HEAD')).toBe(f.base)
+  })
+
+  it('fails a request to the independent reviewer before dispatch, then resumes the failed task in a fresh workspace', async () => {
+    let first = true
+    const f = fixture({ respond: ({ engine }) => {
+      if (engine === 'tool-a' && first) {
+        first = false
+        return JSON.stringify({ help: { roleId: 'reviewer', question: 'Do the implementation for me?' } })
+      }
+    } })
+    singleTask(f)
+    await f.prepare(); await f.action('run')
+    const failed = await f.finish()
+    expect(failed.state).toBe('failed')
+    expect(failed.tasks[0]!.state).toBe('failed')
+    expect(f.prompts).toHaveLength(1)
+    await f.rooms.workflow('room', { action: 'resume', runId: failed.id, expected: failed.updatedAt }, scope)
+    const resumed = await f.finish()
+    expect(resumed.state, resumed.error).toBe('ready')
+    expect(resumed.tasks[0]!.workspace!.path).not.toBe(failed.tasks[0]!.workspace!.path)
+    expect(f.prompts.map(p => p.engine)).toEqual(['tool-a', 'tool-a', 'tool-c'])
+    expect(git(f.cwd, 'rev-parse', 'HEAD')).toBe(f.base)
+  })
+})
+
+describe('workflow checkpoints and evidence boundaries', { timeout: 60_000 }, () => {
+  it('keeps all configured check receipts and blocks a repair if a retained checkout became dirty', async () => {
+    const f = fixture({ failCheck: true })
+    f.input.checks!.push({ id: 'other', command: process.execPath, args: ['-e', 'process.exit(0)'] })
+    await f.prepare(); await f.action('run')
+    const first = await f.finish()
+    expect(first.results.map(r => [r.id, r.state])).toEqual([['files', 'failed'], ['other', 'passed']])
+    expect(first.review).toBeUndefined()
+    const path = join(first.tasks[0]!.workspace!.path, 'pending.txt')
+    writeFileSync(path, 'leave me')
+    const request = { action: 'repair', runId: first.id, expected: first.updatedAt, taskIds: ['beta'], reason: 'fix beta' }
+    await f.rooms.workflow('room', request, scope)
+    const stored = new RoleRoomStore(f.file).get('room')!.workflows![0]!
+    expect(stored.updatedAt).not.toBe(request.expected)
+    const second = await f.finish()
+    expect(second.error).toMatch(/未提交/)
+    expect(second.results).toEqual(first.results)
+    expect(second.reworks).toBeUndefined()
+    expect(readFileSync(path, 'utf8')).toBe('leave me')
+    await expect(f.rooms.workflow('room', request, scope)).rejects.toThrow(/变化/)
+    expect(f.prompts).toHaveLength(2)
+  })
+
+  it('restores interrupted planning as an editable draft and clears the policy without resending a prompt', async () => {
+    const f = fixture()
+    f.input.policy = { maxTokens: 120, strictEvidence: true }
+    await f.prepare()
+    const saved = f.store.get('room')!
+    saved.workflows![0]!.state = 'planning'
+    f.store.put(saved)
+    const restored = new RoleRooms(f.host, new RoleRoomStore(f.file))
+    cleanup.push(() => restored.dispose())
+    const run = restored.view('room', scope).workflows![0]!
+    expect(run.state).toBe('draft')
+    expect(run.tasks.every(t => t.state === 'pending')).toBe(true)
+    const updated = await restored.workflow('room', { action: 'update', runId: run.id, policy: {} }, scope)
+    expect(updated.workflows![0]!.policy).toBeUndefined()
+    expect(f.prompts).toHaveLength(0)
+  })
+
+  it('parses a complete structured review beyond the compatible record preview', async () => {
+    const criteria = [{ taskId: 'alpha', criterion: 1, passed: true, evidence: 'alpha.txt verified', checkIds: ['files'] }]
+    const review = '{' + ' '.repeat(8300) + JSON.stringify({ verdict: 'approved', summary: 'Verified', findings: [], criteria }).slice(1)
+    const f = fixture({ review })
+    singleTask(f)
+    await f.prepare(); await f.action('run')
+    const run = await f.finish()
+    expect(run.state, run.error).toBe('ready')
+    expect(run.reviewReply!.length).toBeLessThanOrEqual(8192)
+    expect(run.reviewReply).toContain('截断')
+    expect(run.review!.criteria).toEqual(criteria)
+    expect(new RoleRoomStore(f.file).get('room')!.workflows![0]!.review).toEqual(run.review)
+  })
+
+  it('retains an ambiguous reviewer response without certifying a contradictory approval', async () => {
+    const f = fixture({ review: JSON.stringify({ verdict: 'approved', summary: 'Approved', findings: ['fix blocking issue'] }) })
+    singleTask(f)
+    await f.prepare(); await f.action('run')
+    const failed = await f.finish()
+    expect(failed.state).toBe('failed')
+    expect(failed.reviewReply).toContain('fix blocking issue')
+    expect(failed.review).toBeUndefined()
+    expect(failed.error).toMatch(/不一致/)
+    await expect(f.action('merge')).rejects.toThrow()
   })
 })

@@ -9,6 +9,19 @@ import (
 	"github.com/lumo-harness/platform/governance/internal/store"
 )
 
+func (s *Server) registerDesktopRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /v1/desktop-nodes", s.listDesktopNodes)
+	mux.HandleFunc("POST /v1/desktop-handoffs", s.desktopHandoffs)
+	mux.HandleFunc("POST /v1/desktop-nodes", s.registerDesktopNode)
+	mux.HandleFunc("POST /v1/desktop-nodes/{nodeID}/heartbeat", s.heartbeatDesktopNode)
+	mux.HandleFunc("PUT /v1/desktop-nodes/{nodeID}/state", s.setDesktopNodeState)
+	mux.HandleFunc("GET /v1/desktop-nodes/{nodeID}/device", s.deviceStatus)
+	mux.HandleFunc("PUT /v1/desktop-nodes/{nodeID}/device/policy", s.devicePolicy)
+	mux.HandleFunc("POST /v1/desktop-nodes/{nodeID}/device/enrollment", s.deviceEnrollment)
+	mux.HandleFunc("GET /v1/desktop-nodes/{nodeID}/device/commands", s.deviceCommands)
+	mux.HandleFunc("POST /v1/desktop-nodes/{nodeID}/device/commands", s.deviceCommand)
+}
+
 func (s *Server) desktopHandoffs(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.requireCluster(w) {

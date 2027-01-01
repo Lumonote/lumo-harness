@@ -658,7 +658,7 @@ single 环境不能直接照抄下面的集群恢复命令。
 
 以下示例备份常规单例部署，目标目录必须尚不存在。集群请将两处 `standalone` 改成 `cluster` 并导出实际的 `LUMO_CLUSTER_TOPOLOGY`。
 
-> **2.0.1 已知限制**　备份清单会记录 `runtime-images.txt`，当前 `verify-backup` 不接受该文件名。遇到拒绝时暂停升级和替换恢复，保留完整备份与错误信息，待校验器兼容后重新验证。不得删除文件或改写清单。见[升级前检查](../../docs/release-rollback.md#升级前)。
+> **备份兼容性**　v2.1.0 已支持 `runtime-images.txt`。若 v2.0.1 校验器拒绝此文件，用新版工具复核原备份，保留所有清单条目和校验和。见[升级前检查](../../docs/release-rollback.md#升级前)。
 
 ```sh
 export COMPOSE_PROJECT_NAME=lumo-platform

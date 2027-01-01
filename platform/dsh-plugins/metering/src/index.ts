@@ -12,7 +12,7 @@ import type {} from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-token-meter'
 import { Context } from '@deepseek-ai/cordis'
 
-import { routeNative, type NativeModelRoute, type NativeDeployment } from './native-routing.ts'
+import { nativeScore, routeNative, type NativeModelRoute, type NativeDeployment } from './native-routing.ts'
 import { PgMeteringSeam } from './pg-meter.ts'
 import type { MeterContext, MeterRecord } from '../../../shared/seam-contracts/metering.ts'
 import { SessionMeterRegistry } from '../../../shared/seam-contracts/meter-attribution.ts'
@@ -151,13 +151,15 @@ export function apply(ctx: Context, config: MeteringConfig): void {
         await authority.assertCurrent()
         if (!attribution) throw new Error('metering: native routing requires current trusted Session authority')
         yield* routeNative(options, routing, config.tenantId ?? '', attribution?.modelRoutes,
-          id => meter.nativeAvailable(`${config.tenantId}:${id}`),
+          (id, billingModel) => meter.nativeAvailable(`${config.tenantId}:${id}`, billingModel),
           (id, failed, latencyMs) => meter.nativeOutcome(`${config.tenantId}:${id}`, failed, latencyMs),
           (routed, deployment) => { routedCalls.set(routed, { deployment, logicalModel: options.model, authority }); return runtime.stream(routed) },
-          async (deployment, policy) => {
-            if (policy === 'latency') return meter.nativeLatency(`${config.tenantId}:${deployment.id}`)
+          async (deployment, policy, input, output) => {
+            const id = `${config.tenantId}:${deployment.id}`
+            if (policy === 'latency' || policy === 'quality') return nativeScore(policy, 0, await meter.nativeStats(id))
             const quote = await meter.quoteModel(deployment)
-            return Math.max(quote.inputPerMtok, quote.outputPerMtok)
+            const rate = (quote.inputPerMtok * input + quote.outputPerMtok * output) / (input + output)
+            return policy === 'price' ? rate : nativeScore(policy, rate, await meter.nativeStats(id))
           })
       })()
     }

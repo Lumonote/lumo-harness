@@ -41,11 +41,13 @@ it('uses the maintained Codex adapter and resolves old managed Windows installs'
 it.skipIf(process.platform === 'win32').each(['close', 'parent-exit'] as const)('reaps a resistant native descendant after %s', async mode => {
   const dir = mkdtempSync(join(tmpdir(), 'lumo-stdio-tree-')), marker = join(dir, 'writes'), pidFile = join(dir, 'child-pid')
   const descendant = `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));process.on('SIGTERM',()=>{});setInterval(()=>require('node:fs').appendFileSync(${JSON.stringify(marker)},'.'),20)`
-  const launcher = `require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(descendant)}],{stdio:'inherit'});${mode === 'parent-exit' ? 'setTimeout(()=>process.exit(0),150)' : 'setInterval(()=>{},100)'}`
+  // The descendant must start writing before its parent exits, even on a busy worker.
+  const exitWhenReady = `setInterval(()=>{if(require('node:fs').existsSync(${JSON.stringify(marker)}))process.exit(0)},20)`
+  const launcher = `require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(descendant)}],{stdio:'inherit'});${mode === 'parent-exit' ? exitWhenReady : 'setInterval(()=>{},100)'}`
   const transport = spawnStdioTransport({ bin: process.execPath, args: ['-e', launcher], cwd: dir, env: { ...process.env } as Record<string, string> })
   let childPid: number | undefined
   try {
-    await vi.waitFor(() => { expect(statSync(marker).size).toBeGreaterThan(0) }); childPid = Number(readFileSync(pidFile, 'utf8'))
+    await vi.waitFor(() => { expect(statSync(marker).size).toBeGreaterThan(0) }, { timeout: 3000 }); childPid = Number(readFileSync(pidFile, 'utf8'))
     if (mode === 'close') transport.close()
     await vi.waitFor(() => expect(() => process.kill(childPid!, 0)).toThrow(), { timeout: 5000, interval: 50 })
     const size = statSync(marker).size; await delay(80); expect(statSync(marker).size).toBe(size)

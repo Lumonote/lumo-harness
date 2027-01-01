@@ -16,7 +16,10 @@ function generate(format: string, mode = ''): Buffer {
 import io, json, sys, zipfile
 format, mode = sys.argv[1:]
 if format == 'pdf':
-    import fitz
+    try:
+        import pymupdf as fitz
+    except ModuleNotFoundError:
+        import fitz
     doc = fitz.open()
     for i in range(101 if mode == 'many' else 1):
         page = doc.new_page()
@@ -65,7 +68,7 @@ sys.stdout.buffer.write(out.getvalue())
   if (result.error || result.status !== 0) throw result.error ?? new Error(result.stderr.toString())
   return result.stdout
 }
-const pdfAvailable = spawnSync(python, ['-I', '-c', 'import fitz'], { timeout: 5000 }).status === 0
+const pdfAvailable = spawnSync(python, ['-I', '-c', 'try: import pymupdf\nexcept ModuleNotFoundError: import fitz'], { timeout: 5000 }).status === 0
 const officeLibrariesAvailable = spawnSync(python, ['-I', '-c', 'import openpyxl, pptx'], { timeout: 5000 }).status === 0
 
 function exportedOffice(format: 'xlsx' | 'pptx'): Buffer {

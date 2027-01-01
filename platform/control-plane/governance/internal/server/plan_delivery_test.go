@@ -60,7 +60,7 @@ func TestProjectPlanDeliveryProjection(t *testing.T) {
 	if w = collaborationRequest(h, "GET", url+"&events=1", "u1", ""); w.Code != 400 {
 		t.Fatal(w.Code, w.Body)
 	}
-	if got := read("u1"); len(got) != 1 || got[0].Run == "" || got[0].Gate != "" {
+	if got := read("u1"); len(got) != 1 || got[0].Run == "" || got[0].Gate != "" || got[0].Costs == nil || got[0].Costs.Available {
 		t.Fatal(got, collaborationRequest(h, "GET", path+"?id="+created.ID, "u1", "").Body)
 	}
 	exec(`CREATE TABLE usage_ledger(realm text, project_id text, session_ref text, cost_usd numeric);
@@ -76,6 +76,11 @@ func TestProjectPlanDeliveryProjection(t *testing.T) {
 	}
 	if b := checkCosts(); b.Cost == nil || *b.Cost != 0.5 || b.RunCost == nil || *b.RunCost != 0.5 || b.RetryCost != nil || b.FailedCost != nil {
 		t.Fatalf("first run costs %+v", b)
+	}
+	if got := read("u1"); len(got) != 1 || got[0].Costs == nil || !got[0].Costs.Available || got[0].Costs.USD == nil ||
+		*got[0].Costs.USD != 0.5 || len(got[0].Costs.Runs) != 1 || got[0].Costs.Runs[0].Run != got[0].Run ||
+		got[0].Costs.Runs[0].Source != "session" || got[0].Costs.Runs[0].Tokens != nil {
+		t.Fatalf("delivery costs %+v", got)
 	}
 	exec(`UPDATE governance_delegation_tasks SET business_state='DONE',state='COMPLETED';
  UPDATE governance_task_runs SET state='COMPLETED';
@@ -114,7 +119,7 @@ func TestProjectPlanDeliveryProjection(t *testing.T) {
 			t.Fatal(w.Code, w.Body)
 		}
 		visible := page.Plans[0]
-		if user == "u1" && (len(visible.Items) != 1 || visible.Titles["A"] != "Report" || visible.Limited) ||
+		if user == "u1" && (len(visible.Items) != 1 || visible.Items[0].Costs != nil || visible.Titles["A"] != "Report" || visible.Limited) ||
 			user == "u2" && (len(visible.Items) != 0 || len(visible.Titles) != 0 || !visible.Limited) {
 			t.Fatal(w.Body)
 		}

@@ -11,6 +11,12 @@ import type { SessionSummary } from '../src/engine-host.ts'
 import type { StoredEvent } from '../src/conversation-store.ts'
 
 const scope = { realm: 'benchmark', userId: 'benchmark', projectId: 'benchmark' }
+const firstLookup = (operation: () => unknown[]) => {
+  const start = performance.now(), rows = operation()
+  const elapsed = performance.now() - start
+  expect(rows).toHaveLength(1)
+  return +elapsed.toFixed(2)
+}
 const time = (operation: () => unknown, samples = 7) => {
   operation()
   const results = Array.from({ length: samples }, () => { const start = performance.now(); operation(); return performance.now() - start }).sort((a, b) => a - b)
@@ -36,6 +42,7 @@ it.skipIf(process.env.LUMO_RUN_SCALE_REVIEW !== '1')('measures fixed large-topic
     const samples = {
       roomSummaryIndex: time(() => store.summaries(scope, { includeArchived: true }), 25),
       roomFullBodies: time(() => store.list()),
+      roomFirstSearchMs: firstLookup(() => store.summaries(scope, { includeArchived: true, q: 'NEEDLE-01' })),
       roomFullTextSearch: time(() => store.summaries(scope, { includeArchived: true, q: 'NEEDLE-0199' })),
     }
     const ids: string[] = []
@@ -46,13 +53,15 @@ it.skipIf(process.env.LUMO_RUN_SCALE_REVIEW !== '1')('measures fixed large-topic
         text: `${'saved output '.repeat(16)}${index === 199 && n === 1199 ? ' NEEDLE-0199' : ''}`, at: now } }))
       journal.append(session, events)
     }
-    const historyPage = time(() => journal.page(ids[199]!, undefined, 200), 25), historySearch = time(() => journal.list(scope, 'NEEDLE-0199'))
+    const historyPage = time(() => journal.page(ids[199]!, undefined, 200), 25)
+    const historyFirstSearchMs = firstLookup(() => journal.list(scope, 'NEEDLE-01'))
+    const historySearch = time(() => journal.list(scope, 'NEEDLE-0199'))
     expect(store.summaries(scope, { includeArchived: true, q: 'NEEDLE-0199' })).toHaveLength(1)
     expect(journal.list(scope, 'NEEDLE-0199')).toHaveLength(1)
     expect(journal.page(ids[199]!, undefined, 200)?.events).toHaveLength(200)
     const report = { environment: { node: process.version, platform: process.platform, arch: process.arch },
       fixture: { rooms: 200, turnsPerRoom: 24, roles: 3, roomBytes, conversations: 200, eventsPerConversation: 1200, totalEvents: 240000 },
-      measurements: { ...samples, historyPage200: historyPage, historyFullTextSearch: historySearch },
+      measurements: { ...samples, historyPage200: historyPage, historyFirstSearchMs, historyFullTextSearch: historySearch },
       payload: { fullRoomBytes: Buffer.byteLength(JSON.stringify(last)), currentTurnBytes: Buffer.byteLength(JSON.stringify(last.turns.at(-1))) },
       budgetsMs: { roomSummaryP95: 16, historyPageP95: 20, historySearchP95: 250, roomSearchP95: 250 },
       observedBudgetPass: { summaries: samples.roomSummaryIndex.p95Ms <= 16, historyPage: historyPage.p95Ms <= 20, historySearch: historySearch.p95Ms <= 250, roomSearch: samples.roomFullTextSearch.p95Ms <= 250 },

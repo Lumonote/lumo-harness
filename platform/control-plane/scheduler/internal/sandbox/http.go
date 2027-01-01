@@ -94,6 +94,9 @@ func Handler(manager sandboxManager, token string, audit *slog.Logger) http.Hand
 		// request, output or runtime error, even on a failed operation.
 		id = req.ID
 		log = log.With("operation", req.Action, "event", req.Event, "profile", req.Profile, "handoff_id", req.HandoffID)
+		if req.AutoSnapshot {
+			log = log.With("auto_snapshot", true)
+		}
 		log.Info("sandbox.start", "sandbox_id", id)
 		if manager == nil {
 			reject(sandboxError(ErrRuntime))
@@ -119,7 +122,7 @@ func Handler(manager sandboxManager, token string, audit *slog.Logger) http.Hand
 		}
 		body, err := json.Marshal(out)
 		limit := maxResponseBytes
-		if req.Action == "export_zip" {
+		if req.Action == "export_zip" || req.Action == "list_snapshots" {
 			limit = maxTransferBytes
 		}
 		if err != nil || len(body) > limit {
@@ -176,7 +179,8 @@ func decodeRequest(r io.Reader) (Request, error) {
 	}
 	fields := map[string]any{
 		"action": &req.Action, "id": &req.ID, "profile": &req.Profile,
-		"handoff_id": &req.HandoffID, "code": &req.Code, "confirmed": &req.Confirmed,
+		"auto_snapshot": &req.AutoSnapshot,
+		"handoff_id":    &req.HandoffID, "code": &req.Code, "confirmed": &req.Confirmed,
 		"filename": &req.Filename, "text": &req.Text,
 		"event": &req.Event, "x": &req.X, "y": &req.Y, "archive": &req.Archive, "snapshot": &req.Snapshot,
 	}
@@ -226,6 +230,9 @@ func decodeRequest(r io.Reader) (Request, error) {
 	}
 	if len(body) > maxRequestBytes && req.Action != "import_zip" {
 		return req, &http.MaxBytesError{Limit: maxRequestBytes}
+	}
+	if _, absent := fields["auto_snapshot"]; !absent && req.Action != "create" && req.Action != "restore" {
+		return req, ErrInvalid
 	}
 	_, xMissing := fields["x"]
 	_, yMissing := fields["y"]

@@ -53,7 +53,7 @@ node platform/tools/release-rollback.mjs verify-previous "$manifest" "$PREVIOUS_
 
 在维护窗口先暂停外部写入和派单，等待在途投递结束。下面的命令适用于使用内置 PostgreSQL 的 Compose 单例或 compact/full 集群。先按[备份与迁移](../platform/deploy/README.md#一键备份与迁移)核对环境变量和备份范围。脚本会暂停本项目除 PostgreSQL 外的运行容器，结束时尝试重启。保留维护状态，避免旧进程再次接单。外置数据库、Kubernetes 持久卷和外部对象存储按目标环境的恢复方案另行备份和验收。
 
-> **2.0.1 的备份校验限制**　[`backup.sh`](../platform/deploy/backup.sh) 会在清单中登记 `runtime-images.txt`，而 [`verify-backup`](../platform/tools/release-rollback.mjs) 仅接受 `postgres.sql.zst` 和匹配文件名规则的 `*.tar.zst`。若因该条目被拒绝，请保留整套备份、清单和报错，暂停升级，待校验器与备份格式兼容后复核。不要删除条目、重写校验和或跳过校验。
+> **v2.0.1 备份兼容性**　使用 v2.1.0 或更高版本的 [校验器](../platform/tools/release-rollback.mjs) 直接核对原备份。它接受 [备份脚本](../platform/deploy/backup.sh) 生成的 `runtime-images.txt`，要求类型为 `runtime-images`，并验证大小和摘要。早期未记录镜像清单的 v1 备份也可校验。遇到失败请保留整套备份、清单和报错并暂停升级。
 
 ```bash
 bash platform/deploy/backup.sh "$SHAPE" "$BACKUP_DIR"

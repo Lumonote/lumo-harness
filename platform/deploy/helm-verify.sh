@@ -190,6 +190,18 @@ if render_ok "base profile" "$default_render"; then
   fi
 fi
 
+retention_render="$report_dir/handoff-retention.yaml"
+if render_ok "handoff retention" "$retention_render" -f "$cluster_profile" --set governance.desktopHandoffRetentionDays=30; then
+  if [[ "$(workloads_with_env_value "$retention_render" LUMO_DESKTOP_HANDOFF_RETENTION_DAYS 30)" == "lumo-platform-governance" &&
+        "$(workloads_with_env_value "$default_render" LUMO_DESKTOP_HANDOFF_RETENTION_DAYS 0)" == "lumo-platform-governance" ]]; then
+    pass "handoff cleanup is opt-in and reaches only governance"
+  else
+    fail "unexpected handoff retention default or workload"
+  fi
+fi
+render_rejected "out-of-range handoff retention" --set governance.desktopHandoffRetentionDays=3651
+render_rejected "negative handoff retention" --set governance.desktopHandoffRetentionDays=-1
+
 remote_computer_workloads=$(printf '%s\n' 'lumo-platform-flows' 'lumo-platform-governance')
 for profile in base cluster; do
   flags=(-f "$chart_dir/values.yaml")

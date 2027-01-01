@@ -5,6 +5,7 @@ import { deliveryExport, deliveryReport, fileLabel, readDelivery, retrospectiveD
 import { checkLabels, verificationLabels, type CandidateVerification } from './delivery-checks.ts'
 import { money, type Actor, type Plan, type PlanRow } from './project-plan.ts'
 import { onRuntimeStatus, runtimeStatus } from './runtime-status.ts'
+import { PlanCostAnalysis } from './plan-cost-analysis.tsx'
 import './plan-delivery.css'
 
 interface Props {
@@ -126,6 +127,7 @@ function DeliverySummary({ report, inspect }: { report: DeliveryReport; inspect:
         <div className="pm-actions">{c.nodes.map(n => <button type="button" key={n} onClick={() => inspect(n)}>查看 {n}</button>)}</div>
       </div>)}
     </section> : null}
+    <PlanCostAnalysis costs={report.costs} inspect={inspect} />
     <details className="pm-delivery-review">
       <summary><ActivityIcon size={18}/><span>里程碑费用与复盘</span><small>{report.milestones.length} 组</small><DownIcon size={16}/></summary>
       <div className="pm-dlv-columns">
@@ -208,7 +210,7 @@ function DeliveryList({ report, inspect, refreshing, refresh }: { report: Delive
               </div>
               {row.b.cost !== undefined && <>
                 <small>当前运行 {money(row.b.run_cost)} · 追加运行合计 {money(row.b.retry_cost)} · 失败运行合计 {money(row.b.failed_cost)}</small>
-                <small>上述金额可能重叠。多次运行共用的会话只计入任务总额，跨任务的会话不计入。</small>
+                <small>上述金额可能重叠。共用会话缺少明确运行标记时，仅计入可确认的任务总额。</small>
               </>}
               <ol>{row.n.criteria.map((c, i) => <li key={i}>{c}</li>)}</ol>
               <ul className="pm-dlv-internal" aria-label="内部证据">

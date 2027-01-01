@@ -1,0 +1,37 @@
+.lumo-routing-sandbox {
+  box-sizing: border-box;
+  margin: auto;
+  padding: clamp(12px, 3vw, 22px);
+  width: min(760px, calc(100vw - 24px));
+  max-height: 90dvh;
+  background: var(--lumo-bg);
+  border: 1px solid var(--lumo-line);
+  border-radius: 14px;
+  overscroll-behavior: contain;
+}
+.lumo-routing-sandbox::backdrop { background: color-mix(in srgb, black 40%, transparent); }
+.lumo-routing-gpu {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--lumo-line);
+  border-radius: 10px;
+  background: var(--lumo-panel-raised);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.lumo-routing-gpu :is(header, footer) { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.lumo-routing-gpu :is(small, header span) { color: var(--lumo-muted); font-size: 12px; }
+.lumo-routing-gpu bdi { font-family: ui-monospace, monospace; }
+.lumo-routing-gpu button {
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--lumo-line);
+  background: var(--lumo-bg);
+  color: var(--lumo-ink);
+  cursor: pointer;
+  font: inherit;
+}
+.lumo-routing-gpu button:hover, .lumo-routing-gpu button:focus-visible { border-color: var(--lumo-mint); }

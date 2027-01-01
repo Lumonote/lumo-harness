@@ -361,11 +361,22 @@ func TestDeviceHandoffEnrollmentEnds(t *testing.T) {
 	check("a", completed, "completed")
 	check("a", unrelated, "accepted")
 
+	if _, err := s.pool.Exec(ctx, `UPDATE governance_device_connections SET certificate_pem='old-cert',
+		previous_certificate_serial='previous',renewal_replay_expires=now()+interval '5 minutes',task_runner_ready=true
+		WHERE realm='realm' AND node_id='c'`); err != nil {
+		t.Fatal(err)
+	}
 	_, err := s.RegisterDesktopNode(ctx, domain.DesktopNode{Realm: "realm", ID: "c", OwnerUserID: "employee", OS: "linux", Arch: "amd64", ClusterID: "cluster", DisplayName: "c", Capacity: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	check("a", unrelated, "failed")
+	var reset bool
+	err = s.pool.QueryRow(ctx, `SELECT certificate_pem='' AND previous_certificate_serial='' AND renewal_replay_expires IS NULL
+		AND NOT task_runner_ready AND public_key_hash='' FROM governance_device_connections WHERE realm='realm' AND node_id='c'`).Scan(&reset)
+	if err != nil || !reset {
+		t.Fatalf("registration retained stale device state: reset=%v err=%v", reset, err)
+	}
 	var count int
 	var leaked bool
 	err = s.pool.QueryRow(ctx, `SELECT count(*),bool_or(detail::text LIKE '%private-%')

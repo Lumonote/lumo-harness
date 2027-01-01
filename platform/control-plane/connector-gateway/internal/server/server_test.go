@@ -82,10 +82,12 @@ type fakeScripter struct {
 }
 
 type catalogRegistry struct {
-	visible   []domain.Connector
-	all       []domain.Connector
-	allCalls  int
-	enabledID string
+	visible        []domain.Connector
+	all            []domain.Connector
+	allCalls       int
+	enabledID      string
+	enabledVersion int
+	saved          *domain.Connector
 }
 
 func (r *catalogRegistry) Lookup(_ context.Context, _ domain.RealmID, _ string) (domain.Connector, error) {
@@ -98,10 +100,17 @@ func (r *catalogRegistry) ListAll(_ context.Context, _ domain.RealmID) ([]domain
 	r.allCalls++
 	return r.all, nil
 }
-func (r *catalogRegistry) Upsert(_ context.Context, _ domain.Connector) error          { return nil }
+func (r *catalogRegistry) Upsert(_ context.Context, c domain.Connector) error {
+	if err := registry.Validate(c); err != nil {
+		return fmt.Errorf("%w: %v", registry.ErrInvalidManifest, err)
+	}
+	r.saved = &c
+	return nil
+}
 func (r *catalogRegistry) Disable(_ context.Context, _ domain.RealmID, _ string) error { return nil }
-func (r *catalogRegistry) Enable(_ context.Context, _ domain.RealmID, id string) error {
+func (r *catalogRegistry) Enable(_ context.Context, _ domain.RealmID, id string, version int) error {
 	r.enabledID = id
+	r.enabledVersion = version
 	return nil
 }
 
@@ -201,7 +210,11 @@ func TestConnectorCatalogIncludesStoppedItemsOnlyForAdminsAndCanRestore(t *testi
 	h := server.New(server.Options{Auth: testAuth{}, Registry: reg}).Routes()
 
 	request := func(method, target, role string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(method, target, nil)
+		var body io.Reader
+		if method == http.MethodPost {
+			body = strings.NewReader(`{"expectedVersion":7}`)
+		}
+		r := httptest.NewRequest(method, target, body)
 		for key, value := range idHeaders() {
 			r.Header.Set(key, value)
 		}
@@ -249,9 +262,16 @@ func TestConnectorCatalogIncludesStoppedItemsOnlyForAdminsAndCanRestore(t *testi
 		t.Fatalf("admin catalog lost stopped state: %#v", allBody.Connectors)
 	}
 
-	if restored := request(http.MethodPost, "/connectors/stopped/enable", "admin"); restored.Code != http.StatusNoContent || reg.enabledID != "stopped" {
+	if restored := request(http.MethodPost, "/connectors/stopped/enable", "admin"); restored.Code != http.StatusNoContent || reg.enabledID != "stopped" || reg.enabledVersion != 7 {
 		t.Fatalf("restore = status %d id %q, want 204 and stopped", restored.Code, reg.enabledID)
 	}
+}
+
+func registerActive(ctx context.Context, reg registry.Registry, c domain.Connector) error {
+	if err := reg.Upsert(ctx, c); err != nil {
+		return err
+	}
+	return reg.Enable(ctx, c.Realm, c.ID, c.Version+1)
 }
 
 // setup 独立 schema（connector_audit/connectors 由各自 Init 建，
@@ -677,7 +697,7 @@ func TestInvokeMeters(t *testing.T) {
 	t.Cleanup(up.Close)
 
 	ts, pool, reg := setup(t, up.URL, domain.WebEgress{AllowPrivateNetwork: true, RedactResponse: true}, ratelimit.New(&fakeScripter{allow: 99}))
-	err := reg.Upsert(context.Background(), domain.Connector{
+	err := registerActive(context.Background(), reg, domain.Connector{
 		ID: "c1", Realm: "r1", Name: "测试连接器", Protocol: domain.ProtocolREST,
 		BaseURL: up.URL,
 		Auth:    domain.Auth{Kind: domain.AuthNone},
@@ -741,7 +761,7 @@ func TestHighSensitivityInvokeRequiresOneTimeBoundApproval(t *testing.T) {
 	t.Cleanup(up.Close)
 
 	ts, _, reg := setup(t, up.URL, domain.WebEgress{AllowPrivateNetwork: true, RedactResponse: true}, ratelimit.New(&fakeScripter{allow: 99}))
-	if err := reg.Upsert(context.Background(), domain.Connector{
+	if err := registerActive(context.Background(), reg, domain.Connector{
 		ID: "billing", Realm: "r1", Name: "账单连接器", Protocol: domain.ProtocolREST, BaseURL: up.URL,
 		Auth: domain.Auth{Kind: domain.AuthNone}, Roles: []string{"operator"}, Enabled: true,
 		// 上游是 httptest（明文 http + 环回地址），必须显式声明允许内网：

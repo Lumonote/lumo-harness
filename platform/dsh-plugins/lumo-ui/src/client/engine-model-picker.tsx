@@ -13,16 +13,18 @@ export function ModelCatalogNotice() {
 interface ModelCatalog { models: SessionModels | null; identity: SessionIdentity; configModel?: ToolConfigModelLike }
 
 /** Model catalogs belong to a tool, workspace and trusted identity; they are never global presets. */
-export const EngineModelPicker = ({ engineId, identity, available, cwd, setCwd, modelId, setModelId, disabled = false, hideWorkspace = false, sharedNotice = false, label, autoLoad = false, configModel }: {
+export const EngineModelPicker = ({ engineId, identity, available, cwd, setCwd, modelId, setModelId, disabled = false, hideWorkspace = false, sharedNotice = false, label, autoLoad = false, configModel, onModels }: {
   engineId: string; identity: string; available: boolean; cwd: string; setCwd(value: string): void
   modelId?: string | undefined; setModelId(value: string): void; disabled?: boolean
   hideWorkspace?: boolean; label?: string | undefined; autoLoad?: boolean
   sharedNotice?: boolean
+  onModels?: (models: SessionModels | undefined) => void
   /** 工具自身配置里的当前模型；用于说明「不选模型时工具实际会用哪个」 */
   configModel?: ToolConfigModelLike | undefined
 }) => {
   const [catalog, setCatalog] = useState<ModelCatalog>(), [busy, setBusy] = useState(false), [error, setError] = useState('')
   const models = catalog?.models
+  useEffect(() => { onModels?.(models ?? undefined) }, [models, onModels])
   const workBuddy = engineId === 'workbuddy'
   const config = workBuddy && catalog ? catalog.configModel : configModel
   const desktop = toolDefaultModelId(config)

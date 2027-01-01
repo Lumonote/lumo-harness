@@ -7,7 +7,9 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -101,9 +103,14 @@ func (s *Server) Routes() *http.ServeMux {
 	mux.HandleFunc("GET /cli-agents", s.handleCLIAgents)
 	mux.HandleFunc("GET /capabilities", s.handleCapabilities)
 	mux.HandleFunc("GET /connectors/{id}/manifest", s.handleManifest)
+	mux.HandleFunc("POST /connectors/{id}/validate", s.handleRegister)
 	mux.HandleFunc("PUT /connectors/{id}", s.handleRegister)
+	// Distinct paths keep new clients from saving or activating a draft
+	// through a legacy replica that would skip the review step.
+	mux.HandleFunc("PUT /connectors/{id}/draft", s.handleRegister)
 	mux.HandleFunc("DELETE /connectors/{id}", s.handleDisable)
 	mux.HandleFunc("POST /connectors/{id}/enable", s.handleEnable)
+	mux.HandleFunc("POST /connectors/{id}/enable-reviewed", s.handleEnable)
 	mux.HandleFunc("POST /connectors/{id}/invoke", s.handleInvoke)
 	mux.HandleFunc("GET /executions/{id}", s.handleExecution)
 	mux.HandleFunc("GET /executions", s.handleUnresolved)
@@ -140,7 +147,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]bool{"manage": hasAnyRole(caller.Roles, s.AdminRoles), "managedOAuth": s.oauth != nil})
+	writeJSON(w, http.StatusOK, map[string]bool{"manage": hasAnyRole(caller.Roles, s.AdminRoles), "managedOAuth": s.oauth != nil, "draftRegistration": true})
 }
 
 func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
@@ -217,6 +224,19 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"connectors": out})
 }
 
+func connectorChangeError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, domain.ErrNotFound):
+		writeErr(w, http.StatusNotFound, "连接器不存在")
+	case errors.Is(err, registry.ErrVersionConflict):
+		writeErr(w, http.StatusConflict, registry.ErrVersionConflict.Error())
+	case errors.Is(err, registry.ErrInvalidManifest):
+		writeErr(w, http.StatusBadRequest, err.Error())
+	default:
+		writeErr(w, http.StatusInternalServerError, "连接器目录写入失败")
+	}
+}
+
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	caller, err := s.auth.Authenticate(r)
 	if err != nil {
@@ -228,19 +248,37 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var c domain.Connector
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.maxBody)).Decode(&c); err != nil {
-		writeErr(w, http.StatusBadRequest, "manifest 解析失败: "+err.Error())
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.maxBody))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&c) != nil || decoder.Decode(new(any)) != io.EOF || c.Version < 0 || c.Version >= math.MaxInt32 {
+		writeErr(w, http.StatusBadRequest, "连接器清单格式或版本无效")
 		return
 	}
 	// id/realm 以路径与身份为准，manifest 内的同名字段不可信
 	c.ID = r.PathValue("id")
 	c.Realm = caller.Realm
-
-	if err := s.reg.Upsert(r.Context(), c); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	c.Enabled = false
+	if r.Method == http.MethodPost {
+		if err := registry.Validate(c); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"id": c.ID, "realm": c.Realm, "valid": true})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": c.ID, "realm": c.Realm})
+	err = s.reg.Upsert(r.Context(), c)
+	// The original registration route also accepts imported v1 templates
+	// for first use. Insert-only fallback cannot overwrite a newer draft.
+	if errors.Is(err, registry.ErrVersionConflict) && r.Pattern == "PUT /connectors/{id}" && c.Version == 1 {
+		c.Version = 0
+		err = s.reg.Upsert(r.Context(), c)
+	}
+	if err != nil {
+		connectorChangeError(w, err)
+		return
+	}
+	s.log.InfoContext(r.Context(), "connector draft saved", "realm", c.Realm, "id", c.ID, "version", c.Version+1, "actor", caller.UserID)
+	writeJSON(w, http.StatusOK, map[string]any{"id": c.ID, "realm": c.Realm, "enabled": false, "version": c.Version + 1})
 }
 
 func (s *Server) handleDisable(w http.ResponseWriter, r *http.Request) {
@@ -254,9 +292,10 @@ func (s *Server) handleDisable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.reg.Disable(r.Context(), caller.Realm, r.PathValue("id")); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		connectorChangeError(w, err)
 		return
 	}
+	s.log.InfoContext(r.Context(), "connector disabled", "realm", caller.Realm, "id", r.PathValue("id"), "actor", caller.UserID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -270,14 +309,20 @@ func (s *Server) handleEnable(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "恢复连接器需要管理员角色")
 		return
 	}
-	if err := s.reg.Enable(r.Context(), caller.Realm, r.PathValue("id")); err != nil {
-		if errors.Is(err, domain.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, "连接器不存在")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, err.Error())
+	var input struct {
+		ExpectedVersion int `json:"expectedVersion"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF || input.ExpectedVersion < 1 || input.ExpectedVersion > math.MaxInt32 {
+		writeErr(w, http.StatusBadRequest, "请提供已审核的连接器版本 expectedVersion")
 		return
 	}
+	if err := s.reg.Enable(r.Context(), caller.Realm, r.PathValue("id"), input.ExpectedVersion); err != nil {
+		connectorChangeError(w, err)
+		return
+	}
+	s.log.InfoContext(r.Context(), "connector enabled", "realm", caller.Realm, "id", r.PathValue("id"), "version", input.ExpectedVersion, "actor", caller.UserID)
 	w.WriteHeader(http.StatusNoContent)
 }
 

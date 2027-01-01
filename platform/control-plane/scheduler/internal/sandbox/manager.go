@@ -64,6 +64,7 @@ type Output struct {
 }
 
 type Config struct {
+	AutoSnapshotOnIdle bool      `json:"auto_snapshot_on_idle,omitempty"`
 	SnapshotTTLSeconds int       `json:"snapshot_ttl_seconds,omitempty"`
 	SnapshotCapacity   int       `json:"snapshot_capacity,omitempty"`
 	SnapshotPerUser    int       `json:"snapshot_per_user,omitempty"`
@@ -83,32 +84,39 @@ func (owner Owner) valid() bool {
 }
 
 type Request struct {
-	Event     string  `json:"event,omitempty"`
-	X         int     `json:"x,omitempty"`
-	Y         int     `json:"y,omitempty"`
-	Snapshot  string  `json:"snapshot,omitempty"`
-	Archive   string  `json:"archive,omitempty"`
-	Filename  string  `json:"filename,omitempty"`
-	Text      *string `json:"text,omitempty"`
-	Action    string  `json:"action"`
-	ID        string  `json:"id,omitempty"`
-	Profile   string  `json:"profile,omitempty"`
-	Code      string  `json:"code,omitempty"`
-	Confirmed bool    `json:"confirmed,omitempty"`
-	HandoffID string  `json:"handoff_id,omitempty"`
+	AutoSnapshot bool    `json:"auto_snapshot,omitempty"`
+	Event        string  `json:"event,omitempty"`
+	X            int     `json:"x,omitempty"`
+	Y            int     `json:"y,omitempty"`
+	Snapshot     string  `json:"snapshot,omitempty"`
+	Archive      string  `json:"archive,omitempty"`
+	Filename     string  `json:"filename,omitempty"`
+	Text         *string `json:"text,omitempty"`
+	Action       string  `json:"action"`
+	ID           string  `json:"id,omitempty"`
+	Profile      string  `json:"profile,omitempty"`
+	Code         string  `json:"code,omitempty"`
+	Confirmed    bool    `json:"confirmed,omitempty"`
+	HandoffID    string  `json:"handoff_id,omitempty"`
 }
 
 func (r Request) valid() bool {
+	if r.AutoSnapshot && r.Action != "create" && r.Action != "restore" {
+		return false
+	}
 	if r.Action == "list" {
 		return r == (Request{Action: "list"})
+	}
+	if r.Action == "list_snapshots" {
+		return dockerKey.MatchString(r.Profile) && r == (Request{Action: r.Action, Profile: r.Profile})
 	}
 	if !r.Confirmed {
 		return false
 	}
 	named := dockerName.MatchString(r.ID) && r.Profile == ""
 	fresh := dockerKey.MatchString(r.Profile) && r.ID == ""
-	if r.Action == "restore" {
-		return fresh && snapshotKeyPattern.MatchString(r.Snapshot) && r == (Request{Action: r.Action, Confirmed: true, Profile: r.Profile, Snapshot: r.Snapshot})
+	if r.Action == "restore" || r.Action == "delete_snapshot" {
+		return fresh && snapshotKeyPattern.MatchString(r.Snapshot) && r == (Request{Action: r.Action, Confirmed: true, Profile: r.Profile, Snapshot: r.Snapshot, AutoSnapshot: r.AutoSnapshot})
 	}
 	if r.Snapshot != "" {
 		return false
@@ -150,11 +158,13 @@ func (r Request) valid() bool {
 }
 
 type Resident struct {
-	ID        string    `json:"id"`
-	Profile   string    `json:"profile"`
-	State     string    `json:"state"`
-	CreatedAt time.Time `json:"created_at"`
-	ExpiresAt time.Time `json:"expires_at"`
+	OccupiedSeconds *int64    `json:"occupied_seconds,omitempty"`
+	AutoSnapshot    bool      `json:"auto_snapshot,omitempty"`
+	ID              string    `json:"id"`
+	Profile         string    `json:"profile"`
+	State           string    `json:"state"`
+	CreatedAt       time.Time `json:"created_at"`
+	ExpiresAt       time.Time `json:"expires_at"`
 }
 type CreateResult struct {
 	Prewarmed bool     `json:"prewarmed"`
@@ -170,15 +180,16 @@ type RunResult struct {
 	Reused      bool   `json:"reused"`
 }
 type Listing struct {
-	Backend        string     `json:"backend"`
-	Available      int        `json:"available"`
-	ReadyWarm      int        `json:"ready_warm"`
-	Profiles       []Profile  `json:"profiles"`
-	Residents      []Resident `json:"residents"`
-	IdleSeconds    int        `json:"idle_seconds"`
-	TimeoutSeconds int        `json:"timeout_seconds"`
-	Capacity       int        `json:"capacity"`
-	Used           int        `json:"used"`
+	AutoSnapshotOnIdle bool       `json:"auto_snapshot_on_idle,omitempty"`
+	Backend            string     `json:"backend"`
+	Available          int        `json:"available"`
+	ReadyWarm          int        `json:"ready_warm"`
+	Profiles           []Profile  `json:"profiles"`
+	Residents          []Resident `json:"residents"`
+	IdleSeconds        int        `json:"idle_seconds"`
+	TimeoutSeconds     int        `json:"timeout_seconds"`
+	Capacity           int        `json:"capacity"`
+	Used               int        `json:"used"`
 }
 
 type toolRunner interface {
@@ -207,8 +218,9 @@ type runtime interface {
 	Remove(context.Context, string) error
 }
 type slot struct {
-	devices   []string
-	prewarmed bool
+	assignedAt time.Time
+	devices    []string
+	prewarmed  bool
 	Resident
 	owner     Owner
 	ephemeral bool
@@ -233,7 +245,7 @@ func New(engine runtime, cfg Config, log *slog.Logger) (*Manager, error) {
 		len(cfg.Profiles) == 0 || len(cfg.Profiles) > 64 {
 		return nil, ErrInvalid
 	}
-	if !cfg.snapshots().valid() {
+	if !cfg.snapshots().valid() || (cfg.AutoSnapshotOnIdle && cfg.SnapshotDir == "") {
 		return nil, ErrInvalid
 	}
 	backend := "docker"
@@ -280,7 +292,7 @@ func (m *Manager) list(ctx context.Context, owner Owner) Listing {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := Listing{Backend: m.backend, Available: m.config.PerUser, Profiles: []Profile{}, Residents: []Resident{}, IdleSeconds: m.config.IdleSeconds,
-		TimeoutSeconds: m.config.TimeoutSeconds, Capacity: m.config.Capacity, Used: len(m.slots)}
+		TimeoutSeconds: m.config.TimeoutSeconds, Capacity: m.config.Capacity, Used: len(m.slots), AutoSnapshotOnIdle: m.config.AutoSnapshotOnIdle}
 	warm := make(map[string]int)
 	for _, s := range m.slots {
 		if s.owner.Realm == owner.Realm && s.owner.User == owner.User {
@@ -302,6 +314,7 @@ func (m *Manager) list(ctx context.Context, owner Owner) Listing {
 			out.Profiles = append(out.Profiles, p)
 		}
 	}
+	now := m.now()
 	for _, s := range m.slots {
 		if !visible[s.Profile] {
 			continue
@@ -310,7 +323,14 @@ func (m *Manager) list(ctx context.Context, owner Owner) Listing {
 			out.ReadyWarm++
 		}
 		if !s.ephemeral && s.owner == owner {
-			out.Residents = append(out.Residents, s.Resident)
+			// CreatedAt governs the container's lifetime. Prewarming is not
+			// time occupied by this user. Keep the estimate out of slot state.
+			item := s.Resident
+			if !s.assignedAt.IsZero() && !now.Before(s.assignedAt) {
+				seconds := int64(now.Sub(s.assignedAt) / time.Second)
+				item.OccupiedSeconds = &seconds
+			}
+			out.Residents = append(out.Residents, item)
 		}
 	}
 	sort.Slice(out.Residents, func(i, j int) bool { return out.Residents[i].CreatedAt.Before(out.Residents[j].CreatedAt) })
@@ -370,7 +390,8 @@ func (m *Manager) claim(ctx context.Context, owner Owner, r Request) (*slot, err
 	if action == "run" {
 		action = "temporary"
 	}
-	if !p.allows(ctx, owner, action) || (action == "restore" && !p.allows(ctx, owner, "create")) {
+	if !p.allows(ctx, owner, action) || (action == "restore" && !p.allows(ctx, owner, "create")) ||
+		(r.AutoSnapshot && (!m.config.AutoSnapshotOnIdle || !p.allows(ctx, owner, "snapshot"))) {
 		return nil, ErrDenied
 	}
 	count := 0
@@ -385,7 +406,9 @@ func (m *Manager) claim(ctx context.Context, owner Owner, r Request) (*slot, err
 	for _, s := range m.slots {
 		if s.State == "warm" && s.Profile == r.Profile && s.ExpiresAt.After(m.now()) {
 			s.owner = owner
+			s.assignedAt = m.now()
 			s.ephemeral = r.Action == "run"
+			s.AutoSnapshot = r.AutoSnapshot
 			s.State = "running"
 			s.prewarmed = true
 			return s, nil
@@ -403,7 +426,9 @@ func (m *Manager) claim(ctx context.Context, owner Owner, r Request) (*slot, err
 		devices = free[:p.GPUs]
 	}
 	s := m.reserve(owner, r.Profile, r.Action == "run")
+	s.assignedAt = s.CreatedAt
 	s.devices = devices
+	s.AutoSnapshot = r.AutoSnapshot
 	return s, nil
 }
 
@@ -450,21 +475,35 @@ func (m *Manager) remove(s *slot, reason string) error {
 
 func (m *Manager) Reap() {
 	m.mu.Lock()
-	var expired []*slot
+	type cleanup struct {
+		slot *slot
+		save bool
+	}
+	var expired []cleanup
 	for _, s := range m.slots {
 		if s.retry || ((s.State == "ready" || s.State == "paused" || s.State == "warm") && !s.ExpiresAt.After(m.now())) {
+			// Reserve the slot before doing any I/O. Never thaw a paused
+			// workspace, and never save a second copy on a cleanup retry.
+			save := s.State == "ready" && s.AutoSnapshot && !s.ephemeral && !s.retry
+			expired = append(expired, cleanup{s, save})
 			s.retry = false
 			s.State = "removing"
-			expired = append(expired, s)
 		}
 	}
 	m.mu.Unlock()
 	var wg sync.WaitGroup
 	workers := make(chan struct{}, 8)
-	for _, s := range expired {
+	for _, task := range expired {
 		workers <- struct{}{}
 		wg.Add(1)
-		go func() { defer wg.Done(); defer func() { <-workers }(); _ = m.remove(s, "expired_or_retry") }()
+		go func() {
+			defer wg.Done()
+			defer func() { <-workers }()
+			if task.save {
+				m.saveOnIdle(task.slot)
+			}
+			_ = m.remove(task.slot, "expired_or_retry")
+		}()
 	}
 	wg.Wait()
 }
@@ -481,6 +520,9 @@ func (m *Manager) Do(ctx context.Context, owner Owner, r Request) (any, error) {
 	}
 	if ctx.Err() != nil {
 		return nil, ErrTimeout
+	}
+	if r.Action == "list_snapshots" || r.Action == "delete_snapshot" {
+		return m.manageSnapshots(ctx, owner, r)
 	}
 	s, err := m.claim(ctx, owner, r)
 	if err != nil {

@@ -4,6 +4,7 @@ import type { HandoffItem } from './machine-handoff-api.ts'
 import { BrowserReview, BrowserWorkspace, type BrowserEvent, type BrowserFrame } from './cluster-sandbox-browser.tsx'
 import { archiveBlob, isSnapshot, projectPath, ProjectTools, readArchive, type ProjectCommand } from './cluster-sandbox-project.tsx'
 import { backendName, SandboxRouting, type Recommendation } from './cluster-sandbox-routing.tsx'
+import { expiry, ResidentExpiry, sizeLabel, SnapshotBrowser, type Snapshot, type SnapshotList } from './cluster-sandbox-snapshots.tsx'
 import './cluster-sandbox.css'
 
 interface Pool { id: string; title: string }
@@ -13,14 +14,15 @@ interface Profile {
   isolation?: 'container' | 'gvisor' | 'kata' | 'default'
   workspace?: 'scratch' | 'readonly'; network?: 'none' | 'internal'
   timeout_seconds?: number; output_kb?: number; actions?: Capability[]
+  hourly_usd?: number
   gpus?: number; gpu_available?: number; browser_hosts?: string[]; warm_ready?: number
 }
 interface Resident {
   id: string; profile: string; state: 'ready' | 'running' | 'creating' | 'removing' | 'paused'
-  created_at: string; expires_at: string
+  created_at: string; expires_at: string; auto_snapshot?: boolean; occupied_seconds?: number
 }
 interface Inventory {
-  backend?: Recommendation['backend']; available?: number
+  backend?: Recommendation['backend']; available?: number; auto_snapshot_on_idle?: boolean
   profiles: Profile[]; residents: Resident[]; idle_seconds: number; timeout_seconds: number; capacity: number; used: number; ready_warm?: number
 }
 interface RunResult {
@@ -33,7 +35,8 @@ type Operation = { profile: Profile } & (
   | { action: 'run'; resident?: Resident; code: string }
   | { action: 'read_file'; resident: Resident; filename: string }
   | { action: 'write_file'; resident: Resident; filename: string; text: string }
-  | { action: 'restore'; snapshot: string }
+  | { action: 'restore'; snapshot: string; metadata?: Snapshot }
+  | { action: 'delete_snapshot'; metadata: Snapshot }
   | { action: 'browser'; resident: Resident; command: BrowserEvent }
   | ({ resident: Resident } & ProjectCommand)
 )
@@ -41,7 +44,9 @@ type Operation = { profile: Profile } & (
 type Props = {
   task?: HandoffItem | undefined; onClose(): void
   mode?: 'local' | 'cluster' | undefined; initialTask?: string | undefined
+  initialGpu?: GpuRecommendation
 }
+export type GpuRecommendation = Recommendation & { language: 'gpu'; minGpus: number }
 const language = {
   python: ['Python', '运行 Python 脚本，用 print() 输出结果。'],
   node: ['Node.js', '运行 JavaScript 脚本，用 console.log() 输出结果。'],
@@ -60,26 +65,30 @@ const capabilities = {
   temporary: '临时运行', create: '创建', run: '常驻运行', pause: '暂停', resume: '恢复',
   destroy: '销毁', read_file: '读取文件', write_file: '写入文件',
   browser: '浏览器交互', tree: '查看文件树', import_zip: '导入 ZIP', export_zip: '导出 ZIP', snapshot: '创建快照', restore: '恢复快照',
+  delete_snapshot: '删除快照',
 }
 const legacyActions: Capability[] = ['temporary', 'create', 'run', 'destroy']
 const hasProjectWorkspace = (profile?: Profile) => profile?.language === 'project' || profile?.language === 'gpu'
 function allows(profile: Profile, capability: Capability) {
   if (!Object.hasOwn(language, profile.language)) return false
   if (capability === 'browser' && profile.language !== 'browser') return false
-  const projectOnly = ['tree', 'import_zip', 'export_zip', 'snapshot', 'restore'].includes(capability)
+  const projectOnly = ['tree', 'import_zip', 'export_zip', 'snapshot', 'restore', 'delete_snapshot'].includes(capability)
   if (projectOnly && !hasProjectWorkspace(profile)) return false
   if (profile.workspace === 'readonly' && (projectOnly || capability === 'read_file' || capability === 'write_file')) return false
   const actions = profile.actions === undefined ? legacyActions : profile.actions
-  return Array.isArray(actions) && actions.includes(capability) && (capability !== 'restore' || actions.includes('create'))
+  return Array.isArray(actions) && actions.includes(capability) && (capability !== 'restore' || actions.includes('create')) &&
+    (capability !== 'delete_snapshot' || actions.includes('snapshot'))
 }
 const actionLabel = {
   create: '创建常驻沙箱', destroy: '销毁常驻沙箱', run: '执行代码', pause: '暂停常驻沙箱',
   resume: '恢复常驻沙箱', read_file: '读取文件', write_file: '写入文件',
   browser: '浏览器操作', tree: '查看文件树', import_zip: '导入 ZIP', export_zip: '导出 ZIP', snapshot: '创建快照', restore: '恢复快照',
+  delete_snapshot: '删除项目快照',
 }
 const confirmLabel = {
   create: '创建', destroy: '销毁', run: '执行', pause: '暂停', resume: '恢复', read_file: '读取', write_file: '写入',
   browser: '操作', tree: '查看', import_zip: '导入', export_zip: '导出', snapshot: '生成快照', restore: '从快照恢复',
+  delete_snapshot: '删除快照',
 }
 const errors: Record<number, string> = {
   400: '请检查代码、运行环境和目标沙箱。', 401: '请重新登录集群。', 403: '没有权限执行该操作，请检查资源池授权。',
@@ -90,7 +99,9 @@ const errors: Record<number, string> = {
 const errorMessage = (e: unknown) => (e instanceof ApiError && errors[e.status]) || '未能确认操作结果，请先刷新核对状态。'
 const profileLabel = (p: Profile) => (language[p.language]?.[0] ?? '未知环境') + ' · ' + p.id
 const residentLabel = (r: Resident) => r.id + ' · ' + r.profile + ' · ' + state[r.state]
-const expiry = (value: string) => Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('zh-CN') : '未知'
+const validRate = (rate?: number): rate is number => typeof rate === 'number' && Number.isFinite(rate) && rate >= 0
+const dollars = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 6 })
+const usd = (value: number) => (value > 0 && value < 0.000001 ? '不足 0.000001' : dollars.format(value)) + ' 美元'
 
 function Policy({ profile, timeout }: { profile: Profile; timeout: number }) {
   const actions = (Object.keys(capabilities) as Capability[]).filter(key => allows(profile, key)).map(key => capabilities[key])
@@ -104,10 +115,52 @@ function Policy({ profile, timeout }: { profile: Profile; timeout: number }) {
     <small>{profile.cpus} CPU{profile.gpus ? ' · ' + profile.gpus + ' GPU' : ''} · 内存 {profile.memory_mb} MB · 工作区 {profile.work_mb} MB · 进程上限 {profile.pids}
       {' · 超时 '}{profile.timeout_seconds ?? timeout} 秒 · 输出 {profile.output_kb === undefined ? '默认上限' : profile.output_kb + ' KiB'}</small>
     {profile.warm_ready !== undefined && <small>该模板预热待用 · {profile.warm_ready}</small>}
+    {validRate(profile.hourly_usd) && <small>常驻单价 · {usd(profile.hourly_usd)}/小时</small>}
     {!!profile.gpus && <small>{profile.gpu_available === undefined ? 'GPU 按需调度' : '空闲 GPU · ' + profile.gpu_available}</small>}
     {!!profile.browser_hosts?.length && <small>允许访问 · {profile.browser_hosts.join('、')}</small>}
     <small>允许操作 · {actions.join('、') || '无'}</small>
   </aside>
+}
+
+// Use only the gateway's occupancy interval. Creation timestamps can include pool preheating.
+function ResidentCosts({ inventory: { profiles, residents } }: { inventory: Inventory }) {
+  if (!residents.length || !profiles.some(p => validRate(p.hourly_usd))) return null
+  const rows = residents.map(item => {
+    const rate = profiles.find(p => p.id === item.profile)?.hourly_usd
+    const seconds = item.occupied_seconds
+    const amount = validRate(rate) && seconds !== undefined && Number.isSafeInteger(seconds) && seconds >= 0
+      ? seconds / 3600 * rate : undefined
+    return { item, rate, seconds, amount }
+  })
+  const priced = rows.flatMap(row => row.amount === undefined ? [] : [row.amount])
+  return <details className="sb-costs">
+    <summary>我的常驻费用估算 · {priced.length === rows.length ? '合计 ' + usd(priced.reduce((a, b) => a + b, 0))
+      : '可估算 ' + priced.length + ' / ' + rows.length + ' 个'}</summary>
+    <small>按当前单价和分配至上次刷新的占用时长估算，含暂停时间，不含预热、临时及已回收实例。仅供参考，实际费用以账单为准。</small>
+    {rows.map(({ item, rate, seconds, amount }) => <div key={item.id}>
+      <code>{item.id}</code> · {item.profile} · {state[item.state]}
+      <small>{!validRate(rate) ? '未配置单价' : usd(rate) + '/小时 · ' +
+        (amount === undefined ? '缺少有效占用时长' : seconds + ' 秒 · 约 ' + usd(amount))}</small>
+    </div>)}
+  </details>
+}
+
+function Capacity({ inventory }: { inventory: Inventory }) {
+  const { profiles, residents, backend, used, capacity, ready_warm, available, timeout_seconds } = inventory
+  const assigned = residents.map(item => profiles.find(p => p.id === item.profile))
+    .filter((p): p is Profile => !!p && Number.isFinite(p.cpus) && Number.isFinite(p.memory_mb))
+  const allocation = assigned.length && assigned.length === residents.length ? assigned.reduce((total, p) => ({
+    cpu: total.cpu + p.cpus, memory: total.memory + p.memory_mb, gpu: total.gpu + (p.gpus ?? 0),
+  }), { cpu: 0, memory: 0, gpu: 0 }) : undefined
+  return <div className="sb-capacity">
+    <small>{backend && backendName(backend) + ' · '}已用 {used} / {capacity}
+      {ready_warm !== undefined && '（含预热待用 ' + ready_warm + '）'}
+      {available !== undefined && ' · 可创建 ' + available} · 默认超时 {timeout_seconds} 秒</small>
+    <meter aria-label="资源池已用名额" max={capacity} value={used} />
+    {allocation && <small>我的常驻沙箱 {assigned.length} 个 · 模板配额合计 {allocation.cpu} CPU
+      {allocation.gpu > 0 && ' · ' + allocation.gpu + ' GPU'} · 内存 {allocation.memory} MB</small>}
+    <ResidentCosts inventory={inventory} />
+  </div>
 }
 
 function sandbox<T>(body: object, signal?: AbortSignal) {
@@ -116,11 +169,14 @@ function sandbox<T>(body: object, signal?: AbortSignal) {
   })
 }
 
+const listSnapshots = (pool: string, profile: string, signal: AbortSignal) =>
+  sandbox<SnapshotList>({ action: 'list_snapshots', pool, profile }, signal)
+
 export function ClusterSandbox(props: Props) {
-  return <SandboxPanel key={(props.mode ?? 'cluster') + ':' + (props.task?.id ?? '')} {...props} />
+  return <SandboxPanel key={JSON.stringify([props.mode, props.task?.id, props.initialGpu])} {...props} />
 }
 
-function SandboxPanel({ task, onClose, mode, initialTask }: Props) {
+function SandboxPanel({ task, onClose, mode, initialTask, initialGpu }: Props) {
   const title = mode === 'local' ? '本机沙箱' : '集群沙箱'
   const [pools, setPools] = useState<Pool[]>()
   const [selected, setSelected] = useState('')
@@ -129,7 +185,7 @@ function SandboxPanel({ task, onClose, mode, initialTask }: Props) {
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
   const [matching, setMatching] = useState(false)
-  const [recommended, setRecommended] = useState<Recommendation>()
+  const [recommended, setRecommended] = useState<Recommendation | GpuRecommendation>()
   const [snapshot, setSnapshot] = useState('')
   const [lastSnapshot, setLastSnapshot] = useState<{ id: string; expiresAt?: string | undefined }>()
   const pool = pools?.find(p => p.id === selected)
@@ -141,14 +197,19 @@ function SandboxPanel({ task, onClose, mode, initialTask }: Props) {
       if (controller.signal.aborted) return
       const available = data.pools ?? []
       setPools(available)
-      if (available.length === 1) setSelected(available[0]!.id)
+      if (initialGpu) {
+        if (available.some(item => item.id === initialGpu.pool)) {
+          setSelected(initialGpu.pool)
+          setRecommended(initialGpu)
+        } else setError('推荐资源池已不可用，请返回重新匹配或手动选择。')
+      } else if (available.length === 1) setSelected(available[0]!.id)
     }).catch(e => { if (!controller.signal.aborted) setError(errorMessage(e)) })
     return () => controller.abort()
   }, [retry])
 
   return <section className="lumo-sandbox" aria-label={title} aria-busy={locked}>
     <header><strong>{title}</strong>
-      <button type="button" disabled={locked} onClick={onClose}>{task ? '返回任务' : '关闭'}</button>
+      <button type="button" disabled={locked} onClick={onClose}>{task ? '返回任务' : initialGpu ? '返回推荐' : '关闭'}</button>
     </header>
     {task && <aside>
       <small>外部任务 · 只读 · {task.source_id} · {task.source_owner}</small>
@@ -156,19 +217,20 @@ function SandboxPanel({ task, onClose, mode, initialTask }: Props) {
       <p>{task.text}</p>
       <small>请先核对来源。任务内容不会自动带入代码或执行。</small>
     </aside>}
-    {!!pools?.length && <SandboxRouting pool={selected} task={task} initialTask={initialTask} locked={locked} pending={matching} setPending={setMatching}
+    {!initialGpu && !!pools?.length && <SandboxRouting pool={selected} task={task} initialTask={initialTask} locked={locked} pending={matching} setPending={setMatching}
       suggest={async (request, signal) => {
         const { recommendation } = await sandbox<{ recommendation: Recommendation | null }>(request, signal)
         return recommendation && pools.some(p => p.id === recommendation.pool) ? recommendation : null
       }}
-      select={value => { setSelected(value.pool); setRecommended(value) }} />}
+      select={value => { setSelected(value.pool); setRecommended(value); setError('') }} />}
     {recommended && <small>已匹配 · {recommended.pool} · {backendName(recommended.backend)} · {recommended.profile}，可手动调整。</small>}
+    {!!pools?.length && error && <p role="alert">{error}</p>}
     {!pools?.length ? <footer>
       {error ? <p role="alert">{error}</p> : <p role="status">{pools ? mode === 'local' ? '没有可用的本机沙箱，请检查本机沙箱服务及资源池配置。'
         : '没有可用的资源池，请检查集群配置和账号权限。' : '正在查询资源池…'}</p>}
       {(pools || error) && <button type="button" onClick={() => setRetry(n => n + 1)}>重新查询</button>}
     </footer> : <label>资源池
-      <select aria-label="资源池" disabled={locked || matching} value={selected} onChange={e => { setSelected(e.target.value); setRecommended(undefined) }}>
+      <select aria-label="资源池" disabled={locked || matching} value={selected} onChange={e => { setSelected(e.target.value); setRecommended(undefined); setError('') }}>
         <option value="" disabled>选择可用的资源池</option>
         {pools.map(p => <option value={p.id} key={p.id}>{p.title} · {p.id}</option>)}
       </select>
@@ -179,17 +241,31 @@ function SandboxPanel({ task, onClose, mode, initialTask }: Props) {
     {pool && <fieldset disabled={matching} className="sb-editor">
       <PoolEditor key={pool.id} pool={pool} task={task} setLocked={setLocked} code={code} setCode={setCode}
         recommended={recommended} resetChoice={() => setRecommended(undefined)} snapshot={snapshot} setSnapshot={setSnapshot}
-        remember={(id, expiresAt) => { setSnapshot(id); setLastSnapshot({ id, expiresAt }) }} />
+        remember={(id, expiresAt) => { setSnapshot(id); setLastSnapshot({ id, expiresAt }) }}
+        forget={id => {
+          if (snapshot === id) setSnapshot('')
+          if (lastSnapshot?.id === id) setLastSnapshot(undefined)
+        }} />
     </fieldset>}
   </section>
 }
 
 type EditorProps = Pick<Props, 'task'> & {
   pool: Pool; setLocked(locked: boolean): void; code: string; setCode(code: string): void
-  recommended: Recommendation | undefined; resetChoice(): void
+  recommended: Recommendation | GpuRecommendation | undefined; resetChoice(): void
   snapshot: string; setSnapshot(value: string): void; remember(value: string, expiresAt?: string): void
+  forget(value: string): void
 }
-function PoolEditor({ pool, task, setLocked, code, setCode, recommended, resetChoice, snapshot, setSnapshot, remember }: EditorProps) {
+function gpuStillAvailable(choice: GpuRecommendation, match: Profile, inventory: Inventory) {
+  const canCreate = allows(match, 'create') && allows(match, 'run')
+  const canRun = allows(match, 'temporary')
+  const gpus = match.gpus ?? 0
+  return (inventory.backend ?? 'docker') === choice.backend && Number.isInteger(gpus) &&
+    gpus >= choice.minGpus && (match.gpu_available === undefined || match.gpu_available >= gpus) &&
+    (inventory.available ?? 1) > 0 && inventory.used < inventory.capacity &&
+    (choice.intent === 'temporary' ? canRun : choice.intent === 'create' ? canCreate : canRun || canCreate)
+}
+function PoolEditor({ pool, task, setLocked, code, setCode, recommended, resetChoice, snapshot, setSnapshot, remember, forget }: EditorProps) {
   const [inventory, setInventory] = useState<Inventory>()
   const [refresh, setRefresh] = useState(0)
   const [readError, setReadError] = useState('')
@@ -197,6 +273,8 @@ function PoolEditor({ pool, task, setLocked, code, setCode, recommended, resetCh
   const [profileId, setProfileId] = useState('')
   const [residentId, setResidentId] = useState('')
   const [review, setReview] = useState<Operation>()
+  const [browsing, setBrowsing] = useState('')
+  const [autoSnapshot, setAutoSnapshot] = useState(false)
   const reviewPanel = useRef<HTMLElement>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -243,16 +321,17 @@ function PoolEditor({ pool, task, setLocked, code, setCode, recommended, resetCh
     if (!inventory || !recommended || applied.current === recommended) return
     applied.current = recommended
     const match = inventory.profiles.find(p => p.id === recommended.profile && p.language === recommended.language)
-    if (!match || (inventory.backend && inventory.backend !== recommended.backend)) {
-      setProfileId(''); setError('推荐环境已变化，请重新选择。'); return
+    if (!match || (inventory.backend && inventory.backend !== recommended.backend) ||
+        ('minGpus' in recommended && !gpuStillAvailable(recommended, match, inventory))) {
+      resetChoice(); setProfileId(''); setError('推荐环境已变化，请重新选择。'); return
     }
     selectResident('')
     setError(''); setProfileId(match.id)
-    setPersistent(recommended.intent ? recommended.intent === 'create'
+    setPersistent(recommended.intent ? recommended.intent === 'create' : 'minGpus' in recommended ? allows(match, 'create') && allows(match, 'run')
       : !allows(match, 'temporary') || (allows(match, 'create') && (hasProjectWorkspace(match) || match.language === 'browser')))
   }, [inventory, recommended])
   const prepare = (op?: Operation) => {
-    setNotice(''); setError(''); setLocked(!!op); setReview(op)
+    setNotice(''); setError(''); setAutoSnapshot(false); setLocked(!!op); setReview(op)
   }
   const confirm = async () => {
     if (!review || pending.current) return
@@ -263,10 +342,20 @@ function PoolEditor({ pool, task, setLocked, code, setCode, recommended, resetCh
       if (review.action === 'create' || review.action === 'restore') {
         const { resident, startup_ms, prewarmed } = await sandbox<{ resident: Resident; startup_ms: number; prewarmed?: boolean }>({
           ...request, profile: review.profile.id, ...(review.action === 'restore' && { snapshot: review.snapshot }),
+          ...(autoSnapshot && { auto_snapshot: true }),
         })
         if (!alive.current) return
         selectResident(resident.id)
         setNotice((review.action === 'restore' ? '已从快照恢复 ' : '已创建 ') + resident.id + '，' + (prewarmed ? '预热环境' : '冷启动') + '耗时 ' + startup_ms + ' ms。')
+        if (autoSnapshot && !resident.auto_snapshot) setError('网关未确认启用自动快照，请手动保存重要文件。')
+      } else if (review.action === 'delete_snapshot') {
+        const response = await sandbox<{ removed: boolean }>({
+          ...request, profile: review.profile.id, snapshot: review.metadata.snapshot,
+        })
+        if (response.removed !== true) throw new Error()
+        if (!alive.current) return
+        forget(review.metadata.snapshot)
+        setNotice('已删除快照 ' + review.metadata.snapshot + '。')
       } else if (review.action === 'destroy') {
         const response = await sandbox<{ removed: boolean }>({ ...request, id: review.resident.id })
         if (!response.removed) throw new Error()
@@ -370,6 +459,19 @@ function PoolEditor({ pool, task, setLocked, code, setCode, recommended, resetCh
       <p>快照 · {review.snapshot}</p>
       <p>将在此资源池中创建常驻沙箱并恢复项目文件。请核对快照来源和目标环境。</p>
     </>}
+    {review.action === 'delete_snapshot' && <>
+      <p>快照 · {review.metadata.snapshot}</p>
+      <p className="sb-danger">删除后所有共享此快照的节点都无法再从它恢复。此操作无法撤销，已恢复的沙箱不受影响。</p>
+    </>}
+    {'metadata' in review && review.metadata && <small>{sizeLabel(review.metadata.bytes)} · 创建于 {expiry(review.metadata.created_at)} · 到期 {expiry(review.metadata.expires_at)}</small>}
+    {(review.action === 'create' || review.action === 'restore') && inventory.auto_snapshot_on_idle && allows(review.profile, 'snapshot') &&
+      <aside>
+        <label className="sb-opt-in">
+          <input type="checkbox" disabled={busy} checked={autoSnapshot} onChange={e => setAutoSnapshot(e.target.checked)} />
+          空闲回收前自动创建快照
+        </label>
+        <small>仅对本次新建的沙箱生效。请勿将密钥等敏感文件放入 /work。暂停、主动销毁、执行超时、网关退出或配额已满时不会自动保存。</small>
+      </aside>}
     {review.action === 'tree' && <p>将在此显示项目中的文件路径。</p>}
     {review.action === 'snapshot' && <p>将 /work 中的项目文件保存为快照，有效期内可在其他授权节点恢复。请先移除密钥和敏感文件。</p>}
     {review.action === 'import_zip' && <>
@@ -387,7 +489,7 @@ function PoolEditor({ pool, task, setLocked, code, setCode, recommended, resetCh
     </>}
     <footer>
       <button type="button" disabled={busy} onClick={() => prepare()}>返回编辑</button>
-      <button type="button" disabled={busy} className={review.action === 'destroy' ? 'sb-danger' : 'sb-primary'} onClick={() => void confirm()}>
+      <button type="button" disabled={busy} className={review.action === 'destroy' || review.action === 'delete_snapshot' ? 'sb-danger' : 'sb-primary'} onClick={() => void confirm()}>
         {busy ? '正在处理…' : '确认' + confirmLabel[review.action]}
       </button>
     </footer>
@@ -398,10 +500,7 @@ function PoolEditor({ pool, task, setLocked, code, setCode, recommended, resetCh
     {notice && <p role="status">{notice}</p>}
     {output && <Output {...output} linked={!!task} />}
     <header>
-      {readError ? <p role="alert">{readError}</p> : inventory
-        ? <small>{inventory.backend && backendName(inventory.backend) + ' · '}已用 {inventory.used} / {inventory.capacity}
-          {inventory.ready_warm !== undefined && '（含预热待用 ' + inventory.ready_warm + '）'}
-          {inventory.available !== undefined && ' · 可创建 ' + inventory.available} · 默认超时 {inventory.timeout_seconds} 秒</small>
+      {readError ? <p role="alert">{readError}</p> : inventory ? <Capacity inventory={inventory} />
         : <p role="status">正在读取沙箱…</p>}
       <button type="button" disabled={!readError && !inventory} onClick={reload}>刷新</button>
     </header>
@@ -429,6 +528,16 @@ function PoolEditor({ pool, task, setLocked, code, setCode, recommended, resetCh
       </div>
       {profile && !resident && <Policy profile={profile} timeout={inventory.timeout_seconds} />}
       {persistent && <>
+        {profile && (allows(profile, 'snapshot') || allows(profile, 'restore')) && <>
+          <button type="button" aria-expanded={browsing === profile.id}
+            onClick={() => setBrowsing(browsing === profile.id ? '' : profile.id)}>
+            {browsing === profile.id ? '收起项目快照' : '管理项目快照'} · {profile.id}
+          </button>
+          {browsing === profile.id && <SnapshotBrowser key={profile.id} pool={pool.id} profile={profile.id}
+            load={listSnapshots} canDelete={allows(profile, 'delete_snapshot')} canRestore={allows(profile, 'restore')}
+            noCapacity={!!atCapacity || noGpu} review={(metadata, action) => prepare(action === 'restore'
+              ? { action, profile, snapshot: metadata.snapshot, metadata } : { action, profile, metadata })} />}
+        </>}
         {profile && allows(profile, 'restore') && <div className="sb-row">
           <label>项目快照编号<input aria-label="项目快照编号" placeholder="snap-…" value={snapshot} onChange={e => setSnapshot(e.target.value.trim())} /></label>
           <button type="button" disabled={!isSnapshot(snapshot) || atCapacity || noGpu}
@@ -436,7 +545,11 @@ function PoolEditor({ pool, task, setLocked, code, setCode, recommended, resetCh
         </div>}
         <div className="sb-row">
           <label>目标沙箱
-            <select aria-label="目标沙箱" value={resident?.id ?? ''} disabled={!inventory.residents.length} onChange={e => selectResident(e.target.value)}>
+            <select aria-label="目标沙箱" value={resident?.id ?? ''} disabled={!inventory.residents.length} onChange={e => {
+              const target = inventory.residents.find(item => item.id === e.target.value)
+              if (target) { setProfileId(target.profile); resetChoice() }
+              selectResident(e.target.value)
+            }}>
               <option value="">{inventory.residents.length ? '选择已有常驻沙箱' : '暂无常驻沙箱'}</option>
               {inventory.residents.map(r => <option key={r.id} value={r.id}>{residentLabel(r)}</option>)}
             </select>
@@ -448,7 +561,8 @@ function PoolEditor({ pool, task, setLocked, code, setCode, recommended, resetCh
           <button type="button" className="sb-danger" disabled={!runProfile || !allows(runProfile, 'destroy') || (!ready && !paused)}
             onClick={() => resident && runProfile && prepare({ action: 'destroy', resident, profile: runProfile })}>销毁常驻沙箱</button>
         </div>
-        {resident && <small>预计清理时间 · {expiry(resident.expires_at)}</small>}
+        {resident && (ready || paused) && <ResidentExpiry end={resident.expires_at} paused={paused} auto={!!resident.auto_snapshot}
+          canSave={!!runProfile && allows(runProfile, 'snapshot')} />}
         {resident && (runProfile ? <Policy profile={runProfile} timeout={inventory.timeout_seconds} /> : <p role="alert">此沙箱的运行环境已不可用。</p>)}
         {resident && runProfile && ready && allows(runProfile, 'browser') &&
           <BrowserWorkspace hosts={runProfile.browser_hosts ?? []} frame={frame} draft={draft}

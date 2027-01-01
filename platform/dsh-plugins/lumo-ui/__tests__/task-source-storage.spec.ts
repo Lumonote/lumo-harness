@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { expect, it } from 'vitest'
-import { LocalCredentialProvider } from '../../../../deepseek-harness/packages/credentials/credentials-local/src/index.ts'
+import { LocalCredentialProvider } from '@deepseek-ai/dsh-credentials-local'
 import { sourceProfiles, type TaskSourceCredentials } from '../src/task-source-profiles.ts'
 import { taskSources } from '../src/task-sources.ts'
 

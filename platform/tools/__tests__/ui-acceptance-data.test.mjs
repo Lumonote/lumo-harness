@@ -145,7 +145,7 @@ test('combined asks and lazy environment reads have explicit empty or disabled c
   assert.deepEqual(remote.hosts, [])
   assert.match(remote.target.dshSha, /^[a-f0-9]{40}$/u)
   assert.equal(typeof remote.target.version, 'string')
-  assert.deepEqual(read('/lumo/api/connectors/capabilities').body, { manage: true, managedOAuth: false })
+  assert.deepEqual(read('/lumo/api/connectors/capabilities').body, { manage: true, managedOAuth: false, draftRegistration: true })
 })
 
 test('fixture acceptance rejects swallowed missing reads and visible contract errors', () => {

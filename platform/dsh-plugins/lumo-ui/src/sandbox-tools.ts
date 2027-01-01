@@ -16,13 +16,14 @@ export const sandboxManifest: DualPluginManifest = {
   tools: [
     {
       name: 'sandbox_list', action: 'sandbox:list', risk: 'low', channels: ['platform', 'acp'],
-      description: '列出当前身份可用的沙箱资源池。传 pool 查看该池可用的模板、权限、限制和本人的常驻实例。',
-      parameters: schema({ pool }),
+      description: '列出当前身份可用的沙箱资源池。传 pool 查看模板、权限、限制和本人的常驻实例。同时传 pool 和 profile 查看本人在当前项目该模板下最近 50 个快照的元数据。',
+      parameters: schema({ pool, profile: { type: 'string', maxLength: 63 } }),
     },
     {
       name: 'sandbox_recommend', action: 'sandbox:recommend', risk: 'low', channels: ['platform', 'acp'],
       description: '按任务需求推荐当前用户可用的沙箱池和模板，可限定资源池。仅推荐，不会运行任务。',
-      parameters: schema({ task, pool, profile: { type: 'string', maxLength: 63 }, intent: { type: 'string', enum: ['create', 'temporary', 'restore'] } }, ['task']),
+      parameters: schema({ task, pool, profile: { type: 'string', maxLength: 63 }, intent: { type: 'string', enum: ['create', 'temporary', 'restore'] },
+        auto_snapshot: { type: 'boolean', description: '仅在 intent 为 create 或 restore 时传 true 来筛选可在空闲回收前保存项目文件的模板。' } }, ['task']),
     },
     {
       name: 'sandbox_request', action: 'sandbox:propose', risk: 'medium', channels: ['platform', 'acp'],
@@ -30,14 +31,15 @@ export const sandboxManifest: DualPluginManifest = {
       parameters: schema({
         action: { type: 'string', enum: Object.keys(sandboxActions) },
         pool, task,
-        profile: { type: 'string', maxLength: 63, description: '新建、临时运行或恢复快照的模板 ID。已有实例不填。' },
+        profile: { type: 'string', maxLength: 63, description: '新建、临时运行、恢复或删除快照的模板 ID。已有实例不填。' },
         id: { type: 'string', maxLength: 40, description: '目标常驻实例 ID，应与 pool 同时指定。' },
         code: { type: 'string', maxLength: 32768, description: '仅 run 使用。提交完整待执行代码。' },
         handoff_id: { type: 'string', maxLength: 128, description: '仅 run 关联用户指定的交接任务。' },
         filename: { type: 'string', description: 'read_file 或 write_file 的工作区相对路径。' },
         text: { type: 'string', maxLength: 32768, description: 'write_file 的完整内容，或浏览器 HTML、网址、输入文本、按键。' },
         archive: { type: 'string', description: 'import_zip 的完整 Base64 ZIP 内容。' },
-        snapshot: { type: 'string', description: 'restore 使用的快照 ID。' },
+        snapshot: { type: 'string', description: 'restore 或 delete_snapshot 使用的快照 ID。仅在用户明确要求时提出永久删除。' },
+        auto_snapshot: { type: 'boolean', description: '仅在用户明确要求时为 create 或 restore 传 true，空闲回收前尝试保存项目文件。默认省略。' },
         event: { type: 'string', enum: ['html', 'open', 'click', 'type', 'press', 'scroll', 'screenshot'] },
         x: { type: 'integer', description: '浏览器点击横坐标或水平滚动量。' },
         y: { type: 'integer', description: '浏览器点击纵坐标或垂直滚动量。' },

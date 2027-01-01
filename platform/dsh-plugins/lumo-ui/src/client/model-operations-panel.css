@@ -1,0 +1,59 @@
+.lumo-model-operations { overflow-wrap: anywhere; }
+.lumo-model-operations .lumo-analysis { container: model-comparison / inline-size; }
+.lumo-model-operations .lumo-analysis-table td:first-child { max-width: 20em; }
+@container model-comparison (max-width: 680px) {
+  .lumo-model-operations .lumo-analysis-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .lumo-model-operations .lumo-analysis-table :is(table, tbody) { display: block; }
+  .lumo-model-operations .lumo-analysis-table tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-bottom: 1px solid var(--lumo-line);
+  }
+  .lumo-model-operations .lumo-analysis-table td { border: none; min-width: 0; }
+  .lumo-model-operations .lumo-analysis-table td:is(:first-child, :last-child) { grid-column: 1 / -1; max-width: none; }
+  .lumo-model-operations .lumo-analysis-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--lumo-muted);
+    font-size: var(--lumo-fs-xxs-12);
+  }
+}
+.lumo-model-operations fieldset {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
+  align-items: end;
+  gap: 12px;
+  min-width: 0;
+  margin: 16px 0;
+  padding: 14px;
+  border: 1px solid var(--lumo-line);
+  border-radius: 8px;
+}
+.lumo-model-operations legend { max-width: 100%; font-weight: 600; }
+.lumo-model-operations fieldset > label:not(.lumo-cluster-checkbox) {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  font-size: var(--lumo-fs-xxs-12);
+}
+.lumo-model-operations fieldset > :is(.lumo-form-actions, p) { grid-column: 1 / -1; }
+.lumo-model-operations fieldset small {
+  color: var(--lumo-muted);
+  font-size: var(--lumo-fs-xxs-12);
+  line-height: var(--lumo-lh-body);
+}
+.lumo-model-operations fieldset :is(input:not([type="checkbox"]), select, textarea) {
+  min-height: 34px;
+  padding: 7px;
+  border: 1px solid var(--lumo-line);
+  border-radius: 6px;
+  background: var(--lumo-bg);
+  color: inherit;
+}

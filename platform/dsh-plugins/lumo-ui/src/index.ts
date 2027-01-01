@@ -14,6 +14,7 @@ import { handleTaskSources } from './task-source-routes.ts'
 import { handleProjectRoutes, type ProjectBudgetService } from './project-routes.ts'
 import { handleSkillCatalogRoutes } from './skill-catalog-routes.ts'
 import { handleKnowledgeManagementRoutes, type KnowledgeQueryService, type OfficeToPdfService } from './knowledge-management-routes.ts'
+import { handleConnectorAdmin } from './connector-admin-routes.ts'
 import { safeID, knowledgeManagementStatus } from './knowledge-inputs.ts'
 import { trustedWrite } from '../../user-auth/src/write-origin.ts'
 import { registerCreativeLifecycle, type CreativeLifecycle } from './creative-lifecycle.ts'
@@ -490,34 +491,22 @@ export async function api(config: Config, knowledge: KnowledgeQueryService | und
     writeUpstream(res, await upstream({ ...config, timeoutMs: Math.max(config.timeoutMs, 60_000) }, identity, 'connector', path, req, req.method)); return
   }
   if (pathname === '/lumo/api/connectors/capabilities' && req.method === 'GET') {
-    if (!requireClusterReady(config, res)) return
+    if (config.deploymentMode !== 'standalone' && !requireClusterReady(config, res)) return
     writeUpstream(res, await upstream(config, identity, 'connector', '/capabilities', req)); return
   }
   if (connectorManifest !== null && req.method === 'GET') {
-    if (!requireClusterReady(config, res)) return
+    if (config.deploymentMode !== 'standalone' && !requireClusterReady(config, res)) return
     const connectorID = safeID(connectorManifest[1])
     if (connectorID === undefined) { writeJson(res, 400, { error: 'invalid connector id' }); return }
     writeUpstream(res, await upstream(config, identity, 'connector', `/connectors/${encodeURIComponent(connectorID)}/manifest`, req)); return
   }
 
+  if (await handleConnectorAdmin({ config, identity, req, res, pathname })) return
   const connector = pathname.match(/^\/lumo\/api\/connectors\/([^/]+)$/u)
-  if (connector !== null && req.method === 'PUT') {
-    if (!requireClusterReady(config, res)) return
-    const connectorID = safeID(connector[1])
-    if (connectorID === undefined) { writeJson(res, 400, { error: 'invalid connector id' }); return }
-    try { writeUpstream(res, await upstream(config, identity, 'connector', `/connectors/${encodeURIComponent(connectorID)}`, req, 'PUT', await readBody(req))) } catch (error) { writeJson(res, 413, { error: error instanceof Error ? error.message : 'invalid request body' }) }
-    return
-  }
   if (req.method === 'DELETE' && connector !== null) {
     const connectorID = safeID(connector[1])
     if (connectorID === undefined) { writeJson(res, 400, { error: 'invalid connector id' }); return }
     writeUpstream(res, await upstream(config, identity, 'connector', `/connectors/${encodeURIComponent(connectorID)}`, req, 'DELETE')); return
-  }
-  const connectorEnable = pathname.match(/^\/lumo\/api\/connectors\/([^/]+)\/enable$/u)
-  if (req.method === 'POST' && connectorEnable !== null) {
-    const connectorID = safeID(connectorEnable[1])
-    if (connectorID === undefined) { writeJson(res, 400, { error: 'invalid connector id' }); return }
-    writeUpstream(res, await upstream(config, identity, 'connector', `/connectors/${encodeURIComponent(connectorID)}/enable`, req, 'POST')); return
   }
 
   if (req.method === 'POST' && pathname === '/lumo/api/projects') {

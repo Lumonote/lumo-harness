@@ -9,6 +9,19 @@ import (
 	"github.com/lumo-harness/platform/governance/internal/domain"
 )
 
+func resetRegisteredDevice(ctx context.Context, tx pgx.Tx, node domain.DesktopNode) error {
+	// Interrupt pending work while its previous enrollment key is still known.
+	if err := interruptDeviceHandoffs(ctx, tx, node.Realm, node.ID, node.OwnerUserID, "system"); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `UPDATE governance_device_connections SET
+		enrollment_hash='',enrollment_expires=NULL,public_key_hash='',certificate_serial='',certificate_expires=NULL,
+		certificate_pem='',previous_certificate_serial='',renewal_replay_expires=NULL,
+		connection_id='',connection_expires=NULL,task_runner_ready=false,applied_revision=0,revision=revision+1,policy='{}'::jsonb
+		WHERE realm=$1 AND node_id=$2`, node.Realm, node.ID)
+	return err
+}
+
 func (s *Store) SetDesktopNodeState(ctx context.Context, realm, nodeID string, state domain.DesktopNodeStatus, actor string) error {
 	if state != domain.NodeDraining && state != domain.NodeRevoked && state != domain.NodePendingActivation {
 		return fmt.Errorf("%w: node state must be DRAINING, REVOKED or PENDING_ACTIVATION", ErrBadRequest)

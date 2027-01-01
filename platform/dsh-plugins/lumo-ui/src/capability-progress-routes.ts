@@ -7,6 +7,7 @@ import { collaborationRoute } from './collaboration-api.ts'
 import { handleMemorySearch } from './memory-search.ts'
 import type { AuthenticatedKnowledgeQuery } from '../../../shared/seam-contracts/knowledge.ts'
 import { handleTeamQualityRoutes, type TeamQualityService } from './team-quality-routes.ts'
+import { isModelRoutingPolicy } from './model-routing-policy.ts'
 
 type Service = 'llm-gateway' | 'governance' | 'flows' | 'connector'
 interface Deps {
@@ -58,8 +59,22 @@ export async function handleCapabilityProgressRoutes(req: IncomingMessage, res: 
     const expectedMethod = modelOperations[2] !== undefined ? 'PUT' : modelOperations[3] !== undefined ? 'POST' : 'GET'
     if (req.method !== expectedMethod) { writeJson(res, 405, { error: 'method not allowed' }); return true }
     const path = modelOperations[2] !== undefined ? `/v1/deployments/${encodeURIComponent(id!)}` : modelOperations[3] !== undefined ? `/v1/metering/${encodeURIComponent(id!)}/reconcile` : `/v1/${modelOperations[1]}`
-    try { writeUpstream(res, await upstream(config, identity, 'llm-gateway', path, req, expectedMethod, expectedMethod === 'GET' ? undefined : await readBody(req, expectedMethod === 'POST' ? 64 << 10 : 1 << 20))) }
-    catch (error) { writeJson(res, 413, { error: error instanceof Error ? error.message : 'invalid request body' }) }
+    let body: Buffer | undefined
+    try {
+      if (expectedMethod !== 'GET') body = await readBody(req, expectedMethod === 'POST' ? 64 << 10 : 1 << 20)
+      if (expectedMethod === 'PUT' && body) {
+        const deployment = JSON.parse(body.toString('utf8'))
+        // Go accepts case-insensitive aliases. Validate the exact field we forward.
+        if (!deployment || typeof deployment !== 'object' || Array.isArray(deployment) ||
+            Object.keys(deployment).some(key => key.toLowerCase() === 'routingpolicy' && key !== 'routingPolicy') ||
+            (Object.hasOwn(deployment, 'routingPolicy') && !isModelRoutingPolicy(deployment.routingPolicy))) {
+          writeJson(res, 400, { error: 'invalid deployment or routing policy' }); return true
+        }
+      }
+    } catch (error) {
+      writeJson(res, error instanceof RangeError ? 413 : 400, { error: 'invalid model operation body' }); return true
+    }
+    writeUpstream(res, await upstream(config, identity, 'llm-gateway', path, req, expectedMethod, body))
     return true
   }
 

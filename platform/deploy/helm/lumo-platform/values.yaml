@@ -92,6 +92,8 @@ connectorOAuth:
 # Example: [{realm: dev, project_id: demo, connector_id: issues, operation: create}]
 ownedSessionConnectors: []
 governance:
+  # Days to keep completed handoff content. Zero disables cleanup.
+  desktopHandoffRetentionDays: 0
   # Remote Bot requests also require per-request consent on the enrolled device.
   remoteComputerUse: false
   botTeamsUrl: ""

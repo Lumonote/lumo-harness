@@ -119,6 +119,21 @@
 }
 .lumo-sandbox .sb-files a { color: var(--sb-accent); width: fit-content; }
 .lumo-sandbox code { user-select: all; }
+.lumo-sandbox .sb-capacity { display: grid; flex: 1 1 180px; min-width: 0; gap: 3px; }
+.lumo-sandbox .sb-capacity meter { width: 100%; max-width: 34em; height: 9px; }
+.lumo-sandbox .sb-costs { font-size: 12px; font-variant-numeric: tabular-nums; }
+.lumo-sandbox .sb-costs summary { cursor: pointer; padding: 4px 0; font-weight: 500; }
+.lumo-sandbox .sb-costs small { display: block; }
+.lumo-sandbox .sb-costs > div { margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--sb-border); }
+.lumo-sandbox .sb-lifetime,
+.lumo-sandbox .sb-snapshot { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; justify-content: space-between; }
+.lumo-sandbox .sb-lifetime [role=timer] { font-variant-numeric: tabular-nums; }
+.lumo-sandbox .sb-lifetime :is(p, small + small, span + small) { flex-basis: 100%; }
+.lumo-sandbox .sb-snapshot { padding-top: 7px; border-top: 1px solid var(--sb-border); }
+.lumo-sandbox .sb-snapshot > div:first-child { min-width: 0; flex: 1 1 210px; display: grid; gap: 2px; }
+.lumo-sandbox .sb-snapshot code { font-size: 12px; }
+.lumo-sandbox .sb-opt-in { display: flex; align-items: center; color: inherit; cursor: pointer; }
+.lumo-sandbox .sb-opt-in input { width: 16px; height: 16px; min-height: 0; accent-color: var(--sb-accent); }
 @container sandbox (max-width: 450px) {
   .lumo-sandbox :is(input, select, textarea) { font-size: 16px; }
   .lumo-sandbox button:not(.sb-viewport) { min-height: 40px; }

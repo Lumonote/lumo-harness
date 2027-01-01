@@ -238,16 +238,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/skills/{skillID}/access", s.skillAccess)
 	mux.HandleFunc("DELETE /v1/skills/{skillID}/{resource}/{accessID}", s.deleteSkillAccess)
 	mux.HandleFunc("POST /v1/skills/{skillID}/revocations", s.revokeSkill)
-	mux.HandleFunc("GET /v1/desktop-nodes", s.listDesktopNodes)
-	mux.HandleFunc("POST /v1/desktop-handoffs", s.desktopHandoffs)
-	mux.HandleFunc("POST /v1/desktop-nodes", s.registerDesktopNode)
-	mux.HandleFunc("POST /v1/desktop-nodes/{nodeID}/heartbeat", s.heartbeatDesktopNode)
-	mux.HandleFunc("PUT /v1/desktop-nodes/{nodeID}/state", s.setDesktopNodeState)
-	mux.HandleFunc("GET /v1/desktop-nodes/{nodeID}/device", s.deviceStatus)
-	mux.HandleFunc("PUT /v1/desktop-nodes/{nodeID}/device/policy", s.devicePolicy)
-	mux.HandleFunc("POST /v1/desktop-nodes/{nodeID}/device/enrollment", s.deviceEnrollment)
-	mux.HandleFunc("GET /v1/desktop-nodes/{nodeID}/device/commands", s.deviceCommands)
-	mux.HandleFunc("POST /v1/desktop-nodes/{nodeID}/device/commands", s.deviceCommand)
+	s.registerDesktopRoutes(mux)
 }
 
 type caller struct {

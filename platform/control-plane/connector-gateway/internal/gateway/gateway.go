@@ -411,6 +411,14 @@ func (g *Gateway) call(
 	target *url.URL,
 	rec *audit.Record,
 ) (domain.Result, error) {
+	// The connector is passed by value, so the operation's lower limit
+	// cannot affect other requests using the same registered manifest.
+	if conn.Limits.MaxResponseBytes <= 0 {
+		conn.Limits.MaxResponseBytes = 8 << 20
+	}
+	if op.MaxResponseBytes > 0 {
+		conn.Limits.MaxResponseBytes = min(conn.Limits.MaxResponseBytes, op.MaxResponseBytes)
+	}
 	if op.Adapter != "" {
 		return g.callGitHubCI(ctx, caller, conn, op, inv, rec)
 	}
@@ -478,9 +486,6 @@ func (g *Gateway) call(
 	defer resp.Body.Close()
 
 	limit := conn.Limits.MaxResponseBytes
-	if limit <= 0 {
-		limit = 8 << 20 // 8 MiB 兜底：没有上限的响应体等于把网关内存交给上游
-	}
 	// 多读 1 字节用于判定「是否被截断」—— 截断必须显式报错，不能悄悄返回半个 JSON
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {

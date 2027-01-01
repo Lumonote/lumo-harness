@@ -134,6 +134,24 @@ it('restricts global model administration and derives its singular admin claim f
  expect((await invoke('PUT', '/lumo/api/model-operations/deployments/bad%2Fid', {}, settings)).status).toBe(400)
  expect(fetch).toHaveBeenCalledTimes(4)
 })
+it('forwards supported model routing policies only and never echoes private deployment data on rejection', async () => {
+ const fetch = vi.fn().mockImplementation(async () => new Response(null, { status: 204 }))
+ vi.stubGlobal('fetch', fetch)
+ const settings = { ...config, llmGatewayUrl: 'http://models.test', roles: ['platform_admin'] }
+ const target = '/lumo/api/model-operations/deployments/primary'
+ for (const routingPolicy of ['balanced', 'quality', 'price', 'latency', 'priority']) {
+  const payload = { logicalModel: 'model', routingPolicy }
+  expect((await invoke('PUT', target, payload, settings)).status).toBe(204)
+  expect(fetch.mock.lastCall![1].body).toBe(JSON.stringify(payload))
+ }
+ for (const body of [{ RoutingPolicy: 'quality' }, { routingPolicy: 'priority', routingpolicy: 'price' },
+  ...[null, 0, false, 'cost', 'unknown', ['quality']].map(routingPolicy => ({ routingPolicy }))]) {
+  const result = await invoke('PUT', target, { ...body, apiKey: 'secret-fixture' }, settings)
+  expect(result.status).toBe(400)
+  expect(JSON.stringify(result.body)).not.toContain('secret-fixture')
+ }
+ expect(fetch).toHaveBeenCalledTimes(5)
+})
 it('routes trusted delivery preparation and exact review through the signed task identity', async () => {
  const fetch = vi.fn().mockImplementation(() => Promise.resolve(new Response('{"contract_digest":"digest"}'))); vi.stubGlobal('fetch', fetch)
  const base = '/lumo/api/tasks/task-1/runs/run-1/trusted-delivery'
@@ -211,4 +229,32 @@ it('forwards only bounded flow inbox and independent evidence catalog queries', 
  expect((await invoke('GET','/lumo/api/tasks/task/runs/run/trusted-delivery/evidence?cursor=a&cursor=b')).status).toBe(400)
  expect((await invoke('POST','/lumo/api/tasks/task/runs/run/trusted-delivery/evidence',{})).status).toBe(405)
  expect(fetch).toHaveBeenCalledTimes(2)
+})
+
+it('binds draft registration and activation to safe gateway paths, reviewed version and server identity', async () => {
+ const settings = { ...config, connectorUrl: 'http://connectors.test' }
+ const fetch = vi.fn().mockResolvedValueOnce(Response.json({ valid: true }))
+   .mockResolvedValueOnce(Response.json({ id: 'orders', version: 1, enabled: false }))
+   .mockResolvedValueOnce(Response.json({ error: 'stale' }, { status: 409 }))
+   .mockResolvedValueOnce(new Response(null, { status: 204 }))
+ vi.stubGlobal('fetch', fetch)
+ const base = '/lumo/api/connectors/orders'
+ const upstream = 'http://connectors.test/connectors/orders'
+ const body = { name: 'Orders', enabled: false, version: 0 }
+ expect((await invoke('POST', base + '/validate', body, settings)).status).toBe(200)
+ expect(fetch.mock.calls[0]).toMatchObject([upstream + '/validate', { method: 'POST', body: JSON.stringify(body) }])
+ expect((await invoke('PUT', base + '/draft', body, settings)).status).toBe(200)
+ expect(fetch.mock.calls[1]).toMatchObject([upstream + '/draft', { method: 'PUT', body: JSON.stringify(body) }])
+ expect(await invoke('POST', base + '/enable-reviewed', { expectedVersion: 1 }, settings)).toEqual({ status: 409, body: { error: 'stale' } })
+ expect(fetch.mock.calls[2]).toMatchObject([upstream + '/enable-reviewed',
+  { method: 'POST', body: '{"expectedVersion":1}', headers: { 'X-Lumo-Realm': 'realm-a', 'X-Lumo-User': 'alice' } }])
+ expect((await invoke('POST', base + '/enable', { expectedVersion: 2 }, { ...settings, deploymentMode: 'standalone' })).status).toBe(204)
+ expect(fetch.mock.calls[3]![0]).toBe(upstream + '/enable-reviewed')
+ for (const payload of [undefined, {}, { expectedVersion: 0 }, { expectedVersion: 1.1 }, { expectedVersion: 1, realm: 'other' }]) {
+   expect((await invoke('POST', base + '/enable', payload, settings)).status).toBe(400)
+ }
+ expect((await invoke('POST', base + '/enable?version=2', { expectedVersion: 2 }, settings)).status).toBe(400)
+ expect((await invoke('PUT', base, body, { ...settings, deploymentMode: 'standalone' })).status).toBe(403)
+ expect((await invoke('POST', base + '/enable', { expectedVersion: 1 }, { ...settings, deploymentMode: 'local' })).status).toBe(403)
+ expect(fetch).toHaveBeenCalledTimes(4)
 })

@@ -22,6 +22,8 @@ it('only projects committed public text from the native session and fits a UTF-8
   const preview = sharePreview({ title: 'x', messages: Array(30).fill(messages).flat() })
   expect(preview.partial).toBe(true)
   expect(preview.initial?.messages).toHaveLength(40)
+  expect(preview.earlier).toHaveLength(20)
+  expect(sharePreview({ title: 'sandbox', messages: Array(30).fill(messages).flat() }, false).earlier).toEqual([])
   const huge = sharePreview({ title: '📦'.repeat(200), messages: [{ role: 'user', text: '你好📦'.repeat(12000) }] })
   expect(Array.from(huge.initial!.title)).toHaveLength(120)
   const clipped = huge.initial!.messages[0]!.text

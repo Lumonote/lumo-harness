@@ -208,3 +208,19 @@
   .pm-work .pm-evidence { padding:13px; }
   .pm-work .pm-dlv-run-title button { margin-inline-start:0; }
 }
+
+.pm-work .pm-costs-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 16px; }
+.pm-work .pm-costs-body article {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; align-items: center;
+  padding-top: 10px; border-top: 1px solid var(--dlv-stroke);
+}
+.pm-work .pm-costs-body article div { display: grid; gap: 4px; overflow-wrap: anywhere; }
+.pm-work .pm-costs-body .pm-dlv-filter { padding: 6px; gap: 8px; border-radius: 8px; }
+.pm-work .pm-costs-body .pm-dlv-filter [role=group] { flex-wrap: wrap; }
+.pm-work .pm-costs-body .pm-dlv-filter [role=group] button { padding-inline: 8px; }
+@media (max-width: 560px) {
+  .pm-work .pm-costs-body { padding: 10px; }
+  .pm-work .pm-costs-body article { grid-template-columns: minmax(0, 1fr) auto; }
+  .pm-work .pm-costs-body article div { grid-column: 1 / -1; }
+  .pm-work .pm-costs summary { padding-inline: 10px; gap: 6px; }
+}

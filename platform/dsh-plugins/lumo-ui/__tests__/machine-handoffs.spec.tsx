@@ -2,6 +2,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { MachineHandoffs } from '../src/client/machine-handoffs.tsx'
+import { sharePreview } from '../src/client/handoff-context.ts'
+import { redactHandoff } from '../src/client/machine-handoff-privacy.tsx'
 import type { HandoffItem, HandoffRequest, HandoffResponse } from '../src/client/machine-handoff-api.ts'
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
@@ -210,4 +212,127 @@ it('接收对话后可按原顺序带入用户与助手消息，不提供任务�
   click('带入草稿继续对话')
   await screen.findByText('已带入草稿')
   expect(onContinue).toHaveBeenCalledWith(expect.stringMatching(/用户：本周报表[\s\S]+助手：请提供对应数据/))
+})
+
+it('用选中的公开文字生成可编辑摘要，单独摘录早期决定并用旧版字段发送', async () => {
+  const messages = [
+    { role: 'user', text: '其他私有上下文' },
+    { role: 'assistant', text: '决定：兼容旧版。只给本机。' },
+    ...Array.from({ length: 38 }, () => ({ role: 'assistant', text: '讨论' })),
+    { role: 'user', text: '请检查导出' },
+    { role: 'assistant', text: '已完成：接口检查\n仓库版本: 42abc\n待办：原建议\n测试证据：未验证导出' },
+  ] as const
+  const preview = sharePreview({ title: '导出', messages: [...messages] })
+  const { requests } = channel(req => req.action === 'list' ? { self, devices: [peer] } : { item: outgoing })
+  render(<MachineHandoffs mode="local" onContinue={vi.fn()} initial={preview.initial} earlier={preview.earlier} />)
+  await screen.findByLabelText('接收电脑')
+  expect(button('展开分享的消息 · 40').getAttribute('aria-expanded')).toBe('false')
+  change('接收电脑', peer.node_id)
+  change('交接说明', '请复核。')
+  fireEvent.click(screen.getByText(/交接摘要（可选）/))
+  change('待办', '补充边界测试')
+  click('从已选消息提取摘要')
+  expect(screen.getByLabelText<HTMLTextAreaElement>('当前目标').value).toBe('请检查导出')
+  expect(screen.getByLabelText<HTMLTextAreaElement>('待办').value).toBe('补充边界测试')
+  expect(screen.getByLabelText<HTMLTextAreaElement>('测试证据').value).toBe('未验证导出')
+  change('查找早期消息', '旧版')
+  expect(screen.getByLabelText<HTMLTextAreaElement>('待摘录的文字').value).toBe('决定：兼容旧版。只给本机。')
+  change('待摘录的文字', '决定：兼容旧版。')
+  click('摘录到摘要')
+  change('快照编号', 'snap-example')
+  change('已完成', 'x'.repeat(7999))
+  expect(button('预览发送').disabled).toBe(true)
+  expect(screen.getByText(/摘要合计最多/)).toBeTruthy()
+  change('已完成', '已查接口')
+  change('发送内容', 'task')
+  click('预览发送')
+  expect(screen.queryByText(/snap-example/)).toBeNull()
+  click('返回编辑')
+  change('发送内容', 'conversation')
+  click('预览发送')
+  expect(screen.getByText(/已完成：已查接口/)).toBeTruthy()
+  expect(requests).toHaveLength(1)
+  click('确认发送')
+  await screen.findByText(/已提交到对方收件箱/)
+  const send = requests.find(r => r.action === 'send')!
+  expect(send.text).toBe('请复核。\n\n当前目标：请检查导出\n已完成：已查接口\n待办：补充边界测试\n仓库版本：42abc\n测试证据：未验证导出\n快照编号：snap-example\n早期摘录：助手：决定：兼容旧版。')
+  expect(send.messages).toHaveLength(40)
+  expect(send).not.toHaveProperty('earlier')
+  expect(JSON.stringify(send)).not.toMatch(/其他私有上下文|只给本机/)
+})
+
+it('发送前标识敏感内容，确认仅对当前预览有效，一键脱敏覆盖标题、摘要、说明与转接原文', async () => {
+  const { requests } = channel(req => req.action === 'list' ? { self, devices: [peer] } : { item: outgoing })
+  render(<MachineHandoffs mode="local" onContinue={vi.fn()} initial={{
+    title: '联系 user@example.com', text: 'token=xyz-hello', messages: [{ role: 'user', text: 'Bearer test.example.abc' }],
+  }} />)
+  await screen.findByLabelText('接收电脑')
+  change('接收电脑', peer.node_id)
+  fireEvent.click(screen.getByText(/交接摘要（可选）/))
+  change('测试证据', '敏感字段 password="two words"')
+  expect(screen.getByRole('alert').textContent).toContain('凭据')
+  click('预览发送')
+  expect(button('确认发送').disabled).toBe(true)
+  fireEvent.click(screen.getByRole('checkbox'))
+  expect(button('确认发送').disabled).toBe(false)
+  click('返回编辑')
+  click('预览发送')
+  expect(button('确认发送').disabled).toBe(true)
+  click('返回编辑')
+  click('一键脱敏')
+  expect(screen.queryByRole('alert')).toBeNull()
+  click('预览发送')
+  expect(screen.queryByRole('checkbox')).toBeNull()
+  click('确认发送')
+  await screen.findByText(/已提交到对方收件箱/)
+  const send = requests.find(r => r.action === 'send')!
+  expect(JSON.stringify(send)).not.toMatch(/user@example|xyz-hello|test\.example|two words/)
+  expect(send.title).toContain('【已隐藏】')
+  expect(send.text).toContain('测试证据：敏感字段 password=【已隐藏】')
+  expect(send.messages).toEqual([{ role: 'user', text: 'Bearer 【已隐藏】' }])
+})
+
+it.each([
+  { status: 'accepted', label: '处理结果', button: '完成并回传', action: 'complete' },
+  { status: 'pending', label: '拒绝原因（可选）', button: '拒绝', action: 'reject' },
+] as const)('回传时的 $label 编辑后必须重新确认或脱敏', async ({ status, label, button: submit, action }) => {
+  const item = { ...incoming, status }
+  const { requests } = channel(req => req.action === 'list' ? { self, inbox: [item] } : { item })
+  render(<MachineHandoffs mode="local" onContinue={vi.fn()} />)
+  fireEvent.click(await screen.findByText(item.title))
+  await screen.findByLabelText(label)
+  change(label, '密码：abc123')
+  expect(button(submit).disabled).toBe(true)
+  fireEvent.click(screen.getByRole('checkbox'))
+  expect(button(submit).disabled).toBe(false)
+  change(label, '密码：abc124')
+  expect(button(submit).disabled).toBe(true)
+  click('一键脱敏')
+  expect(button(submit).disabled).toBe(false)
+  click(submit)
+  await waitFor(() => expect(requests).toContainEqual({ expected_node_id: 'alpha', action, id: item.id, result: '密码：【已隐藏】' }))
+})
+
+it('保留时间到期的终态记录刷新后清空详情和草稿入口', async () => {
+  let item: HandoffItem = { ...incoming, status: 'completed' }
+  channel(req => req.action === 'list' ? { self, inbox: [item] } : { item })
+  render(<MachineHandoffs mode="local" onContinue={vi.fn()} />)
+  fireEvent.click(await screen.findByText(item.title))
+  await screen.findByText('带入草稿继续处理')
+  item = { ...item, title: '交接内容已按保留策略清除', text: '' }
+  click('刷新')
+  await screen.findByText(item.title)
+  expect(screen.queryByText(incoming.text!)).toBeNull()
+  expect(screen.queryByText('带入草稿继续处理')).toBeNull()
+})
+
+it('常见凭据、带认证的 URL 和密钥块脱敏可重复执行，普通地址和测试文本保持原样', () => {
+  const text = [
+    'https://alice:hello@api.internal/path', 'OPENAI_API_KEY="a b"', 'GitLab glpat-example_token_123',
+    '-----BEGIN PRIVATE KEY-----\nhello\n-----END PRIVATE KEY-----', '普通文本 https://git.example.org/a',
+  ].join('\n')
+  const clean = redactHandoff(text)
+  expect(clean).not.toMatch(/alice|hello|example_token|a b|PRIVATE KEY/)
+  expect(clean).toContain('普通文本 https://git.example.org/a')
+  expect(redactHandoff(clean)).toBe(clean)
 })

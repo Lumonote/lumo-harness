@@ -55,7 +55,7 @@ Lumo 把内置的 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-har
 
 ### 准备固定上游源码
 
-以下命令供源码构建和服务器部署使用，均从本仓库根目录执行。桌面安装包用户可跳过。本仓库的 [v2.0.1](./CHANGELOG.md) 固定到 [DSH v0.3.0-rc.4](./platform/dsh-pin.json)。已有 `deepseek-harness/` 时只核对提交和状态，保留未提交的工作。
+以下命令供源码构建和服务器部署使用，均从本仓库根目录执行。桌面安装包用户可跳过。本分支的 [v2.3.0（待发布）](./CHANGELOG.md) 固定到 [DSH v0.3.0-rc.4](./platform/dsh-pin.json)。已有 `deepseek-harness/` 时只核对提交和状态，保留未提交的工作。
 
 ```sh
 # 仅在目录不存在时克隆并检出固定提交
@@ -106,7 +106,7 @@ node platform/tools/doctor.mjs
 
 检查通过后打开 [开发栈登录页](http://127.0.0.1:14173/auth/login)，按手册登录并修改初始密码。结束试用执行 `./platform/deploy/dev-stack.sh down`，默认保留命名卷。常规服务器单例与集群默认使用 `4173`，请按[部署与日常操作](./platform/deploy/README.md#部署与日常操作)独立配置凭据、执行预检和验收。
 
-> **服务器升级提示**　v2.0.1 的 `backup.sh` 会在清单记录 `runtime-images.txt`，同版 `verify-backup` 会拒绝该条目。校验失败时保留完整备份并暂停升级，切勿删改清单绕过校验。详见[升级前核对](./docs/release-rollback.md#升级前)。
+> **服务器升级提示**　v2.1.0 的 `verify-backup` 已兼容 v2.0.1 生成的镜像清单。请对完整备份重新校验。更新共享连接器清单后需管理员核对版本并重新启用。详见[升级前核对](./docs/release-rollback.md#升级前)。
 
 ## 界面与功能
 
@@ -119,6 +119,8 @@ node platform/tools/doctor.mjs
 | 创建、指派或修改禅道任务，执行 GitLab、Zadig 发布与回滚，管理 Kubernetes 和 Docker | 在 **来源设置** 中配置实例权限，点击 **执行操作**，核对预览后输入确认短语 | [执行权限与二次确认](./docs/guide/task-sources.md#执行权限与二次确认) |
 | 直接在对话里查询或操作，追踪谁执行了变更 | 说出目标与操作，在对话弹窗中核对并确认。进入 **项目与任务来源 → 操作审计** 查询记录 | [在对话中调用](./docs/guide/task-sources.md#在对话中调用) |
 | 组织多工具协作 | **新建群组**，选择场景、角色和工具，核对第一条消息再发送 | [创建群组](./docs/guide/local-agent-workbench.md#创建群组并分工) |
+| 组织并行开发和验收 | 在群组 **项目流程** 拆解目标、配置验证命令、核对证据并定向返工 | [自主协作与恢复](./docs/guide/autonomous-workflow.md) |
+| 按任务选择 Agent 和模型 | 打开 **智能调度**，比较职责、完成率、速度、费用和额度，确认后应用 | [智能调度与费用分析](./docs/guide/smart-routing.md) |
 | 找出一次操作由谁执行 | 在 **轨迹** 查工具调用，在 **上下文** 看窗口占用，在 **使用量** 看账户额度 | [轨迹与用量](./docs/guide/local-agent-workbench.md#追踪执行与查看用量) |
 
 ### 从资料到成果

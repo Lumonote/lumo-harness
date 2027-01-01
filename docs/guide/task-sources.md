@@ -181,6 +181,11 @@ GitLab 的作业详情可能缺少环境字段。请在受保护的 CI 配置中
 | [Kubernetes](../../platform/shared/connectors/k8s.operations.example.json) | 查询指定 Deployment 的 Scale，使用当前 `resourceVersion` 设置 1 到 8 个副本或单独审批停止。滚动重启可使用本机适配器 |
 | [Docker](../../platform/shared/connectors/docker.operations.example.json) | 经受限代理对固定容器执行启停和重启。Swarm 服务扩缩容可使用本机适配器 |
 
-**先完成审查，再注册。** 当前 PostgreSQL 注册表在[新增或更新时直接启用连接器](../../platform/control-plane/connector-gateway/internal/registry/registry.go#L155)，模板中的 `enabled: false` 无法用于暂存。按实际环境替换 `realm`、`baseUrl`、`egress.allowedHosts`、资源路径、角色和 `auth.credentialRef`，为读取和变更分别使用最小权限凭据。确需内网访问时按公司的出站策略配置 `allowPrivateNetwork`。共享网关可能向调用方返回上游业务原文，注册前应核对返回字段和访问范围。
+### 校验、保存草稿和启用
+
+1. 先升级全部连接器网关，再升级工作台。集群管理员打开 **连接器配置**，输入 ID 并粘贴模板。编辑现有连接器时，先点 **读取配置**。单例管理员可审核和启停，编辑与保存需要就绪集群。
+2. 替换 `realm`、`baseUrl`、`egress.allowedHosts`、资源路径、角色和 `auth.credentialRef`，为读取和变更分别使用最小权限凭据。确需内网访问时按公司的出站策略配置 `allowPrivateNetwork`。共享网关可能向调用方返回上游业务原文，请检查返回字段和访问范围。
+3. **校验清单** 只检查配置，不写入数据库，也不调用上游。**保存停用草稿** 才会持久化。手动修改 `enabled` 无法直接启用。**保存更新会替换并停用现有版本，依赖它的流程会暂停调用**，请安排变更窗口。升级本身保留原有启用状态。
+4. 点 **审核清单**，核对网关返回的版本、站点、凭据引用、操作和角色，勾选确认后点 **确认启用 vN**。若其他人已经更新，请重新读取并审核。清单启用和每次高敏感写操作审批相互独立。详见[网关协议](../cluster-management.md#连接器清单版本)。
 
 接口参考包括禅道的[任务列表](https://www.zentao.net/book/api/get-executions-executionid-tasks-2209.html)、[创建](https://www.zentao.net/book/api/post-tasks-2207.html)和[修改](https://www.zentao.net/book/api/put-tasks-taskid-2208.html)，GitLab 的[流水线](https://docs.gitlab.com/api/pipelines/)、[作业](https://docs.gitlab.com/api/jobs/)和[部署回滚](https://docs.gitlab.com/ci/environments/deployments/#deployment-rollback)，以及 [Zadig 工作流](https://docs.koderover.com/zadig/cn/Zadig%20v4.2/api/workflow/)、[kubectl scale](https://kubernetes.io/docs/reference/kubectl/generated/kubectl_scale/) 和 [Docker service scale](https://docs.docker.com/reference/cli/docker/service/scale/)。

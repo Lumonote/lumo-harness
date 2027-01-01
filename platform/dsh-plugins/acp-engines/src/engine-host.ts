@@ -1,5 +1,6 @@
 import { handshakeManifest } from './adapter-discovery.ts'
 import { WorkspaceLeases } from './workspace-leases.ts'
+import { TurnMeter, type TurnMetrics } from './turn-metrics.ts'
 import { SqliteConversationStore } from './sqlite-conversation-store.ts'
 import type { ConversationStore, HistoryPage, PromptReceipt, StoredEvent } from './conversation-store.ts'
 import { contextUsage, sessionCommands, sessionModes, toolDetail, planEntries, type ContextUsage, type SessionCommand, type SessionModes, type ToolDetail, type PlanEntry } from './session-protocol.ts'
@@ -51,7 +52,7 @@ export type SessionEvent =
   | { type: 'permission.ask'; sessionId: string; askId: string; at: string }
   | { type: 'permission.resolved'; sessionId: string; askId: string; outcome: string; at: string }
   | { type: 'turn.started'; sessionId: string; at: string }
-  | { type: 'turn.ended'; sessionId: string; stopReason: StopReason | 'error'; error?: string; at: string }
+  | { type: 'turn.ended'; sessionId: string; stopReason: StopReason | 'error'; error?: string; metrics?: TurnMetrics; at: string }
   | { type: 'session.closed'; sessionId: string; reason: string; at: string }
 
 export interface SessionSummary extends SessionScope {
@@ -116,6 +117,7 @@ interface Live {
   incompleteBeforeFailure?: boolean | undefined
   listeners: Set<(seq: number, event: SessionEvent) => void>
   turn?: Promise<PromptResponse>
+  meter?: TurnMeter
   configuring?: boolean
   handoffSent?: boolean
   releaseWorkspace?: (() => void) | undefined
@@ -486,11 +488,13 @@ export class EngineHost {
       live.releaseWorkspace = release
       live.recorder.turnStarted()
       for (const event of stored) this.publish(live, event)
+      live.meter = new TurnMeter(live.summary.models?.currentModelId)
       live.turn = live.rpc.request<PromptResponse>(ACP_METHODS.sessionPrompt, { sessionId: live.summary.engineSessionId, prompt: live.summary.handoff && !live.handoffSent ? [{ type: 'text', text: `用户确认的前序会话交接摘要：\n${live.summary.handoff.summary}\n本条用户消息仍是当前任务，请据此继续。` }, ...blocks] : blocks }, 0)
       live.handoffSent = true
-      live.turn.then(result => this.endTurn(live, result?.stopReason ?? 'end_turn'), error => this.endTurn(live, 'error', error instanceof Error ? error.message : String(error)))
+      live.turn.then(result => this.endTurn(live, result?.stopReason ?? 'end_turn', undefined, result?._meta), error => this.endTurn(live, 'error', error instanceof Error ? error.message : String(error)))
       return { ok: true }
     } catch (error) {
+      delete live.meter
       release?.(); live.releaseWorkspace = undefined
       Object.assign(live.summary, previous)
       if (!previous.title) delete live.summary.title
@@ -607,7 +611,7 @@ export class EngineHost {
   private initialize(rpc: JsonRpcConnection): Promise<InitializeResponse> {
     return rpc.request<InitializeResponse>(ACP_METHODS.initialize, {
       protocolVersion: ACP_PROTOCOL_VERSION,
-      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, session: { tokenUsage: {} } },
       clientInfo: { name: 'lumo-acp-engines', version: '0.1.0' },
     }, this.options.initTimeoutMs ?? 60_000)
   }
@@ -618,6 +622,9 @@ export class EngineHost {
     const id = live.summary.id
     const u = n.update as Record<string, unknown> & { sessionUpdate: string }
     switch (u.sessionUpdate) {
+      case 'token_usage':
+        live.meter?.observe(u)
+        return
       case 'usage_update': {
         const usage = contextUsage(u)
         if (usage) this.push(live, { type: 'session.usage', sessionId: id, usage, at: now() })
@@ -639,6 +646,7 @@ export class EngineHost {
           ? { ...(live.summary.models ?? { source: 'legacy' as const, availableModels: [] }), currentModelId: u.currentModelId }
           : readSessionModels(u)
         if (models) {
+          live.meter?.changedModel(models.currentModelId)
           live.summary.models = models; live.summary.modelId = models.currentModelId
           this.push(live, { type: 'session.models', sessionId: id, models, at: now() })
           try { if (live.summary.capabilities?.loadSession) this.index.put(live.summary) }
@@ -681,14 +689,17 @@ export class EngineHost {
     }
   }
 
-  private endTurn(live: Live, stop: StopReason | 'error', error?: string): void {
+  private endTurn(live: Live, stop: StopReason | 'error', error?: string, meta?: unknown): void {
     this.options.asks.cancelSession(live.summary.id)
+    const metrics = live.meter?.finish(meta)
+    delete live.meter
     delete live.turn
     live.releaseWorkspace?.(); live.releaseWorkspace = undefined
     if (live.summary.state === 'closed') return
     live.summary.state = 'idle'
     live.recorder.turnEnded(stop)
-    this.push(live, { type: 'turn.ended', sessionId: live.summary.id, stopReason: stop, ...(error ? { error } : {}), at: now() })
+    this.push(live, { type: 'turn.ended', sessionId: live.summary.id, stopReason: stop, ...(error ? { error } : {}),
+      ...(metrics && Object.keys(metrics).length ? { metrics } : {}), at: now() })
   }
 
   private closed(live: Live, reason: string): void {

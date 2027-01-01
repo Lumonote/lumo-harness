@@ -76,7 +76,14 @@ def add(value):
 
 if mime == 'application/pdf':
     try:
-        import fitz
+        # Newer PyMuPDF versions print a legacy import warning to stdout.
+        # Keep stdout reserved for the single JSON response.
+        try:
+            import pymupdf as fitz
+        except ModuleNotFoundError as error:
+            if error.name != 'pymupdf':
+                raise
+            import fitz
     except ImportError:
         sys.stderr.write('LUMO_DOCUMENT_DEPENDENCY_UNAVAILABLE')
         sys.exit(69)

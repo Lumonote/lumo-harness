@@ -99,7 +99,7 @@ describe.skipIf(!base)('native price and measured latency policies', () => {
           yield { type: 'finish', reason: { kind: 'stop' } }
         }
       })())
-      const route = { provider: 'logical', model: 'logical', policy: 'price' as 'price' | 'latency', deployments: [
+      const route = { provider: 'logical', model: 'logical', policy: 'price' as 'price' | 'latency' | 'balanced' | 'quality', deployments: [
         { id: 'a', provider: 'a', model: 'a', billingModel: 'price-a', tenantAllowlist: ['tenant'], capabilities: ['chat' as const], enabled: true, healthy: true },
         { id: 'b', provider: 'b', model: 'b', billingModel: 'price-b', tenantAllowlist: ['tenant'], capabilities: ['chat' as const], enabled: true, healthy: true, approvedFallback: true },
         ...['unapproved','foreign','incapable','not-in-session'].map(id => ({ id, provider: id, model: id, billingModel: 'cheap-denied', tenantAllowlist: [id === 'foreign' ? 'foreign' : 'tenant'], capabilities: id === 'incapable' ? [] : ['chat' as const], enabled: true, healthy: true, approvedFallback: id !== 'unapproved' })),
@@ -107,7 +107,7 @@ describe.skipIf(!base)('native price and measured latency policies', () => {
       await ctx.plugin(Metering, { connectionString: dsn, userId: 'u', projectId: 'p', deptId: 'd', role: 'viewer', agentId: 'a', componentId: 'c', feature: 'test', defaultBudget: 10000, ledgerTransport: 'rmq', tenantId: 'tenant', nativeRoutes: [route] })
       const scope = ctx.get('meteringScope') as SessionMeterScope
       scope.bind('policy', { context: { userId: 'u', projectId: 'p', agentId: 'a', componentId: 'c', feature: 'test' }, traceId: 'policy', modelRoutes: route.deployments.filter(d => d.id !== 'not-in-session').map(({ provider, model, billingModel }) => ({ provider, model, billingModel })) })
-      const consume = async () => { for await (const _ of ctx.llm.stream({ provider: 'logical', model: 'logical', sessionId: SessionId('policy'), messages: [] })) {} }
+      const consume = async (maxTokens?: number) => { for await (const _ of ctx.llm.stream({ provider: 'logical', model: 'logical', sessionId: SessionId('policy'), messages: [], maxTokens })) {} }
       await consume()
       expect(calls).toEqual(['b'])
       expect(await meter.nativeLatency('tenant:b')).toBeGreaterThan(0)
@@ -116,6 +116,20 @@ describe.skipIf(!base)('native price and measured latency policies', () => {
       route.policy = 'latency'
       await consume()
       expect(calls).toEqual(['b','a'])
+      await meter.raw("UPDATE llm_native_circuits SET outcome_successes=95,outcome_failures=5,latency_ms=9000 WHERE id='tenant:a'; UPDATE llm_native_circuits SET outcome_successes=90,outcome_failures=10,latency_ms=200 WHERE id='tenant:b'")
+      route.policy = 'quality'
+      await consume()
+      expect(await meter.nativeStats('tenant:a')).toMatchObject({ successes: 96, failures: 5 })
+      route.policy = 'balanced'
+      await consume()
+      route.policy = 'price'
+      await meter.raw("UPDATE llm_providers SET price_in_per_mtok=1,price_out_per_mtok=10 WHERE model='price-a'; UPDATE llm_providers SET price_in_per_mtok=11,price_out_per_mtok=1 WHERE model='price-b'")
+      await consume(1)
+      await consume(1024)
+      await meter.raw("UPDATE llm_providers SET enabled=false WHERE model='price-b'")
+      await consume(1024)
+      expect(calls.slice(2)).toEqual(['a','b','a','b','a'])
+      expect(await meter.nativeStats('other:a')).toMatchObject({ successes: 0, failures: 0 })
     } finally { await ctx.fiber.dispose(); await meter.close() }
   })
 })

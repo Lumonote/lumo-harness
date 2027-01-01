@@ -50,6 +50,7 @@
         "import_zip",
         "export_zip",
         "snapshot",
+        "delete_snapshot",
         "restore",
         "destroy"
       ],
@@ -87,6 +88,7 @@
         "import_zip",
         "export_zip",
         "snapshot",
+        "delete_snapshot",
         "restore",
         "destroy"
       ],
@@ -106,6 +108,7 @@
       }
     }
   ],
+  "auto_snapshot_on_idle": false,
   "snapshot_ttl_seconds": 86400,
   "snapshot_per_user": 8,
   "snapshot_capacity": 256

@@ -20,6 +20,7 @@
  * app-server 的方法名在 Codex 版本间有过调整；未知通知一律忽略，不让桥崩。
  */
 import { CodexModels } from './codex-models.ts'
+import { CodexTurnMeter } from './turn-metrics.ts'
 import { JsonRpcConnection, RpcRemoteError, memoryTransportPair, type MessageTransport } from './jsonrpc.ts'
 import { ACP_METHODS, ACP_PROTOCOL_VERSION, textOf, type ContentBlock, type PermissionOption, type RequestPermissionResponse, type StopReason, type ToolKind } from './acp-protocol.ts'
 
@@ -31,6 +32,8 @@ export const CODEX_METHODS = {
   turnStart: 'turn/start',
   turnInterrupt: 'turn/interrupt',
   turnCompleted: 'turn/completed',
+  tokenUsage: 'thread/tokenUsage/updated',
+  modelRerouted: 'model/rerouted',
   agentDelta: 'item/agentMessage/delta',
   reasoningDelta: 'item/reasoning/textDelta',
   reasoningSummaryDelta: 'item/reasoning/summaryTextDelta',
@@ -91,7 +94,12 @@ function codexInput(prompt: ContentBlock[]): Array<Record<string, unknown>> {
 }
 
 interface CodexTurn { id?: string; status?: string; error?: { message?: string } }
-interface TurnWaiter { turnId?: string; error?: string; cancelRequested?: boolean; interruptSent?: boolean; earlyCompletions: Map<string, CodexTurn>; resolve: (stop: StopReason) => void }
+interface TurnWaiter {
+  turnId?: string; error?: string; cancelRequested?: boolean; interruptSent?: boolean
+  earlyCompletions: Map<string, CodexTurn>
+  meters: Map<string, CodexTurnMeter>
+  resolve: (stop: StopReason) => void
+}
 
 /** app-server config overrides are scoped to this thread, never the user's config file. */
 function mcpConfiguration(servers: unknown): { config?: Record<string, unknown> } {
@@ -128,6 +136,8 @@ export function bridgeCodexToAcp(codex: MessageTransport, options: { approvalPol
   const models = new CodexModels(cx)
   /** ACP sessionId 直接用 Codex threadId */
   const turns = new Map<string, TurnWaiter>()
+  let reportUsage = false
+  const watermarks = new Map<string, number>()
   const toolStatus = new Map<string, string>()
   const interrupt = (sessionId: string, waiter: TurnWaiter) => {
     if (!waiter.cancelRequested || !waiter.turnId || waiter.interruptSent) return
@@ -141,6 +151,10 @@ export function bridgeCodexToAcp(codex: MessageTransport, options: { approvalPol
   const update = (sessionId: string, u: Record<string, unknown>) => acp.notify(ACP_METHODS.sessionUpdate, { sessionId, update: u })
   const finish = (sessionId: string, waiter: TurnWaiter, turn: CodexTurn) => {
     if (turns.get(sessionId) !== waiter || !waiter.turnId || turn.id !== waiter.turnId) return
+    const meter = waiter.meters.get(turn.id)
+    if (meter?.watermark !== undefined) watermarks.set(sessionId, meter.watermark)
+    const usage = meter?.usage()
+    if (usage) update(sessionId, { sessionUpdate: 'token_usage', usage })
     if (turn.status === 'failed') {
       waiter.error = turn.error?.message || 'Codex 回合执行失败（服务未提供错误详情）'
       update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n[Codex 回合失败] ${waiter.error}` } })
@@ -149,7 +163,9 @@ export function bridgeCodexToAcp(codex: MessageTransport, options: { approvalPol
     waiter.resolve(turnStop(turn.status))
   }
 
-  acp.onRequest(ACP_METHODS.initialize, async () => {
+  acp.onRequest(ACP_METHODS.initialize, async params => {
+    const optIn = (params as { clientCapabilities?: { session?: { tokenUsage?: unknown } } } | null)?.clientCapabilities?.session?.tokenUsage
+    reportUsage = optIn !== null && typeof optIn === 'object' && !Array.isArray(optIn)
     await cx.request(CODEX_METHODS.initialize, { clientInfo: { name: 'lumo-acp-engines', title: 'Lumo', version: options.clientVersion ?? '0.1.0' } })
     cx.notify(CODEX_METHODS.initialized)
     return { protocolVersion: ACP_PROTOCOL_VERSION, agentCapabilities: { loadSession: true, promptCapabilities: { image: true, audio: false, embeddedContext: false } }, authMethods: [], agentInfo: { name: 'codex (app-server bridge)' } }
@@ -159,11 +175,13 @@ export function bridgeCodexToAcp(codex: MessageTransport, options: { approvalPol
     const result = await cx.request<{ thread?: { id?: string }; model?: string }>(CODEX_METHODS.threadStart, { cwd: p.cwd, approvalPolicy: options.approvalPolicy ?? 'on-request', sandbox: options.sandbox ?? 'workspace-write', ...mcpConfiguration(p.mcpServers) })
     const id = result?.thread?.id
     if (typeof id !== 'string' || id === '') throw new RpcRemoteError(-32603, 'codex thread/start 未返回 thread.id')
+    watermarks.set(id, 0)
     return { sessionId: id, ...await models.load(id, result.model) }
   })
   acp.onRequest(ACP_METHODS.sessionLoad, async params => {
     const p = params as { sessionId: string; cwd?: string; mcpServers?: unknown }
     const result = await cx.request<{ model?: string }>(CODEX_METHODS.threadResume, { threadId: p.sessionId, cwd: p.cwd, ...mcpConfiguration(p.mcpServers) })
+    watermarks.delete(p.sessionId)
     return models.load(p.sessionId, result?.model)
   })
   acp.onRequest('session/set_model', params => {
@@ -176,7 +194,7 @@ export function bridgeCodexToAcp(codex: MessageTransport, options: { approvalPol
     if (turns.has(p.sessionId)) throw new RpcRemoteError(-32602, '该会话已有进行中的回合')
     let resolve!: (stop: StopReason) => void
     const done = new Promise<StopReason>(r => { resolve = r })
-    const waiter: TurnWaiter = { resolve, earlyCompletions: new Map() }
+    const waiter: TurnWaiter = { resolve, earlyCompletions: new Map(), meters: new Map() }
     turns.set(p.sessionId, waiter)
     try {
       const started = await cx.request<{ turn?: { id?: string } }>(CODEX_METHODS.turnStart, { threadId: p.sessionId, input: codexInput(p.prompt), ...models.params(p.sessionId) })
@@ -194,7 +212,8 @@ export function bridgeCodexToAcp(codex: MessageTransport, options: { approvalPol
     }
     const stopReason = await done
     if (waiter.error) throw new RpcRemoteError(-32603, waiter.error)
-    return { stopReason }
+    const rerouted = waiter.turnId && waiter.meters.get(waiter.turnId)?.rerouted
+    return { stopReason, ...(rerouted ? { _meta: { 'lumo.dev/model-rerouted': true } } : {}) }
   })
   acp.onNotification(ACP_METHODS.sessionCancel, params => {
     const p = params as { sessionId: string }
@@ -227,6 +246,24 @@ export function bridgeCodexToAcp(codex: MessageTransport, options: { approvalPol
     toolStatus.delete(p.item.id)
     update(p.threadId, { sessionUpdate: 'tool_call_update', toolCallId: p.item.id, status: failed ? 'failed' : 'completed', rawOutput: p.item, ...(p.item.aggregatedOutput ? { content: [{ type: 'content', content: { type: 'text', text: p.item.aggregatedOutput.slice(-8000) } }] } : {}) })
   })
+  // Notifications can race turn/start. Buffer by observed turn ID, then publish
+  // only the one acknowledged by the app-server, before the prompt response.
+  const observe = (params: unknown, rerouted: boolean) => {
+    const p = params as { threadId?: string; turnId?: string; tokenUsage?: unknown } | null
+    if (!reportUsage || !p || typeof p.threadId !== 'string' || typeof p.turnId !== 'string' || !p.turnId || p.turnId.length > 256) return
+    const waiter = turns.get(p.threadId)
+    if (!waiter || (waiter.turnId && waiter.turnId !== p.turnId) || waiter.earlyCompletions.has(p.turnId)) return
+    let meter = waiter.meters.get(p.turnId)
+    if (!meter) {
+      if (waiter.meters.size >= 32) return
+      meter = new CodexTurnMeter(watermarks.get(p.threadId))
+      waiter.meters.set(p.turnId, meter)
+    }
+    if (rerouted) meter.rerouted = true
+    else meter.observe(p.tokenUsage)
+  }
+  cx.onNotification(CODEX_METHODS.tokenUsage, params => observe(params, false))
+  cx.onNotification(CODEX_METHODS.modelRerouted, params => observe(params, true))
   cx.onNotification(CODEX_METHODS.turnCompleted, params => {
     const p = params as { threadId: string; turn?: CodexTurn }
     const waiter = turns.get(p.threadId)

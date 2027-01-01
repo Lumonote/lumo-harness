@@ -191,20 +191,30 @@ export class PgMeteringSeam implements MeteringSeam, ScopeCapSeam {
     return Object.freeze({ ...route, inputPerMtok, outputPerMtok })
   }
 
-  async nativeAvailable(id: string): Promise<boolean> {
-    const row = (await this.pool.query('SELECT circuit_until IS NULL OR circuit_until<=now() available FROM llm_native_circuits WHERE id=$1', [id])).rows[0]
-    return row?.available !== false
+  async nativeAvailable(id: string, billingModel?: string): Promise<boolean> {
+    const row = (await this.pool.query(`SELECT NOT EXISTS (SELECT 1 FROM llm_native_circuits WHERE id=$1 AND circuit_until>now())
+      ${billingModel === undefined ? '' : 'AND EXISTS (SELECT 1 FROM llm_providers WHERE model=$2 AND enabled)'} AS available`,
+      billingModel === undefined ? [id] : [id, billingModel])).rows[0]
+    return row?.available === true
   }
   async nativeOutcome(id: string, failed: boolean, latencyMs?: number): Promise<void> {
-    await this.pool.query(`INSERT INTO llm_native_circuits(id,failures,latency_ms) VALUES($1,$2,CASE WHEN $2=0 THEN $3::double precision ELSE NULL END)
+    await this.pool.query(`INSERT INTO llm_native_circuits(id,failures,latency_ms,outcome_successes,outcome_failures)
+      VALUES($1,$2,CASE WHEN $2=0 THEN $3::double precision ELSE NULL END,1-$2,$2)
       ON CONFLICT(id) DO UPDATE SET failures=CASE WHEN $2=0 THEN 0 ELSE llm_native_circuits.failures+1 END,
+      outcome_successes=llm_native_circuits.outcome_successes+excluded.outcome_successes,
+      outcome_failures=llm_native_circuits.outcome_failures+excluded.outcome_failures,
       circuit_until=CASE WHEN $2=0 THEN NULL WHEN llm_native_circuits.failures+1>=3 THEN now()+interval '30 seconds' ELSE llm_native_circuits.circuit_until END,
       latency_ms=CASE WHEN $2=0 AND $3::double precision IS NOT NULL THEN coalesce(llm_native_circuits.latency_ms*0.8+$3*0.2,$3) ELSE llm_native_circuits.latency_ms END`, [id, failed ? 1 : 0, latencyMs ?? null])
   }
 
+  async nativeStats(id: string) {
+    const row = (await this.pool.query('SELECT latency_ms,outcome_successes,outcome_failures FROM llm_native_circuits WHERE id=$1', [id])).rows[0]
+    return { latencyMs: row?.latency_ms == null ? Number.POSITIVE_INFINITY : Number(row.latency_ms),
+      successes: Number(row?.outcome_successes ?? 0), failures: Number(row?.outcome_failures ?? 0) }
+  }
+
   async nativeLatency(id: string): Promise<number> {
-    const row = (await this.pool.query('SELECT latency_ms FROM llm_native_circuits WHERE id=$1', [id])).rows[0]
-    return row?.latency_ms == null ? Number.POSITIVE_INFINITY : Number(row.latency_ms)
+    return (await this.nativeStats(id)).latencyMs
   }
 
   async dispatchRates(model: string): Promise<{ rateIn: number; rateOut: number } | undefined> {
@@ -260,6 +270,9 @@ export class PgMeteringSeam implements MeteringSeam, ScopeCapSeam {
     await this.pool.query(METERING_DDL)
     await this.pool.query(METERING_MIGRATIONS)
     await this.pool.query(SETTLEMENT_DDL)
+    await this.pool.query(`ALTER TABLE llm_native_circuits
+      ADD COLUMN IF NOT EXISTS outcome_successes BIGINT NOT NULL DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS outcome_failures BIGINT NOT NULL DEFAULT 0`)
     await this.pool.query(PROJECT_BUDGET_DDL)
   }
 

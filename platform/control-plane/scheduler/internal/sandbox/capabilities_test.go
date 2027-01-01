@@ -198,15 +198,15 @@ func TestTwoGatewayWorkspaceTransfer(t *testing.T) {
 		engine := nodeFixture{&poolEngine{files: map[string]string{}}, d}
 		p := projectProfile()
 		p.MemoryMB, p.CPUs, p.Pids, p.WorkMB = 1024, 2, 64, 256
-		p.Actions = []string{"create", "tree", "write_file", "read_file", "snapshot", "restore", "destroy"}
-		m, err := New(engine, Config{SnapshotDir: dir, Capacity: 4, PerUser: 2, TimeoutSeconds: 12, IdleSeconds: 60, Profiles: []Profile{p}}, slog.New(slog.DiscardHandler))
+		p.Actions = []string{"create", "tree", "write_file", "read_file", "snapshot", "restore", "destroy", "delete_snapshot"}
+		m, err := New(engine, Config{SnapshotDir: dir, AutoSnapshotOnIdle: true, Capacity: 4, PerUser: 2, TimeoutSeconds: 12, IdleSeconds: 60, Profiles: []Profile{p}}, slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatal(err)
 		}
 		h := Handler(m, gatewayTestToken, slog.New(slog.DiscardHandler))
 		return func(r Request, status int) map[string]any {
 			t.Helper()
-			r.Confirmed = r.Action != "list"
+			r.Confirmed = r.Action != "list" && r.Action != "list_snapshots"
 			data, _ := json.Marshal(r)
 			req := sandboxRequest(string(data))
 			w := httptest.NewRecorder()
@@ -224,8 +224,17 @@ func TestTwoGatewayWorkspaceTransfer(t *testing.T) {
 	code := "console.log(42)"
 	a(Request{ID: id, Action: "write_file", Filename: "demo/src/main.js", Text: &code}, 200)
 	token := a(Request{ID: id, Action: "snapshot"}, 200)["snapshot"].(string)
-	restore := Request{Action: "restore", Profile: "project-dev", Snapshot: token}
-	restored := b(restore, 200)["resident"].(map[string]any)["id"].(string)
+	list := Request{Action: "list_snapshots", Profile: "project-dev"}
+	items := b(list, 200)["snapshots"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["snapshot"] != token {
+		t.Fatal("shared snapshot missing", items)
+	}
+	restore := Request{Action: "restore", Profile: "project-dev", Snapshot: token, AutoSnapshot: true}
+	result := b(restore, 200)["resident"].(map[string]any)
+	if result["auto_snapshot"] != true {
+		t.Fatal("restore lost save preference")
+	}
+	restored := result["id"].(string)
 	if restored == id {
 		t.Fatal("reused identity")
 	}
@@ -240,5 +249,15 @@ func TestTwoGatewayWorkspaceTransfer(t *testing.T) {
 	}
 	if a(Request{ID: id, Action: "read_file", Filename: "demo/src/main.js"}, 200)["text"] != code {
 		t.Fatal("damaged source")
+	}
+	remove := Request{Action: "delete_snapshot", Profile: "project-dev", Snapshot: token}
+	if b(remove, 200)["removed"] != true || len(a(list, 200)["snapshots"].([]any)) != 0 {
+		t.Fatal("snapshot not removed on both gateways")
+	}
+	a(remove, 404)
+	restore.Snapshot = token
+	a(restore, 404)
+	if b(Request{ID: restored, Action: "read_file", Filename: "demo/src/main.js"}, 200)["text"] != code {
+		t.Fatal("deletion affected already restored workspace")
 	}
 }

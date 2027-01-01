@@ -2,7 +2,7 @@
 
 ## 发布前检查
 
-正式标签采用 `v` 加规范语义版本号，例如 `v2.0.1`。[版本检查脚本](../platform/tools/verify-release-version.mjs)会核对以下六个文件。版本不一致，或 [CHANGELOG](../CHANGELOG.md) 中缺少唯一且非空的对应小节，都会阻止正式构建。
+正式标签采用 `v` 加规范语义版本号，例如 `v2.3.0`。[版本检查脚本](../platform/tools/verify-release-version.mjs)会核对以下六个文件。版本不一致，或 [CHANGELOG](../CHANGELOG.md) 中缺少唯一且非空的对应小节，都会阻止正式构建。
 
 | 范围 | 核对字段 |
 | --- | --- |
@@ -13,7 +13,7 @@
 从仓库根目录校验版本并预览发布正文。下次发布时只需调整第一行的版本号。
 
 ```sh
-version=2.0.1
+version=2.3.0
 GITHUB_REF="refs/tags/v$version" node platform/tools/verify-release-version.mjs
 bash .github/scripts/release-notes.sh "$version"
 ```

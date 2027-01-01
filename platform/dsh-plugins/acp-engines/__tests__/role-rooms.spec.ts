@@ -11,7 +11,7 @@ import { SessionAskBroker } from '../src/permission-asks.ts'
 import { JsonRpcConnection, memoryTransportPair } from '../src/jsonrpc.ts'
 import { ACP_METHODS } from '../src/acp-protocol.ts'
 import { RoleRooms } from '../src/role-rooms.ts'
-import { RoleRoomStore } from '../src/role-room-store.ts'
+import { decodeRoom, RoleRoomStore } from '../src/role-room-store.ts'
 import { ROOM_LIMITS, roomConfig } from '../src/role-room-model.ts'
 import { runRoleTurn } from '../src/role-room-turn.ts'
 
@@ -24,7 +24,8 @@ const config = (cwd: string, id = 'room') => ({ id, name: '我的团队', cwd, c
   { id: 'engineer', name: '工程师', engineId: 'codex', instruction: '实现并测试' },
   { id: 'reviewer', name: '评审', engineId: 'claude-code', instruction: '审查正确性' },
 ] })
-function fixture(options: { skills?: AgentSkills; permission?: boolean; hold?: boolean; fail?: boolean; long?: boolean; tools?: boolean; usage?: Record<string, unknown>[]; store?: (file: string) => RoleRoomStore } = {}) {
+function fixture(options: { skills?: AgentSkills; permission?: boolean; hold?: boolean; fail?: boolean; long?: boolean; tools?: boolean; usage?: Record<string, unknown>[]; store?: (file: string) => RoleRoomStore
+  model?: string; onPrompt?: (rpc: JsonRpcConnection, sessionId: string) => Record<string, unknown> } = {}) {
   const cwd = mkdtempSync(join(tmpdir(), 'lumo-roles-')); cleanups.push(() => rmSync(cwd, { recursive: true, force: true }))
   const asks = new SessionAskBroker(0), prompts: Array<{ engine: string; prompt: string; session: string; blocks: ContentBlock[] }> = []
   let connections = 0
@@ -32,7 +33,7 @@ function fixture(options: { skills?: AgentSkills; permission?: boolean; hold?: b
   const host = new EngineHost({ registry, asks, recoveryIndexPath: join(cwd, 'sessions.json'), connect: engine => {
     const [client, agent] = memoryTransportPair(), rpc = new JsonRpcConnection(agent, 0), session = `engine-${++connections}`
     rpc.onRequest(ACP_METHODS.initialize, () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true } }))
-    rpc.onRequest(ACP_METHODS.sessionNew, () => ({ sessionId: session })); rpc.onRequest(ACP_METHODS.sessionLoad, () => ({}))
+    rpc.onRequest(ACP_METHODS.sessionNew, () => ({ sessionId: session, ...(options.model ? { models: { currentModelId: options.model, availableModels: [{ modelId: options.model }] } } : {}) })); rpc.onRequest(ACP_METHODS.sessionLoad, () => ({}))
     let release: (() => void) | undefined
     rpc.onNotification(ACP_METHODS.sessionCancel, () => release?.())
     rpc.onRequest(ACP_METHODS.sessionPrompt, async raw => {
@@ -45,12 +46,13 @@ function fixture(options: { skills?: AgentSkills; permission?: boolean; hold?: b
         rpc.notify(ACP_METHODS.sessionUpdate, { sessionId: p.sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed', content: [{ type: 'diff', path, oldText: 'a\nb\nc', newText: 'a\nb\nc\nd\ne' }], rawOutput: { exitCode: 0, stdout: '24 passed' } } })
       }
       update('agent_thought_chunk', 'private-thought-must-not-leak')
+      const receipt = options.onPrompt?.(rpc, p.sessionId)
       for (const usage of options.usage ?? []) rpc.notify(ACP_METHODS.sessionUpdate, { sessionId: p.sessionId, update: { sessionUpdate: 'usage_update', ...usage } })
       update('agent_message_chunk', options.long ? 'a'.repeat(ROOM_LIMITS.output + 100) : `answer-${engine.definition.id}-${prompts.length}`)
       if (options.permission) await rpc.request(ACP_METHODS.requestPermission, { sessionId: p.sessionId, toolCall: { toolCallId: 't', title: '编辑文件' }, options: [{ optionId: 'yes', name: '允许一次', kind: 'allow_once' }] }, 0)
       if (options.hold) { await new Promise<void>(r => { release = r }); return { stopReason: 'cancelled' } }
       if (options.fail) throw new Error('engine failed')
-      return { stopReason: 'end_turn' }
+      return { stopReason: 'end_turn', ...receipt }
     })
     return client
   } })
@@ -62,6 +64,86 @@ function fixture(options: { skills?: AgentSkills; permission?: boolean; hold?: b
 }
 
 describe('roles coordinate existing engine sessions', () => {
+  it('preserves the original participants, model and turn-only receipt after reordering or replacing a tool', async () => {
+    const { rooms, file, prompts } = fixture({ model: 'session-default',
+      usage: [{ used: 1800, size: 2000, cost: { currency: 'USD', amount: 800 }, cumulativeUsage: { totalTokens: 5000 } }],
+      onPrompt(rpc, sessionId) {
+        for (const id of [sessionId, 'foreign']) {
+          for (const tokens of [7, 12]) rpc.notify(ACP_METHODS.sessionUpdate, { sessionId: id, update: {
+            sessionUpdate: 'token_usage', model: 'actual-route', usage: { inputTokens: tokens, outputTokens: 3, totalTokens: tokens + 3 },
+          } })
+        }
+        return { _meta: { 'lumo.dev/turn-cost': { currency: 'USD', amount: 0.018 }, unrelated: 'private-identity' }, usage: { totalTokens: 9000 } }
+      },
+    })
+    for (const mode of ['relay', 'discuss']) {
+      rooms.send('room', { id: mode, text: '审查', mode }, scope)
+      await until(() => !rooms.view('room', scope).busy)
+    }
+    const previous = rooms.view('room', scope).turns
+    expect(previous[0]!.steps[1]).toMatchObject({ engineId: 'codex', modelId: 'actual-route', modelSource: 'usage', costUsd: 0.018,
+      totalTokens: 25, inputTokens: 19, outputTokens: 6, contextUsage: { used: 1800, size: 2000 } })
+    expect(previous[1]!.steps[0]).toMatchObject({ engineId: 'codex', totalTokens: 25, costUsd: 0.018 })
+    expect(JSON.stringify(previous)).not.toContain('private-identity')
+    expect(prompts.every(p => !/actual-route|0\.018|private-identity/u.test(p.prompt))).toBe(true)
+    rooms.configureRole('room', { roleId: 'engineer', engineId: 'claude-code' }, scope)
+    rooms.reorder('room', { order: ['reviewer', 'assistant', 'engineer'], coordinatorId: 'engineer' }, scope)
+    const restored = new RoleRoomStore(file).get('room')!
+    expect(restored.turns).toEqual(previous)
+    const invalid = structuredClone(restored)
+    invalid.turns[0]!.steps[0]!.roleId = invalid.turns[0]!.steps[1]!.roleId
+    expect(() => decodeRoom(invalid)).toThrow()
+    restored.turns[1]!.steps[0]!.purpose = 'summary'
+    expect(() => decodeRoom(restored)).toThrow()
+  })
+  it('leaves mixed models unassigned and ignores ambiguous totals, other currencies and replay on the next prompt', async () => {
+    let first = true
+    const { rooms, file } = fixture({ model: 'declared', onPrompt(rpc, sessionId) {
+      if (first) for (const model of ['alpha', 'beta']) rpc.notify(ACP_METHODS.sessionUpdate, { sessionId, update: {
+        sessionUpdate: 'token_usage', model, usage: { totalTokens: 100, inputTokens: 75 },
+      } })
+      first = false
+      return { usage: { totalTokens: 999 }, _meta: { 'lumo.dev/turn-cost': { currency: 'EUR', amount: 0.3 } } }
+    } })
+    for (const id of ['first', 'next']) {
+      rooms.send('room', { id, text: '审查', mode: 'direct', targetRoleId: 'reviewer' }, scope)
+      await until(() => !rooms.view('room', scope).busy)
+    }
+    const [mixed, next] = new RoleRoomStore(file).get('room')!.turns.map(t => t.steps[0]!)
+    expect(mixed).toMatchObject({ totalTokens: 200, inputTokens: 150 })
+    for (const key of ['outputTokens', 'modelId', 'modelSource', 'costUsd']) expect(mixed).not.toHaveProperty(key)
+    expect(next).toMatchObject({ modelSource: 'session', modelId: 'declared', engineId: 'claude-code' })
+    expect(next).not.toHaveProperty('totalTokens')
+    expect(next).not.toHaveProperty('costUsd')
+  })
+  it('keeps attributable usage from an unsuccessful turn without assigning data to skipped members', async () => {
+    const { rooms, file } = fixture({ fail: true, onPrompt(rpc, sessionId) {
+      rpc.notify(ACP_METHODS.sessionUpdate, { sessionId, update: { sessionUpdate: 'token_usage', model: 'first', usage: { totalTokens: 12 } } })
+      return {}
+    } })
+    rooms.send('room', { id: 'failure', text: '测试', mode: 'relay' }, scope)
+    await until(() => !rooms.view('room', scope).busy)
+    const [first, skipped] = new RoleRoomStore(file).get('room')!.turns[0]!.steps
+    expect(first).toMatchObject({ state: 'failed', modelId: 'first', totalTokens: 12 })
+    expect(skipped?.state).toBe('skipped')
+    expect(skipped).not.toHaveProperty('totalTokens')
+    expect(skipped).not.toHaveProperty('engineId')
+  })
+  it('retains the tool fallback notice and records its current model instead of a stale pin', async () => {
+    const { rooms, file } = fixture({ model: 'new-model' })
+    rooms.configureRole('room', { roleId: 'engineer', engineId: 'codex', modelId: 'old-model' }, scope)
+    rooms.send('room', { id: 'first', text: '继续', mode: 'direct', targetRoleId: 'engineer' }, scope)
+    await until(() => !rooms.view('room', scope).busy)
+    const restored = new RoleRoomStore(file).get('room')!
+    expect(restored.turns[0]!.steps[0]).toMatchObject({ modelSource: 'session', modelId: 'new-model' })
+    expect(restored.turns[0]!.notices?.[0]).toContain('old-model')
+    const legacy = structuredClone(restored)
+    const previous = legacy.turns[0]!.steps[0]!
+    delete previous.engineId; delete previous.modelId; delete previous.modelSource
+    expect(decodeRoom(legacy).turns[0]!.steps[0]).toEqual(previous)
+    restored.turns[0]!.steps[0]!.roleId = 'assistant'
+    expect(() => decodeRoom(restored)).toThrow()
+  })
   it('streams only reported context occupancy for the active member, persists it and excludes telemetry from later prompts', async () => {
     const usage = [{ used: 0, size: 8192 }, { used: 2048, size: 8192, other: 'not part of usage' }, { used: -1, size: 120 }, { used: 1, size: 0 }, { used: '23', size: 100 }]
     const { rooms, file, prompts } = fixture({ usage })

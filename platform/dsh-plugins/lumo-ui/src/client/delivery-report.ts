@@ -1,6 +1,7 @@
 import { executionID, type RemoteRequest } from './chat-remote-api.ts'
 import { bindCombination, codeVerification, verificationLabels, verified, type CandidateVerification } from './delivery-checks.ts'
 import { day, planURL, type Actor, type Plan, type PlanRow } from './project-plan.ts'
+import { costAnalysis, pricedRow, validCosts, type DeliveryCosts } from './delivery-costs.ts'
 
 export interface DeliveryFile {
   source: 'repository' | 'file' | 'artifact'
@@ -11,6 +12,7 @@ export interface DeliveryFile {
 }
 
 export interface DeliveryItem {
+  costs?: DeliveryCosts
   node: string
   task: string
   run: string
@@ -53,11 +55,12 @@ export async function readDelivery(request: RemoteRequest, plan: Plan, actor: Ac
     || result.revision !== plan.revision || !Array.isArray(result.items) || result.items.length !== expected.size) {
     throw Error('交付清单与当前项目或可见范围不一致，请刷新计划。')
   }
+  const seenRuns = new Set<string>()
   for (const item of result.items) {
     const b = expected.get(item?.node)
     if (!b || item.task !== b.task || item.run !== b.run || item.attempt !== b.attempt || item.worker !== b.worker
       || item.state !== b.state || item.business !== (b.business ?? '') || !Number.isSafeInteger(item.entries) || item.entries < 0
-      || !Array.isArray(item.files) || !item.files.every(validDeliveryFile)
+      || !Array.isArray(item.files) || !item.files.every(validDeliveryFile) || !validCosts(item, seenRuns)
       || (item.manifest !== undefined && !digest(item.manifest))
       || (item.receipt !== undefined && typeof item.receipt !== 'string')
       || (item.truncated !== undefined && typeof item.truncated !== 'boolean')
@@ -119,7 +122,7 @@ export function deliveryReport(rows: PlanRow[], items: DeliveryItem[]) {
     const candidate = byNode.get(row.n.id)
     const item = candidate?.task === row.b.task && candidate?.run === row.b.run && candidate?.attempt === row.b.attempt
       && candidate?.worker === row.b.worker && candidate?.state === row.b.state && candidate?.business === (row.b.business ?? '') ? candidate : undefined
-    return { row, item }
+    return { row: pricedRow(row, item?.costs), item }
   })
   const visible = matched.flatMap(t => t.item ? [t.item] : [])
   const tasks = matched.map(({ row, item }) => {
@@ -173,7 +176,7 @@ export function deliveryReport(rows: PlanRow[], items: DeliveryItem[]) {
         : internal.length ? `${internal.map(t => t.row.n.id).join('、')} 已完成内部验收${scope}。复用前请核对代码验证状态。` : '等待完整验收记录'
     return { id, total: group.length, accepted: group.filter(t => t.row.done).length, recommendation }
   })
-  return { tasks, files, clashes, milestones, workers, limited: allowed.length !== rows.length, truncated: tasks.some(t => t.item?.truncated) }
+  return { tasks, files, clashes, milestones, workers, costs: costAnalysis(matched), limited: allowed.length !== rows.length, truncated: tasks.some(t => t.item?.truncated) }
 }
 
 export type DeliveryReport = ReturnType<typeof deliveryReport>
@@ -183,7 +186,7 @@ export function deliveryExport(plan: Plan, report: DeliveryReport, now = new Dat
   return JSON.stringify({
     project: plan.project, plan: plan.id, revision: plan.revision, generated_at: now.toISOString(),
     visible_only: true, restricted: report.limited, truncated: report.truncated, milestones: report.milestones,
-    workers: report.workers, conflicts: report.clashes,
+    workers: report.workers, conflicts: report.clashes, cost_analysis: report.costs,
     evidence_coverage_scope: 'internal_delivery_only',
     tasks: report.tasks.map(({ row, item, retries, missing, coverage, closed, warnings, nextSteps, verification }) => ({
       node: row.n.id, title: row.n.title, milestone: row.n.milestone, criteria: row.n.criteria,

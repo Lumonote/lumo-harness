@@ -3,8 +3,9 @@ import type { Row, Overview, AuthAccount } from './surface-types.ts'
 import { ApiError, api } from './api.ts'
 import { BusyButton, SpotlightCard, Section, Empty, Notice, WorkspaceHero } from './surface-shell.tsx'
 import { AsksPanel } from './asks-panel.tsx'
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
-import { ConnectorManifestPanel, ConnectorAccountPanel } from './cluster-panels.tsx'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { ConnectorManifestPanel, type ManifestEditor } from './connector-manifest-panel.tsx'
+import { ConnectorAccountPanel } from './cluster-panels.tsx'
 import { ConnectorRecoveryPanel } from './connector-recovery-panel.tsx'
 import { emptyOverview } from './management-data.ts'
 
@@ -31,6 +32,18 @@ function parseOptionalObject(value: string, label: string): Record<string, strin
 export function ConnectorsSurface({ onClose }: { onClose: () => void }) {
   const [data, setData] = useState<Overview>(emptyOverview)
   const [loading, setLoading] = useState(true)
+  const editor = useRef<ManifestEditor>(null)
+  const [admin, setAdmin] = useState<{ manage: boolean; draftRegistration?: boolean }>()
+  const canReview = data.generatedAt !== '' && (data.deployment.clusterReady || data.deployment.mode === 'standalone')
+  useEffect(() => {
+    if (!canReview) { setAdmin(undefined); return }
+    let active = true
+    void api<{ manage: boolean; draftRegistration?: boolean }>('/lumo/api/connectors/capabilities')
+      .then(value => { if (active) setAdmin(value) }).catch(() => { if (active) setAdmin(undefined) })
+    return () => { active = false }
+  }, [canReview])
+  const manage = canReview && admin?.manage === true
+  const drafts = manage && admin.draftRegistration === true
   const [probeBusy, setProbeBusy] = useState(false)
   const [invokeBusy, setInvokeBusy] = useState(false)
   const [error, setError] = useState('')
@@ -59,11 +72,6 @@ export function ConnectorsSurface({ onClose }: { onClose: () => void }) {
   const remove = async (connector: Row) => {
     if (!connector.id) return
     try { await api(`/lumo/api/connectors/${encodeURIComponent(connector.id)}`, { method: 'DELETE' }); setConfirm(null); setNotice(`连接器「${connector.name ?? connector.id}」已停用。`); await load() }
-    catch (reason) { setNotice(reason instanceof Error ? reason.message : String(reason)) }
-  }
-  const enable = async (connector: Row) => {
-    if (!connector.id) return
-    try { await api(`/lumo/api/connectors/${encodeURIComponent(connector.id)}/enable`, { method: 'POST' }); setNotice(`连接器「${connector.name ?? connector.id}」已恢复。`); await load() }
     catch (reason) { setNotice(reason instanceof Error ? reason.message : String(reason)) }
   }
   const invokeCurrent = async (approvalId?: string) => {
@@ -100,10 +108,42 @@ export function ConnectorsSurface({ onClose }: { onClose: () => void }) {
     {error ? <Notice error>{error}</Notice> : null}{notice ? <Notice close={() => setNotice('')}>{notice}</Notice> : null}
     <div className="lumo-workspace-toolbar"><button type="button" className="lumo-button lumo-secondary" onClick={openTaskSources}>项目与任务来源</button></div>
     <Section title="连接器目录" meta={`${connectors.length} 个可见能力`} actions={<label className="lumo-filter"><span>搜索</span><input value={filter} onChange={event => setFilter(event.target.value)} placeholder="连接器名称、协议或 ID" /></label>}>
-      {connectors.length ? <div className="lumo-connector-layout"><div className="lumo-connector-grid">{connectors.map((connector, index) => <SpotlightCard className={`lumo-connector-card ${selected?.id === connector.id ? 'selected' : ''}`} index={index} key={connector.id} onClick={() => setSelectedId(connector.id ?? '')}><header><span className="lumo-connector-mark">{(connector.name ?? connector.id ?? 'C').slice(0, 1).toUpperCase()}</span><div><b>{connector.name ?? connector.id}</b><small>{connector.protocol ?? '未知协议'} · {connector.operations?.length ?? 0} 项操作</small></div><i className={`lumo-status-dot ${connector.enabled === false ? 'disabled' : ''}`} /></header><div className="lumo-operation-list">{connector.operations?.slice(0, 5).map(operation => <span key={operation.name}>{operation.method || '调用'} · {operation.name}</span>)}</div><footer><span>{connector.enabled === false ? '已停用 · 可恢复' : connector.version ? `能力清单 v${connector.version}` : '能力清单已启用'}</span><span>查看能力 ↗</span></footer>{connector.enabled === false ? <BusyButton className="lumo-primary lumo-small" onClick={event => { event.stopPropagation(); void enable(connector) }}>恢复连接器</BusyButton> : confirm === connector.id ? <div className="lumo-inline-confirm" onClick={event => event.stopPropagation()}><p>停用后运行中的工作流将无法调用它。</p><span><BusyButton onClick={() => setConfirm(null)}>取消</BusyButton><BusyButton className="lumo-danger" onClick={() => void remove(connector)}>确认停用</BusyButton></span></div> : <BusyButton className="lumo-danger lumo-small" onClick={event => { event.stopPropagation(); setConfirm(connector.id ?? null) }}>停用连接器</BusyButton>}</SpotlightCard>)}</div><aside className="lumo-inspector lumo-connector-inspector">{selected ? <><span className="lumo-inspector-label">连接器检查</span><h3>连接器详情 · {selected.name ?? selected.id}</h3><p>所有外部调用都经过网关策略、凭证闸门、限流、熔断和审计。</p><div className="lumo-detail-stack"><div><span>连接器 ID</span><b>{selected.id}</b></div><div><span>协议</span><b>{selected.protocol ?? '未声明'}</b></div><div><span>版本</span><b>{selected.version ?? '未声明'}</b></div><div><span>可用操作</span><b>{selected.operations?.length ?? 0}</b></div></div><div className="lumo-operation-detail"><span>操作面</span>{selected.operations?.length ? selected.operations.map(operation => <div key={operation.name}><b>{operation.name}</b><small>{operation.method || '调用'} · {operation.write ? '写入需审批' : '只读'}</small></div>) : <Empty>该能力清单没有声明操作。</Empty>}</div>{selected.enabled === false ? <Empty>该连接器已停用，恢复后才能再次调用。</Empty> : <form className="lumo-invoke-form" onSubmit={invoke}><p>本次业务请求标识：{invokeKey}</p><button type="button" className="lumo-button lumo-secondary" disabled={invokeBusy} onClick={() => { setInvokeKey(`ui:${crypto.randomUUID()}`); setCompensates(''); setInvokeResult(null); setNotice('已创建新的业务请求。请核对操作与参数后提交。') }}>开始新的业务请求</button>{compensates ? <p>独立补偿原执行：{compensates}。请选择已声明的补偿操作；网关会要求新审批。</p> : null}<label><span>操作</span><select value={invokeOperation} onChange={event => setInvokeOperation(event.target.value)}><option value="" disabled>选择操作</option>{operations.map(operation => <option key={operation.name} value={operation.name}>{operation.name} · {operation.method || '调用'}</option>)}</select></label><label><span>路径参数 JSON</span><textarea rows={2} value={pathParams} onChange={event => setPathParams(event.target.value)} placeholder='{"id":"order-42"}' /></label><label><span>查询参数 JSON</span><textarea rows={2} value={queryParams} onChange={event => setQueryParams(event.target.value)} placeholder='{"limit":"20"}' /></label><label><span>请求体 JSON</span><textarea rows={3} value={invokeBody} onChange={event => setInvokeBody(event.target.value)} placeholder='{"dryRun":true}' /></label><BusyButton type="submit" busy={invokeBusy} className="lumo-primary">受控调用</BusyButton></form>}{invokeResult ? <div className="lumo-invoke-result"><div><b>{invokeResult.status ?? '未返回'}</b><span>{invokeResult.contentType ?? '响应'} · {invokeResult.durationMs ?? 0} ms</span></div><small>{invokeResult.redacted ? '响应已按策略脱敏' : '响应未脱敏'}</small><pre>{typeof invokeResult.body === 'string' ? invokeResult.body : JSON.stringify(invokeResult.body ?? {}, null, 2)}</pre></div> : null}</> : <Empty>当前没有可见连接器。</Empty>}</aside></div> : <Empty>{loading ? '正在读取连接器能力清单' : '连接器清单为空；登记成功的能力清单会出现在这里。'}</Empty>}
+      {connectors.length ? <div className="lumo-connector-layout">
+        <div className="lumo-connector-grid">
+          {connectors.map((connector, index) => <SpotlightCard key={connector.id} index={index}
+            className={`lumo-connector-card ${selected?.id === connector.id ? 'selected' : ''}`}
+            onClick={() => setSelectedId(connector.id ?? '')}>
+            <header>
+              <span className="lumo-connector-mark">{(connector.name ?? connector.id ?? 'C').slice(0, 1).toUpperCase()}</span>
+              <div><b>{connector.name ?? connector.id}</b><small>{connector.protocol ?? '未知协议'} · {connector.operations?.length ?? 0} 项操作</small></div>
+              <i className={`lumo-status-dot ${connector.enabled === false ? 'disabled' : ''}`} />
+            </header>
+            <div className="lumo-operation-list">{connector.operations?.slice(0, 5).map(operation =>
+              <span key={operation.name}>{operation.method || '调用'} · {operation.name}</span>)}</div>
+            <footer>
+              <span>{connector.enabled === false ? '已停用 · 待审核' : connector.version ? `能力清单 v${connector.version}` : '能力清单已启用'}</span>
+              <span>查看能力 ↗</span>
+            </footer>
+            <div className="lumo-form-actions" onClick={event => event.stopPropagation()}>
+              {drafts && connector.id && (connector.enabled === false || data.deployment.clusterReady) &&
+                <BusyButton className="lumo-secondary lumo-small" onClick={() => {
+                  if (connector.id) { setSelectedId(connector.id); editor.current?.open(connector.id) }
+                }}>{connector.enabled === false ? '审核清单' : '编辑清单'}</BusyButton>}
+              {manage && connector.enabled !== false && (confirm === connector.id ?
+                <div className="lumo-inline-confirm"><p>停用后运行中的工作流将无法调用它。</p><span>
+                  <BusyButton onClick={() => setConfirm(null)}>取消</BusyButton>
+                  <BusyButton className="lumo-danger" onClick={() => void remove(connector)}>确认停用</BusyButton>
+                </span></div> :
+                <BusyButton className="lumo-danger lumo-small" onClick={() => setConfirm(connector.id ?? null)}>停用连接器</BusyButton>)}
+            </div>
+          </SpotlightCard>)}
+        </div>
+        <aside className="lumo-inspector lumo-connector-inspector">{selected ? <><span className="lumo-inspector-label">连接器检查</span><h3>连接器详情 · {selected.name ?? selected.id}</h3><p>所有外部调用都经过网关策略、凭证闸门、限流、熔断和审计。</p><div className="lumo-detail-stack"><div><span>连接器 ID</span><b>{selected.id}</b></div><div><span>协议</span><b>{selected.protocol ?? '未声明'}</b></div><div><span>版本</span><b>{selected.version ?? '未声明'}</b></div><div><span>可用操作</span><b>{selected.operations?.length ?? 0}</b></div></div><div className="lumo-operation-detail"><span>操作面</span>{selected.operations?.length ? selected.operations.map(operation => <div key={operation.name}><b>{operation.name}</b><small>{operation.method || '调用'} · {operation.write ? '写入需审批' : '只读'}</small></div>) : <Empty>该能力清单没有声明操作。</Empty>}</div>{selected.enabled === false ? <Empty>该连接器已停用，管理员核对清单并启用后才可调用。</Empty> : <form className="lumo-invoke-form" onSubmit={invoke}><p>本次业务请求标识：{invokeKey}</p><button type="button" className="lumo-button lumo-secondary" disabled={invokeBusy} onClick={() => { setInvokeKey(`ui:${crypto.randomUUID()}`); setCompensates(''); setInvokeResult(null); setNotice('已创建新的业务请求。请核对操作与参数后提交。') }}>开始新的业务请求</button>{compensates ? <p>独立补偿原执行：{compensates}。请选择已声明的补偿操作；网关会要求新审批。</p> : null}<label><span>操作</span><select value={invokeOperation} onChange={event => setInvokeOperation(event.target.value)}><option value="" disabled>选择操作</option>{operations.map(operation => <option key={operation.name} value={operation.name}>{operation.name} · {operation.method || '调用'}</option>)}</select></label><label><span>路径参数 JSON</span><textarea rows={2} value={pathParams} onChange={event => setPathParams(event.target.value)} placeholder='{"id":"order-42"}' /></label><label><span>查询参数 JSON</span><textarea rows={2} value={queryParams} onChange={event => setQueryParams(event.target.value)} placeholder='{"limit":"20"}' /></label><label><span>请求体 JSON</span><textarea rows={3} value={invokeBody} onChange={event => setInvokeBody(event.target.value)} placeholder='{"dryRun":true}' /></label><BusyButton type="submit" busy={invokeBusy} className="lumo-primary">受控调用</BusyButton></form>}{invokeResult ? <div className="lumo-invoke-result"><div><b>{invokeResult.status ?? '未返回'}</b><span>{invokeResult.contentType ?? '响应'} · {invokeResult.durationMs ?? 0} ms</span></div><small>{invokeResult.redacted ? '响应已按策略脱敏' : '响应未脱敏'}</small><pre>{typeof invokeResult.body === 'string' ? invokeResult.body : JSON.stringify(invokeResult.body ?? {}, null, 2)}</pre></div> : null}</> : <Empty>当前没有可见连接器。</Empty>}</aside></div> : <Empty>{loading ? '正在读取连接器能力清单' : '连接器清单为空；登记成功的能力清单会出现在这里。'}</Empty>}
     </Section>
     <AsksPanel onChange={() => void load()} />
-    {data.deployment.clusterReady ? <ConnectorManifestPanel request={api} refresh={load} /> : <div className="lumo-workspace-note" role="status">连接器配置与 OAuth 管理需要集群模式。当前仍可查看已登记连接器、审批和 Web 出站诊断。</div>}
+    {drafts && <ConnectorManifestPanel ref={editor} key={recoveryScope} request={api} refresh={load} reviewOnly={!data.deployment.clusterReady} />}
+    {manage && !drafts && <Notice>当前网关尚未支持停用草稿。请先升级连接器网关，再登记或启用清单。</Notice>}
+    {!data.deployment.clusterReady && <div className="lumo-workspace-note" role="status">编辑连接器配置与管理 OAuth 需要就绪的集群。</div>}
     {data.deployment.clusterReady && selected?.enabled !== false && selected?.id ? <ConnectorAccountPanel request={api} connectorID={selected.id} /> : null}
     <Section title="高敏感写入审批" meta="审批绑定连接器版本、操作和请求参数；每次批准只能执行一次" actions={<BusyButton busy={loading} onClick={() => void load()}>刷新</BusyButton>}>
       {approvals.length ? <div className="lumo-market-note-grid">{approvals.map(approval => <div key={approval.id}><span>{approval.status === 'pending' ? '等待管理员处理' : approval.status === 'approved' ? '已批准 · 等待一次执行' : approval.status === 'consumed' ? '已使用' : approval.status === 'expired' ? '已过期' : '已拒绝'}</span><b>{approval.connector_id} · {approval.operation}</b><small>申请人 {approval.requester_user_id} · v{approval.connector_version} · 到期 {approval.expires_at}{approval.approver_user_id ? ` · 处理人 ${approval.approver_user_id}` : ''}</small>{approval.status === 'pending' ? <span className="lumo-surface-actions"><BusyButton busy={approvalBusy === `approve:${approval.id}`} onClick={() => void decideApproval(approval, 'approve')}>批准</BusyButton><BusyButton className="lumo-danger" busy={approvalBusy === `reject:${approval.id}`} onClick={() => void decideApproval(approval, 'reject')}>拒绝</BusyButton></span> : null}{approval.status === 'approved' && selected?.id === approval.connector_id && invokeOperation === approval.operation ? <BusyButton className="lumo-primary" busy={invokeBusy} onClick={() => void invokeCurrent(approval.id)}>按已批准请求执行</BusyButton> : null}</div>)}</div> : <Empty>没有待展示的连接器审批。高敏感写操作会在网关策略命中后创建一次性审批。</Empty>}

@@ -103,6 +103,31 @@ it('routes an ACP browser operation only to the running member and returns the a
   expect(dispatch).toHaveBeenCalledExactlyOnceWith(expect.anything(), { ...args, confirmed: true })
 })
 
+it('lists scoped snapshot metadata but requires a fresh approval for idle save or deletion', async () => {
+  const { gateway, poll, review, answer } = fixture()
+  const scope = { pool: 'lab', profile: 'project' }
+  const valid = { ...scope, action: 'delete_snapshot', snapshot: 'snap-' + 'a'.repeat(32) }
+  expect((await gateway.invoke('sandbox_list', { profile: 'project' }, caller)).ok).toBe(false)
+  expect((await gateway.invoke('sandbox_list', valid, caller)).ok).toBe(false)
+  const listing = gateway.invoke('sandbox_list', scope, caller)
+  await vi.waitFor(async () => {
+    expect(await poll()).toEqual([])
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(expect.anything(), { ...scope, action: 'list_snapshots' })
+  }, { interval: 5 })
+  expect((await listing).ok).toBe(true)
+  for (const request of [valid, { ...scope, action: 'create', auto_snapshot: true }]) {
+    dispatch.mockClear()
+    const result = gateway.invoke('sandbox_request', request, caller)
+    const { preview, approval } = await review()
+    expect(preview.action).toBe(request.action)
+    expect(dispatch).not.toHaveBeenCalled()
+    expect((await answer(approval)).status).toBe(200)
+    expect((await result).ok).toBe(true)
+    expect((await answer(approval)).status).toBe(409)
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(expect.anything(), { ...request, confirmed: true })
+  }
+})
+
 it('sends ZIP data only to the approving browser and keeps binary data out of native model text', async () => {
   const { gateway, review, answer } = fixture()
   for (const action of ['export_zip', 'browser']) {
@@ -204,15 +229,15 @@ it('resolves the cluster native caller from the session authority, checking owne
   expect(dispatch).not.toHaveBeenCalled()
 })
 
-it('自动为快照选择节点时锁定原模板，并且只在确认后向该节点发送快照编号', async () => {
+it.each([{}, { auto_snapshot: true }])('自动选池时锁定原模板和保存偏好 %j，只在确认后发送快照编号', async preference => {
   const { gateway, review, answer } = fixture()
   const snapshot = 'snap-' + 'a'.repeat(32)
-  const command = { action: 'restore', profile: 'project-dev', snapshot, task: 'K8s 恢复项目快照' }
+  const command = { action: 'restore', profile: 'project-dev', snapshot, task: 'K8s 恢复项目快照', ...preference }
   dispatch.mockResolvedValueOnce({ status: 200, body: { recommendation: { pool: 'east', profile: 'project-dev' } } })
   const result = gateway.invoke('sandbox_request', command, caller)
   const { approval } = await review()
-  expect(dispatch.mock.calls[0]?.[1]).toEqual({ action: 'recommend', intent: 'restore', task: command.task, profile: command.profile })
+  expect(dispatch.mock.calls[0]?.[1]).toEqual({ action: 'recommend', intent: 'restore', task: command.task, profile: command.profile, ...preference })
   expect((await answer(approval)).status).toBe(200)
   expect((await result).ok).toBe(true)
-  expect(dispatch.mock.calls[1]?.[1]).toEqual({ action: 'restore', pool: 'east', profile: command.profile, snapshot, confirmed: true })
+  expect(dispatch.mock.calls[1]?.[1]).toEqual({ action: 'restore', pool: 'east', profile: command.profile, snapshot, confirmed: true, ...preference })
 })

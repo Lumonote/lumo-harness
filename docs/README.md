@@ -8,6 +8,8 @@
 | --- | --- |
 | 安装桌面应用或升级原有电脑 | [快速开始](../README.md#快速开始) · [桌面安装、备份与回退](../platform/desktop/README.md) · [Linux](./linux-desktop.md) |
 | 选模型、开终端、恢复会话和组建 Agent 群 | [本地工作台指南](./guide/local-agent-workbench.md) · [工具支持与接入](../platform/dsh-plugins/acp-engines/README.md) |
+| 并行开发、验收、定向返工和恢复 | [群组项目流程与自主协作](./guide/autonomous-workflow.md) |
+| 按任务选择 Agent、核对额度和费用 | [智能调度与费用分析](./guide/smart-routing.md) · [模型网关路由](./configuration.md#模型网关路由) |
 | 检索资料、编辑文件、使用技能和生成成果 | [资料与创作](./guide/knowledge-and-creation.md) · [编辑器与草稿](./editor-performance.md) |
 | 移交项目、分派任务、审核交付与恢复运行 | [团队项目手册](./guide/project-delivery.md) · [多仓任务](./project-repositories-2026-12-22.md) · [单次澄清](./runtime-clarification.md) |
 | 部署服务器、接入设备、管理权限 | [部署手册](../platform/deploy/README.md) · [配置](./configuration.md) · [集群](./cluster-management.md) · [设备](./desktop-devices.md) · [授权](./authorization-contract.md) |
@@ -26,7 +28,11 @@ Lumo 的普通对话由 DeepSeek Harness 提供。平台插件、服务及[构�
 
 ### 按日期归档的开发与验收记录
 
-当前版本的工作台与项目变化见 [v2.0.1 和 v2.0.0 更新说明](../CHANGELOG.md)。以下各批次的环境、版本与验收结果仅适用于相应记录。
+工作台与项目变化见[版本更新说明](../CHANGELOG.md)。以下各批次的环境、版本与验收结果仅适用于相应记录。
+
+- [v2.3.0 自主协作回归记录](./v2.3.0-regression.md) 包含真实 Git 工作区、逐条验收、恢复、返工、预算和浏览器验证。
+- [v2.2.0 智能调度回归记录](./v2.2.0-regression.md) 包含推荐、模型路由、额度、费用归因、历史搜索及未覆盖环境。
+- [v2.1.0 稳定性回归记录](./v2.1.0-regression.md) 包含升级回滚、共享连接器、沙箱和跨电脑交接。
 
 - [2026-12-22 升级换机验收 Checklist](./upgrade-checklist-2026-12-22.md) 按源码交接、Docker 本地回归、平台专项和 11 项发布证据分层。[12 月 25 日单机回归记录](./review-evidence/2026-12-25-docker.md)已按环境区分本地验证和发布复核。
 - [2026-12-22 Lumo 升级开发与验证记录](./orca-upgrade-implementation-2026-12-22.md) 对照[原升级方案](./orca-upgrade-plan-2026-12-22.md)逐项列出交付范围、使用入口、部署顺序、测试与未验证项。另见[回执故障修复前后对照](./review-evidence/2026-12-22-thread-dispatch.md)、[多仓任务与工作树](./project-repositories-2026-12-22.md)和[升级验收门禁](../platform/deploy/upgrade-acceptance.md)。

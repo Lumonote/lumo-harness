@@ -234,10 +234,15 @@ export class RemoteComputerBroker {
    // withdraw capability guards until the desktop lease has actually drained.
    await control.coordinator.releaseOwner(active.agent)
    await active.serial
-   row.summary = state === 'completed' ? `Completed ${active.successes} approved desktop operations` : 'Remote desktop task ended; inspect the local Session before a new request'
-   try { await this.lease(row, 'finish', { state, summary: row.summary }) }
-   catch { row.state = 'unknown'; row.summary = 'Final outcome was not confirmed; this request will never replay'; await this.persist(row) }
-   if (this.active === active) delete this.active
+   // Keep the visible row running until the terminal receipt is durable.
+   const summary = state === 'completed' ? `Completed ${active.successes} approved desktop operations` : 'Remote desktop task ended; inspect the local Session before a new request'
+   const receipt = { ...row, summary }
+   try { await this.lease(receipt, 'finish', { state, summary }) }
+   catch { receipt.state = 'unknown'; receipt.summary = 'Final outcome was not confirmed; this request will never replay'; await this.persist(receipt) }
+   finally {
+    Object.assign(row, receipt)
+    if (this.active === active) delete this.active
+   }
   }
  }
  async revoke(id: string, digest: string): Promise<void> {

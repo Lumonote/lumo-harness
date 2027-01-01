@@ -25,6 +25,8 @@ import { ProjectWorkflowPanel, WorkflowChecks, projectWorkflowStateLabels, type 
 import { resolveToolModelId, toolDefaultModelId } from '../../../acp-engines/src/tool-model-view.ts'
 import { RoomMembers, type MemberControls } from './room-members.tsx'
 import { RoomUsageMenu } from './room-usage-menu.tsx'
+import { scopeKey } from './acp-session-state.ts'
+import { SmartDispatch } from './smart-dispatch.tsx'
 import { RoomStepStream } from './room-step-stream.tsx'
 import { DiffReviewPanel } from './diff-review-panel.tsx'
 import { WorktreeReviewPanel } from './worktree-review-panel.tsx'
@@ -213,6 +215,16 @@ export const RoleRoomConversation = ({ room, asks, busy, send, action, answer, c
       scopePath={`/lumo/api/acp/rooms/${room.id}`} context={context.value} setContext={context.set} members={room.roles} mention={mention} send={() => void submit()}
       commands={[...chatCommands(setPanel), ...(workflowAction ? [{ name: 'workflow', label: '项目流程', run: () => openWorkflow() }] : []), { name: 'members', label: '群组成员', run: () => setPanel('members') }, { name: 'direct', label: '单人回复', run: () => setMode('direct') }, { name: 'discuss', label: '团队讨论', run: () => setMode('discuss') }, { name: 'relay', label: '角色接力', run: () => setMode('relay') }]}
       controls={<div className="lumo-room-composer-controls">
+        <SmartDispatch key={'route:' + draftKey} kind="room" identity={scopeKey(room)} engines={engines} room={room}
+          task={text} image={attachments.files.some(item => item.file.type.startsWith('image/'))}
+          disabled={busy || room.busy || !!room.archived || attachments.sending}
+          targets={room.roles.map(role => ({ id: role.id, name: role.name, role, engineId: role.engineId,
+            current: role.modelId, models: room.sessionModels?.[role.id], alternatives: !!setModel }))}
+          apply={async ({target, choice}) => {
+            if (choice.id && !await setModel?.(target.id, choice.id)) return false
+            mention(target.id)
+            return true
+          }} />
         <MachineHandoffLauncher key={draftKey} share={() => ({
           title: room.name, messages: room.turns.flatMap(turn => [
             { role: 'user' as const, text: turn.text },

@@ -18,9 +18,13 @@ Go 配置 `LUMO_LLM_STRICT_MAX_TOKENS` / `--strict-max-tokens`，TS 配置 `stri
 
 Go `/v1/deployments/{id}` 的 PUT 管理入口配置逻辑模型下的部署：actualModel、URL、密钥、费率、tenantAllowlist、capabilities、enabled、healthy、approvedFallback、priority、routingPolicy。`routingPolicy` 是同一逻辑模型共用的策略；PUT 省略时保留原值，GET 在每个部署返回它与只读 `latencyMs`。它沿用外层 control-plane token，并额外要求 admin 身份头；响应不回传密钥。配置部署集后，以部署集为准；不能退回 legacy provider 绕过租户/能力限制。空 allowlist 拒绝全部租户。旧 `llm_providers` 单路由保持兼容。
 
-候选仅包含主部署及明确批准的 fallback。策略 `priority` 按 priority/id，`price` 按输入/输出较高费率，`latency` 按成功请求实测耗时的 EWMA（新样本权重 0.2，未知延迟排后）排序；价格/延迟相同时以 priority/id 保持确定性。若原主部署未批准为 fallback，它不能在另一部署先失败后被当作备选。请求能力由 stream/tools、`response_format` 的 json_schema/json_object 和实际消息中的 image/audio 类型决定，健康标志和共享 PG 熔断过滤候选；连续 3 次失败打开 30 秒，后续成功重置。429/5xx、连接失败、首字节前失败可选择已批准 fallback；已回传任何响应字节/响应头后禁止拼接另一部署的结果。每次尝试分别持久计量，失败尝试缺 usage 不会变成免费调用。
+候选仅包含主部署及明确批准的备选。v2.2.0 起支持 `priority`、`price`、`latency`、`balanced` 和 `quality`。价格按请求的输入输出比例加权，速度使用成功请求的平滑延迟，质量使用平滑完成率。均衡策略组合完成率、延迟和估算费率。网关同分时依次参考优先级和部署 ID。详见[评分与升级顺序](./configuration.md#模型网关路由)。
 
-TS `MeteringConfig.nativeRoutes` 定义逻辑 provider/model 到 native deployments，另需可信 `tenantId` 与 session 绑定的 `modelRoutes`。候选必须同时在三处被允许：部署 tenant allowlist、所需 capability、可信 session 的 provider/model/billingModel。`nativeRoutes[].policy` 同样支持 priority/price/latency，价格来自当次启用的报价注册表，延迟来自持久测量。过滤所有允许列表之后才排序，便宜或快速的未批准部署不能加入候选。实际候选重新走原生 `llm/stream`，因此每次都有预算和计量。所有候选保持原始会话绑定的对象身份；异步报价/准入之后、派发之前重新检查，撤权或同名重新绑定都会拒绝，不能改用 host 默认用户。通过 waterfall 的 `this` runtime 调用公开 `stream()`，未改动上游或私有调度。原生错误 finish 可在首 chunk 前触发 fallback；任意 chunk 已传给消费者就不再切换。
+若原主部署未获准作为备选，另一部署先失败后不能再改用它。请求能力由 stream/tools、`response_format` 和实际消息中的 image/audio 类型决定。健康标志与共享 PG 熔断状态共同过滤候选。连续 3 次健康失败后熔断 30 秒，后续成功重置。冷却中尚未派发的请求不产生待核对费用。遇到可重试的上游错误，只有在尚未回传响应头或响应字节时才允许换用获批部署。已派发的尝试分别计量，缺少用量的失败尝试仍需核对。
+
+原生 `MeteringConfig.nativeRoutes` 单独定义逻辑 provider/model 到部署的映射。`nativeRoutes[].policy` 支持与网关相同的五种策略，默认按部署数组顺序，同分时保留原顺序。原生估算输入量取 `messages`、`system` 和 `tools` 序列化后的 UTF-8 字节数除以 4 并向上取整，输出量取 `maxTokens` 或 1024。计量插件启动时为 `llm_native_circuits` 增加成功与失败计数列。观测信息按租户和部署 ID 保存，替换目标建议使用新的部署 ID。
+
+原生候选须同时满足租户许可、工具能力、已启用的计费模型和会话绑定的 `modelRoutes`。实际派发重新经过 `llm/stream` 做预算与计量检查。原会话撤权或同名重新绑定时停止派发。原生上游首个消息就是错误终态时可尝试获批备选。已经输出内容则停止切换。用户取消不计失败，缺失结束标记的流不计成功。
 
 ## 持久计量和核对
 

@@ -115,8 +115,12 @@ export async function verifyBackup(directory, shape) {
   assert(records.some(file => file.path === 'postgres.sql.zst' && file.kind === 'postgres-logical'))
   assert.equal(names.length, records.length + 2)
   const seen = new Set(), sums = []
-  for (const { record, path, bytes, sha256 } of records) {
-    assert(record === 'file' && /^(?:postgres\.sql|[a-z0-9-]+\.tar)\.zst$/u.test(path))
+  for (const { record, path, kind, bytes, sha256 } of records) {
+    // Older v1 backups have no image inventory. If present, it is the
+    // only uncompressed payload and must match backup.sh's exact pair.
+    const validPath = path === 'runtime-images.txt' ? kind === 'runtime-images'
+      : kind !== 'runtime-images' && typeof path === 'string' && /^(?:postgres\.sql|[a-z0-9-]+\.tar)\.zst$/u.test(path)
+    assert(record === 'file' && validPath, 'Unexpected backup file or kind')
     assert(!seen.has(path), 'Duplicate backup file')
     seen.add(path)
     assert.deepEqual(await measure(join(directory, path)), { name: path, bytes, sha256 }, 'Backup mismatch: ' + path)

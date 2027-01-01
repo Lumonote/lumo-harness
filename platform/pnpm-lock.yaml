@@ -438,6 +438,9 @@ importers:
         specifier: 7.29.0
         version: 7.29.0
     devDependencies:
+      '@deepseek-ai/dsh-credentials-local':
+        specifier: link:../../../deepseek-harness/packages/credentials/credentials-local
+        version: link:../../../deepseek-harness/packages/credentials/credentials-local
       '@types/node':
         specifier: link:../../../deepseek-harness/node_modules/@types/node
         version: link:../../../deepseek-harness/node_modules/@types/node

@@ -336,6 +336,247 @@ describe('workflow conversation integration', () => {
   })
 })
 
+describe('workflow policy and recovery', () => {
+  const change = (name: string, value: string) => fireEvent.change(screen.getByLabelText(name), { target: { value } })
+  const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
+  const acknowledge = () => fireEvent.click(screen.getByLabelText('已核对工作区和派发范围'))
+  const fields = { seconds: '执行时长上限（秒）', tokens: 'Token 上限', rounds: '恢复与返工总上限' }
+  const automatic = () => screen.getByLabelText('允许自动定向返工') as HTMLInputElement
+  const props = () => ({ room: initial(), busy: false, action: vi.fn(async (_body: Record<string, unknown>) => true), stop: vi.fn(), inspect: vi.fn() })
+
+  it('validates caps, persists draft policy, requires explicit opt-in and prevents starting with unsaved changes', async () => {
+    const options = props()
+    const first = render(<ProjectWorkflowPanel {...options} />)
+    change(fields.seconds, '0.999')
+    click('保存计划')
+    expect(screen.getByRole('alert').textContent).toMatch(/时长/)
+    change(fields.seconds, '3600.001')
+    change(fields.tokens, '1000000001')
+    click('保存计划')
+    expect(screen.getByRole('alert').textContent).toMatch(/Token/)
+    expect(options.action).not.toHaveBeenCalled()
+    change(fields.tokens, '100000')
+    fireEvent.click(screen.getByLabelText('严格逐条验收'))
+    expect(automatic().disabled).toBe(true)
+    change(fields.rounds, '2')
+    fireEvent.click(automatic())
+    first.unmount()
+    render(<ProjectWorkflowPanel {...options} />)
+    expect(automatic().checked).toBe(true)
+    expect(enabled('开始运行')).toBe(false)
+    expect(enabled('AI 拆解')).toBe(false)
+    change(fields.rounds, '0')
+    expect(automatic().checked).toBe(false)
+    expect(automatic().disabled).toBe(true)
+    change(fields.rounds, '3')
+    fireEvent.click(automatic())
+    click('保存计划')
+    await waitFor(() => expect(options.action).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'update', runId: run.id, policy: { maxDurationMs: 3600001, maxTokens: 100000, maxReworks: 3, strictEvidence: true, autoRework: true },
+    })))
+  })
+
+  it('keeps the legacy request shape and changes the request ID only for a changed policy', async () => {
+    const options = props()
+    options.action.mockResolvedValue(false)
+    render(<ProjectWorkflowPanel {...options} room={room} initialGoal="搜索" />)
+    click('创建计划')
+    await waitFor(() => expect(enabled('创建计划')).toBe(true))
+    expect(options.action.mock.calls[0]![0]).not.toHaveProperty('policy')
+    change(fields.tokens, '5000')
+    click('创建计划')
+    await waitFor(() => expect(enabled('创建计划')).toBe(true))
+    click('创建计划')
+    await waitFor(() => expect(options.action).toHaveBeenCalledTimes(3))
+    expect(options.action.mock.calls[1]![0]).toMatchObject({ policy: { maxTokens: 5000, maxReworks: 2 } })
+    expect(options.action.mock.calls[1]![0].id).not.toBe(options.action.mock.calls[0]![0].id)
+    expect(options.action.mock.calls[2]).toEqual(options.action.mock.calls[1])
+  })
+
+  it('can clear a policy and never enables automatic work after strict evidence is turned off', async () => {
+    const options = props()
+    options.room.workflows[0]!.policy = { maxReworks: 1, strictEvidence: true, autoRework: true }
+    render(<ProjectWorkflowPanel {...options} />)
+    expect(automatic().checked).toBe(true)
+    fireEvent.click(screen.getByLabelText('严格逐条验收'))
+    expect(automatic().checked).toBe(false)
+    expect(automatic().disabled).toBe(true)
+    change(fields.rounds, '')
+    click('保存计划')
+    await waitFor(() => expect(options.action).toHaveBeenCalledWith(expect.objectContaining({ action: 'update', policy: {} })))
+  })
+
+  it('requires fresh consent after restart or version change and prevents duplicate recovery', async () => {
+    const options = props()
+    const interrupted: ProjectWorkflow = { ...run, state: 'interrupted' }
+    const panel = (workflow: ProjectWorkflow) => <ProjectWorkflowPanel {...options} room={{ ...room, workflows: [workflow] }} />
+    const view = render(panel(interrupted))
+    expect(screen.getByText(/执行中断，部分结果/)).toBeTruthy()
+    expect(enabled('恢复未完成任务')).toBe(false)
+    acknowledge()
+    expect(enabled('恢复未完成任务')).toBe(true)
+    const updatedAt = '2026-11-28T12:01:00Z'
+    view.rerender(panel({ ...interrupted, updatedAt }))
+    expect(enabled('恢复未完成任务')).toBe(false)
+    expect(options.action).not.toHaveBeenCalled()
+    acknowledge()
+    click('恢复未完成任务')
+    await screen.findByText(/等待流程状态更新/)
+    expect(options.action).toHaveBeenCalledExactlyOnceWith({ action: 'resume', runId: run.id, expected: updatedAt })
+    expect(screen.queryByRole('button', { name: '恢复未完成任务' })).toBeNull()
+  })
+
+  it('shows transitive downstream and unfinished tasks but sends only the confirmed explicit repair roots', async () => {
+    const options = props()
+    const task = { ...run.tasks[0]!, state: 'completed' as const }
+    options.room.workflows[0] = { ...run, state: 'cancelled',
+      group: { hostId: 'host', revision: 1, peers: [{ id: 'web', repository: run.repository, rules: run.rules }], merged: [] },
+      tasks: [
+        task, { ...task, id: 'api', title: '接口', dependsOn: ['search'] },
+        { ...task, id: 'ui', title: '展示', dependsOn: ['api'], repositoryId: 'web' },
+        { ...task, id: 'docs', title: '文档', state: 'blocked' },
+      ] }
+    render(<ProjectWorkflowPanel {...options} />)
+    change('继续方式', 'repair')
+    fireEvent.click(screen.getByLabelText('实现搜索 · main'))
+    expect(screen.getByText('连带重跑的下游任务 · 接口、展示')).toBeTruthy()
+    expect(screen.getByText('包含未完成任务 · 文档')).toBeTruthy()
+    expect(screen.getByText(/本轮将重新派发 4 个任务/)).toBeTruthy()
+    acknowledge()
+    expect(enabled('确认定向返工')).toBe(false)
+    change('返工原因', '  修复结果排序  ')
+    expect(enabled('确认定向返工')).toBe(false)
+    acknowledge()
+    click('确认定向返工')
+    await waitFor(() => expect(options.action).toHaveBeenCalledExactlyOnceWith({
+      action: 'repair', runId: run.id, taskIds: ['search'], reason: '修复结果排序', expected: run.updatedAt,
+    }))
+  })
+
+  it('keeps old, merged and exhausted runs from re-dispatching', () => {
+    const options = props()
+    const failed: ProjectWorkflow = { ...run, state: 'failed' }
+    const panel = (workflows: ProjectWorkflow[]) => <ProjectWorkflowPanel {...options} room={{ ...room, workflows }} initialSelectedId={failed.id} />
+    const view = render(panel([failed, { ...failed, id: 'latest' }]))
+    expect(screen.queryByLabelText('复核与恢复')).toBeNull()
+    expect(screen.getByRole('button', { name: '下载交付报告' })).toBeTruthy()
+    view.rerender(panel([{ ...failed, group: { hostId: 'host', revision: 2, peers: [{ id: 'web', repository: run.repository, rules: run.rules }], merged: ['web'] } }]))
+    expect(screen.getByText(/已有仓库合入/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '恢复未完成任务' })).toBeNull()
+    view.rerender(panel([{ ...failed, policy: { maxReworks: 0 } }]))
+    expect(screen.getByText(/已达到恢复与返工总上限/)).toBeTruthy()
+    const full = { ...failed, previousEvidence: Array.from({length: 8}, () => ({ savedAt: now, results: [] })) }
+    view.rerender(panel([full]))
+    expect(screen.getByText(/此前验收记录已达容量上限/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '恢复未完成任务' })).toBeNull()
+    view.rerender(panel([{ ...full, tasks: full.tasks.map(task => ({ ...task, state: 'completed' })) }]))
+    expect(screen.queryByRole('button', { name: '重新验收' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '确认定向返工' })).toBeNull()
+    const counts = { turns: 1, totalTokens: 0, unmetered: 1, priced: 0, costUsd: 0 }
+    view.rerender(panel([{ ...failed, policy: { maxTokens: 500 }, usage: { ...counts, elapsedMs: 1500, byRole: { developer: counts } } }]))
+    expect(screen.getByText('未知 / 500')).toBeTruthy()
+    expect(screen.getByText(/无法确认剩余预算/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '恢复未完成任务' })).toBeNull()
+    expect(options.action).not.toHaveBeenCalled()
+  })
+})
+
+describe('workflow receipts and delivery', () => {
+  const commit = 'e'.repeat(40)
+  const task = { ...run.tasks[0]!, state: 'completed' as const,
+    changes: { head: commit, status: '', files: ['src/search.ts'], stat: '', diff: 'private-diff', truncated: false } }
+  const check = { ...run.checks[0]!, state: 'passed' as const, commit, exitCode: 0, startedAt: now, finishedAt: now, output: 'current-output', truncated: false }
+  const review = { roleId: 'reviewer', commit, verdict: 'changes_requested' as const, summary: '需要补测', findings: ['排序错误'],
+    criteria: [{ taskId: task.id, criterion: 1, passed: false, evidence: '搜索顺序未按预期排列', checkIds: [check.id] }] }
+  const finished: ProjectWorkflow = { ...run, state: 'failed', commit, tasks: [task], policy: { strictEvidence: true }, review, results: [check] }
+  const mount = (workflow: ProjectWorkflow) => {
+    const props = { room: { ...room, workflows: [workflow] }, action: vi.fn(), busy: false, stop: vi.fn(), inspect: vi.fn() }
+    render(<ProjectWorkflowPanel {...props} />)
+    return props
+  }
+
+  it('opens the right task and result even when a previous receipt shares the same check ID', () => {
+    const { action } = mount({ ...finished, previousEvidence: [{ savedAt: now, results: [{ ...check, output: 'previous-output' }], review }] })
+    expect((screen.getByLabelText('实现搜索') as HTMLInputElement).checked).toBe(true)
+    const [current, old] = screen.getAllByText('查看证据 · tests')
+    fireEvent.click(current!)
+    expect(document.activeElement?.textContent).toContain('current-output')
+    expect(screen.getByText('current-output').closest('details')?.open).toBe(true)
+    fireEvent.click(screen.getAllByText('查看任务 · 实现搜索')[0]!)
+    expect(screen.getByLabelText('任务 1 名称').closest('details')?.open).toBe(true)
+    fireEvent.click(screen.getByText('此前验收记录 · 1'))
+    fireEvent.click(screen.getByText(/1 · .*未生成提交/))
+    fireEvent.click(screen.getAllByText('逐条验收 · 通过 0 / 1')[1]!)
+    fireEvent.click(old!)
+    expect(document.activeElement?.textContent).toContain('previous-output')
+    expect(action).not.toHaveBeenCalled()
+  })
+
+  it('exposes partial usage, help, past sessions and overlap warnings separately from conflicts', () => {
+    const counts = { turns: 2, totalTokens: 50, unmetered: 1, priced: 1, costUsd: 0.005 }
+    const { action, inspect } = mount({ ...finished, tasks: [task, { ...task, title: '搜索分页', id: 'pagination' }],
+      usage: { ...counts, elapsedMs: 1300, byRole: { developer: counts } },
+      conflicts: ['src/conflict.ts'], assistance: [{ taskId: task.id, helperId: 'planner', question: '排序要求', answer: '按相关性', at: now, sessionId: 'help' }],
+      reworks: [{ at: now, mode: 'auto', reason: '补测', taskIds: [task.id], prior: [{ taskId: task.id, sessionId: 'first', head: commit }] }],
+    })
+    expect(screen.getByText('1.3 秒')).toBeTruthy()
+    expect(screen.getByText('50（部分）')).toBeTruthy()
+    expect(screen.getByText(/费用未知 1 次/)).toBeTruthy()
+    expect(screen.getByText('多个任务修改了同一文件 · 1 个')).toBeTruthy()
+    expect(screen.getByText('main / src/search.ts')).toBeTruthy()
+    expect(screen.getByRole('alert').textContent).toContain('src/conflict.ts')
+    expect(screen.getByText('第 1 轮 · 自动返工 · 实现搜索')).toBeTruthy()
+    fireEvent.click(screen.getByText('查看求助记录'))
+    fireEvent.click(screen.getByText('查看原执行记录'))
+    expect(inspect.mock.calls).toEqual([['help'], ['first']])
+    expect(action).not.toHaveBeenCalled()
+  })
+
+  it('binds workspace evidence to the latest rework that affected this task', () => {
+    const current = { ...task, workspace: { runId: 'workspace', taskId: 'r2-task-search', path: '/project/work', branch: 'retry', baseCommit: commit } }
+    const round = { at: now, taskIds: [task.id], mode: 'repair' as const, reason: '修改', prior: [] }
+    const workflow = { ...finished, tasks: [current], reworks: [round, round, { ...round, taskIds: ['other'] }] }
+    expect(taskSnapshot(workflow, current)?.task).toBe(task.id)
+    for (const id of ['task-search', 'r2-task-other', 'r1-task-search', 'r3-task-search', 'r02-task-search']) {
+      current.workspace.taskId = id
+      expect(taskSnapshot(workflow, current)).toBeUndefined()
+    }
+    workflow.reworks = Array(5).fill(round)
+    current.workspace.taskId = 'r5-task-search'
+    expect(taskSnapshot(workflow, current)?.task).toBe(task.id)
+    workflow.reworks.push(round)
+    current.workspace.taskId = 'r6-task-search'
+    expect(taskSnapshot(workflow, current)).toBeUndefined()
+  })
+
+  it('downloads a local Markdown snapshot without raw logs and revokes its URL', () => {
+    const { action } = mount(finished)
+    const preview = screen.getByText('预览交付报告').nextElementSibling?.textContent
+    expect(preview).toContain('排序错误')
+    expect(preview).not.toMatch(/private-diff|current-output/)
+    const createObjectURL = vi.fn((_blob: Blob) => 'blob:test'), revokeObjectURL = vi.fn()
+    vi.stubGlobal('URL', { createObjectURL, revokeObjectURL })
+    let download, href
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      download = this.download
+      href = this.href
+    })
+    vi.useFakeTimers()
+    try {
+      fireEvent.click(screen.getByText('下载交付报告'))
+      const blob = createObjectURL.mock.calls[0]![0]
+      expect(blob.type).toBe('text/markdown;charset=utf-8')
+      expect(blob.size).toBe(new Blob([preview!]).size)
+      expect(click).toHaveBeenCalledOnce()
+      expect(download).toBe('workflow-run.md')
+      expect(href).toBe('blob:test')
+      vi.advanceTimersByTime(1000)
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:test')
+      expect(action).not.toHaveBeenCalled()
+    } finally { vi.useRealTimers(); click.mockRestore() }
+  })
+})
+
 describe('mapped repository workflow controls', () => {
   it('uses approved repository IDs and preserves the explicit per-repo commands', async () => {
     const action = vi.fn(async (_body: Record<string, unknown>) => true)

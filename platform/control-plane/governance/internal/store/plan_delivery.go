@@ -13,6 +13,7 @@ import (
 // PlanDelivery is an index, never an approval. The transition endpoint remains
 // authoritative and revalidates proofs, grants, effects and child deliveries.
 type PlanDelivery struct {
+	Costs        *PlanCosts                    `json:"costs,omitempty"`
 	Node         string                        `json:"node"`
 	Task         string                        `json:"task"`
 	Run          string                        `json:"run"`
@@ -107,7 +108,16 @@ const planDeliveryQuery = `SELECT b.node_id,t.id,r.id,r.attempt,r.worker_id,r.st
  ) g ON true
  WHERE b.plan_id=$3 AND t.id=ANY($5::text[]) ORDER BY b.node_id`
 
+// Inventory pages only need current delivery evidence, without historical costs.
+func (s *Store) ReadPlanInventory(ctx context.Context, p *domain.ProjectPlan, user string, admin bool) ([]PlanDelivery, error) {
+	return s.readPlanDelivery(ctx, p, user, admin, false)
+}
+
 func (s *Store) ReadPlanDelivery(ctx context.Context, p *domain.ProjectPlan, user string, admin bool) ([]PlanDelivery, error) {
+	return s.readPlanDelivery(ctx, p, user, admin, true)
+}
+
+func (s *Store) readPlanDelivery(ctx context.Context, p *domain.ProjectPlan, user string, admin, detail bool) ([]PlanDelivery, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return nil, err
@@ -188,6 +198,16 @@ func (s *Store) ReadPlanDelivery(ctx context.Context, p *domain.ProjectPlan, use
 	}
 	if len(items) != len(ids) {
 		return nil, ErrConflict
+	}
+	if detail {
+		fees, err := planCosts(ctx, tx, ids, true)
+		if err != nil {
+			return nil, err
+		}
+		for i := range items {
+			c := fees[items[i].Task]
+			items[i].Costs = &c
+		}
 	}
 	return items, tx.Commit(ctx)
 }

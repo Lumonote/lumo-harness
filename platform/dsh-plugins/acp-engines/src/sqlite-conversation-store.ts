@@ -8,10 +8,14 @@ import type { SessionScope } from './session-scope.ts'
 /** Local durable adapter. WAL transaction accepts the user message and receipt together. */
 export class SqliteConversationStore implements ConversationStore {
   private readonly db: DatabaseSync
+  private previousSearch: { scope: string; query: string; version: unknown; ids: string[] } | undefined
   constructor(path?: string) {
     if (path) mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
     this.db = new DatabaseSync(path ?? ':memory:')
     if (path) chmodSync(path, 0o600)
+    // Allow read-only mapped pages during large history scans. SQLite can use
+    // a smaller mapping or the ordinary pager where mmap is unavailable.
+    if (path) this.db.exec('PRAGMA mmap_size=268435456')
     this.db.exec(`PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, realm TEXT NOT NULL, user_id TEXT NOT NULL, project_id TEXT NOT NULL, metadata TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS conversation_scope ON conversations(realm,user_id,project_id);
@@ -23,13 +27,33 @@ export class SqliteConversationStore implements ConversationStore {
     const filter = scope ? 'WHERE c.realm=? AND c.user_id=? AND c.project_id=?' : 'WHERE 1=1'
     const values = scope ? [scope.realm, scope.userId, scope.projectId ?? ''] : []
     const search = query.trim().slice(0, 500)
-    if (search) values.push(search, search)
-    const textFilter = search ? "AND (instr(lower(c.metadata),lower(?))>0 OR instr(lower((SELECT group_concat(visible_text,'') FROM (SELECT visible_text FROM conversation_events e WHERE e.session_id=c.id ORDER BY e.seq))),lower(?))>0)" : ''
-    const rows = this.db.prepare(`SELECT c.metadata FROM conversations c ${filter} ${textFilter}`).all(...values)
-    return rows.map(row => JSON.parse(row.metadata as string) as SessionSummary)
+    const scopeKey = JSON.stringify(values)
+    const previous = this.previousSearch
+    const version = search ? this.db.prepare('PRAGMA data_version').get()?.data_version : undefined
+    // Narrow incremental typing to previous hits. Recheck scope and content in
+    // SQL. Local writes invalidate below, data_version covers other connections.
+    const narrow = search && previous && previous.scope === scopeKey && previous.version === version
+      && search.startsWith(previous.query)
+    if (narrow) values.push(JSON.stringify(previous.ids))
+    // LIKE folds ASCII during the scan without allocating a lowercased copy
+    // of every transcript. Escape user wildcards and keep chunk-boundary matches.
+    // SQLite LIKE stops at NUL, so use the original length-aware search there.
+    if (search) values.push(search, search, search, '%' + search.replace(/[!%_]/gu, '!$&') + '%')
+    const textFilter = search ? `AND (instr(lower(c.metadata),lower(?))>0 OR (
+      SELECT CASE WHEN instr(?,char(0))>0 OR instr(transcript,char(0))>0 THEN instr(lower(transcript),lower(?))>0
+        ELSE transcript LIKE ? ESCAPE '!' END
+      FROM (SELECT group_concat(visible_text,'') AS transcript FROM (
+        SELECT visible_text FROM conversation_events e WHERE e.session_id=c.id ORDER BY e.seq
+      ))))` : ''
+    const subset = narrow ? 'AND c.id IN (SELECT value FROM json_each(?))' : ''
+    const rows = this.db.prepare(`SELECT c.metadata FROM conversations c ${filter} ${subset} ${textFilter}`).all(...values)
+    const result = rows.map(row => JSON.parse(row.metadata as string) as SessionSummary)
+    this.previousSearch = search && rows.length <= 2000 ? { scope: scopeKey, query: search, version, ids: result.map(s => s.id) } : undefined
+    return result
   }
   get(id: string): SessionSummary | undefined { const row = this.db.prepare('SELECT metadata FROM conversations WHERE id=?').get(id); return row ? JSON.parse(row.metadata as string) as SessionSummary : undefined }
   put(summary: SessionSummary): void {
+    this.previousSearch = undefined
     // Exact public projection: no spawn env, MCP credentials or expanded prompt.
     const { id, realm, userId, projectId, engineId, engineSessionId, cwd, title, modelId, models, modes, commands, state, createdAt, updatedAt, capabilities, archived, pinned, historyIncomplete, storageError, handoff, remoteParentSessionId, remoteRequestId } = summary
     const metadata = { id, realm, userId, projectId, engineId, engineSessionId, cwd, title, modelId, models, modes, commands, state, createdAt, updatedAt, capabilities, archived, pinned, historyIncomplete, storageError, handoff, remoteParentSessionId, remoteRequestId }
@@ -67,6 +91,6 @@ export class SqliteConversationStore implements ConversationStore {
   }
   branch(id: string, requestId: string): BranchReceipt | undefined { const row = this.db.prepare('SELECT body FROM conversation_branches WHERE parent_id=? AND request_id=?').get(id, requestId); return row ? JSON.parse(row.body as string) as BranchReceipt : undefined }
   saveBranch(id: string, requestId: string, receipt: BranchReceipt): void { this.db.prepare('INSERT INTO conversation_branches(parent_id,request_id,body) VALUES(?,?,?)').run(id, requestId, JSON.stringify(receipt)) }
-  remove(id: string): void { this.db.prepare('DELETE FROM conversations WHERE id=?').run(id) }
-  close(): void { this.db.close() }
+  remove(id: string): void { this.previousSearch = undefined; this.db.prepare('DELETE FROM conversations WHERE id=?').run(id) }
+  close(): void { this.previousSearch = undefined; this.db.close() }
 }

@@ -34,7 +34,7 @@ func TestUnknownEffectInvestigationAndSeparatelyApprovedCompensation(t *testing.
 		"create": {Name: "create", Method: "POST", Path: "/create", Write: true},
 		"refund": {Name: "refund", Method: "POST", Path: "/refund", Write: true, Compensates: "create"},
 	}}
-	if err := reg.Upsert(context.Background(), connector); err != nil {
+	if err := registerActive(context.Background(), reg, connector); err != nil {
 		t.Fatal(err)
 	}
 	request := `{"operation":"create","body":{"id":1},"idempotencyKey":"business-1"}`
@@ -145,7 +145,7 @@ func TestApprovalRejectsManifestChangedByAnotherReplica(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); _, _ = io.WriteString(w, `{}`) }))
 	t.Cleanup(up.Close)
 	ts, pool, reg := setup(t, up.URL, domain.WebEgress{}, ratelimit.New(&fakeScripter{allow: 99}))
-	if err := reg.Upsert(context.Background(), domain.Connector{ID: "billing", Realm: "r1", Name: "Billing", Protocol: domain.ProtocolREST, BaseURL: up.URL, Auth: domain.Auth{Kind: domain.AuthNone}, Roles: []string{"operator"}, Enabled: true, Egress: domain.Egress{AllowPrivateNetwork: true}, Operations: map[string]domain.Operation{"write": {Name: "write", Method: "POST", Path: "/write", Write: true, Sensitivity: "high"}}}); err != nil {
+	if err := registerActive(context.Background(), reg, domain.Connector{ID: "billing", Realm: "r1", Name: "Billing", Protocol: domain.ProtocolREST, BaseURL: up.URL, Auth: domain.Auth{Kind: domain.AuthNone}, Roles: []string{"operator"}, Enabled: true, Egress: domain.Egress{AllowPrivateNetwork: true}, Operations: map[string]domain.Operation{"write": {Name: "write", Method: "POST", Path: "/write", Write: true, Sensitivity: "high"}}}); err != nil {
 		t.Fatal(err)
 	}
 	resp, body := post(t, ts, "/connectors/billing/invoke", `{"operation":"write","body":{"id":1}}`, idHeaders())

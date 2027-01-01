@@ -1,5 +1,6 @@
 import type { WorktreeResult } from '../../../../shared/seam-contracts/worktree-lease.ts'
 import type { ProjectTask, ProjectWorkflow } from '../../../acp-engines/src/project-workflow-model.ts'
+import { taskWorkspaceId } from '../../../acp-engines/src/project-workflow-recovery.ts'
 
 // Provenance only. Never serialize file contents, private paths, credentials or
 // an assertion of approval into this shared view of two different authorities.
@@ -28,7 +29,8 @@ export function taskSnapshot(run: ProjectWorkflow, task: ProjectTask): Snapshot 
   const { workspace, changes } = task
   // workspace.runId is a host-generated room-scoped key, distinct from the
   // logical workflow ID. The runner verifies the binding before each action.
-  if (!changes || !run.tasks.includes(task) || (workspace && workspace.taskId !== `task-${task.id}`)) return undefined
+  if (!changes || !run.tasks.includes(task) || (run.reworks?.length ?? 0) > 5 ||
+      (workspace && workspace.taskId !== taskWorkspaceId(run, task.id))) return undefined
   return {
     source: 'project', task: task.id, run: run.id, workspaceRun: workspace?.runId,
     host: run.group?.hostId, repository: task.repositoryId ?? 'main',

@@ -17,7 +17,13 @@ export function useAcpSession(identityKey: string, onIdentity?: (key: string) =>
   const [items, setItems] = useState<TranscriptItem[]>([])
   const [asks, setAsks] = useState<AskView[]>([]), [approvalError, setApprovalError] = useState('')
   const draftKey = `${session ? scopeKey(session) : identityKey}:session:${session?.id ?? 'new'}`
-  const [text, setText, draftError] = useConversationDraft(draftKey, 'text', '')
+  const launchDraft = useRef<{ key: string; text: string } | undefined>(undefined)
+  const [text, setText, draftError] = useConversationDraft(draftKey, 'text', launchDraft.current?.key === draftKey ? launchDraft.current.text : '')
+  useEffect(() => {
+    if (launchDraft.current?.key !== draftKey) return
+    launchDraft.current = undefined
+    setText(value => value)
+  }, [draftKey, setText])
   const [hasMore, setHasMore] = useState(false)
   const oldest = useRef<number | undefined>(undefined)
   const historyEvents = useRef<HistoryEvent[]>([])
@@ -158,7 +164,7 @@ export function useAcpSession(identityKey: string, onIdentity?: (key: string) =>
     return () => { events.close(); if (source.current === events) source.current = undefined }
   }, [session?.id, streamEpoch, clear, refresh, refreshAsks])
 
-  const connect = useCallback(async (path: string, payload: unknown = {}, targetId?: string) => {
+  const connect = useCallback(async (path: string, payload: unknown = {}, targetId?: string, draft?: string) => {
     clear(); const epoch = generation.current; const controller = new AbortController()
     operation.current = controller; pendingSessionId.current = targetId; setBusy(true)
     try {
@@ -172,14 +178,17 @@ export function useAcpSession(identityKey: string, onIdentity?: (key: string) =>
         if (!alive.current || generation.current !== epoch) return
         if (Array.isArray(history.events)) { historyEvents.current = history.events; seq.current = history.seq; oldest.current = history.before; setHasMore(history.hasMore); setItems(replayTranscript(history.events, result.session.historyIncomplete)) }
       } catch (e) { if ((e as {status?: number}).status !== 404 && alive.current && generation.current === epoch) setError(errorText(e)) }
-      if (alive.current && generation.current === epoch) setSession(result.session)
+      if (alive.current && generation.current === epoch) {
+        if (draft) launchDraft.current = { key: scopeKey(result.session) + ':session:' + result.session.id, text: draft }
+        setSession(result.session)
+      }
       refreshConversationCatalog(); void refresh()
     } catch (e) { if (alive.current && generation.current === epoch) setError(errorText(e)) }
     finally { if (operation.current === controller) { operation.current = undefined; pendingSessionId.current = undefined; if (alive.current) setBusy(false) } }
   }, [clear, refresh])
-  const start = useCallback((engineId: string, cwd: string, modelId?: string) => {
+  const start = useCallback((engineId: string, cwd: string, modelId?: string, draft?: string) => {
     if (!ready || operation.current || selected.current) return
-    return connect('/lumo/api/acp/sessions', { engineId, cwd, ...(modelId ? { modelId } : {}) })
+    return connect('/lumo/api/acp/sessions', { engineId, cwd, ...(modelId ? { modelId } : {}) }, undefined, draft)
   }, [connect, ready])
   const attach = (entry: SessionView) => {
     if (!ready || scopeKey(entry) !== identity.current || selected.current?.id === entry.id) return
@@ -255,8 +264,9 @@ export function useAcpSession(identityKey: string, onIdentity?: (key: string) =>
       controller.signal.throwIfAborted()
       setBusy(true)
       const result = await acpCall<{ session: SessionView }>(`/lumo/api/acp/sessions/${entry.id}/model`, post({ modelId }, controller.signal))
-      if (!alive.current || generation.current !== epoch || scopeKey(result.session) !== identity.current) return
+      if (!alive.current || generation.current !== epoch || scopeKey(result.session) !== identity.current || result.session.id !== entry.id) return false
       selected.current = result.session; setSession(result.session); refreshConversationCatalog(); void refresh()
+      return (result.session.models?.currentModelId ?? result.session.modelId) === modelId
     } catch (e) { if (alive.current && generation.current === epoch) setError(errorText(e)) }
     finally { if (operation.current === controller) { operation.current = undefined; if (alive.current) setBusy(false) } }
   }

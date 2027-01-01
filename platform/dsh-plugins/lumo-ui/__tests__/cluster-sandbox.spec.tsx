@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { ClusterSandbox } from '../src/client/cluster-sandbox.tsx'
 import type { HandoffItem } from '../src/client/machine-handoff-api.ts'
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals() })
 const pool = { id: 'pool-1', title: '开发环境' }
 const profile = { id: 'py', language: 'python', cpus: 1, memory_mb: 256, work_mb: 64, pids: 24 }
 const resident = { id: 'res', profile: 'py', state: 'ready', created_at: '2026-01-01T01:02:03Z', expires_at: '2026-01-01T02:02:03Z' }
@@ -30,6 +30,46 @@ function service(handle: (action: string, poolId: string) => unknown, pools = [p
   vi.stubGlobal('fetch', fetch)
   return { fetch, requests }
 }
+
+it('没有模板单价时不展示金额', async () => {
+  service(() => ({ ...inventory, residents: [{ ...resident, occupied_seconds: 60 }] }))
+  render(<ClusterSandbox onClose={vi.fn()} />)
+  await screen.findByText(/我的常驻沙箱/)
+  expect(screen.queryByText(/费用估算|美元/)).toBeNull()
+})
+
+it('按网关占用秒数估算，含暂停、排除预热，刷新后只统计仍在列表的本人实例', async () => {
+  let refreshed = false
+  const paused = { ...resident, state: 'paused', occupied_seconds: 1800 }
+  const running = { ...resident, id: 'other', state: 'running', occupied_seconds: 900 }
+  service(() => ({ ...inventory, used: 3, ready_warm: 1, profiles: [{ ...profile, hourly_usd: 1.2 }],
+    residents: refreshed ? [{ ...running, occupied_seconds: 3600 }] : [paused, running] }))
+  render(<ClusterSandbox onClose={vi.fn()} />)
+  fireEvent.click(await screen.findByText('我的常驻费用估算 · 合计 0.90 美元'))
+  expect(screen.getByText(/常驻单价 · 1.20 美元/)).toBeTruthy()
+  expect(screen.getByText('1.20 美元/小时 · 1800 秒 · 约 0.60 美元')).toBeTruthy()
+  expect(screen.getByText('1.20 美元/小时 · 900 秒 · 约 0.30 美元')).toBeTruthy()
+  refreshed = true
+  click('刷新')
+  await screen.findByText('我的常驻费用估算 · 合计 1.20 美元')
+  expect(screen.queryByText(/1800 秒/)).toBeNull()
+})
+
+it('部分模板未定价、旧网关缺时长或时钟异常时逐项提示，不回退到创建时间或显示虚假的合计', async () => {
+  const profiles = [{ ...profile, hourly_usd: 0.05 }, { ...profile, id: 'other' }]
+  service(() => ({ ...inventory, profiles, residents: [
+    { ...resident, occupied_seconds: 3600 },
+    { ...resident, id: 'unknown', profile: 'other', occupied_seconds: 3600 },
+    { ...resident, id: 'old' },
+    { ...resident, id: 'skew', occupied_seconds: -1 },
+  ] }))
+  render(<ClusterSandbox onClose={vi.fn()} />)
+  fireEvent.click(await screen.findByText('我的常驻费用估算 · 可估算 1 / 4 个'))
+  expect(screen.getByText('0.05 美元/小时 · 3600 秒 · 约 0.05 美元')).toBeTruthy()
+  expect(screen.getByText('未配置单价')).toBeTruthy()
+  expect(screen.getAllByText(/缺少有效占用时长/)).toHaveLength(2)
+  expect(screen.queryByText(/合计 .*美元|0\.00 美元/)).toBeNull()
+})
 
 it('任务信息只读，临时沙箱在确认后仅运行填写的代码，手动复制回执', async () => {
   const { fetch, requests } = service(action => action === 'list' ? inventory : result)
@@ -318,6 +358,175 @@ const projectProfile = {
   ...profile, language: 'project', actions: ['create', 'tree', 'read_file', 'write_file', 'import_zip', 'export_zip', 'snapshot', 'restore', 'run'],
 }
 const snapshot = 'snap-' + '12'.repeat(16)
+const writableProject = { ...projectProfile, actions: [...projectProfile.actions, 'delete_snapshot'] }
+const snapshotRow = (id = snapshot, delay = 60_000) => ({
+  snapshot: id, profile: 'py', bytes: 1536,
+  created_at: new Date(Date.now() - 3600_000).toISOString(), expires_at: new Date(Date.now() + delay).toISOString(),
+})
+const snapshotList = (snapshots = [snapshotRow()]) => ({ snapshots, per_user: 10, available: 10 - snapshots.length, ttl_seconds: 7200 })
+
+it('按需查看模板快照、容量与即将过期提示，恢复前核对模板、来源、体积和自动保存', async () => {
+  const { requests } = service(action => {
+    if (action === 'list') return { ...inventory, profiles: [writableProject], auto_snapshot_on_idle: true, used: 1, residents: [resident] }
+    if (action === 'list_snapshots') return snapshotList()
+    return { resident: { ...resident, auto_snapshot: true }, startup_ms: 3 }
+  })
+  render(<ClusterSandbox onClose={vi.fn()} />)
+  await screen.findByLabelText('目标沙箱')
+  expect(screen.getByLabelText<HTMLMeterElement>('资源池已用名额').value).toBe(1)
+  expect(requests.map(r => r.action)).toEqual(['pools', 'list'])
+  click('管理项目快照 · py')
+  await screen.findByText(/1.5 KiB/)
+  expect(requests[2]).toEqual({ action: 'list_snapshots', pool: pool.id, profile: 'py' })
+  expect(screen.getByText(/仅剩/)).toBeTruthy()
+  expect(screen.getByText(/账号上限 10 份 · 可新增 9 份/)).toBeTruthy()
+  click('恢复快照 ' + snapshot)
+  expect(screen.getByText('快照 · ' + snapshot)).toBeTruthy()
+  expect(screen.getByText(/1.5 KiB/)).toBeTruthy()
+  expect(requests).toHaveLength(3)
+  const toggle = screen.getByRole<HTMLInputElement>('checkbox', { name: '空闲回收前自动创建快照' })
+  expect(toggle.checked).toBe(false)
+  fireEvent.click(toggle)
+  click('确认从快照恢复')
+  await screen.findByText(/已从快照恢复/)
+  expect(requests.filter(r => r.confirmed)).toEqual([{ pool: pool.id, action: 'restore', profile: 'py', snapshot, confirmed: true, auto_snapshot: true }])
+  fireEvent.click(await screen.findByRole('button', { name: '创建常驻沙箱' }))
+  expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(false)
+  click('确认创建')
+  await screen.findByText(/已创建 res/)
+  expect(requests.find(r => r.action === 'create')).toEqual({ pool: pool.id, action: 'create', profile: 'py', confirmed: true })
+})
+
+it('删除快照需确认，取消无副作用，完成后清空最近快照和编号并刷新列表', async () => {
+  let removed = false
+  const { requests } = service(action => {
+    if (action === 'list') return { ...inventory, profiles: [writableProject], residents: [resident] }
+    if (action === 'snapshot') return { snapshot }
+    if (action === 'list_snapshots') return snapshotList(removed ? [] : [snapshotRow()])
+    if (action === 'delete_snapshot') removed = true
+    return { removed }
+  })
+  render(<ClusterSandbox onClose={vi.fn()} />)
+  await screen.findByLabelText('目标沙箱')
+  change('目标沙箱', resident.id)
+  click('创建快照')
+  click('确认生成快照')
+  await screen.findByText(/最近创建的快照/)
+  fireEvent.click(await screen.findByRole('button', { name: '管理项目快照 · py' }))
+  const remove = () => screen.findByRole('button', { name: '删除快照 ' + snapshot })
+  fireEvent.click(await remove())
+  expect(screen.getByText(/所有共享此快照的节点/)).toBeTruthy()
+  click('返回编辑')
+  expect(removed).toBe(false)
+  fireEvent.click(await remove())
+  expect(screen.getByLabelText<HTMLSelectElement>('资源池').disabled).toBe(true)
+  click('确认删除快照')
+  await screen.findByText(/当前项目和模板暂无快照/)
+  expect(screen.getByLabelText<HTMLInputElement>('项目快照编号').value).toBe('')
+  expect(screen.queryByText(/最近创建的快照/)).toBeNull()
+  expect(requests.filter(r => r.action === 'delete_snapshot')).toEqual([
+    { action: 'delete_snapshot', pool: pool.id, profile: 'py', snapshot, confirmed: true },
+  ])
+})
+
+it('仅恢复权限的模板不展示删除和自动保存，资源池满时禁止恢复，快照列表保留可读', async () => {
+  const restoreOnly = { ...projectProfile, actions: ['create', 'restore', 'delete_snapshot'] }
+  const { requests } = service(action => action === 'list'
+    ? { ...inventory, used: 3, profiles: [restoreOnly], auto_snapshot_on_idle: true }
+    : snapshotList())
+  render(<ClusterSandbox onClose={vi.fn()} />)
+  await screen.findByLabelText('目标沙箱')
+  click('管理项目快照 · py')
+  await screen.findByText(/仅剩/)
+  expect(button('恢复快照 ' + snapshot).disabled).toBe(true)
+  expect(screen.queryByRole('button', { name: /删除快照/ })).toBeNull()
+  expect(screen.queryByText(/删除快照/)).toBeNull()
+  expect(requests.some(r => r.confirmed)).toBe(false)
+})
+
+it('旧网关不支持列表时保留手输快照恢复，并隐藏自动保存', async () => {
+  const { requests } = service(action => action === 'list'
+    ? { ...inventory, profiles: [projectProfile] }
+    : Response.json({ error: 'worker details' }, { status: 400 }))
+  render(<ClusterSandbox onClose={vi.fn()} />)
+  await screen.findByLabelText('目标沙箱')
+  click('管理项目快照 · py')
+  await screen.findByText(/请检查网关版本/)
+  expect(screen.queryByText(/worker details/)).toBeNull()
+  change('项目快照编号', snapshot)
+  click('从快照恢复')
+  expect(screen.queryByRole('checkbox')).toBeNull()
+  expect(screen.getByText('快照 · ' + snapshot)).toBeTruthy()
+  expect(requests.some(r => r.confirmed)).toBe(false)
+})
+
+it('按常驻实例定位对应模板，切换资源池后不展示迟到的快照清单', async () => {
+  let finish!: (value: Response) => void
+  const gpu = { ...writableProject, id: 'gpu', language: 'gpu', gpus: 2 }
+  service((action, id) => {
+    if (action === 'list') return { ...inventory, profiles: [writableProject, gpu], used: 2,
+      residents: [resident, { ...resident, id: 'gpu-res', profile: gpu.id, state: 'paused' }] }
+    if (id === pool.id) return new Promise(resolve => { finish = resolve })
+    return snapshotList([])
+  }, [pool, { id: 'other', title: '另一个资源池' }])
+  render(<ClusterSandbox onClose={vi.fn()} />)
+  await screen.findByLabelText('资源池')
+  for (const id of [pool.id, 'other']) {
+    change('资源池', id)
+    await screen.findByText(/我的常驻沙箱 2 个 · 模板配额合计 2 CPU · 2 GPU · 内存 512 MB/)
+    click('常驻沙箱')
+    change('目标沙箱', 'gpu-res')
+    expect(screen.getByLabelText<HTMLSelectElement>('新建环境').value).toBe('gpu')
+    click('管理项目快照 · gpu')
+  }
+  await screen.findByText(/当前项目和模板暂无快照/)
+  await act(async () => finish(Response.json(snapshotList([{ ...snapshotRow(), profile: 'gpu' }]))))
+  expect(screen.queryByText(snapshot)).toBeNull()
+  expect(screen.queryByText(/当前项目和模板暂无快照/)).toBeTruthy()
+})
+
+it('快照创建需本人明确选择，网关未明确确认时提示手动保存，暂停时提醒暂停计入空闲时间', async () => {
+  const paused = { ...resident, state: 'paused', auto_snapshot: true, expires_at: new Date(Date.now() + 30_000).toISOString() }
+  const { requests } = service(action => action === 'list'
+    ? { ...inventory, profiles: [writableProject], residents: [paused], auto_snapshot_on_idle: true }
+    : { resident, startup_ms: 4 })
+  render(<ClusterSandbox onClose={vi.fn()} />)
+  await screen.findByLabelText('目标沙箱')
+  click('创建常驻沙箱')
+  fireEvent.click(screen.getByRole('checkbox'))
+  click('返回编辑')
+  expect(requests.some(r => r.confirmed)).toBe(false)
+  click('创建常驻沙箱')
+  expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(false)
+  fireEvent.click(screen.getByRole('checkbox'))
+  click('确认创建')
+  await screen.findByText(/网关未确认启用自动快照/)
+  await screen.findByText(/暂停仍计入空闲时间/)
+  expect(screen.getByText(/已暂停，回收时不会自动创建快照/)).toBeTruthy()
+  expect(requests.filter(r => r.confirmed)).toEqual([{ action: 'create', profile: 'py', pool: pool.id, confirmed: true, auto_snapshot: true }])
+})
+
+it('过期倒计时只更新展示，不会自动创建快照或发起删除、恢复', async () => {
+  vi.useFakeTimers()
+  const end = new Date(Date.now() + 122_000).toISOString()
+  const { requests } = service(action => action === 'list'
+    ? { ...inventory, profiles: [writableProject], residents: [{ ...resident, expires_at: end, auto_snapshot: true }] }
+    : snapshotList([snapshotRow(snapshot, 8_000)]))
+  await act(async () => { render(<ClusterSandbox onClose={vi.fn()} />) })
+  change('目标沙箱', resident.id)
+  expect(screen.getByRole('timer').textContent).toBe('剩余 2 分 2 秒')
+  expect(screen.getByText(/回收前将尝试自动创建快照/)).toBeTruthy()
+  await act(async () => { click('管理项目快照 · py') })
+  expect(button('恢复快照 ' + snapshot).disabled).toBe(false)
+  act(() => vi.advanceTimersByTime(9_000))
+  expect(screen.getByText(/即将回收/)).toBeTruthy()
+  expect(screen.getByText(/已过期/)).toBeTruthy()
+  expect(button('恢复快照 ' + snapshot).disabled).toBe(true)
+  expect(button('删除快照 ' + snapshot).disabled).toBe(true)
+  act(() => vi.advanceTimersByTime(114_000))
+  expect(screen.getByText(/已到预计清理时间/)).toBeTruthy()
+  expect(requests.map(r => r.action)).toEqual(['pools', 'list', 'list_snapshots'])
+})
 
 it('本机入口仅将问题用于手动请求推荐，选择 GPU 模板后仍需确认才可运行', async () => {
   const gpu = { ...profile, id: 'gpu1', language: 'gpu', gpus: 2, gpu_available: 2, actions: ['temporary'] }

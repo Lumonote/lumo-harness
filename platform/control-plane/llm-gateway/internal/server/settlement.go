@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/lumo-harness/platform/llm-gateway/internal/store"
 )
@@ -47,7 +48,7 @@ func (s *Server) reconcileIntent(w http.ResponseWriter, r *http.Request) {
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF || body.Evidence == "" || body.Usage.State != "known" || body.Usage.InputTokens == nil || body.Usage.OutputTokens == nil {
+	if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF || strings.TrimSpace(body.Evidence) == "" || body.Usage.State != "known" || body.Usage.InputTokens == nil || body.Usage.OutputTokens == nil {
 		writeErr(w, 400, "invalid_reconciliation", "known usage and evidence required")
 		return
 	}

@@ -1282,11 +1282,7 @@ func (s *Store) RegisterDesktopNode(ctx context.Context, node domain.DesktopNode
 	if err != nil {
 		return domain.DesktopNode{}, err
 	}
-	if err = interruptDeviceHandoffs(ctx, tx, node.Realm, node.ID, node.OwnerUserID, "system"); err != nil {
-		return domain.DesktopNode{}, err
-	}
-	if _, err = tx.Exec(ctx, `UPDATE governance_device_connections SET enrollment_hash='',enrollment_expires=NULL,public_key_hash='',certificate_serial='',certificate_expires=NULL,
-	 connection_id='',connection_expires=NULL,applied_revision=0,revision=revision+1,policy='{}'::jsonb WHERE realm=$1 AND node_id=$2`, node.Realm, node.ID); err != nil {
+	if err = resetRegisteredDevice(ctx, tx, node); err != nil {
 		return domain.DesktopNode{}, err
 	}
 	return node, tx.Commit(ctx)

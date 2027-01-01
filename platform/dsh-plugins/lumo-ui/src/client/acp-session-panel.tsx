@@ -30,6 +30,8 @@ import { AgentMarkdown, AgentThought, UserChatMessage } from './agent-chat-messa
 import { useTranscriptWindow } from './acp-transcript-window.tsx'
 import { AgentModelSelect } from './agent-model-select.tsx'
 import { SessionLaunch } from './session-launch.tsx'
+import { SmartDispatch } from './smart-dispatch.tsx'
+import type { SessionModels } from '../../../acp-engines/src/session-models.ts'
 import { EngineModelPicker } from './engine-model-picker.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { LocalHandoffPreview } from './local-handoff-preview.tsx'
@@ -88,9 +90,16 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
   const [engineId, setEngineId] = useState<string>(() => { try { return initialEngineId ?? localStorage.getItem(ACP_ENGINE_PREF) ?? 'claude-code' } catch { return 'claude-code' } })
   const [cwd, setCwd] = useState(defaultCwd)
   const [modelId, setModelId] = useState(initialModelId)
+  const [catalog, updateCatalog] = useState<{ scope: string; models: SessionModels }>()
+  const [plan, setPlan] = useState<{ identity: string; task: string }>()
   const [unavailable, setUnavailable] = useState<string>()
   const { historyEvents, sessions, session, draftKey, draftError, hasMore, loadEarlier, metadata, continueSession, items, asks, text, setText, running, busy, ready, resolvedIdentity, error, setError, connection, refresh, start: create, attach, clear, action, answer, setModel } = useAcpSession(identityKey, onIdentity)
   useEffect(() => { if (session) setCwd(session.cwd) }, [session?.id, session?.cwd])
+  const catalogScope = JSON.stringify([resolvedIdentity, engineId, cwd])
+  const rememberModels = useCallback((models: SessionModels | undefined) =>
+    updateCatalog(models ? { scope: catalogScope, models } : undefined), [catalogScope])
+  const launchTask = plan && plan.identity === resolvedIdentity ? plan.task : ''
+  useEffect(() => { if (session || (plan && plan.identity !== resolvedIdentity)) setPlan(undefined) }, [session, plan, resolvedIdentity])
   const [panel, setPanel] = useConversationDraft<ChatPanel>(draftKey, 'panel', null)
   const [continuing, setContinuing] = useState(false)
   const [handoffSummary, setHandoffSummary] = useConversationDraft(draftKey, 'summary', '')
@@ -197,11 +206,25 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
     engineId={engineId} engineLabel={current?.label} cwd={cwd} setCwd={setCwd} recent={sessions.map(s => s.cwd)}
     busy={busy || attachments.sending} preferChat={!!(initialEngineId || initialSessionId || initialModelId)}
     chatEngine={<AcpEngineSelect engines={engines} value={engineId} onChange={choose} disabled={busy} />}
-    chatModel={<EngineModelPicker key={`${engineId}:${resolvedIdentity}:${cwd}`} engineId={engineId} identity={resolvedIdentity ?? identityKey} available={!!current?.available} configModel={current?.configModel} cwd={cwd} setCwd={setCwd} hideWorkspace modelId={modelId} setModelId={setModelId} disabled={!ready || !resolvedIdentity || busy || attachments.sending} label="新会话模型" />}>
+    chatModel={<EngineModelPicker key={catalogScope} onModels={rememberModels} engineId={engineId} identity={resolvedIdentity ?? identityKey} available={!!current?.available} configModel={current?.configModel} cwd={cwd} setCwd={setCwd} hideWorkspace modelId={modelId} setModelId={setModelId} disabled={!ready || !resolvedIdentity || busy || attachments.sending} label="新会话模型" />}>
       {notices}
+      {launchTask && <label>待带入的任务草稿<textarea rows={2} value={launchTask} maxLength={6000} disabled={busy}
+        onChange={event => setPlan({ identity: resolvedIdentity!, task: event.target.value })} /></label>}
       <footer>
+        <SmartDispatch kind="launch" key={catalogScope} identity={resolvedIdentity ?? ''} task={launchTask} engines={engines}
+          disabled={!ready || busy || attachments.sending} targets={engines.map(engine => {
+            const models = engine.id === engineId && catalog?.scope === catalogScope ? catalog.models : undefined
+            return { id: engine.id, engineId: engine.id, name: engine.label, current: engine.id === engineId ? modelId : undefined,
+              models: models && modelId ? { ...models, currentModelId: modelId } : models, alternatives: true }
+          })} apply={({target, choice}, task) => {
+            if (!resolvedIdentity) return false
+            if (target.engineId !== engineId) choose(target.engineId)
+            if (choice.id) setModelId(choice.id)
+            setPlan({ identity: resolvedIdentity, task })
+            return true
+          }} />
         <small>{modelId ? `初始模型：${modelId}` : !cwd.trim() ? '请选择项目文件夹' : null}</small>
-        <ChatButton type="button" variant="primary" onClick={() => void start()} disabled={!ready || busy || !current?.available || cwd.trim() === ''}>{busy ? '正在连接…' : '开始会话'}</ChatButton>
+        <ChatButton type="button" variant="primary" onClick={() => void create(engineId, cwd, modelId, launchTask)} disabled={!ready || busy || !current?.available || cwd.trim() === ''}>{busy ? '正在连接…' : '开始会话'}</ChatButton>
       </footer>
       {sessionHistory}
   </SessionLaunch>
@@ -250,6 +273,18 @@ export function AcpSessionPanel({ defaultCwd = '', identityKey = 'local', onIden
     </div> : null}
     {session && writable ? <ChatComposer attachments={attachments} busy={busy} running={running} cwd={session.cwd}
       project={() => { setCwd(session.cwd); setPanel('settings') }} stop={() => void cancel()} controls={<>
+        <SmartDispatch kind="session" key={'route:' + draftKey} identity={scopeKey(session)} task={text}
+          engines={engines} disabled={busy || running || attachments.sending} image={attachments.files.some(item => item.file.type.startsWith('image/'))}
+          targets={engines.map(engine => engine.id === session.engineId
+            ? { id: engine.id, name: engine.label, engineId: engine.id, models: session.models, current: sessionModelId, alternatives: true }
+            : { id: engine.id, name: engine.label, engineId: engine.id, continuation: true })}
+          apply={async ({target, choice}) => {
+            if (target.continuation) {
+              setHandoffEngine(target.engineId); setContinuing(true); setPanel('settings')
+              return true
+            }
+            return choice.id ? await setModel(choice.id) === true : true
+          }} />
         <MachineHandoffLauncher key={draftKey} share={() => ({
           title: session.title || session.engineId, partial: hasMore || !!session.historyIncomplete,
           messages: items.flatMap(item => item.kind === 'text' && item.role !== 'thought'

@@ -165,7 +165,7 @@ func (s *Server) projectPlans(w http.ResponseWriter, r *http.Request) {
 	if inventory {
 		groups := make([]map[string]any, 0, len(plans))
 		for _, plan := range plans {
-			items, err := s.store.ReadPlanDelivery(ctx, plan, c.userID, isRealmAdmin(c))
+			items, err := s.store.ReadPlanInventory(ctx, plan, c.userID, isRealmAdmin(c))
 			if err != nil {
 				s.respondStoreError(w, err)
 				return

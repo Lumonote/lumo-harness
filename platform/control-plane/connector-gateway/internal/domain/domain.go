@@ -88,6 +88,8 @@ type Operation struct {
 	AllowedQuery []string `json:"allowedQuery,omitempty"`
 	// AllowedHeaders 允许调用方透传的请求头白名单（空 = 一个都不透传）。
 	AllowedHeaders []string `json:"allowedHeaders,omitempty"`
+	// Per-operation limits can only lower the connector's response limit.
+	MaxResponseBytes int64 `json:"maxResponseBytes,omitempty"`
 	// Write 标记外部写操作；配合 Sensitivity 决定是否强制 HITL（§10.3）。
 	Write bool `json:"write"`
 	// Sensitivity: low | normal | high。high + Write ⇒ 默认需人工批准。

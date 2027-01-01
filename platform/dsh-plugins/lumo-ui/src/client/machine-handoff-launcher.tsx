@@ -55,12 +55,12 @@ function Workspace({ mode, share, onContinue, close, sandbox }: LauncherProps & 
       if (snapshot.current) {
         try {
           const data = await snapshot.current()
-          if (!controller.signal.aborted) setPreview(sharePreview(data))
+          if (!controller.signal.aborted) setPreview(sharePreview(data, !sandbox))
         } catch { if (!controller.signal.aborted) setPreview({ partial: true, initial: undefined }) }
       }
     })().catch(() => { if (!controller.signal.aborted) setError('未能读取集群状态，请重新打开。') })
     return () => { controller.abort(); dialog.close?.() }
-  }, [mode])
+  }, [mode, sandbox])
   return <dialog ref={ref} aria-label={inSandbox ? (platform === 'local' ? '本机沙箱' : '集群沙箱') : '跨电脑协作'} className="lumo-ho-dialog"
     onCancel={e => {
       e.preventDefault()
@@ -72,7 +72,7 @@ function Workspace({ mode, share, onContinue, close, sandbox }: LauncherProps & 
       : <>
         {!sandbox && <div hidden={inSandbox}>
           {preview?.partial && <p role="status">{preview.initial ? '仅带入最近已加载的部分文本，请在发送前核对。' : '未能读取对话文本，仍可手动发送任务。'}</p>}
-          <Mailbox mode={platform} initial={preview?.initial} onContinue={text => {
+          <Mailbox mode={platform} initial={preview?.initial} earlier={preview?.earlier} onContinue={text => {
             if (!onContinue) throw new Error('请先打开一个对话。')
             onContinue(text)
             close()

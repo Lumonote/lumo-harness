@@ -38,6 +38,9 @@
 .lumo-member-usage > div { display: grid; grid-template-columns: minmax(0,1fr) auto 90px 44px; align-items: center; gap: 4px 10px; padding-block: 6px; font-variant-numeric: tabular-nums; }
 .lumo-member-usage > div > small:last-child { grid-column: 2 / -1; text-align: end; }
 .lumo-member-usage meter { width: 100%; height: 12px; }
+.lumo-room-insights .lumo-routing-history { font-size: 12px; overflow-wrap: anywhere; }
+.lumo-room-insights .lumo-routing-history summary { cursor: pointer; font-weight: 600; }
+.lumo-room-insights .lumo-routing-history li { padding-block: 8px; border-bottom: 1px solid var(--lumo-line); }
 .lumo-member-usage meter::-webkit-meter-bar { background: var(--lumo-accent-8); border: none; }
 .lumo-member-usage meter::-webkit-meter-optimum-value { background: var(--lumo-mint); }
 .lumo-member-usage meter + span { text-align: end; font-size: 12px; }

@@ -6,7 +6,10 @@ import { isRealmAdmin, readBody, writeJson, type ApiRequest } from './http-runti
 import { ownerRequest } from './local-owner.ts'
 import { recommendSandbox } from './sandbox-placement.ts'
 
-interface Pool { id: string; title: string; url: string; token: string; loopback: boolean; actions?: string[] }
+interface Pool {
+  id: string; title: string; url: string; token: string; loopback: boolean
+  actions?: string[]; hourlyUsd?: Record<string, number>
+}
 type JsonObject = Record<string, unknown>
 type SandboxResult = { status: number; body: JsonObject }
 type DispatchResult = SandboxResult & { failedPools?: number }
@@ -22,7 +25,7 @@ const handoffPattern = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/u
 const snapshotPattern = /^snap-[0-9a-f]{32}$/u
 const profileActions = new Set([
   'temporary', 'create', 'run', 'destroy', 'pause', 'resume', 'read_file', 'write_file',
-  'browser', 'tree', 'import_zip', 'export_zip', 'snapshot', 'restore',
+  'browser', 'tree', 'import_zip', 'export_zip', 'snapshot', 'restore', 'delete_snapshot',
 ])
 const profileLanguages = new Set(['python', 'node', 'shell', 'python-check', 'wat', 'html-check', 'sql', 'project', 'gpu', 'browser'])
 const pressKeys = new Set(['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'])
@@ -34,6 +37,9 @@ const only = (obj: JsonObject, ...keys: string[]) => Object.keys(obj).every(k =>
 const fileText = (v: unknown): v is string => typeof v === 'string' && !v.includes('\0') && !/\p{Surrogate}/u.test(v)
 const names = (values: unknown, pattern: RegExp): values is string[] =>
   Array.isArray(values) && values.every(v => typeof v === 'string' && pattern.test(v))
+const rateTable = (value: unknown): value is Record<string, number> =>
+  object(value) && Object.keys(value).length <= 64 && Object.entries(value).every(([key, rate]) =>
+    name(key) && typeof rate === 'number' && Number.isFinite(rate) && rate >= 0 && rate <= 1_000_000)
 
 // Only operator-provisioned origins can receive code, credentials or user IDs.
 function poolsFor({ identity, config }: ApiRequest): Pool[] {
@@ -43,7 +49,8 @@ function poolsFor({ identity, config }: ApiRequest): Pool[] {
   const ids = new Set<string>()
   const allowed: Pool[] = []
   for (const item of configured) {
-    if (!object(item) || !only(item, 'id', 'title', 'url', 'token', 'roles', 'users', 'realms', 'projects', 'actions', 'localAccess') ||
+    if (!object(item) || !only(item, 'id', 'title', 'url', 'token', 'roles', 'users', 'realms', 'projects', 'actions', 'localAccess', 'hourlyUsd') ||
+        (item.hourlyUsd !== undefined && !rateTable(item.hourlyUsd)) ||
         !name(item.id) || ids.has(item.id) || typeof item.title !== 'string' || !item.title.trim() ||
         typeof item.url !== 'string' || !/^https?:\/\/[^/?#@\\\s]+\/?$/iu.test(item.url) ||
         typeof item.token !== 'string' || !/^[!-~]{32,}$/u.test(item.token) ||
@@ -67,6 +74,7 @@ function poolsFor({ identity, config }: ApiRequest): Pool[] {
     const privileged = local ? item.localAccess === 'open' : isRealmAdmin(identity)
     if (privileged || item.roles?.some(role => identity.roles.includes(role)) || item.users?.includes(identity.userId)) {
       allowed.push({ id: item.id, title: item.title, url: url.origin, token: item.token, loopback,
+        ...(item.hourlyUsd ? { hourlyUsd: item.hourlyUsd } : {}),
         ...(item.actions ? { actions: item.actions } : {}) })
     }
   }
@@ -113,7 +121,8 @@ function validBrowser(body: JsonObject): boolean {
 function validCommand(body: JsonObject): boolean {
   if (body.action === 'pools') return only(body, 'action')
   if (body.action === 'recommend') {
-    return only(body, 'action', 'task', 'pool', 'intent', 'profile') && fileText(body.task) && !!body.task.trim() &&
+    return only(body, 'action', 'task', 'pool', 'intent', 'profile', 'auto_snapshot') && fileText(body.task) && !!body.task.trim() &&
+      (body.auto_snapshot === undefined || (body.auto_snapshot === true && (body.intent === 'create' || body.intent === 'restore'))) &&
       (body.profile === undefined || name(body.profile)) &&
       (body.intent === undefined || body.intent === 'create' || body.intent === 'temporary' || body.intent === 'restore') &&
       (body.pool === undefined || name(body.pool))
@@ -123,9 +132,19 @@ function validCommand(body: JsonObject): boolean {
   const keys = ['pool', 'action', 'id', 'confirmed']
   switch (body.action) {
     case 'list': return only(body, 'pool', 'action')
-    case 'create': return name(body.profile) && only(body, 'pool', 'action', 'profile', 'confirmed')
-    case 'restore': return name(body.profile) && typeof body.snapshot === 'string' && snapshotPattern.test(body.snapshot) &&
-      only(body, 'pool', 'action', 'profile', 'snapshot', 'confirmed')
+    case 'list_snapshots': return name(body.profile) && only(body, 'pool', 'action', 'profile')
+    case 'create':
+    case 'restore':
+    case 'delete_snapshot': {
+      if (!name(body.profile)) return false
+      const fields = ['pool', 'action', 'profile', 'confirmed']
+      if (body.action !== 'create') {
+        if (typeof body.snapshot !== 'string' || !snapshotPattern.test(body.snapshot)) return false
+        fields.push('snapshot')
+      }
+      if (body.action !== 'delete_snapshot' && body.auto_snapshot === true) fields.push('auto_snapshot')
+      return only(body, ...fields)
+    }
     case 'pause':
     case 'resume':
     case 'snapshot':
@@ -199,12 +218,34 @@ function fields(value: unknown, ...keys: string[]): JsonObject {
 }
 
 function resident(value: unknown): JsonObject {
-  return fields(value, 'id', 'profile', 'state', 'created_at', 'expires_at')
+  const item = fields(value, 'id', 'profile', 'state', 'created_at', 'expires_at')
+  if (object(value) && value.auto_snapshot === true) item.auto_snapshot = true
+  if (object(value) && typeof value.occupied_seconds === 'number' &&
+      Number.isSafeInteger(value.occupied_seconds) && value.occupied_seconds >= 0) item.occupied_seconds = value.occupied_seconds
+  return item
+}
+
+function snapshotList(value: JsonObject, requestedProfile: unknown): JsonObject {
+  const { snapshots, per_user, available, ttl_seconds } = value
+  const count = (n: unknown, min: number, max: number): n is number =>
+    typeof n === 'number' && Number.isInteger(n) && n >= min && n <= max
+  if (!Array.isArray(snapshots) || !count(per_user, 1, 4096) || snapshots.length > 4096 ||
+      !count(available, 0, per_user) || !count(ttl_seconds, 1, 30 * 86400)) throw new Error('Invalid snapshot limits')
+  const ids = new Set<string>()
+  return { per_user, available, ttl_seconds, snapshots: snapshots.map(item => {
+    if (!object(item) || item.profile !== requestedProfile || typeof item.snapshot !== 'string' ||
+        !snapshotPattern.test(item.snapshot) || ids.has(item.snapshot) || !count(item.bytes, 1, maxTransfer) ||
+        typeof item.created_at !== 'string' || typeof item.expires_at !== 'string' ||
+        !(Date.parse(item.expires_at) > Date.parse(item.created_at))) throw new Error('Invalid snapshot metadata')
+    ids.add(item.snapshot)
+    return fields(item, 'snapshot', 'profile', 'bytes', 'created_at', 'expires_at')
+  }) }
 }
 
 function profile(value: unknown, pool: Pool): JsonObject {
   if (!object(value) || !name(value.id) || typeof value.language !== 'string' || !profileLanguages.has(value.language)) throw new Error('Invalid sandbox profile')
   const result = fields(value, 'id', 'language', 'cpus', 'memory_mb', 'pids', 'work_mb')
+  if (pool.hourlyUsd && Object.hasOwn(pool.hourlyUsd, value.id)) result.hourly_usd = pool.hourlyUsd[value.id]
   if (typeof value.isolation === 'string' && ['container', 'gvisor', 'kata', 'default'].includes(value.isolation)) result.isolation = value.isolation
   if (value.workspace === 'scratch' || value.workspace === 'readonly') result.workspace = value.workspace
   if (value.network === 'none' || value.network === 'internal') result.network = value.network
@@ -217,15 +258,18 @@ function profile(value: unknown, pool: Pool): JsonObject {
     result.browser_hosts = value.browser_hosts.filter(host => typeof host === 'string' && /^[a-z0-9.-]+(?::\d{1,5})?$/iu.test(host))
   }
   if (value.actions !== undefined || pool.actions) {
-    const actions = value.actions ?? [...profileActions]
+    // Older gateways without a capability list cannot advertise deletion.
+    const actions = value.actions ?? [...profileActions].filter(a => a !== 'delete_snapshot')
     const allowed = Array.isArray(actions) ? actions.filter(a => profileActions.has(a) && (!pool.actions || pool.actions.includes(a))) : []
-    result.actions = allowed.includes('create') ? allowed : allowed.filter(a => a !== 'restore')
+    result.actions = allowed.filter(a => (a !== 'restore' || allowed.includes('create')) &&
+      (a !== 'delete_snapshot' || allowed.includes('snapshot')))
   }
   return result
 }
 
-async function readReply(response: Response, action: unknown, pool: Pool): Promise<JsonObject> {
-  const limit = action === 'export_zip' || action === 'browser' ? maxTransfer : 512 * 1024
+async function readReply(response: Response, command: JsonObject, pool: Pool): Promise<JsonObject> {
+  const { action } = command
+  const limit = action === 'export_zip' || action === 'browser' || action === 'list_snapshots' ? maxTransfer : 512 * 1024
   const reader = response.body?.getReader()
   if (!reader) throw new Error('Missing sandbox response')
   const chunks: Uint8Array[] = []
@@ -250,6 +294,7 @@ async function readReply(response: Response, action: unknown, pool: Pool): Promi
         ...fields(value, 'idle_seconds', 'timeout_seconds', 'capacity', 'used'),
         ...(typeof value.ready_warm === 'number' ? { ready_warm: value.ready_warm } : {}),
         ...(typeof value.available === 'number' ? { available: value.available } : {}),
+        ...(value.auto_snapshot_on_idle === true && (!pool.actions || pool.actions.includes('snapshot')) && { auto_snapshot_on_idle: true }),
         ...(value.backend === 'docker' || value.backend === 'kubernetes' ? { backend: value.backend } : {}),
         profiles: value.profiles.map(item => profile(item, pool)),
         residents: value.residents.map(resident),
@@ -273,6 +318,10 @@ async function readReply(response: Response, action: unknown, pool: Pool): Promi
     case 'export_zip':
       if (!validBase64(value.archive)) throw new Error('Invalid ZIP export')
       return { archive: value.archive }
+    case 'list_snapshots': return snapshotList(value, command.profile)
+    case 'delete_snapshot':
+      if (value.removed !== true) throw new Error('Snapshot deletion not acknowledged')
+      return { removed: true }
     case 'snapshot':
       if (typeof value.snapshot !== 'string' || !snapshotPattern.test(value.snapshot)) throw new Error('Invalid snapshot')
       return { snapshot: value.snapshot,
@@ -313,7 +362,7 @@ function audited(identity: Identity, response: DispatchResult, command?: JsonObj
 
 async function forward(identity: Identity, pool: Pool, command: JsonObject): Promise<SandboxResult> {
   // A cold Kubernetes run can take 120 s to start and 600 s to execute.
-  const signal = AbortSignal.timeout(command.action === 'list' ? 20_000 : 750_000)
+  const signal = AbortSignal.timeout(command.action === 'list' ? 20_000 : command.action === 'list_snapshots' ? 65_000 : 750_000)
   try {
     const response = await fetch(pool.url + '/v1/sandboxes', {
       method: 'POST', redirect: 'error', signal, dispatcher: connectionDispatcher(pool.loopback ? 'loopback' : 'private'),
@@ -339,13 +388,13 @@ async function forward(identity: Identity, pool: Pool, command: JsonObject): Pro
         default: return failure(502, 'sandbox_unavailable')
       }
     }
-    return result(response.status, await readReply(response, command.action, pool))
+    return result(response.status, await readReply(response, command, pool))
   } catch {
     return signal.aborted ? failure(504, 'sandbox_timeout') : failure(502, 'sandbox_unavailable')
   }
 }
 
-async function recommend(identity: Identity, pools: Pool[], task: string, intent?: 'temporary' | 'create' | 'restore', requestedProfile?: string): Promise<DispatchResult> {
+async function recommend(identity: Identity, pools: Pool[], task: string, intent?: 'temporary' | 'create' | 'restore', requestedProfile?: string, autoSnapshot = false): Promise<DispatchResult> {
   // Send only an inventory request to workers. Ranking and task text stay here.
   let failedPools = 0
   const inventories = await Promise.all(pools.map(async pool => {
@@ -362,6 +411,8 @@ async function recommend(identity: Identity, pools: Pool[], task: string, intent
       if (requestedProfile && profile.id !== requestedProfile) return []
       const gpus = Number(profile.gpus ?? 0)
       const actions = profile.actions ?? ['create', 'temporary']
+      if (autoSnapshot && (!body.auto_snapshot_on_idle || !actions.includes('snapshot') ||
+          (profile.language !== 'project' && profile.language !== 'gpu'))) return []
       const warm = Number(profile.warm_ready ?? 0)
       if ((intent && !actions.includes(intent)) || (used === capacity && warm <= 0)) return []
       if (typeof profile.gpu_available === 'number' && gpus > profile.gpu_available) return []
@@ -422,12 +473,16 @@ async function execute(ctx: ApiRequest, body: JsonObject): Promise<DispatchResul
   if (command.action === 'recommend') {
     if (poolId !== undefined && !pool) return deny()
     const intent = command.intent === 'create' || command.intent === 'temporary' || command.intent === 'restore' ? command.intent : undefined
-    return recommend(identity, pool ? [pool] : pools, String(command.task), intent, typeof command.profile === 'string' ? command.profile : undefined)
+    return recommend(identity, pool ? [pool] : pools, String(command.task), intent,
+      typeof command.profile === 'string' ? command.profile : undefined, command.auto_snapshot === true)
   }
   if (!pool) return deny()
-  if (command.action !== 'list') {
+  if (command.action === 'list_snapshots') {
+    if (pool.actions && !pool.actions.includes('snapshot') && !pool.actions.includes('restore')) return deny()
+  } else if (command.action !== 'list') {
     const action = command.action === 'run' && command.profile ? 'temporary' : String(command.action)
     if (pool.actions && (!pool.actions.includes(action) || (action === 'restore' && !pool.actions.includes('create')))) return deny()
+    if (pool.actions && (action === 'delete_snapshot' || command.auto_snapshot) && !pool.actions.includes('snapshot')) return deny()
     if (command.confirmed !== true) return deny('sandbox_confirmation_required')
   }
   return forward(identity, pool, command)

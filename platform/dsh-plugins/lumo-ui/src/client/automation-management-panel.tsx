@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import './automation-management.css'
 type Request = <T>(path: string, init?: RequestInit) => Promise<T>
 type Memory = { id: string; label: string; reference: { session_id: string; from_seq: number; to_seq: number }; revokedAt?: string }
@@ -15,7 +15,11 @@ export function AutomationManagementPanel({ request }: { request: Request }) {
     finally { if (value === epoch.current) setBusy(false) }
   }
   useEffect(() => { void load(); return () => { epoch.current++ } }, [request])
-  useEffect(() => { setReason(''); setSuccessor(''); setBudget(String(current?.maxRepairAttempts ?? 3)); setSession(current?.state?.sessionRef ?? ''); setMemoryId(''); setMemoryLabel('') }, [selected])
+  // Clear the previous binding before the new inputs become interactive.
+  useLayoutEffect(() => {
+    setReason(''); setSuccessor(''); setBudget(String(current?.maxRepairAttempts ?? 3))
+    setSession(current?.state?.sessionRef ?? ''); setMemoryId(''); setMemoryLabel(''); setFrom('0'); setTo('0')
+  }, [selected])
   async function act(action: string, extra: Record<string, unknown> = {}) {
     if (!current || sending.current || !reason.trim()) return
     sending.current = true; setBusy(true); setError(''); const value = epoch.current

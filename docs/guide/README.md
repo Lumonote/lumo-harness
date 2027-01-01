@@ -13,6 +13,8 @@
 | 安装、升级或换机器 | [下载安装与首次运行](../../platform/desktop/README.md#下载安装与首次运行) · [备份与回退](../../platform/desktop/README.md#备份升级与回退) · [Linux](../linux-desktop.md) |
 | 使用本机开发工具 | [工具与模型](./local-agent-workbench.md#安装工具和选择模型) · [终端与多标签](./local-agent-workbench.md#切换聊天和终端) · [恢复历史](./local-agent-workbench.md#从历史记录继续) |
 | 分派多人协作 | [工单转草稿](./local-agent-workbench.md#把外部工单写入普通对话) · [群组分工](./local-agent-workbench.md#创建群组并分工) · [轨迹与用量](./local-agent-workbench.md#追踪执行与查看用量) |
+| 并行开发、逐条验收和恢复任务 | [群组项目流程与自主协作](./autonomous-workflow.md) |
+| 选择 Agent 和模型 | [智能调度与费用分析](./smart-routing.md) · [模型网关路由](../configuration.md#模型网关路由) |
 | 从材料生成交付物 | [核对来源](./knowledge-and-creation.md#检索与核对引用) · [报告、PPT 与设计稿](./knowledge-and-creation.md#生成与核对成果) · [正文编辑与恢复](./knowledge-and-creation.md#编辑保存和恢复) |
 | 给工作台增加能力 | [技能、专家与插件](./knowledge-and-creation.md#管理技能与专家) · [电脑操作](../../platform/dsh-plugins/computer-use/README.md) · [桌面伙伴](../../platform/desktop/README.md#lumo-桌面伙伴) |
 | 加入团队、绑定设备 | [登录服务器](./local-agent-workbench.md#连接团队服务器) · [绑定项目与接单](../../platform/desktop/README.md#本机接入分布式服务器) · [设备网关](../desktop-devices.md) |

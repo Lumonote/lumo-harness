@@ -19,6 +19,7 @@
       "type": "object",
       "properties": {
         "remoteComputerUse": { "type": "boolean" },
+        "desktopHandoffRetentionDays": { "type": "integer", "minimum": 0, "maximum": 3650 },
         "recoveryProvider": {
           "type": "object",
           "additionalProperties": false,

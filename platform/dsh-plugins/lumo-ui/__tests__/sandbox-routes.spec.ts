@@ -295,6 +295,21 @@ it('ranks authorized inventories locally and excludes inaccessible, exhausted an
   expect((await call(recommend)).status).toBe(503)
 })
 
+it('only selects pools and profiles supporting the requested idle snapshot policy', async () => {
+  const request = { action: 'recommend', task: '项目开发', auto_snapshot: true, intent: 'create' }
+  expect((await call({ ...request, intent: 'temporary' })).status).toBe(400)
+  expect(upstream).not.toHaveBeenCalled()
+  const project = { ...profile, id: 'dev', language: 'project', actions: ['create', 'run', 'snapshot', 'restore'] }
+  pools(pool, { ...pool, id: 'save', url: 'https://save.test' })
+  upstream.mockResolvedValueOnce(Response.json({ ...list, profiles: [{ ...project, warm_ready: 1 }] }))
+    .mockResolvedValueOnce(Response.json({ ...list, profiles: [project], auto_snapshot_on_idle: true }))
+  expect((await call(request)).body.recommendation.pool).toBe('save')
+  pools({ ...pool, actions: ['create', 'run', 'restore'] })
+  upstream.mockResolvedValueOnce(Response.json({ ...list, profiles: [project], auto_snapshot_on_idle: true }))
+  expect((await call({ ...request, intent: 'restore' })).body).toEqual({ recommendation: null })
+  for (const [, init] of upstream.mock.calls) expect(JSON.parse(String(init?.body))).toEqual({ action: 'list' })
+})
+
 it('validates browser event payloads, coordinates and JPEG replies', async () => {
   const browser = { action: 'browser', pool: pool.id, id, confirmed: true }
   const image = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0xff, 0xd9]).toString('base64')
@@ -337,6 +352,72 @@ it('supports project paths, snapshots and bounded ZIP transfers with explicit co
   expect((await call({ ...request, action: 'snapshot', snapshot: 'bad' })).status).toBe(400)
   upstream.mockResolvedValueOnce(Response.json({ files: ['../../etc'] }))
   expect((await call({ ...request, action: 'tree' })).status).toBe(502)
+})
+
+it('projects only operator rates for visible profiles and valid gateway occupancy, never client prices', async () => {
+  const cmd = { action: 'list', pool: pool.id }
+  for (const hourlyUsd of [{ python: -1 }, { python: '0.5' }, { '*': 3 }, []]) {
+    pools({ ...pool, hourlyUsd })
+    expect((await call(cmd)).status).toBe(503)
+  }
+  expect((await call({ ...cmd, hourlyUsd: { python: 0 } })).status).toBe(400)
+  expect(upstream).not.toHaveBeenCalled()
+  pools({ ...pool, hourlyUsd: { python: 0.25, hidden: 12 } })
+  const incoming = { ...list, profiles: [{ ...profile, hourly_usd: 999 }], residents: [{ ...resident, occupied_seconds: 60 }] }
+  upstream.mockResolvedValueOnce(Response.json(incoming))
+  expect((await call(cmd)).body).toEqual({ ...list, profiles: [{ ...profile, hourly_usd: 0.25 }], residents: incoming.residents })
+  expect(JSON.parse(String(upstream.mock.lastCall?.[1]?.body))).toEqual({ action: 'list' })
+  pools(pool)
+  upstream.mockResolvedValueOnce(Response.json({ ...incoming, residents: [{ ...resident, occupied_seconds: -60 }] }))
+  expect((await call(cmd)).body).toEqual(list)
+})
+
+it('limits snapshot inventory to one profile and rejects stale scopes or malformed metadata', async () => {
+  const command = { pool: pool.id, action: 'list_snapshots', profile: 'project' }
+  const item = { snapshot: 'snap-' + 'a'.repeat(32), profile: 'project', bytes: 103,
+    created_at: '2026-12-31T00:00:00Z', expires_at: '2027-01-01T00:00:00Z' }
+  const metadata = { snapshots: [item], per_user: 8, available: 7, ttl_seconds: 86400 }
+  pools({ ...pool, actions: ['create'] })
+  expect((await call(command)).status).toBe(403)
+  expect((await call({ ...command, user: 'another' })).status).toBe(400)
+  expect((await call({ ...command, confirmed: true })).status).toBe(400)
+  expect(upstream).not.toHaveBeenCalled()
+  pools({ ...pool, actions: ['restore'] })
+  upstream.mockResolvedValueOnce(Response.json({ ...metadata, snapshots: [{ ...item, path: '/secret' }], token: pool.token }))
+  expect((await call(command)).body).toEqual(metadata)
+  for (const invalid of [{ snapshot: 'other' }, { profile: 'other' }, { bytes: -3 }, { expires_at: 'bad' }]) {
+    upstream.mockResolvedValueOnce(Response.json({ ...metadata, snapshots: [{ ...item, ...invalid }] }))
+    expect((await call(command)).status).toBe(502)
+  }
+})
+
+it('requires explicit snapshot permission and approval for deletion and opt-in idle saves', async () => {
+  const base = { pool: pool.id, profile: 'project' }
+  const snapshot = 'snap-' + 'b'.repeat(32)
+  const remove = { ...base, action: 'delete_snapshot', snapshot }
+  const create = { ...base, action: 'create', auto_snapshot: true }
+  const restore = { ...create, action: 'restore', snapshot }
+  for (const request of [remove, create, restore]) expect((await call(request)).status).toBe(403)
+  for (const actions of [['create', 'restore', 'delete_snapshot'], ['snapshot', 'destroy']]) {
+    pools({ ...pool, actions })
+    for (const request of [remove, create, restore]) expect((await call({ ...request, confirmed: true })).status).toBe(403)
+  }
+  for (const request of [{ ...remove, auto_snapshot: true }, { ...create, auto_snapshot: 'true' },
+    { ...remove, snapshot: '' }, { ...restore, id }]) expect((await call({ ...request, confirmed: true })).status).toBe(400)
+  expect(upstream).not.toHaveBeenCalled()
+  pools({ ...pool, actions: ['snapshot', 'create', 'restore', 'delete_snapshot'] })
+  const opted = { ...resident, auto_snapshot: true }
+  upstream.mockResolvedValueOnce(Response.json({ ...list, auto_snapshot_on_idle: true, residents: [opted] }))
+  expect((await call({ pool: pool.id, action: 'list' })).body).toMatchObject({ auto_snapshot_on_idle: true, residents: [opted] })
+  for (const request of [create, restore]) {
+    upstream.mockResolvedValueOnce(Response.json({ resident: opted, startup_ms: 1 }))
+    expect((await call({ ...request, confirmed: true })).body.resident).toEqual(opted)
+    expect(JSON.parse(String(upstream.mock.lastCall?.[1]?.body))).toMatchObject({ auto_snapshot: true, confirmed: true })
+  }
+  upstream.mockResolvedValueOnce(Response.json({ removed: false }))
+  expect((await call({ ...remove, confirmed: true })).status).toBe(502)
+  upstream.mockResolvedValueOnce(Response.json({ removed: true, path: '/private' }))
+  expect((await call({ ...remove, confirmed: true })).body).toEqual({ removed: true })
 })
 
 it('requires both restore and create for snapshots, including projected action lists', async () => {

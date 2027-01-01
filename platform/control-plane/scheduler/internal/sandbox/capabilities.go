@@ -78,6 +78,9 @@ func validateCapabilities(p *Profile, c Config, engine runtime) bool {
 	if slices.Contains(p.Actions, "restore") && !slices.Contains(p.Actions, "create") {
 		return false
 	}
+	if slices.Contains(p.Actions, "delete_snapshot") && !slices.Contains(p.Actions, "snapshot") {
+		return false
+	}
 	if k, ok := engine.(enginePolicy); ok {
 		return k.ValidateProfile(*p) == nil
 	}

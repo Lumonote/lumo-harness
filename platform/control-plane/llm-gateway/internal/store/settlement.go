@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -173,7 +174,7 @@ func (s *Store) ObserveIntent(ctx context.Context, id string, o Observation) err
 // SettleIntent is exactly once: intent state, budget deduction and outbox entry share a transaction.
 // Operator overrides need evidence and identity; caller must be an authenticated control-plane admin.
 func (s *Store) SettleIntent(ctx context.Context, id string, override *Observation, actor, evidence string) (bool, error) {
-	if override != nil && (actor == "" || evidence == "" || override.State != "known") {
+	if override != nil && (strings.TrimSpace(actor) == "" || strings.TrimSpace(evidence) == "" || override.State != "known") {
 		return false, errors.New("reconciliation requires known usage, actor and evidence")
 	}
 	tx, err := s.pool.Begin(ctx)
@@ -205,9 +206,16 @@ func (s *Store) SettleIntent(ctx context.Context, id string, override *Observati
 			return false, err
 		}
 	}
-	if override != nil && (rateIn == nil || rateOut == nil) && override.RateIn != nil && override.RateOut != nil {
-		rateIn = override.RateIn
-		rateOut = override.RateOut
+	if override != nil {
+		// Fill only missing prices. Keep any rate captured at admission, even
+		// when a client submits both fields while reconciling a partial quote.
+		if rateIn == nil {
+			rateIn = override.RateIn
+		}
+		if rateOut == nil {
+			rateOut = override.RateOut
+		}
+		o.RateIn, o.RateOut = rateIn, rateOut
 	}
 	if o.State != "known" {
 		return false, nil

@@ -7,23 +7,25 @@ import { JsonRpcConnection, memoryTransportPair } from '../src/jsonrpc.ts'
 import { SessionAskBroker } from '../src/permission-asks.ts'
 import { EngineRegistry } from '../src/registry.ts'
 import { RoleRooms } from '../src/role-rooms.ts'
-import { antigravityQuota, codexQuota, RoomUsageReader, type RoomUsage } from '../src/room-usage.ts'
+import { antigravityQuota, codexQuota, RoomUsageReader, type ScopedEngineUsage } from '../src/room-usage.ts'
 import { ACP_PREFIX, handleAcpRoute } from '../src/routes.ts'
 
 const scope = { realm: 'local', userId: 'owner', projectId: 'example' }
-const weekly = { usedPercent: 52, windowDurationMins: 10080, resetsAt: 1730947200 }
+const weekly = { usedPercent: 52, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 3600 }
 const limits = { planType: 'pro', primary: { usedPercent: 0, windowDurationMins: 300 }, secondary: weekly }
 
 describe('group account usage', () => {
   it('reads the Codex quota bucket without disclosing account details, credit IDs or unrelated limits', () => {
     const quota = codexQuota({ accountId: 'secret', rateLimitsByLimitId: { codex: { ...limits, credits: 'secret' } }, rateLimits: { primary: weekly } })
     expect(quota).toEqual({ plan: 'Pro', updatedAt: expect.any(String), windows: [
-      { label: '5 小时', usedPercent: 0 },
-      { label: '每周', usedPercent: 52, resetsAt: new Date(weekly.resetsAt * 1000).toISOString() },
+      { scope: 'account', label: '5 小时', usedPercent: 0 },
+      { scope: 'account', label: '每周', usedPercent: 52, resetsAt: new Date(weekly.resetsAt * 1000).toISOString() },
     ] })
     expect(codexQuota({ rateLimits: limits }).windows).toEqual(quota.windows)
     expect(codexQuota({ rateLimits: { primary: { usedPercent: -1 }, secondary: { usedPercent: 101 } } })).toMatchObject({ windows: [], reason: expect.any(String) })
     expect(codexQuota({ usage: { used: 42, size: 100 } }).windows).toEqual([])
+    expect(codexQuota({ rateLimits: { ...limits, limitId: 'other' } }).windows).toEqual([])
+    expect(codexQuota({ rateLimits: { primary: { usedPercent: 100, resetsAt: 'invalid' } } }).windows).toEqual([])
   })
 
   it('converts grouped Antigravity remaining fractions, ignoring empty reset times and turn tokens', () => {
@@ -32,10 +34,14 @@ describe('group account usage', () => {
       { name: 'Third-party', buckets: [{ window: 'five_hour', remaining_fraction: 0.77, reset_time: '2026-12-26T03:00:00Z' }, { window: 'weekly', remaining_fraction: null }] },
     ] } } })
     expect(result.windows).toEqual([
-      { label: 'Gemini · 每周', usedPercent: 0 },
-      { label: 'Third-party · 5 小时', usedPercent: 23, resetsAt: '2026-12-26T03:00:00.000Z' },
+      { scope: 'group', label: 'Gemini · 每周', usedPercent: 0 },
+      { scope: 'group', label: 'Third-party · 5 小时', usedPercent: 23, resetsAt: '2026-12-26T03:00:00.000Z' },
     ])
     expect(antigravityQuota({ usage: { total_tokens: 7 } }).windows).toEqual([])
+    expect(antigravityQuota({ command: { name: 'usage', data: { groups: [
+      { name: 'One', buckets: [{ remaining_fraction: 0 }] }, { name: 'Two', buckets: [{ remaining_fraction: 0.5 }] },
+      { name: 'Three', buckets: [{ remaining_fraction: 0, reset_time: 'invalid' }] },
+    ] } } }).windows).toMatchObject([{ scope: 'group', usedPercent: 100 }, { scope: 'group', usedPercent: 50 }])
   })
 
   it('checks local access and room ownership before querying only member engines, without creating a thread', async () => {
@@ -60,7 +66,7 @@ describe('group account usage', () => {
     ] }, scope)
     const read = async (identity = scope, address = '127.0.0.1') => {
       const req = { method: 'GET', headers: { host: 'localhost:3080' }, socket: { remoteAddress: address } } as IncomingMessage
-      let status = 0, body: RoomUsage | undefined
+      let status = 0, body: ScopedEngineUsage | undefined
       const res = Object.assign(new EventEmitter(), {
         writeHead(code: number) { status = code }, end(json: string) { body = JSON.parse(json) },
       }) as unknown as ServerResponse
@@ -74,6 +80,7 @@ describe('group account usage', () => {
       expect(calls).toEqual([])
       const { status, body } = await read()
       expect(status).toBe(200)
+      expect(body?.identity).toEqual(scope)
       expect(body?.engines).toMatchObject([
         { engineId: 'codex', plan: 'Pro', windows: [{ usedPercent: 0 }, { usedPercent: 52 }] },
         { engineId: 'claude-code', windows: [], reason: expect.any(String) },

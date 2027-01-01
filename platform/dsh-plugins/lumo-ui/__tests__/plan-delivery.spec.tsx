@@ -201,3 +201,84 @@ it('keeps warnings, guidance and overlapping cost categories tied to the authori
   expect(changed.tasks[0]!.warnings.join()).not.toContain('截断')
   expect(changed.clashes).toEqual([])
 })
+
+function pricedDelivery() {
+  const data = sample()
+  data.items[0]!.costs = {
+    available: true, attempts: 2, usd: 0.7, current_usd: 0.4, failed_usd: 0.25, retry_usd: 0.4, task_only_usd: 0.05, tokens: 600,
+    runs: [
+      { run: 'ra', attempt: 2, worker: 'agent:a', state: 'COMPLETED', usd: 0.4, tokens: 500, source: 'trace' },
+      { run: 'old', attempt: 1, worker: 'agent:original', state: 'FAILED', usd: 0.25, tokens: 100, source: 'session' },
+    ],
+  }
+  data.items[1]!.costs = {
+    available: true, attempts: 1, usd: null, current_usd: null, failed_usd: null, retry_usd: null, task_only_usd: null, tokens: null,
+    runs: [{ run: 'rb', attempt: 1, worker: 'agent:b', state: 'COMPLETED', usd: null, tokens: null, source: 'shared_task' }],
+  }
+  return data
+}
+
+it('exports only authorized worker history and keeps task-only amounts separate from attempts', async () => {
+  const { plan, rows, response, items } = pricedDelivery()
+  Object.assign(items[0]!.costs!.runs![1]!, { session_ref: 'internal-session' })
+  const fresh = await readDelivery(vi.fn().mockResolvedValue(response), plan, actor, new AbortController().signal)
+  const report = deliveryReport(rows, fresh)
+  expect(report.milestones[0]?.cost).toBe(0.7)
+  expect(report.costs).toMatchObject({ usd: 0.7, task_only_usd: 0.05, measured_tasks: 1, measured_runs: 2 })
+  expect(report.costs.tasks).toHaveLength(2)
+  expect(report.costs.workers).toMatchObject([
+    { worker: 'agent:a', usd: 0.4, tokens: 500, failed_usd: null, retry_usd: 0.4 },
+    { worker: 'agent:original', usd: 0.25, tokens: 100, failed_usd: 0.25 },
+    { worker: 'agent:b', usd: null, measured: 0 },
+  ])
+  expect(rows[0]!.b.cost).toBe(0)
+  const output = deliveryExport(plan, report)
+  expect(output).not.toMatch(/private|internal-session/)
+  expect(JSON.parse(output).cost_analysis.runs).toHaveLength(3)
+  expect(JSON.parse(output).tasks[0].attributed_usd).toBe(0.7)
+})
+
+it('refuses stale or inconsistent costs, duplicate run IDs and fabricated zeroes', async () => {
+  for (const patch of [{ usd: 0 }, { worker: 'other' }, { tokens: -1 }, { attempt: 1 }, { run: 'old' }, { source: 'unknown' }]) {
+    const { plan, response, items } = pricedDelivery()
+    Object.assign(items[0]!.costs!.runs![0]!, patch)
+    await expect(readDelivery(vi.fn().mockResolvedValue(response), plan, actor, new AbortController().signal)).rejects.toThrow()
+  }
+  const { plan, response, items } = pricedDelivery()
+  items[0]!.costs!.runs![1]!.run = 'rb'
+  await expect(readDelivery(vi.fn().mockResolvedValue(response), plan, actor, new AbortController().signal)).rejects.toThrow()
+  items[0]!.costs!.runs![1]!.run = 'old'
+  items[0]!.costs!.usd = 1.4
+  await expect(readDelivery(vi.fn().mockResolvedValue(response), plan, actor, new AbortController().signal)).rejects.toThrow()
+})
+
+it('clears stale plan totals when the ledger is unavailable and never assumes a previous worker on legacy servers', async () => {
+  const { plan, rows, response, items } = sample()
+  rows[0]!.b.cost = 90
+  rows[0]!.b.run_cost = 0.125
+  const before = deliveryReport(rows, items)
+  expect(before.costs.workers[0]?.usd).toBe(0.125)
+  expect(before.costs.tasks[0]?.scope).toBe('legacy')
+  items[0]!.costs = { available: false, attempts: 0, runs: null, usd: null, current_usd: null, retry_usd: null, failed_usd: null, task_only_usd: null, tokens: null }
+  const after = deliveryReport(rows, await readDelivery(vi.fn().mockResolvedValue(response), plan, actor, new AbortController().signal))
+  expect(after.costs.usd).toBeNull()
+  expect(after.costs.measured_runs).toBe(0)
+  expect(after.costs.tasks[0]?.scope).toBe('unavailable')
+})
+
+it('compares task, run and actual worker costs and allows inspecting the related task', async () => {
+  const { plan, rows, response } = pricedDelivery()
+  const inspect = vi.fn()
+  render(<PlanDelivery actor={actor} plan={plan} rows={rows} request={vi.fn().mockResolvedValue(response)} inspect={inspect} />)
+  fireEvent.click(await screen.findByText('计划费用分析'))
+  await screen.findByText('任务已计量 1 / 2')
+  await screen.findByText('可见运行已计量 2 / 3')
+  fireEvent.click(screen.getByText('按运行'))
+  await screen.findByText(/跨任务共用会话/)
+  fireEvent.change(screen.getByLabelText('筛选费用明细'), { target: { value: 'original' } })
+  fireEvent.click(screen.getByRole('button', { name: /核对费用依据 a · 第 1 次/ }))
+  expect(inspect).toHaveBeenCalledWith('a')
+  fireEvent.click(screen.getByText('按执行者'))
+  expect(screen.getByText('agent:original')).toBeTruthy()
+  expect(screen.getByText('$0.2500')).toBeTruthy()
+})

@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -86,6 +87,62 @@ test('backup verifier checks JSONL framing, topology, exact file list, both dige
   manifest([header, file, footer])
   writeFileSync(join(dir, file.path), 'tamper')
   await assert.rejects(verifyBackup(dir, 'standalone'), /Backup mismatch/u)
+})
+
+test('v1 accepts only the exact image inventory and checks it like any other payload', async t => {
+  const dir = temp(t)
+  const put = (path, kind, data) => {
+    writeFileSync(join(dir, path), data)
+    return { record: 'file', path, kind, bytes: data.length, sha256: hash(data) }
+  }
+  const sql = put('postgres.sql.zst', 'postgres-logical', zstdCompressSync(Buffer.from('SELECT 1;')))
+  const images = put('runtime-images.txt', 'runtime-images', 'postgres:17\n')
+  function seal(entry) {
+    const header = { record: 'header', format: 'lumo-backup', version: 1, shape: 'cluster', manifest_encoding: 'jsonl+zstd', checksum: 'sha256' }
+    const footer = { record: 'footer', files: 2, status: 'complete' }
+    const lines = [header, sql, entry, footer].map(record => JSON.stringify(record)).join('\n')
+    writeFileSync(join(dir, 'backup-manifest.jsonl.zst'), zstdCompressSync(Buffer.from(lines + '\n')))
+    writeFileSync(join(dir, 'SHA256SUMS'), [sql, entry].map(file => file.sha256 + '  ' + file.path + '\n').join(''))
+  }
+  for (const invalid of [{ kind: 'postgres-logical' }, { path: 'other.txt' }, { path: 'runtime-images.tar.zst' },
+    { path: '../runtime-images.txt' }, { path: 'runtime-images.txt.zst' }]) {
+    seal({ ...images, ...invalid })
+    await assert.rejects(verifyBackup(dir, 'cluster'), /Unexpected backup file or kind/u)
+  }
+  seal(images)
+  assert.equal((await verifyBackup(dir, 'cluster')).verified, 2)
+  writeFileSync(join(dir, images.path), 'postgres:18\n')
+  await assert.rejects(verifyBackup(dir, 'cluster'), /Backup mismatch: runtime-images.txt/u)
+})
+
+// Exercise the actual producer. Docker is replaced with a local fixture so no
+// running services or user databases are accessed, even on a developer host.
+test('backup.sh emits verifiable standalone and cluster inventories', {
+  skip: process.platform === 'win32' || spawnSync('zstd', ['--version']).status !== 0,
+}, async t => {
+  const dir = temp(t)
+  writeFileSync(join(dir, 'docker'), `#!/bin/sh
+case "$*" in
+  "ps -aq "*service=postgres) echo pg ;;
+  "ps -aq "*service=minio) echo storage ;;
+  "ps "*) ;;
+  "inspect -f "*" pg") echo true ;;
+  "exec pg pg_dump "*) echo 'SELECT 1;' ;;
+  "cp storage:/data/. "*) echo fixture > "$3/object" ;;
+  "compose "*" config --images") echo 'postgres:17'; echo 'minio:fixture' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 })
+  // Fail before PATH lookup if the test filesystem disallows execution.
+  assert.equal(execFileSync(join(dir, 'docker'), ['ps', '-aq', 'service=postgres'], { encoding: 'utf8' }).trim(), 'pg')
+  for (const shape of ['standalone', 'cluster']) {
+    const output = join(dir, shape)
+    execFileSync('bash', ['backup.sh', shape, output], {
+      cwd: new URL('../../deploy/', import.meta.url),
+      env: { PATH: dir + ':' + process.env.PATH, TMPDIR: dir, COMPOSE_PROJECT_NAME: 'fixture' },
+    })
+    assert.equal((await verifyBackup(output, shape)).verified, 3)
+  }
 })
 
 test('only a bound, fully restored PostgreSQL rehearsal counts as release evidence', () => {

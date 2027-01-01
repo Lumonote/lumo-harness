@@ -30,19 +30,35 @@ export async function nativeShare(sessionId: string, partial: boolean): Promise<
   })
 }
 
+export type HandoffPreview = {
+  partial: boolean
+  initial?: { title: string; text: string; messages: HandoffMessage[] } | undefined
+  // Local picker only. Never mix this with the default selection or the wire request.
+  earlier?: HandoffMessage[] | undefined
+}
+
+const visibleText = (m: HandoffMessage) => m.role === 'user' || m.role === 'assistant'
+  ? m.text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/gu, '').trim() : ''
+
 // Work from the tail. Preserve complete turns where possible and leave space for a note.
-export function sharePreview(input: ShareableConversation) {
+export function sharePreview(input: ShareableConversation, includeEarlier = true): HandoffPreview {
   const encoder = new TextEncoder()
   let available = 24 * 1024
   const messages: HandoffMessage[] = []
+  const earlier: HandoffMessage[] = []
   let partial = !!input.partial
   for (let i = input.messages.length - 1; i >= 0; i--) {
     const m = input.messages[i]!
-    const text = m.text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/gu, '').trim()
-    if (!text || (m.role !== 'user' && m.role !== 'assistant')) continue
+    const text = visibleText(m)
+    if (!text) continue
     const bytes = encoder.encode(text)
     if (messages.length === 40 || bytes.length > available) {
       partial = true
+      for (let j = 0; includeEarlier && j <= i; j++) {
+        const previous = input.messages[j]!
+        const body = visibleText(previous)
+        if (body) earlier.push({ role: previous.role, text: body })
+      }
       if (!messages.length) {
         let start = bytes.length - available + 4
         while ((bytes[start]! & 0xc0) === 0x80) start++
@@ -54,7 +70,7 @@ export function sharePreview(input: ShareableConversation) {
     messages.unshift({ role: m.role, text })
   }
   const title = Array.from(input.title.replace(/\p{Cc}/gu, ' ').trim()).slice(0, 120).join('') || '对话转接'
-  return { partial, initial: messages.length ? { title, messages, text: '' } : undefined }
+  return { partial, initial: messages.length ? { title, messages, text: '' } : undefined, earlier }
 }
 
 export function appendHandoff(draft: string, text: string, limit = 32_000) {

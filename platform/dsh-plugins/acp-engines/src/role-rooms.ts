@@ -13,8 +13,10 @@ import { RoleRoomStore } from './role-room-store.ts'
 import { runRoleTurn, type RoomEngine } from './role-room-turn.ts'
 import { mergeRoomTool } from './room-tools.ts'
 import { assertGroupBinding, checkCoverage, repositoryOptions } from './project-repositories.ts'
+import { planRecovery, type RecoveryPlan } from './project-workflow-recovery.ts'
+import { workflowBudgetError } from './project-workflow-budget.ts'
 import { ProjectWorkflowRunner } from './project-workflow-runner.ts'
-import { capabilityList, workflowSessions, parseHandoff, projectCandidate, repositoryEntries } from './project-workflow-model.ts'
+import { PROJECT_WORKFLOW_LIMITS, capabilityList, workflowSessions, parseHandoff, projectCandidate, repositoryEntries } from './project-workflow-model.ts'
 import { loadProjectRules, projectRulesPrompt } from './project-practice-rules.ts'
 
 interface ActiveRoom { room: RoleRoom; controller: AbortController; busy: boolean; storageError?: string; releaseWorkspace?: () => void; progressTimer?: ReturnType<typeof setTimeout> }
@@ -248,8 +250,8 @@ export class RoleRooms {
     return this.view(id, scope)
   }
   async workflow(id: string, value: unknown, scope: SessionScope): Promise<RoomView> {
-    const input = value as { action?: string; id?: string; runId?: string; roles?: unknown; handoff?: unknown; expected?: string; repositoryId?: string; candidate?: string } | undefined
-    if (!input || !['prepare', 'update', 'suggest', 'run', 'merge', 'validate', 'reconcile', 'terminate', 'capabilities', 'roles','handoff'].includes(input.action ?? '')) throw new RoomError('项目流程操作无效', 400)
+    const input = value as { action?: string; taskIds?: unknown; reason?: unknown; id?: string; runId?: string; roles?: unknown; handoff?: unknown; expected?: string; repositoryId?: string; candidate?: string } | undefined
+    if (!input || !['prepare', 'update', 'suggest', 'run', 'merge', 'validate', 'reconcile', 'resume', 'repair', 'terminate', 'capabilities', 'roles','handoff'].includes(input.action ?? '')) throw new RoomError('项目流程操作无效', 400)
     const room = this.owned(id, scope), runner = new ProjectWorkflowRunner(this.host, undefined, this.skills)
     if (input.action === 'capabilities' || input.action === 'roles') {
       this.assertIdle(room)
@@ -278,7 +280,7 @@ export class RoleRooms {
       if (input.action === 'handoff') throw new RoomError('多仓流程不能向未支持选仓的项目计划移交')
       if (input.action === 'merge' && (!repositoryEntries(run).some(e => e.id === input.repositoryId)
         || input.candidate !== projectCandidate(run))) throw new RoomError('请选择目标仓库并重新确认当前组合版本')
-      if (input.action === 'run' || input.action === 'validate') checkCoverage(run)
+      if (['run', 'validate', 'resume', 'repair'].includes(input.action!)) checkCoverage(run)
     }
     if (run && input.action === 'handoff') {
       this.assertIdle(room)
@@ -307,6 +309,18 @@ export class RoleRooms {
     if (input.action === 'validate' && (!['failed', 'cancelled', 'interrupted', 'ready'].includes(run!.state) || run!.tasks.some(t => t.state !== 'completed'))) throw new RoomError('请先完成实现任务并核对隔离工作区，再重新验收')
     if (input.action === 'reconcile' && !['failed', 'cancelled', 'interrupted', 'ready'].includes(run!.state)) throw new RoomError('当前流程无需核对合并回执')
     if (input.action === 'run' && !run!.checks.length) throw new RoomError('请先配置至少一条实际验收命令')
+    let recovery: RecoveryPlan | undefined
+    if (run && ['run', 'suggest', 'resume', 'repair', 'validate'].includes(input.action!)) {
+      if (input.action === 'resume' || input.action === 'repair') {
+        if (room.workflows?.at(-1) !== run) throw new RoomError('只允许恢复或返工最新流程')
+        try { recovery = planRecovery(run, input) } catch (error) { throw new RoomError(message(error), 400) }
+      }
+      if (input.action === 'validate' && run.group?.merged.length) throw new RoomError('已有仓库合入，请先核对合入回执')
+      if ((recovery || input.action === 'validate') && (run.previousEvidence?.length ?? 0) >= PROJECT_WORKFLOW_LIMITS.previousEvidence)
+        throw new RoomError('已保留 8 次验收记录，请沿用配置新建流程')
+      const exhausted = workflowBudgetError(run)
+      if (exhausted) throw new RoomError(exhausted)
+    }
     const releases: (() => void)[] = []
     const releaseWorkspace = () => { for (const release of releases.splice(0).reverse()) release() }
     try {
@@ -325,10 +339,12 @@ export class RoleRooms {
       } finally { releaseWorkspace?.(); this.finishActivity(live) }
       return this.view(id, scope)
     }
-    const originalState = run!.state
+    const originalState = run!.state, originalTime = run!.updatedAt
+    // Consume the confirmed revision in the first durable write, before Git or model work.
+    run!.updatedAt = new Date(Math.max(Date.now(), Date.parse(originalTime) + 1)).toISOString()
     run!.state = input.action === 'suggest' ? 'planning' : input.action === 'merge' ? 'merging' : input.action === 'reconcile' ? originalState : input.action === 'validate' ? 'validating' : 'running'
-    try { this.persist(live) } catch (error) { run!.state = originalState; releaseWorkspace?.(); live.busy = false; this.active.delete(id); throw error }
-    void runner.perform(room, run!, input.action as 'suggest' | 'run' | 'merge' | 'validate' | 'reconcile', () => this.persist(live), live.controller.signal, input.repositoryId)
+    try { this.persist(live) } catch (error) { run!.state = originalState; run!.updatedAt = originalTime; releaseWorkspace?.(); live.busy = false; this.active.delete(id); throw error }
+    void runner.perform(room, run!, input.action as Parameters<ProjectWorkflowRunner['perform']>[2], () => this.persist(live), live.controller.signal, input.repositoryId, recovery)
       .catch(error => { live.storageError = message(error); live.controller.abort() })
       .finally(() => { releaseWorkspace?.(); try { this.finishActivity(live) } catch (error) { live.storageError = message(error); this.notify(room, true) } })
     return this.view(id, scope)
@@ -461,6 +477,7 @@ export class RoleRooms {
         activeStep = step
         const role = room.roles.find(r => r.id === step.roleId)!
         if (controller.signal.aborted) throw new RoomError('协作已停止')
+        step.engineId = role.engineId
         step.state = 'running'; step.startedAt = new Date().toISOString(); this.save(room)
         let prompt = this.attachments.prompt(roomPrompt(room, turn, step), turn.attachments ?? [], room, this.host.get(role.sessionId!, room)?.capabilities)
         const roleSkillText = roleSkillTexts.get(role.id) ?? ''
@@ -474,7 +491,8 @@ export class RoleRooms {
         }, undefined,
           turn.attachments?.length || skillText || fileBlocks.length ? { text: turn.text, attachments: turn.attachments ?? [], ...(turn.skills ? { skills: turn.skills } : {}), ...(turn.files ? { files: turn.files } : {}) } : undefined, `room:${room.id}`,
           patch => { step.tools = mergeRoomTool(step.tools, patch, step.text.length); touch() },
-          usage => { step.contextUsage = usage; touch() })
+          usage => { step.contextUsage = usage; touch() },
+          metrics => { Object.assign(step, metrics) })
         step.state = 'completed'; step.endedAt = new Date().toISOString(); this.save(room)
       }
       turn.state = 'completed'

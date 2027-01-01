@@ -237,32 +237,8 @@ func planBindings(ctx context.Context, tx pgx.Tx, plans []*domain.ProjectPlan, c
 		ids = append(ids, p.ID)
 		byID[p.ID] = p
 	}
-	amount := "NULL::float8,NULL::float8,NULL::float8,NULL::float8"
-	costJoin := ""
-	if cost {
-		var metered bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('usage_ledger') AND attname='realm' AND NOT attisdropped)`).Scan(&metered); err != nil {
-			return err
-		}
-		if metered {
-			amount = "fees.total, fees.current_run, fees.retries, fees.failed"
-			// Aggregate ledger entries once per session. A session spanning multiple
-			// attempts is included only in the task total. Cross-task ambiguity
-			// prevents attribution entirely. Null means no attributable evidence.
-			costJoin = ` LEFT JOIN LATERAL (
- SELECT sum(l.cost_usd)::float8 AS total,
-   (sum(l.cost_usd) FILTER (WHERE a.runs=1 AND a.run_id=r.id))::float8 AS current_run,
-   (sum(l.cost_usd) FILTER (WHERE a.runs=1 AND a.attempt>1))::float8 AS retries,
-   (sum(l.cost_usd) FILTER (WHERE a.runs=1 AND a.state='FAILED'))::float8 AS failed
- FROM (SELECT session_ref, count(*) AS runs, min(id) AS run_id, min(attempt) AS attempt, min(state) AS state
-   FROM governance_task_runs WHERE realm=t.realm AND task_id=t.id AND session_ref<>'' GROUP BY session_ref) a
- JOIN usage_ledger l ON l.realm=t.realm AND l.project_id=t.project_id AND l.session_ref=a.session_ref
- WHERE NOT EXISTS (SELECT FROM governance_task_runs other WHERE other.realm=t.realm AND other.session_ref=a.session_ref AND other.task_id<>t.id)
- ) fees ON true `
-		}
-	}
 	rows, err := tx.Query(ctx, `SELECT b.plan_id,b.node_id,t.id,t.state,coalesce(t.business_state,''),coalesce(t.assignee_worker_id,''),coalesce(t.assigned_node_id,''),
- greatest(t.updated_at,r.created_at,u.created_at),coalesce(r.id,''),coalesce(r.attempt,0),b.inputs,`+amount+`,
+ greatest(t.updated_at,r.created_at,u.created_at),coalesce(r.id,''),coalesce(r.attempt,0),b.inputs,
  CASE WHEN t.state='QUEUED' AND r.state='QUEUED' AND coalesce(t.assigned_node_id,'')='' AND q.run_id IS NOT NULL
    THEN CASE WHEN q.delivered_at IS NOT NULL THEN 'queued' WHEN q.last_error<>'' THEN 'deferred' ELSE 'pending' END
    ELSE '' END,coalesce(q.avoid_node_id,''),
@@ -278,7 +254,7 @@ func planBindings(ctx context.Context, tx pgx.Tx, plans []*domain.ProjectPlan, c
  LEFT JOIN governance_task_runs r ON r.id=h.run_id AND r.realm=t.realm AND r.task_id=t.id
  LEFT JOIN governance_task_scheduling q ON q.realm=r.realm AND q.run_id=r.id AND t.scheduler_task_id=r.id AND r.scheduler_task_id=r.id
  LEFT JOIN governance_task_progress u ON u.realm=h.realm AND u.task_id=h.task_id AND u.revision=h.revision AND u.run_id=h.run_id
- `+costJoin+` WHERE b.plan_id=ANY($1)`, ids)
+ WHERE b.plan_id=ANY($1)`, ids)
 	if err != nil {
 		return err
 	}
@@ -286,7 +262,7 @@ func planBindings(ctx context.Context, tx pgx.Tx, plans []*domain.ProjectPlan, c
 	for rows.Next() {
 		var id, key string
 		var b domain.PlanBinding
-		if err = rows.Scan(&id, &key, &b.Task, &b.State, &b.Business, &b.Worker, &b.Node, &b.Updated, &b.Run, &b.Attempt, &b.Inputs, &b.Cost, &b.RunCost, &b.RetryCost, &b.FailedCost,
+		if err = rows.Scan(&id, &key, &b.Task, &b.State, &b.Business, &b.Worker, &b.Node, &b.Updated, &b.Run, &b.Attempt, &b.Inputs,
 			&b.Scheduling, &b.AvoidNode, &b.FailureKind,
 			&b.DeliveryAttempts, &b.QueuedSince, &b.RetryAt, &b.Delivering); err != nil {
 			return err
@@ -296,7 +272,29 @@ func planBindings(ctx context.Context, tx pgx.Tx, plans []*domain.ProjectPlan, c
 		}
 		byID[id].Bindings[key] = b
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil || !cost {
+		return err
+	}
+	var tasks []string
+	for _, plan := range plans {
+		for _, b := range plan.Bindings {
+			if b.Task != "" {
+				tasks = append(tasks, b.Task)
+			}
+		}
+	}
+	fees, err := planCosts(ctx, tx, tasks, false)
+	if err != nil {
+		return err
+	}
+	for _, plan := range plans {
+		for node, b := range plan.Bindings {
+			c := fees[b.Task]
+			b.Cost, b.RunCost, b.RetryCost, b.FailedCost = c.USD, c.CurrentUSD, c.RetryUSD, c.FailedUSD
+			plan.Bindings[node] = b
+		}
+	}
+	return nil
 }
 
 // Reuse the delegation list's active user, ancestor, grant and managed

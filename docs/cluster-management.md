@@ -70,7 +70,19 @@ Scheduler/Governance 共享的 PostgreSQL。Helm 的对应入口是
 2026-09-12：执行、取消、身份校验和回调单元测试已运行；真实 PostgreSQL
 事务测试已加入 CI 和集群验收脚本，本机尚未执行数据库或多节点验收。
 
-Connector Gateway 新增 `GET /capabilities` 返回当前身份是否具有配置管理权限；`GET /connectors/{id}/manifest` 返回包括停用项在内的清单，`PUT /connectors/{id}` 延用既有注册校验。权限按网关配置的 `AdminRoles` 判断。清单只含受管凭证引用，不读取或返回 Vault 凭证值。
+### 连接器清单版本
+
+Connector Gateway 的 `GET /capabilities` 返回管理权限和 `draftRegistration` 能力。管理权限由网关 `AdminRoles` 判断。清单只含受管凭证引用，不读取或返回 Vault 凭证值。升级所有网关副本后，再更新工作台及调用脚本。
+
+| 网关入口 | 操作 |
+| --- | --- |
+| `GET /connectors/{id}/manifest` | 读取当前清单、版本和启用状态，包含停用项 |
+| `POST /connectors/{id}/validate` | 校验清单，不保存、不启用 |
+| `PUT /connectors/{id}/draft` | 新建时传 `version: 0` 或省略，更新时传读取到的当前版本。保存成功返回新版本和 `enabled: false`，替换现有清单时立即停用 |
+| `POST /connectors/{id}/enable-reviewed` | 管理员核对持久化清单后提交 `{"expectedVersion":1}`，将 1 换为已审核的版本。启用时重新校验，版本冲突返回 409 |
+| `DELETE /connectors/{id}` | 停用并保留清单 |
+
+旧注册入口 `PUT /connectors/{id}` 也只保存停用草稿，兼容首次导入版本为 1 的旧模板。旧 `POST /connectors/{id}/enable` 也必须提供审核版本。工作台使用专用草稿与审核入口，避免在混合版本环境中误触发旧网关的直接启用逻辑。
 
 托管 OAuth 使用 `GET /connectors/{id}/oauth` 查询状态和最近 20 条授权审计，
 `POST .../oauth/refresh` 手动续期，`DELETE .../oauth` 断开 Realm 共享授权。

@@ -3,10 +3,12 @@ import { homedir } from 'node:os'
 import { dirname } from 'node:path'
 import { JsonRpcConnection, type MessageTransport } from './jsonrpc.ts'
 import { engineEnv, type ResolvedEngine } from './registry.ts'
+import type { SessionScope } from './session-scope.ts'
 
-export interface UsageWindow { label: string; usedPercent: number; resetsAt?: string }
+export interface UsageWindow { label: string; usedPercent: number; resetsAt?: string; scope?: 'account' | 'group' }
 export interface EngineUsage { engineId: string; plan?: string; windows: UsageWindow[]; updatedAt?: string; reason?: string }
 export interface RoomUsage { engines: EngineUsage[] }
+export interface ScopedEngineUsage extends RoomUsage { identity: SessionScope }
 
 type Quota = Omit<EngineUsage, 'engineId'>
 const object = (value: unknown): Record<string, unknown> =>
@@ -30,7 +32,9 @@ function duration(mins: unknown, fallback: string): string {
 // account ID, credit identifiers, and other information that must stay local.
 export function codexQuota(value: unknown): Quota {
   const result = object(value), buckets = object(result.rateLimitsByLimitId)
-  const limits = object(buckets.codex ?? result.rateLimits)
+  const fallback = object(result.rateLimits)
+  // A named secondary bucket must never stand in for the whole Codex account.
+  const limits = object(buckets.codex ?? (!fallback.limitId || fallback.limitId === 'codex' ? fallback : undefined))
   const plan = typeof limits.planType === 'string' ? plans.get(limits.planType) : undefined
   const windows: UsageWindow[] = []
   for (const key of ['primary', 'secondary']) {
@@ -38,7 +42,8 @@ export function codexQuota(value: unknown): Quota {
     if (typeof usedPercent !== 'number' || !Number.isFinite(usedPercent) || usedPercent < 0 || usedPercent > 100) continue
     const label = duration(windowDurationMins, key === 'primary' ? '主额度' : '次级额度')
     const reset = typeof resetsAt === 'number' && resetsAt > 0 ? new Date(resetsAt * 1000) : undefined
-    windows.push({ label, usedPercent, ...(reset && Number.isFinite(reset.getTime()) ? { resetsAt: reset.toISOString() } : {}) })
+    if (resetsAt != null && (!reset || !Number.isFinite(reset.getTime()))) continue
+    windows.push({ scope: 'account', label, usedPercent, ...(reset ? { resetsAt: reset.toISOString() } : {}) })
   }
   return { windows, ...(plan ? { plan } : {}), ...(windows.length ? { updatedAt: new Date().toISOString() } : { reason: '当前 Codex 账户未提供用量' }) }
 }
@@ -78,7 +83,8 @@ export function antigravityQuota(value: unknown): Quota {
       const interval = window === 'weekly' ? '每周' : window === 'daily' ? '每天'
         : typeof window === 'string' && /^(?:five_hour|5h|5_hour|five-hour)$/iu.test(window) ? '5 小时' : '额度'
       const epoch = typeof reset === 'string' ? Date.parse(reset) : NaN
-      windows.push({ label: `${group} · ${interval}`, usedPercent: Math.round((1 - remaining) * 10000) / 100,
+      if (reset != null && reset !== '' && !Number.isFinite(epoch)) continue
+      windows.push({ scope: 'group', label: `${group} · ${interval}`, usedPercent: Math.round((1 - remaining) * 10000) / 100,
         ...(epoch > 0 ? { resetsAt: new Date(epoch).toISOString() } : {}) })
     }
   }
@@ -121,10 +127,16 @@ export class RoomUsageReader {
         request.controller.abort()
       }
     }
-    signal.addEventListener('abort', release, { once: true })
-    try { return await request.result }
+    // Terminate this reader immediately even if another caller still needs the same RPC.
+    let cancel!: () => void
+    const aborted = new Promise<never>((_, reject) => {
+      cancel = () => { release(); reject(signal.reason) }
+      if (signal.aborted) cancel()
+      else signal.addEventListener('abort', cancel, { once: true })
+    })
+    try { return await Promise.race([request.result, aborted]) }
     finally {
-      signal.removeEventListener('abort', release)
+      signal.removeEventListener('abort', cancel)
       if (!signal.aborted) release()
     }
   }
@@ -138,6 +150,13 @@ export class RoomUsageReader {
       engineId, ...await this.quota(engineId === 'codex-acp' ? 'codex' : engineId, signal),
     })))
     signal.throwIfAborted()
-    return { engines }
+    // A slower CLI may have delayed the response past a different provider's reset.
+    const now = Date.now()
+    return { engines: engines.map(engine => {
+      const windows = engine.windows.filter(window => !window.resetsAt || Date.parse(window.resetsAt) > now)
+      if (windows.length === engine.windows.length) return engine
+      if (windows.length) return { ...engine, windows }
+      return { engineId: engine.engineId, windows, reason: '额度周期已结束，请刷新后再试' }
+    }) }
   }
 }

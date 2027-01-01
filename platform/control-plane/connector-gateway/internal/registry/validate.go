@@ -67,6 +67,9 @@ func Validate(c domain.Connector) error {
 		return fmt.Errorf("connector %s: 工具面为空（无可调用操作）", c.ID)
 	}
 	for name, op := range c.Operations {
+		if op.MaxResponseBytes < 0 {
+			return fmt.Errorf("connector %s operation %s: maxResponseBytes must be non-negative", c.ID, name)
+		}
 		if !c.ValidAdapter(op) {
 			return fmt.Errorf("invalid GitHub CI read adapter")
 		}

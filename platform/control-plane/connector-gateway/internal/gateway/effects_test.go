@@ -207,6 +207,26 @@ func TestManifestUpgradeNeverReissuesAnExistingBusinessRequest(t *testing.T) {
 	}
 }
 
+func TestOperationLimitCanOnlyTightenResponseCap(t *testing.T) {
+	for _, tt := range []struct {
+		connector, operation int64
+		tooLarge             bool
+	}{
+		{4, 1, true}, {1, 4, true}, {0, 1, true}, {2, 2, false}, {2, 0, false},
+	} {
+		g, reg, _, caller, inv := effectGateway(func(*http.Request) (*http.Response, error) {
+			return response(`{}`)
+		})
+		reg.conn.Limits.MaxResponseBytes = tt.connector
+		reg.conn.Operations["read"] = domain.Operation{Method: "GET", Path: "/", MaxResponseBytes: tt.operation}
+		inv.Operation, inv.IdempotencyKey, inv.Body = "read", "", nil
+		_, err := g.Invoke(context.Background(), caller, inv)
+		if errors.Is(err, domain.ErrTooLarge) != tt.tooLarge || (!tt.tooLarge && err != nil) {
+			t.Fatalf("connector=%d operation=%d: %v", tt.connector, tt.operation, err)
+		}
+	}
+}
+
 func TestReadContractEvidenceComesFromGatewayManifest(t *testing.T) {
 	g, reg, _, caller, inv := effectGateway(func(*http.Request) (*http.Response, error) {
 		return response(`{"operationContract":{"effect":"write","connectorVersion":999}}`)

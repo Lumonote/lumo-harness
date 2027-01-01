@@ -9,6 +9,9 @@ import { AgentMarkdown } from './agent-chat-message.tsx'
 import { CloseIcon } from './chat-icons.tsx'
 import { taskSnapshot, WorktreeEvidence } from './worktree-evidence.tsx'
 import { WorkflowTiming } from './workflow-timing.tsx'
+import { policyDraft, readPolicy, WorkflowPolicyFields, WorkflowUsageSummary } from './project-workflow-policy.tsx'
+import { WorkflowCriteria, WorkflowDelivery, WorkflowHistory } from './project-workflow-delivery.tsx'
+import { retryError, WorkflowRecovery } from './project-workflow-recovery.tsx'
 import { readDraft, useConversationDraft, writeDraft } from './conversation-drafts.ts'
 import './project-workflow-panel.css'
 
@@ -16,12 +19,13 @@ export const projectWorkflowStateLabels: Record<string, string> = { draft: '待�
 const stateLabels = projectWorkflowStateLabels
 export type WorkflowAction = (body: Record<string, unknown>) => Promise<boolean>
 
-export function WorkflowChecks({ run }: { run: ProjectWorkflow }) {
-  if (!run.results.length) return null
-  return <div className="lumo-workflow-section lumo-workflow-checks"><h4>验收证据</h4>
-    {run.results.map(result => <details key={result.id}>
+export function WorkflowChecks({ run, previous }: { run: ProjectWorkflow; previous?: number }) {
+  const results = previous === undefined ? run.results : run.previousEvidence?.[previous]?.results
+  if (!results?.length) return null
+  return <div className="lumo-workflow-section lumo-workflow-checks">{previous === undefined ? <h4>验收证据</h4> : null}
+    {results.map(result => <details key={result.id} data-check-id={result.id} data-check-set={previous ?? 'current'}>
       <summary>{result.repositoryId ? result.repositoryId + ' · ' : ''}{stateLabels[result.state]} · {result.command} {result.args.join(' ')}</summary>
-      <div data-activity-id={`workflow:${run.id}:check:${result.id}`} tabIndex={-1}>
+      <div data-activity-id={previous === undefined ? `workflow:${run.id}:check:${result.id}` : undefined} tabIndex={-1}>
         <small>退出码 {result.exitCode ?? '无'} · 提交 {result.commit.slice(0, 12)}</small>
         <pre>{result.output || '无输出'}</pre>{result.truncated ? <small>输出已截断</small> : null}
       </div>
@@ -61,7 +65,7 @@ export function ProjectWorkflowPanel({ room, busy, action, stop, inspect, initia
       {[...runs].reverse().map(item => <option key={item.id} value={item.id}>{stateLabels[item.state]} · {item.goal.slice(0, 50)}</option>)}
       <option value="new" disabled={room.busy}>新建流程</option>
     </select></div> : null}
-    <WorkflowEditor key={run?.id ?? `new:${copied?.id ?? ''}`} run={run} seed={copied} room={room} readOnly={readOnly} busy={busy} context={context} initialGoal={initialGoal} action={action} stop={stop} inspect={inspect}
+    <WorkflowEditor key={JSON.stringify([room.realm, room.userId, room.projectId, room.id, run?.id ?? `new:${copied?.id ?? ''}`, readOnly])} run={run} seed={copied} room={room} readOnly={readOnly} busy={busy} context={context} initialGoal={initialGoal} action={action} stop={stop} inspect={inspect}
       prepared={() => { setCreating(false); setSelected(''); setCopied(undefined) }}
       copy={() => { setCopied(run); setCreating(true) }} />
   </section>
@@ -78,10 +82,13 @@ function WorkflowEditor({ run, seed, room, readOnly, busy, context, initialGoal,
   const [goal, setGoal, draftError] = useConversationDraft(draftKey, 'goal', source?.goal ?? initialGoal), [tasks, setTasks] = useConversationDraft<ProjectTaskInput[]>(draftKey, 'tasks', source?.tasks.map(taskInput) ?? [])
   const [checks, setChecks] = useConversationDraft(draftKey, 'checks', commandText(source?.checks ?? [])), [reviewerId, setReviewer] = useConversationDraft(draftKey, 'reviewer', source?.reviewerId ?? ''), [maxParallel, setParallel] = useConversationDraft(draftKey, 'parallel', source?.maxParallel ?? 2)
   const [error, setError] = useState(''), [pending, setPending] = useState(false), [terminating, setTerminating] = useState(false)
+  const [policy, setPolicy, policyError] = useConversationDraft(draftKey, 'policy', policyDraft(source?.policy))
   const creatingRequest = useRef<{ signature: string; id: string } | undefined>(readDraft(draftKey, 'request', undefined)), writing = useRef(false)
   useEffect(() => setError(''), [run?.updatedAt])
   const disabled = busy || pending || room.busy, editable = !readOnly && (!run || run.state === 'draft') && !disabled
-  const dirty = !!run && JSON.stringify([goal, tasks.map(taskInput), checks, reviewerId, maxParallel]) !== JSON.stringify([run.goal, run.tasks.map(taskInput), commandText(run.checks), run.reviewerId, run.maxParallel])
+  const stopped = run && ['failed', 'interrupted', 'cancelled'].includes(run.state) && !readOnly
+  const revalidate = run && stopped && run.tasks.every(task => task.state === 'completed') && !retryError(run)
+  const dirty = !!run && JSON.stringify([goal, tasks.map(taskInput), checks, reviewerId, maxParallel, policy]) !== JSON.stringify([run.goal, run.tasks.map(taskInput), commandText(run.checks), run.reviewerId, run.maxParallel, policyDraft(run.policy)])
   const send = async (body: Record<string, unknown>) => {
     if (writing.current) return false
     writing.current = true; setPending(true); setError('')
@@ -93,13 +100,14 @@ function WorkflowEditor({ run, seed, room, readOnly, busy, context, initialGoal,
       if (!goal.trim()) throw new Error('请填写项目目标')
       if (!run && selectedRepos.length && (!options || !selectedRepos.every(id => options.ids.includes(id)))) throw new Error('仓库映射已变化，请刷新后重新选择')
       const body = { ...(!run && selectedRepos.length && options ? { repositories: { ...options, ids: selectedRepos } } : {}), goal: goal.trim(), ...(tasks.length ? { tasks: parseProjectTasks(tasks.map(task => ({ ...task, acceptanceCriteria: task.acceptanceCriteria.map(value => value.trim()).filter(Boolean) }))) } : {}), checks: workflowChecks(checks, source?.checks), ...(reviewerId ? { reviewerId } : {}), maxParallel,
+        ...readPolicy(policy, run?.policy),
         ...(!run ? { ...(seed?.skills ?? context.skills ? { skills: seed?.skills ?? context.skills } : {}), ...(seed?.files ?? context.files ? { files: seed?.files ?? context.files } : {}) } : {}) }
       if (run) return await send({ action: 'update', runId: run.id, ...body })
       const signature = JSON.stringify(body)
       if (creatingRequest.current?.signature !== signature) creatingRequest.current = { signature, id: crypto.randomUUID() }
       writeDraft(draftKey, 'request', creatingRequest.current)
       const ok = await send({ action: 'prepare', id: creatingRequest.current.id, ...body })
-      if (ok) { writeDraft(JSON.stringify([draftKey, options?.hostId, options?.revision]), 'repositories', undefined); for (const field of ['goal', 'tasks', 'checks', 'reviewer', 'parallel', 'request']) writeDraft(draftKey, field, undefined); prepared() }
+      if (ok) { writeDraft(JSON.stringify([draftKey, options?.hostId, options?.revision]), 'repositories', undefined); for (const field of ['goal', 'tasks', 'checks', 'reviewer', 'parallel', 'policy', 'request']) writeDraft(draftKey, field, undefined); prepared() }
       return ok
     } catch (error) { setError(error instanceof Error ? error.message : String(error)); return false }
   }
@@ -108,7 +116,7 @@ function WorkflowEditor({ run, seed, room, readOnly, busy, context, initialGoal,
   if (run?.handoff) return <>
     <div className="lumo-workflow-status" data-state="managed"><strong>项目托管</strong><small>{run.handoff.project}</small></div>
     {error ? <p role="alert">{error}</p> : null}
-    <RoomPlan room={room} run={run} disabled={disabled} action={send}/>
+    <RoomPlan room={room} run={run} disabled={disabled || readOnly} action={send}/>
   </>
   return <>
     {run ? <div className="lumo-workflow-status" data-state={run.state}><strong>{stateLabels[run.state]}</strong><small>{run.tasks.filter(t => t.state === 'completed').length} / {run.tasks.length} 个任务</small></div> : <p className="lumo-workflow-hint">共享项目规范，让成员在独立工作区开发，再统一测试和评审。</p>}
@@ -139,7 +147,7 @@ function WorkflowEditor({ run, seed, room, readOnly, busy, context, initialGoal,
     </details> : <small className="lumo-workflow-hint">创建计划时读取项目规范，并带入当前选中的文件和 Skill。</small>}
     {tasks.length ? <div className="lumo-workflow-tasks" aria-label="项目任务列表">{tasks.map((task, index) => {
       const evidence = run?.tasks.find(t => t.id === task.id), role = room.roles.find(r => r.id === (task.roleId ?? evidence?.roleId))
-      return <details key={task.id} className="lumo-workflow-task" open={undefined}>
+      return <details key={task.id} className="lumo-workflow-task" data-task-id={task.id} open={undefined}>
         <summary><span className="lumo-workflow-task-number">{index + 1}</span><span>{task.title || '未命名任务'}<small>{role?.name ?? '按能力分配'}{evidence ? ` · ${stateLabels[evidence.state]}` : ''}</small></span></summary>
         <label className="lumo-workflow-field">任务名称<input aria-label={`任务 ${index + 1} 名称`} value={task.title} disabled={!editable} maxLength={120} onChange={event => editTask(task.id, { title: event.target.value })} /></label>
         <label className="lumo-workflow-field">任务要求<textarea aria-label={`任务 ${index + 1} 要求`} rows={3} value={task.instruction} disabled={!editable} maxLength={4000} onChange={event => editTask(task.id, { instruction: event.target.value })} /></label>
@@ -177,16 +185,33 @@ function WorkflowEditor({ run, seed, room, readOnly, busy, context, initialGoal,
       <label className="lumo-workflow-field">独立评审<select aria-label="项目独立评审成员" disabled={!editable} value={reviewerId} onChange={event => setReviewer(event.target.value)}><option value="">按能力选择</option>{room.roles.map(role => <option key={role.id} value={role.id}>{role.name} · {role.engineId}</option>)}</select></label>
       <label className="lumo-workflow-field">同时运行<select aria-label="项目最大并行任务" disabled={!editable} value={maxParallel} onChange={event => setParallel(Number(event.target.value))}>{[1, 2, 3].map(n => <option key={n} value={n}>{n} 个任务</option>)}</select></label>
     </details>
+    {!run || run.state === 'draft' ? <WorkflowPolicyFields draft={policy} edit={setPolicy} disabled={!editable} /> : null}
+    {run && (run.state !== 'draft' || run.usage) ? <WorkflowUsageSummary run={run} roles={room.roles} /> : null}
+    {run ? <WorkflowHistory run={run} roles={room.roles} inspect={inspect} /> : null}
     {run ? <WorkflowChecks run={run} /> : null}
     {run ? <WorkflowTiming run={run} runs={room.workflows ?? []}/> : null}
     {run?.review ? <div className="lumo-workflow-section"><h4>{run.review.verdict === 'approved' ? '独立评审通过' : '需要修改'}</h4><small>{room.roles.find(role => role.id === run.review!.roleId)?.name ?? run.review.roleId} · {run.review.commit.slice(0, 12)}</small><AgentMarkdown text={run.review.summary} />{run.review.findings.length ? <ul>{run.review.findings.map((finding, index) => <li key={index}>{finding}</li>)}</ul> : null}</div> : null}
     {run?.reviewReply && !run.review ? <details className="lumo-workflow-section"><summary>评审原始回复</summary><AgentMarkdown text={run.reviewReply} /></details> : null}
-    {run?.previousEvidence?.length ? <details className="lumo-workflow-section"><summary>此前验收记录 · {run.previousEvidence.length}</summary>{run.previousEvidence.map((evidence, index) => <details key={`${evidence.savedAt}:${index}`}><summary>{index + 1} · {new Date(evidence.savedAt).toLocaleString()} · {evidence.commit?.slice(0, 10) ?? '未生成提交'}</summary>{evidence.results.map(result => <details key={result.id}><summary>{result.repositoryId ? result.repositoryId + ' · ' : ''}{stateLabels[result.state]} · {result.command} {result.args.join(' ')}</summary><small>退出码 {result.exitCode ?? '无'}</small><pre>{result.output || '无输出'}</pre></details>)}{evidence.review ? <><small>{evidence.review.verdict === 'approved' ? '评审通过' : '需要修改'}</small><AgentMarkdown text={evidence.review.summary} /></> : evidence.reviewReply ? <AgentMarkdown text={evidence.reviewReply} /> : null}{evidence.error ? <p>{evidence.error}</p> : null}</details>)}</details> : null}
+    {run ? <WorkflowCriteria run={run} /> : null}
+    {run?.previousEvidence?.length ? <details className="lumo-workflow-section"><summary>此前验收记录 · {run.previousEvidence.length}</summary>
+      {run.previousEvidence.map((evidence, index) => <details key={`${evidence.savedAt}:${index}`}>
+        <summary>{index + 1} · {new Date(evidence.savedAt).toLocaleString()} · {evidence.commit?.slice(0, 10) ?? '未生成提交'}</summary>
+        <WorkflowChecks run={run} previous={index} />
+        {evidence.review ? <><small>{evidence.review.verdict === 'approved' ? '评审通过' : '需要修改'}</small><AgentMarkdown text={evidence.review.summary} /></> : evidence.reviewReply ? <AgentMarkdown text={evidence.reviewReply} /> : null}
+        <WorkflowCriteria run={run} previous={index} />
+        {evidence.error ? <p>{evidence.error}</p> : null}
+      </details>)}
+    </details> : null}
     {run?.plannerSessionId || run?.reviewSessionId ? <div className="lumo-workflow-actions">{run.plannerSessionId ? <ChatButton type="button" variant="ghost" onClick={() => inspect(run.plannerSessionId!)}>规划记录</ChatButton> : null}{run.reviewSessionId ? <ChatButton type="button" variant="ghost" onClick={() => inspect(run.reviewSessionId!)}>评审记录</ChatButton> : null}</div> : null}
     {run?.conflicts?.length ? <div role="alert"><strong>合并冲突</strong><ul>{run.conflicts.map(path => <li key={path}>{path}</li>)}</ul><small className="lumo-workflow-path">{run.group ? '请在仓库组合中核对发生冲突的工作区' : run.integration?.path}</small></div> : null}
-    {run?.error ? <p role="alert">{run.error}</p> : null}{error || draftError ? <p role="alert">{error || draftError}</p> : null}
+    {run?.error ? <p role="alert">{run.error}</p> : null}{error || draftError || policyError ? <p role="alert">{error || draftError || policyError}</p> : null}
+    {run && run.state !== 'draft' && !workflowActive(run.state) ? <WorkflowDelivery run={run} roles={room.roles} /> : null}
+    {run && stopped ? <WorkflowRecovery key={run.updatedAt} run={run} disabled={disabled} send={send} /> : null}
     {dirty ? <small role="status">计划有未保存的修改。</small> : null}
-    {run?.state === 'draft' && !run.group && !readOnly ? <RoomPlan room={room} run={run} disabled={disabled||dirty} action={send}/> : null}
+    {run?.state === 'draft' && !run.group && !readOnly ? <>
+      {run.policy ? <small className="lumo-workflow-hint">预算、严格验收与返工设置仅对本地流程生效，转为项目计划后需按目标项目的规则执行。</small> : null}
+      <RoomPlan room={room} run={run} disabled={disabled||dirty} action={send}/>
+    </> : null}
     <div className="lumo-workflow-actions">
       {editable ? <ChatButton type="button" variant="primary" disabled={!!run && !dirty} onClick={() => void save()}>{run ? '保存计划' : '创建计划'}</ChatButton> : null}
       {run?.state === 'draft' && !readOnly ? <><ChatButton type="button" disabled={disabled || dirty} onClick={() => void send({ action: 'suggest', runId: run.id })}>AI 拆解</ChatButton><ChatButton type="button" variant="primary" disabled={disabled || dirty || !run.checks.length} onClick={() => void send({ action: 'run', runId: run.id })}>开始运行</ChatButton></> : null}
@@ -195,15 +220,15 @@ function WorkflowEditor({ run, seed, room, readOnly, busy, context, initialGoal,
         run.group!.merged.includes(id) ? null : <ChatButton key={id} type="button" variant="primary" disabled={disabled}
           onClick={() => void send({action:'merge', runId: run.id, repositoryId:id, candidate:projectCandidate(run)})}>合入 {id} · {entry.repository.branch}</ChatButton>) : null}
       {run?.state === 'ready' && !run.group && !readOnly ? <ChatButton type="button" variant="primary" disabled={disabled} onClick={() => void send({ action: 'merge', runId: run.id })}>合并到 {run.repository.branch}</ChatButton> : null}
-      {run && ['failed', 'interrupted', 'cancelled'].includes(run.state) && !readOnly && run.commit && run.review?.verdict === 'approved' && !run.review.findings.length ? <ChatButton type="button" disabled={disabled} onClick={() => void send({ action: 'reconcile', runId: run.id })}>核对合并状态</ChatButton> : null}
-      {run && ['failed', 'interrupted', 'cancelled'].includes(run.state) && !readOnly && !run.group?.merged.length && run.tasks.every(task => task.state === 'completed') ? <ChatButton type="button" disabled={disabled} onClick={() => void send({ action: 'validate', runId: run.id })}>重新验收</ChatButton> : null}
+      {run && stopped && run.commit && run.review?.verdict === 'approved' && !run.review.findings.length ? <ChatButton type="button" disabled={disabled} onClick={() => void send({ action: 'reconcile', runId: run.id })}>核对合并状态</ChatButton> : null}
+      {run && revalidate ? <ChatButton type="button" disabled={disabled} onClick={() => void send({ action: 'validate', runId: run.id })}>重新验收</ChatButton> : null}
       {run && ['cancelled', 'interrupted'].includes(run.state) && !readOnly ? <ChatButton type="button" variant="ghost" disabled={busy || pending} aria-expanded={terminating} onClick={() => setTerminating(!terminating)}>强制结束成员进程</ChatButton> : null}
       {run && !workflowActive(run.state) ? <ChatButton type="button" variant="ghost" disabled={disabled} onClick={copy}>沿用配置新建</ChatButton> : null}
     </div>
-    {terminating && run ? <div className="lumo-workflow-section"><p>仅在成员没有响应停止请求时使用。会结束此流程仍在运行的成员进程，已写入文件保留，需核对执行结果。</p><ChatButton type="button" disabled={busy || pending} onClick={() => void send({ action: 'terminate', runId: run.id }).then(ok => { if (ok) setTerminating(false) })}>确认结束进程</ChatButton></div> : null}
+    {terminating && run && stopped && run.state !== 'failed' ? <div className="lumo-workflow-section"><p>仅在成员没有响应停止请求时使用。会结束此流程仍在运行的成员进程，已写入文件保留，需核对执行结果。</p><ChatButton type="button" disabled={busy || pending} onClick={() => void send({ action: 'terminate', runId: run.id }).then(ok => { if (ok) setTerminating(false) })}>确认结束进程</ChatButton></div> : null}
     {run?.state === 'draft' && !run.checks.length ? <small className="lumo-workflow-hint">添加至少一条验收命令后可开始运行。</small> : null}
     {run?.state === 'ready' ? <p className="lumo-workflow-hint">代码、测试和评审已完成。合并会快进当前项目分支；项目已有其他修改时会保留结果并拒绝合并。</p> : null}
-    {run && ['failed', 'interrupted', 'cancelled'].includes(run.state) && !run.group?.merged.length && run.tasks.every(task => task.state === 'completed') ? <p className="lumo-workflow-hint">在保留的合并工作区修复冲突或问题并提交后，可重新验收；只重跑测试和独立评审，保留已有开发结果。<span className="lumo-workflow-path">{run.group ? '请按仓库组合中的路径处理' : run.integration?.path}</span></p> : null}
+    {run && revalidate ? <p className="lumo-workflow-hint">在保留的合并工作区修复冲突或问题并提交后，可重新验收。只重跑测试和独立评审，保留已有开发结果。<span className="lumo-workflow-path">{run.group ? '请按仓库组合中的路径处理' : run.integration?.path}</span></p> : null}
     {run?.state === 'merged' && run.group ? <p role="status">全部仓库已合入，详见仓库组合。</p> : null}
     {run?.state === 'merged' && !run.group ? <p role="status">已合并到 {run.repository.branch} · {run.commit?.slice(0, 12)}</p> : null}
   </>
